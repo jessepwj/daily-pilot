@@ -232,7 +232,7 @@ final class Loc implements Mod {
                 long now = System.currentTimeMillis();
                 h.put("perm_fine", app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED);
                 h.put("perm_bg", app.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED);
-                h.put("location_on", lm != null && lm.isLocationEnabled());
+                h.put("location_on", locEnabled());
                 h.put("interval_now_sec", intervalMs(now, cfgNow) / 1000);
                 h.put("idle", idle);
                 h.put("next_due", lastAttempt == 0 ? 0 : lastAttempt + intervalMs(now, cfgNow));
@@ -298,6 +298,20 @@ final class Loc implements Mod {
 
     // ---------- 主动取点 ----------
 
+    private boolean locEnabled() {
+        if (lm == null) return false;
+        if (android.os.Build.VERSION.SDK_INT >= 28) return lm.isLocationEnabled();
+        return providerOn(LocationManager.GPS_PROVIDER) || providerOn(LocationManager.NETWORK_PROVIDER);
+    }
+
+    private void reqUpdatesCompat(String prov, long minTimeMs, float minDist, LocationListener l) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            lm.requestLocationUpdates(prov, minTimeMs, minDist, Events.exec(), l);
+        } else {
+            lm.requestLocationUpdates(prov, minTimeMs, minDist, l, android.os.Looper.getMainLooper());
+        }
+    }
+
     private boolean hasLocPerm() {
         return app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 || app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -327,7 +341,7 @@ final class Loc implements Mod {
             String err = null;
             int idx = -1;
             if (!hasLocPerm()) err = "no_permission";
-            else if (!lm.isLocationEnabled()) err = "location_off";
+            else if (!locEnabled()) err = "location_off";
             else {
                 idx = pickProvider();
                 if (idx < 0) err = "no_provider";
@@ -351,13 +365,21 @@ final class Loc implements Mod {
             final CancellationSignal cs = new CancellationSignal();
             sig = cs;
             try {
-                // 默认「均衡」档：fused/network 走网络定位，不为了几米精度去点亮 GNSS；mod_loc_cfg.quality 可改 high/low
-                String q = c.optString("quality", "balanced");
-                int quality = "high".equals(q) ? LocationRequest.QUALITY_HIGH_ACCURACY
-                        : "low".equals(q) ? LocationRequest.QUALITY_LOW_POWER : LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
-                LocationRequest req = new LocationRequest.Builder(0L).setQuality(quality)
-                        .setDurationMillis(timeoutSec * 1000L).setMaxUpdates(1).build();
-                lm.getCurrentLocation(prov, req, cs, Events.exec(), loc -> onFix(tk, prov, loc));
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    String q = c.optString("quality", "balanced");
+                    int quality = "high".equals(q) ? LocationRequest.QUALITY_HIGH_ACCURACY
+                            : "low".equals(q) ? LocationRequest.QUALITY_LOW_POWER : LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
+                    LocationRequest req = new LocationRequest.Builder(0L).setQuality(quality)
+                            .setDurationMillis(timeoutSec * 1000L).setMaxUpdates(1).build();
+                    lm.getCurrentLocation(prov, req, cs, Events.exec(), loc -> onFix(tk, prov, loc));
+                } else {
+                    lm.requestSingleUpdate(prov, new LocationListener() {
+                        @Override public void onLocationChanged(Location loc) { Events.exec().execute(() -> onFix(tk, prov, loc)); }
+                        @Override public void onStatusChanged(String p, int st, android.os.Bundle ex) { }
+                        @Override public void onProviderEnabled(String p) { }
+                        @Override public void onProviderDisabled(String p) { }
+                    }, android.os.Looper.getMainLooper());
+                }
                 if (LocationManager.GPS_PROVIDER.equals(prov) && !gpsAttemptOn) { gpsAttemptOn = true; Pw.on("gps_ms"); }
             } catch (Throwable t) {
                 busy = false;
@@ -466,7 +488,7 @@ final class Loc implements Mod {
                     @Override public void onLocationChanged(Location loc) { onPassive(loc); }
                 };
                 try {
-                    lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, sec * 1000L, 0f, Events.exec(), l);
+                    reqUpdatesCompat(LocationManager.PASSIVE_PROVIDER, sec * 1000L, 0f, l);
                     passiveL = l;
                     passiveSecReg = sec;
                 } catch (Throwable t) {
@@ -566,7 +588,7 @@ final class Loc implements Mod {
             startMotionLocked();   // 幂等；开机早期传感器没就绪时在这里补注册
             if (moving) {
                 if (!hasLocPerm()) leaveMove(now, "no_permission", 2);
-                else if (!lm.isLocationEnabled()) leaveMove(now, "location_off", 2);
+                else if (!locEnabled()) leaveMove(now, "location_off", 2);
                 else if (mv != moveRegSec || (c.optBoolean("move_gps", true) && !indoors(now)) != moveRegGps) {   // 配置变了、或进出已知 Wi-Fi：重订，不算出入
                     removeMove();
                     if (!registerMove(c)) leaveMove(now, "reregister_failed", 2);
@@ -607,7 +629,7 @@ final class Loc implements Mod {
 
     private void enterMove(long now, String why, JSONObject c) {
         if (!hasLocPerm()) { lastMoveErr = "no_permission"; enterRetryAt = now + 120_000L; return; }
-        if (!lm.isLocationEnabled()) { lastMoveErr = "location_off"; enterRetryAt = now + 120_000L; return; }
+        if (!locEnabled()) { lastMoveErr = "location_off"; enterRetryAt = now + 120_000L; return; }
         if (!registerMove(c)) { lastMoveErr = "no_provider"; enterRetryAt = now + 120_000L; return; }
         lastMoveErr = "";
         moving = true;
@@ -674,14 +696,14 @@ final class Loc implements Mod {
         boolean g = false, n = false;
         if (wantGps && providerOn(LocationManager.GPS_PROVIDER)) {
             try {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, sec * 1000L, 0f, Events.exec(), l);
+                reqUpdatesCompat(LocationManager.GPS_PROVIDER, sec * 1000L, 0f, l);
                 g = true;
                 Pw.on("gps_ms");
             } catch (Throwable t) { Store.log(app, "loc 订阅 GPS 失败 " + t); }
         }
         if (providerOn(LocationManager.NETWORK_PROVIDER)) {
             try {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, sec * 1000L, 0f, Events.exec(), l);
+                reqUpdatesCompat(LocationManager.NETWORK_PROVIDER, sec * 1000L, 0f, l);
                 n = true;
             } catch (Throwable t) { Store.log(app, "loc 订阅 NETWORK 失败 " + t); }
         }

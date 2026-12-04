@@ -1680,10 +1680,12 @@ public class MainActivity extends Activity {
                 w.setStatusBarColor(status);
                 w.setNavigationBarColor(nav);
                 w.setBackgroundDrawable(new ColorDrawable(bg));
-                WindowInsetsController c = w.getInsetsController();
-                if (c != null) {
-                    int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    c.setSystemBarsAppearance(dark ? 0 : m, m);
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController c = w.getInsetsController();
+                    if (c != null) {
+                        int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        c.setSystemBarsAppearance(dark ? 0 : m, m);
+                    }
                 }
             } catch (Throwable ignored) { }
         }

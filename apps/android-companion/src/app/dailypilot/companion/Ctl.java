@@ -497,7 +497,8 @@ public class Ctl extends ContentProvider {
 
     private static JSONObject version(Context c, long now) throws Exception {
         PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
-        JSONObject r = ok().put("package", c.getPackageName()).put("versionName", pi.versionName).put("versionCode", pi.getLongVersionCode());
+        long vc = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        JSONObject r = ok().put("package", c.getPackageName()).put("versionName", pi.versionName).put("versionCode", vc);
         r.put("installed_at", Store.iso(pi.firstInstallTime)).put("updated_at", Store.iso(pi.lastUpdateTime));
         long built = 0;
         try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(c.getApplicationInfo().sourceDir)) {

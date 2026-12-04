@@ -239,7 +239,7 @@ public class Notif extends NotificationListenerService {
         JSONObject tl = new JSONObject();
         row.put("ts", now).put("ev", "post").put("pkg", pkg);
         tl.put("pkg", pkg).put("app", app(pkg));
-        int user = sbn.getUid() / 100000;
+        int user = (android.os.Build.VERSION.SDK_INT >= 29 ? sbn.getUid() : 0) / 100000;
         if (user != 0) { row.put("user", user); tl.put("user", user); }
         row.put("key", key);
         ps(row, "cat", n.category);
@@ -305,7 +305,7 @@ public class Notif extends NotificationListenerService {
         JSONObject tl = new JSONObject();
         row.put("ts", now).put("ev", "remove").put("pkg", pkg);
         tl.put("pkg", pkg).put("app", app(pkg));
-        int user = sbn.getUid() / 100000;
+        int user = (android.os.Build.VERSION.SDK_INT >= 29 ? sbn.getUid() : 0) / 100000;
         if (user != 0) { row.put("user", user); tl.put("user", user); }
         row.put("key", key);
         if (n != null) { ps(row, "cat", n.category); ps(tl, "cat", n.category); }
@@ -566,7 +566,7 @@ public class Notif extends NotificationListenerService {
         row.put("flags", flagNames(x.flags));
         row.put("key", key).put("id", s.getId());
         ps(row, "tag", s.getTag());
-        int user = s.getUid() / 100000;
+        int user = (android.os.Build.VERSION.SDK_INT >= 29 ? s.getUid() : 0) / 100000;
         if (user != 0) row.put("user", user);
         ps(row, "cat", x.category);
         ps(row, "sub", sub);

@@ -29,10 +29,10 @@ final class CallLog implements Mod {
     private AudioManager am;
     private boolean started;
 
-    private TelephonyCallback tcb;
+    private Object tcb;
     private boolean phoneFirst;
     private String phoneState = "未注册";
-    private AudioManager.OnModeChangedListener aml;
+    private Object aml;
 
     // 状态（都在 synchronized(this) 里改）
     private int lastPhone = -1;
@@ -78,9 +78,9 @@ final class CallLog implements Mod {
     @Override public void stop() {
         synchronized (this) {
             started = false;
-            if (tcb != null && tm != null) { try { tm.unregisterTelephonyCallback(tcb); } catch (Throwable ignored) { } }
+            if (tcb != null && tm != null && android.os.Build.VERSION.SDK_INT >= 31) { try { tm.unregisterTelephonyCallback((TelephonyCallback) tcb); } catch (Throwable ignored) { } }
             tcb = null;
-            if (aml != null && am != null) { try { am.removeOnModeChangedListener(aml); } catch (Throwable ignored) { } }
+            if (aml != null && am != null && android.os.Build.VERSION.SDK_INT >= 31) { try { am.removeOnModeChangedListener((AudioManager.OnModeChangedListener) aml); } catch (Throwable ignored) { } }
             aml = null;
             phoneState = "已停止";
         }
@@ -140,6 +140,10 @@ final class CallLog implements Mod {
 
     private void registerPhone() {
         synchronized (this) {
+            if (android.os.Build.VERSION.SDK_INT < 31) {
+                phoneState = "低版本降级轮询";
+                return;
+            }
             if (tcb != null || tm == null || app == null) return;
             if (app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
                 phoneState = "未授权 READ_PHONE_STATE";
@@ -160,6 +164,7 @@ final class CallLog implements Mod {
 
     private void registerAudio() {
         synchronized (this) {
+            if (android.os.Build.VERSION.SDK_INT < 31) return;
             if (aml != null || am == null || app == null) return;
             try {
                 AudioManager.OnModeChangedListener l = new AudioManager.OnModeChangedListener() {

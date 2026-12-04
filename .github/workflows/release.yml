@@ -44,6 +44,7 @@ jobs:
           DP_KEY_ALIAS: ${{ secrets.DP_KEY_ALIAS }}
         run: |
           python scripts/build_android.py --out-dir dist
+          python scripts/apk_compat_audit.py --apk dist/daily-pilot-companion.apk --min-sdk 26
           python scripts/build_release.py --repo "${{ github.repository }}" --dist-dir dist --out dist/release-manifest.json
 
       - name: Privacy lint & unit tests

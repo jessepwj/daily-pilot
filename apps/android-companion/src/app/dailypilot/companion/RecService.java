@@ -397,7 +397,7 @@ public class RecService extends Service {
             try {
                 AudioRecord r0 = ar;
                 AudioRecordingConfiguration rc = r0 == null ? null : r0.getActiveRecordingConfiguration();
-                if (rc != null) cbSilenced = rc.isClientSilenced();
+                if (rc != null) cbSilenced = android.os.Build.VERSION.SDK_INT >= 29 && rc.isClientSilenced();
             } catch (Throwable ignored) { }
         }
         boolean sim = nowMs < simUntil;
@@ -515,7 +515,7 @@ public class RecService extends Service {
             List<AudioRecordingConfiguration> l = ((AudioManager) getSystemService(AUDIO_SERVICE)).getActiveRecordingConfigurations();
             if (l != null) for (AudioRecordingConfiguration c : l) {
                 if (c.getClientAudioSessionId() == sid) continue;
-                a.put(Report.jo("src", c.getClientAudioSource(), "silenced", c.isClientSilenced()));
+                a.put(Report.jo("src", c.getClientAudioSource(), "silenced", android.os.Build.VERSION.SDK_INT >= 29 && c.isClientSilenced()));
             }
         } catch (Throwable ignored) { }
         return a;
@@ -567,7 +567,7 @@ public class RecService extends Service {
                     try {
                         int sid = r.getAudioSessionId();
                         for (AudioRecordingConfiguration c : configs) {
-                            if (c.getClientAudioSessionId() == sid) { cbSilenced = c.isClientSilenced(); return; }
+                            if (c.getClientAudioSessionId() == sid) { cbSilenced = android.os.Build.VERSION.SDK_INT >= 29 && c.isClientSilenced(); return; }
                         }
                     } catch (Throwable ignored) { }
                 }

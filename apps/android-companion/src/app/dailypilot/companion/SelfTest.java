@@ -244,7 +244,9 @@ final class SelfTest {
     static boolean listenerGranted(Context c) {
         try {
             NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-            return nm.isNotificationListenerAccessGranted(new ComponentName(c, Notif.class));
+            if (android.os.Build.VERSION.SDK_INT >= 27) return nm.isNotificationListenerAccessGranted(new ComponentName(c, Notif.class));
+            String s0 = Settings.Secure.getString(c.getContentResolver(), "enabled_notification_listeners");
+            return s0 != null && s0.contains(PKG);
         } catch (Throwable t) {
             try {
                 String s = Settings.Secure.getString(c.getContentResolver(), "enabled_notification_listeners");

@@ -73,9 +73,29 @@ final class Updater {
         }
     }
 
+    private static long verCode(PackageInfo pi) {
+        return android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+    }
+
+    private static Set<String> signersOf(PackageInfo pi) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) return signers(pi.signingInfo);
+        Set<String> out = new java.util.HashSet<>();
+        if (pi != null && pi.signatures != null) {
+            for (android.content.pm.Signature s : pi.signatures) {
+                try {
+                    byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray());
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : h) sb.append(String.format("%02x", b & 0xff));
+                    out.add(sb.toString());
+                } catch (Throwable ignored) { }
+            }
+        }
+        return out;
+    }
+
     private static JSONObject base(Context c, PackageInfo own, PackageInfo neu, String file) throws Exception {
-        JSONObject o = new JSONObject().put("from_code", own.getLongVersionCode()).put("from_name", String.valueOf(own.versionName));
-        if (neu != null) o.put("to_code", neu.getLongVersionCode()).put("to_name", String.valueOf(neu.versionName));
+        JSONObject o = new JSONObject().put("from_code", verCode(own)).put("from_name", String.valueOf(own.versionName));
+        if (neu != null) o.put("to_code", verCode(neu)).put("to_name", String.valueOf(neu.versionName));
         if (file != null) o.put("file", file);
         return o;
     }
@@ -85,7 +105,8 @@ final class Updater {
     /** arg = update/ 目录下的文件名（只要名字，不能带路径）；空 = 目录里最新的 .apk。返回给电脑的 JSON：ok、state、reason、from_*、to_*。 */
     static synchronized JSONObject install(Context c, String arg) throws Exception {
         PackageManager pm = c.getPackageManager();
-        PackageInfo own = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+        int sigFlags = android.os.Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo own = pm.getPackageInfo(c.getPackageName(), sigFlags);
         File dir = Store.dir(c, DIR);
         String name = arg == null ? "" : arg.trim();
 
@@ -118,13 +139,13 @@ final class Updater {
         copyFile(src, copy);
 
         // 3. 核对包名、版本、签名（getPackageArchiveInfo 会校验 apk 自带的签名）
-        PackageInfo neu = pm.getPackageArchiveInfo(copy.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo neu = pm.getPackageArchiveInfo(copy.getAbsolutePath(), sigFlags);
         if (neu == null) return reject(c, base(c, own, null, src.getName()), "不是能解析的 apk（可能没推完整，或签名校验没过）", src, copy);
         JSONObject st = base(c, own, neu, src.getName());
         if (!c.getPackageName().equals(neu.packageName)) return reject(c, st, "包名不对：" + neu.packageName, src, copy);
-        if (neu.getLongVersionCode() <= own.getLongVersionCode())
-            return reject(c, st, "版本不比现在高（现在 " + own.versionName + "/" + own.getLongVersionCode() + "，文件 " + neu.versionName + "/" + neu.getLongVersionCode() + "）", src, copy);
-        Set<String> mine = signers(own.signingInfo), theirs = signers(neu.signingInfo);
+        if (verCode(neu) <= verCode(own))
+            return reject(c, st, "版本不比现在高（现在 " + own.versionName + "/" + verCode(own) + "，文件 " + neu.versionName + "/" + verCode(neu) + "）", src, copy);
+        Set<String> mine = signersOf(own), theirs = signersOf(neu);
         if (mine.isEmpty() || theirs.isEmpty() || !mine.equals(theirs)) return reject(c, st, "签名和现在装的不一致，不装", src, copy);
 
         // 4. 交给系统安装接口
@@ -136,7 +157,7 @@ final class Updater {
         PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         sp.setAppPackageName(c.getPackageName());
         sp.setSize(copy.length());
-        sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);   // 系统认才不弹确认；不认就走 UpdResult 发通知
+        if (android.os.Build.VERSION.SDK_INT >= 31) sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);   // 系统认才不弹确认；不认就走 UpdResult 发通知
         int id = inst.createSession(sp);
         PackageInstaller.Session s = inst.openSession(id);
         try {
@@ -193,7 +214,7 @@ final class Updater {
     /** 当前签名证书的 SHA-256 集合（不含轮换历史；多签名者就是多个）。 */
     static Set<String> signers(SigningInfo si) {
         Set<String> out = new TreeSet<>();
-        if (si == null) return out;
+        if (android.os.Build.VERSION.SDK_INT < 28 || si == null) return out;
         try {
             Signature[] sg = si.getApkContentsSigners();
             if (sg == null) return out;
@@ -268,9 +289,9 @@ final class Updater {
             PackageInfo own = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             JSONObject st = readState(c);
             String s = st == null ? "" : st.optString("state");
-            if (("installing".equals(s) || "pending_user".equals(s)) && own.getLongVersionCode() >= st.optLong("to_code", Long.MAX_VALUE)) {
+            if (("installing".equals(s) || "pending_user".equals(s)) && verCode(own) >= st.optLong("to_code", Long.MAX_VALUE)) {
                 st.put("state", "installed").remove("reason");
-                st.put("installed_code", own.getLongVersionCode()).put("installed_name", String.valueOf(own.versionName));
+                st.put("installed_code", verCode(own)).put("installed_name", String.valueOf(own.versionName));
                 writeState(c, st);
             }
             cancelNotification(c);
@@ -288,12 +309,14 @@ final class Updater {
         PackageManager pm = c.getPackageManager();
         PackageInfo own = pm.getPackageInfo(c.getPackageName(), 0);
         Store.dir(c, DIR);     // 目录要由 App 自己建：adb shell 建的目录属于 shell、没有「其他人」权限，App 进不去、读不到推来的 apk
-        JSONObject r = new JSONObject().put("ok", true).put("installed_code", own.getLongVersionCode()).put("installed_name", String.valueOf(own.versionName));
+        JSONObject r = new JSONObject().put("ok", true).put("installed_code", verCode(own)).put("installed_name", String.valueOf(own.versionName));
         r.put("can_request_installs", pm.canRequestPackageInstalls());
         try {
-            InstallSourceInfo is = pm.getInstallSourceInfo(c.getPackageName());
-            r.put("installer", is.getInstallingPackageName() == null ? JSONObject.NULL : is.getInstallingPackageName());
-            r.put("initiating", is.getInitiatingPackageName() == null ? JSONObject.NULL : is.getInitiatingPackageName());
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                InstallSourceInfo is = pm.getInstallSourceInfo(c.getPackageName());
+                r.put("installer", is.getInstallingPackageName() == null ? JSONObject.NULL : is.getInstallingPackageName());
+                r.put("initiating", is.getInitiatingPackageName() == null ? JSONObject.NULL : is.getInitiatingPackageName());
+            }
         } catch (Throwable t) { r.put("installer_error", t.toString()); }
         r.put("sdk", Build.VERSION.SDK_INT);
         JSONObject st = readState(c);

@@ -38,8 +38,10 @@ final class Transfer {
         try {
             android.net.LinkProperties lp = cm.getLinkProperties(n);
             if (lp != null) {
-                java.net.InetAddress d = lp.getDhcpServerAddress();
-                if (d instanceof java.net.Inet4Address) return d.getHostAddress();
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    java.net.InetAddress d = lp.getDhcpServerAddress();
+                    if (d instanceof java.net.Inet4Address) return d.getHostAddress();
+                }
                 for (android.net.RouteInfo ri : lp.getRoutes()) {
                     java.net.InetAddress g = ri.getGateway();
                     if (ri.isDefaultRoute() && g instanceof java.net.Inet4Address) return g.getHostAddress();
