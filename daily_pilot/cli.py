@@ -22,18 +22,28 @@ from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
 from daily_pilot.phone.bridge import bridge_ping, pair_bridge_via_adb
 from daily_pilot.phone.companion import (
     call_rec_status,
+    companion_config_get,
+    companion_config_reset,
+    companion_config_schema,
+    companion_config_set,
+    companion_module,
     configure_privacy,
     ctl_call,
     get_privacy_settings,
     grant_permissions,
     install_apk,
+    parse_kv_pairs,
     pull_companion_data,
     rec_control,
 )
 from daily_pilot.phone.control import (
+    current_app,
     enable_wireless,
     input_text,
+    list_apps,
+    long_press,
     look_screen,
+    open_app,
     press_key,
     read_sms_codes,
     restore_wireless_after_reboot,
@@ -101,6 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
     s_sub.add_parser("show", help="查看当前配置（密钥自动脱敏）")
     s_apply = s_sub.add_parser("apply", help="由 AI 一次性写入结构化配置 JSON（含密钥）")
     s_apply.add_argument("--json-data", required=True, help="JSON 字符串或 JSON 文件路径")
+    s_set = s_sub.add_parser("set", help="快捷修改任意电脑端配置键（支持多组 key=value，自动识别布尔/数字/JSON）")
+    s_set.add_argument("pairs", nargs="+", help="例如 record.tick_interval_minutes=15 asr.silence_db=-30")
 
     # --- skill ---
     sp_skill = sub.add_parser("skill", help="管理并同步全部 4 个 Daily Pilot Skill")
@@ -137,9 +149,52 @@ def build_parser() -> argparse.ArgumentParser:
     ph_grant.add_argument("--serial", default=None)
     ph_grant.add_argument("--brand", default="generic")
     ph_grant.add_argument("--with-sms", action="store_true", help="按需显式授予后台短信读取权限")
-    ph_ctl = ph_sub.add_parser("ctl", help="通过无端口 ContentProvider 与伴侣 App 通信（selftest/status/fix）")
-    ph_ctl.add_argument("method", help="例如 selftest / status / fix")
+    ph_ctl = ph_sub.add_parser("ctl", help="直调伴侣 App 全部 32 个原生控制方法（ADB 与免 ADB 无线桥接均可用）")
+    ph_ctl.add_argument("method", help="例如 selftest / status / health / fix / restart / export_log / timeline / power / files / set_config / config_reset / module / rec / pause / glass / help")
+    ph_ctl.add_argument("--arg", default=None, help="纯字符串参数（例如 rec:on、100、20261204）")
+    ph_ctl.add_argument("--json-data", default=None, help="JSON 字符串或文件路径（自动 b64 编码传给 set_config/rec 等）")
     ph_ctl.add_argument("--serial", default=None)
+    ph_cfg = ph_sub.add_parser("config", help="全面读取、自省、修改或重置伴侣 App 全部 90+ 项配置（不写死任何默认）")
+    pcfg_sub = ph_cfg.add_subparsers(dest="phone_cfg_cmd", required=True)
+    pcfg_sch = pcfg_sub.add_parser("schema", help="自省伴侣 App 全部可配参数表（分组/中文名/类型/默认值/当前生效值）")
+    pcfg_sch.add_argument("--group", default="", help="按分组或键名关键词筛选，如 rec / loc / notif / cleanup")
+    pcfg_sch.add_argument("--serial", default=None)
+    pcfg_get = pcfg_sub.add_parser("get", help="读取伴侣 App 完整配置或单个配置键")
+    pcfg_get.add_argument("key", nargs="?", default=None, help="可选键名，如 mod_rec_cfg.bitrate_kbps")
+    pcfg_get.add_argument("--serial", default=None)
+    pcfg_set = pcfg_sub.add_parser("set", help="修改任意一个或多个伴侣 App 配置键（支持 key=value 或 --json-data）")
+    pcfg_set.add_argument("pairs", nargs="*", help="如 mod_rec_cfg.bitrate_kbps=48 mod_loc_cfg.quality=high")
+    pcfg_set.add_argument("--json-data", default=None, help="JSON 对象或文件路径（支持点号子键）")
+    pcfg_set.add_argument("--serial", default=None)
+    pcfg_rst = pcfg_sub.add_parser("reset", help="把一个或多个伴侣 App 配置键恢复为默认值")
+    pcfg_rst.add_argument("keys", nargs="+", help="要恢复默认的配置键名")
+    pcfg_rst.add_argument("--serial", default=None)
+    ph_mod = ph_sub.add_parser("module", help="查看或开关伴侣 App 全部 10 个模块（rec/loc/notif/calllog/events/care/alerts/cleanup/power/glasses）")
+    ph_mod.add_argument("name", nargs="?", default=None, help="模块名（留空=列出全部模块状态）")
+    ph_mod.add_argument("state", nargs="?", default=None, choices=["on", "off"], help="on 或 off")
+    ph_mod.add_argument("--serial", default=None)
+    ph_log = ph_sub.add_parser("app-log", help="读取伴侣 App 内部运行日志（排障用）")
+    ph_log.add_argument("--lines", type=int, default=100)
+    ph_log.add_argument("--serial", default=None)
+    ph_tl = ph_sub.add_parser("timeline", help="读取伴侣 App 内部时间轴事件（位置/通话/录音/配置变更）")
+    ph_tl.add_argument("--arg", default="", help="可选过滤参数，如日期或行数")
+    ph_tl.add_argument("--serial", default=None)
+    ph_pw = ph_sub.add_parser("power", help="读取伴侣 App 分模块耗电统计")
+    ph_pw.add_argument("--days", type=int, default=7)
+    ph_pw.add_argument("--serial", default=None)
+    ph_open = ph_sub.add_parser("open", help="一键打开手机上的任意 App（支持微信/支付宝/飞书/设置等别名、包名或链接）")
+    ph_open.add_argument("target", help="应用别名（如 微信/wechat/settings）、包名或 URL")
+    ph_open.add_argument("--serial", default=None)
+    ph_apps = ph_sub.add_parser("list-apps", help="列出手机已安装可启动应用及包名（支持按关键词过滤）")
+    ph_apps.add_argument("--query", default="")
+    ph_apps.add_argument("--serial", default=None)
+    ph_cur = ph_sub.add_parser("current-app", help="查看手机当前前台正在运行的应用包名与界面")
+    ph_cur.add_argument("--serial", default=None)
+    ph_lp = ph_sub.add_parser("long-press", help="在指定坐标长按（毫秒，默认 800）")
+    ph_lp.add_argument("x", type=int)
+    ph_lp.add_argument("y", type=int)
+    ph_lp.add_argument("--ms", type=int, default=800)
+    ph_lp.add_argument("--serial", default=None)
     ph_look = ph_sub.add_parser("look", help="读取当前屏幕（无障碍树 + 截图 + 跨平台 OCR）")
     ph_look.add_argument("--serial", default=None)
     ph_look.add_argument("--no-ocr", action="store_true")
@@ -313,6 +368,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.setup_cmd == "apply":
             data = _load_json_arg(args.json_data)
             return _emit(apply_answers(data), as_json)
+        if args.setup_cmd == "set":
+            try:
+                updates = parse_kv_pairs(args.pairs)
+            except ValueError as exc:
+                return _emit({"ok": False, "error": str(exc)}, as_json)
+            return _emit(apply_answers(updates), as_json)
 
     if args.cmd == "skill":
         if args.skill_cmd == "install":
@@ -340,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.phone_cmd == "permissions-info":
             return _emit({
                 "ok": True,
-                "security_note": "所有数据均保存在用户自己的手机与电脑本地，伴侣 App 不开放任何网络监听端口，仅响应本机 ADB 通道。",
+                "security_note": "所有数据均保存在用户自己的手机与电脑本地；免 ADB 无线桥接仅在写入 32 位随机配对口令后启用，并严格拒绝公网来源，仅允许局域网与 Tailscale 私网访问。",
                 "permissions": PERMISSION_EXPLAINER,
             }, as_json)
         if args.phone_cmd == "setup":
@@ -351,7 +412,41 @@ def main(argv: list[str] | None = None) -> int:
         if args.phone_cmd == "grant":
             return _emit(grant_permissions(serial=args.serial, brand_key=args.brand, include_sms=True if args.with_sms else None), as_json)
         if args.phone_cmd == "ctl":
-            return _emit(ctl_call(args.method, serial=args.serial), as_json)
+            payload = _load_json_arg(args.json_data) if args.json_data else None
+            return _emit(ctl_call(args.method, payload=payload, raw_arg=args.arg, serial=args.serial), as_json)
+        if args.phone_cmd == "config":
+            if args.phone_cfg_cmd == "schema":
+                return _emit(companion_config_schema(serial=args.serial, group_filter=args.group), as_json)
+            if args.phone_cfg_cmd == "get":
+                return _emit(companion_config_get(key=args.key, serial=args.serial), as_json)
+            if args.phone_cfg_cmd == "set":
+                updates: dict[str, Any] = {}
+                if args.json_data:
+                    updates.update(_load_json_arg(args.json_data))
+                if args.pairs:
+                    try:
+                        updates.update(parse_kv_pairs(args.pairs))
+                    except ValueError as exc:
+                        return _emit({"ok": False, "error": str(exc)}, as_json)
+                return _emit(companion_config_set(updates, serial=args.serial), as_json)
+            if args.phone_cfg_cmd == "reset":
+                return _emit(companion_config_reset(args.keys, serial=args.serial), as_json)
+        if args.phone_cmd == "module":
+            return _emit(companion_module(name=args.name, state=args.state, serial=args.serial), as_json)
+        if args.phone_cmd == "app-log":
+            return _emit(ctl_call("export_log", raw_arg=str(args.lines), serial=args.serial), as_json)
+        if args.phone_cmd == "timeline":
+            return _emit(ctl_call("timeline", raw_arg=args.arg or None, serial=args.serial), as_json)
+        if args.phone_cmd == "power":
+            return _emit(ctl_call("power", raw_arg=str(args.days), serial=args.serial), as_json)
+        if args.phone_cmd == "open":
+            return _emit(open_app(args.target, serial=args.serial), as_json)
+        if args.phone_cmd == "list-apps":
+            return _emit(list_apps(query=args.query, serial=args.serial), as_json)
+        if args.phone_cmd == "current-app":
+            return _emit(current_app(serial=args.serial), as_json)
+        if args.phone_cmd == "long-press":
+            return _emit(long_press(args.x, args.y, duration_ms=args.ms, serial=args.serial), as_json)
         if args.phone_cmd == "look":
             return _emit(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
         if args.phone_cmd == "shot":

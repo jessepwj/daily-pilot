@@ -257,6 +257,134 @@ def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:
     return {"ok": True, "action": "key", "keycode": code, "serial": target["serial"]}
 
 
+APP_ALIASES: dict[str, str] = {
+    "wechat": "com.tencent.mm",
+    "微信": "com.tencent.mm",
+    "wecom": "com.tencent.wework",
+    "企业微信": "com.tencent.wework",
+    "feishu": "com.ss.android.lark",
+    "飞书": "com.ss.android.lark",
+    "alipay": "com.eg.android.AlipayGphone",
+    "支付宝": "com.eg.android.AlipayGphone",
+    "douyin": "com.ss.android.ugc.aweme",
+    "抖音": "com.ss.android.ugc.aweme",
+    "xhs": "com.xingin.xhs",
+    "小红书": "com.xingin.xhs",
+    "bilibili": "tv.danmaku.bili",
+    "b站": "tv.danmaku.bili",
+    "meituan": "com.sankuai.meituan",
+    "美团": "com.sankuai.meituan",
+    "taobao": "com.taobao.taobao",
+    "淘宝": "com.taobao.taobao",
+    "jd": "com.jingdong.app.mall",
+    "京东": "com.jingdong.app.mall",
+    "pdd": "com.xunmeng.pinduoduo",
+    "拼多多": "com.xunmeng.pinduoduo",
+    "amap": "com.autonavi.minimap",
+    "高德": "com.autonavi.minimap",
+    "settings": "com.android.settings",
+    "设置": "com.android.settings",
+    "dailypilot": "app.dailypilot.companion",
+    "daily-pilot": "app.dailypilot.companion",
+    "tailscale": "com.tailscale.ipn",
+}
+
+
+def long_press(x: int, y: int, duration_ms: int = 800, serial: str | None = None) -> dict[str, Any]:
+    """Long-press at (x, y) for duration_ms (ADB first, seamless Companion Bridge fallback)."""
+    dur = max(400, min(5000, int(duration_ms)))
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_long_press
+
+        br = bridge_long_press(x, y, duration_ms=dur)
+        if br.get("ok"):
+            return br
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(["shell", "input", "swipe", str(x), str(y), str(x), str(y), str(dur)], serial=dev_serial, timeout=10)
+    if p.returncode != 0 or "securityexception" in (p.stderr + p.stdout).lower():
+        return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
+    return {"ok": True, "action": "long_press", "x": x, "y": y, "ms": dur, "serial": dev_serial}
+
+
+def open_app(target_app: str, serial: str | None = None) -> dict[str, Any]:
+    """Launch any Android app (by alias like '微信'/'settings' or package name) or URL over ADB or Bridge."""
+    raw = (target_app or "").strip()
+    if not raw:
+        return {"ok": False, "error": "请指定要打开的应用名、包名或链接"}
+    is_url = raw.startswith(("http://", "https://", "weixin://", "alipays://"))
+    pkg = "" if is_url else APP_ALIASES.get(raw.lower(), APP_ALIASES.get(raw, raw))
+
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_open_app
+
+        br = bridge_open_app(package=pkg, url=raw if is_url else "")
+        if br.get("ok"):
+            return br
+        return target
+
+    dev_serial = target["serial"]
+    if is_url:
+        p = run_adb(["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", raw], serial=dev_serial, timeout=10)
+        return {"ok": p.returncode == 0, "action": "open_url", "url": raw, "serial": dev_serial, "output": (p.stdout + p.stderr).strip()}
+
+    p = run_adb(["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], serial=dev_serial, timeout=10)
+    ok = p.returncode == 0 and "no activities found" not in (p.stdout + p.stderr).lower()
+    if not ok and pkg == "com.android.settings":
+        p2 = run_adb(["shell", "am", "start", "-a", "android.settings.SETTINGS"], serial=dev_serial, timeout=10)
+        ok = p2.returncode == 0
+    return {"ok": ok, "action": "open_app", "package": pkg, "serial": dev_serial, "output": (p.stdout + p.stderr).strip()}
+
+
+def list_apps(query: str = "", serial: str | None = None) -> dict[str, Any]:
+    """List installed launchable apps (prefers Companion Bridge for Chinese labels; falls back to ADB pm list)."""
+    from daily_pilot.phone.bridge import bridge_list_apps
+
+    br = bridge_list_apps(query=query)
+    if br.get("ok"):
+        return br
+
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(["shell", "pm", "list", "packages", "-3"], serial=dev_serial, timeout=12)
+    if p.returncode != 0:
+        return {"ok": False, "error": (p.stderr or p.stdout).strip()}
+    q = query.strip().lower()
+    apps = []
+    for line in p.stdout.splitlines():
+        s = line.strip()
+        if s.startswith("package:"):
+            pkg = s.split(":", 1)[1].strip()
+            if not q or q in pkg.lower():
+                apps.append({"package": pkg, "label": ""})
+    return {"ok": True, "transport": "adb", "serial": dev_serial, "count": len(apps), "apps": apps}
+
+
+def current_app(serial: str | None = None) -> dict[str, Any]:
+    """Inspect current foreground Android package & activity."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_look
+
+        v = bridge_look(with_ocr=False)
+        if v.get("ok"):
+            return {"ok": True, "transport": "companion_bridge", "screen_on": v.get("screen_on", True), "tree_count": v.get("tree_count", 0)}
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(["shell", "dumpsys", "window", "windows"], serial=dev_serial, timeout=10)
+    m = re.search(r"mCurrentFocus=Window\{[^\s]+\s+\S+\s+([^/\s\}]+)/([^\s\}]+)", p.stdout)
+    if not m:
+        p2 = run_adb(["shell", "dumpsys", "activity", "activities"], serial=dev_serial, timeout=10)
+        m = re.search(r"mResumedActivity:.*?\s([a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", p2.stdout)
+    if m:
+        return {"ok": True, "transport": "adb", "serial": dev_serial, "package": m.group(1), "activity": m.group(2)}
+    return {"ok": True, "transport": "adb", "serial": dev_serial, "package": "", "activity": ""}
+
+
 def read_sms_codes(limit: int = 5, serial: str | None = None) -> dict[str, Any]:
     """Read recent SMS verification codes in background (opt-in only; disabled by default for privacy)."""
     if not load_config().get("phone", {}).get("allow_sms_read", False):

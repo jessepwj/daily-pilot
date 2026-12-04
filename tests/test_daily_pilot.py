@@ -701,3 +701,43 @@ def test_companion_bridge_dual_channel_fallback(isolated_home: Path, tmp_path: P
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_flexible_cli_config_and_kv_parsing(isolated_home: Path) -> None:
+    from daily_pilot.phone.companion import parse_kv_pairs
+
+    parsed = parse_kv_pairs([
+        "mod_rec_cfg.bitrate_kbps=48",
+        "mod_loc_cfg.move_gps=false",
+        "ivl_scale=1.5",
+        'home_ssids=["MyWiFi","Office"]',
+        "mod_rec_cfg.night_from=23:30",
+        "old_key=null",
+    ])
+    assert parsed["mod_rec_cfg.bitrate_kbps"] == 48
+    assert parsed["mod_loc_cfg.move_gps"] is False
+    assert parsed["ivl_scale"] == 1.5
+    assert parsed["home_ssids"] == ["MyWiFi", "Office"]
+    assert parsed["mod_rec_cfg.night_from"] == "23:30"
+    assert parsed["old_key"] is None
+
+    parser = build_parser()
+    for cmd in (
+        ["setup", "set", "record.tick_interval_minutes=15", "asr.silence_db=-30"],
+        ["phone", "ctl", "set_config", "--json-data", '{"mod_rec_cfg.bitrate_kbps":48}'],
+        ["phone", "ctl", "module", "--arg", "loc:on"],
+        ["phone", "config", "schema", "--group", "rec"],
+        ["phone", "config", "get", "mod_rec_cfg.bitrate_kbps"],
+        ["phone", "config", "set", "mod_rec_cfg.bitrate_kbps=48", "mod_loc_cfg.quality=high"],
+        ["phone", "config", "reset", "mod_rec_cfg.bitrate_kbps"],
+        ["phone", "module", "rec", "on"],
+        ["phone", "open", "微信"],
+        ["phone", "list-apps", "--query", "微信"],
+        ["phone", "current-app"],
+        ["phone", "long-press", "540", "1200", "--ms", "900"],
+        ["phone", "app-log", "--lines", "50"],
+        ["phone", "timeline"],
+        ["phone", "power", "--days", "3"],
+    ):
+        ns = parser.parse_args(cmd)
+        assert ns.cmd in ("setup", "phone")

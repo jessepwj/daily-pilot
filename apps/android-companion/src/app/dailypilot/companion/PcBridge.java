@@ -260,6 +260,11 @@ final class PcBridge {
                 }
                 return;
             }
+            case "/a11y/long-press": {
+                JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
+                sendJson(out, 200, PilotA11y.longPress(b.optInt("x", 0), b.optInt("y", 0), b.optInt("ms", 800)));
+                return;
+            }
             case "/a11y/swipe": {
                 JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
                 sendJson(out, 200, PilotA11y.swipe(b.optInt("x1"), b.optInt("y1"), b.optInt("x2"), b.optInt("y2"), b.optInt("ms", 300)));
@@ -275,9 +280,57 @@ final class PcBridge {
                 sendJson(out, 200, PilotA11y.pressKey(b.optString("key", "")));
                 return;
             }
+            case "/app/open": {
+                JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
+                String pkg = b.optString("package", "").trim();
+                String url = b.optString("url", "").trim();
+                sendJson(out, 200, openAppOrUrl(ctx, pkg, url));
+                return;
+            }
+            case "/app/list": {
+                String kw = q.get("query");
+                sendJson(out, 200, listLaunchableApps(ctx, kw == null ? "" : kw));
+                return;
+            }
             default:
                 sendJson(out, 404, err("unknown route: " + path));
         }
+    }
+
+    private static JSONObject openAppOrUrl(Context ctx, String pkg, String url) throws Exception {
+        android.content.Intent intent = null;
+        if (url != null && !url.isEmpty()) {
+            intent = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+        } else if (pkg != null && !pkg.isEmpty()) {
+            intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+        }
+        if (intent == null) {
+            return err("无法打开目标应用或链接：" + (pkg.isEmpty() ? url : pkg));
+        }
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+        return new JSONObject().put("ok", true).put("transport", "companion_bridge").put("package", pkg).put("url", url);
+    }
+
+    private static JSONObject listLaunchableApps(Context ctx, String query) throws Exception {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        android.content.Intent mainIntent = new android.content.Intent(android.content.Intent.ACTION_MAIN, null);
+        mainIntent.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+        java.util.List<android.content.pm.ResolveInfo> infos = pm.queryIntentActivities(mainIntent, 0);
+        String low = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        JSONArray arr = new JSONArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (android.content.pm.ResolveInfo ri : infos) {
+            if (ri == null || ri.activityInfo == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (pkg == null || seen.contains(pkg)) continue;
+            String label = String.valueOf(ri.loadLabel(pm));
+            if (!low.isEmpty() && !pkg.toLowerCase(Locale.ROOT).contains(low) && !label.toLowerCase(Locale.ROOT).contains(low)) continue;
+            seen.add(pkg);
+            arr.put(new JSONObject().put("package", pkg).put("label", label));
+            if (arr.length() >= 300) break;
+        }
+        return new JSONObject().put("ok", true).put("transport", "companion_bridge").put("count", arr.length()).put("apps", arr);
     }
 
     private static File resolveSafeFile(Context ctx, String rel) throws Exception {

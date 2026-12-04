@@ -561,3 +561,128 @@ def configure_privacy(
         "changed": (res.get("data") or {}).get("changed", []),
         "settings": get_privacy_settings(serial=dev_serial),
     }
+
+
+def parse_typed_value(raw: str) -> Any:
+    """Parse CLI key=value string into bool / int / float / JSON / str cleanly."""
+    s = raw.strip()
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "none"):
+        return None
+    if re.match(r"^-?\d+$", s):
+        return int(s)
+    if re.match(r"^-?\d+\.\d+$", s):
+        return float(s)
+    if (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
+        try:
+            return json.loads(s)
+        except Exception:
+            return s
+    return s
+
+
+def parse_kv_pairs(pairs: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise ValueError(f"参数必须是 key=value 格式，收到：{item}")
+        k, v = item.split("=", 1)
+        out[k.strip()] = parse_typed_value(v)
+    return out
+
+
+def companion_config_schema(serial: str | None = None, group_filter: str = "") -> dict[str, Any]:
+    """Introspect ALL ~90 configurable keys from the Companion App (Defaults.java) merged with live values."""
+    ver = ctl_call("version", serial=serial)
+    if not ver.get("ok"):
+        return ver
+    cfg_res = ctl_call("get_config", serial=serial)
+    live_cfg = ((cfg_res.get("data") or {}).get("config") or {}) if cfg_res.get("ok") else {}
+
+    vdata = ver.get("data") if isinstance(ver.get("data"), dict) else {}
+    raw_keys = vdata.get("config_keys") or []
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    gf = group_filter.strip().lower()
+
+    for item in raw_keys:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key", ""))
+        grp = str(item.get("group") or "其他")
+        if gf and gf not in grp.lower() and gf not in key.lower():
+            continue
+        if "." in key:
+            parent, sub = key.split(".", 1)
+            cur = (live_cfg.get(parent) or {}).get(sub) if isinstance(live_cfg.get(parent), dict) else None
+        else:
+            cur = live_cfg.get(key)
+        entry = {
+            "key": key,
+            "label": item.get("label", ""),
+            "type": item.get("type", ""),
+            "default": item.get("default"),
+            "current": item.get("default") if cur is None else cur,
+            "is_default": cur is None,
+        }
+        grouped.setdefault(grp, []).append(entry)
+
+    return {
+        "ok": True,
+        "transport": ver.get("transport", "adb"),
+        "methods": vdata.get("methods", []),
+        "modules": vdata.get("modules", []),
+        "total_keys": sum(len(v) for v in grouped.values()),
+        "groups": grouped,
+    }
+
+
+def companion_config_get(key: str | None = None, serial: str | None = None) -> dict[str, Any]:
+    res = ctl_call("get_config", serial=serial)
+    if not res.get("ok"):
+        return res
+    cfg = (res.get("data") or {}).get("config") or {}
+    if not key:
+        return {"ok": True, "transport": res.get("transport", "adb"), "config": cfg}
+    if "." in key:
+        parent, sub = key.split(".", 1)
+        val = (cfg.get(parent) or {}).get(sub) if isinstance(cfg.get(parent), dict) else None
+    else:
+        val = cfg.get(key)
+    return {"ok": True, "transport": res.get("transport", "adb"), "key": key, "value": val}
+
+
+def companion_config_set(updates: dict[str, Any], serial: str | None = None) -> dict[str, Any]:
+    if not updates:
+        return {"ok": False, "error": "未提供要修改的配置项（使用 key=value 或 --json-data '{...}'）"}
+    res = ctl_call("set_config", payload=updates, serial=serial)
+    if not res.get("ok"):
+        return res
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    return {
+        "ok": True,
+        "transport": res.get("transport", "adb"),
+        "changed": data.get("changed", []),
+        "config": data.get("config", {}),
+    }
+
+
+def companion_config_reset(keys: list[str], serial: str | None = None) -> dict[str, Any]:
+    cleaned = [k.strip() for k in keys if k.strip()]
+    if not cleaned:
+        return {"ok": False, "error": "请指定至少一个要恢复默认的配置键名"}
+    res = ctl_call("config_reset", raw_arg=" ".join(cleaned), serial=serial)
+    if not res.get("ok"):
+        return res
+    return {"ok": True, "transport": res.get("transport", "adb"), "data": res.get("data")}
+
+
+def companion_module(name: str | None = None, state: str | None = None, serial: str | None = None) -> dict[str, Any]:
+    raw_arg = f"{name}:{state}" if (name and state) else None
+    res = ctl_call("module", raw_arg=raw_arg, serial=serial)
+    if not res.get("ok"):
+        return res
+    return {"ok": True, "transport": res.get("transport", "adb"), "data": res.get("data")}

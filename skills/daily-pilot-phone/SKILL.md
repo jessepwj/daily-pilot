@@ -24,37 +24,43 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 
 ## 常用命令速查
 
-### 一、日常看屏与操控
+### 一、日常看屏、打开应用与操控（ADB 与免 ADB 无线桥接双通道通用）
 | 目的 | 命令 |
 |---|---|
+| 一键打开任意 App 或链接（免翻桌面） | `daily-pilot phone open 微信 --json`（支持 微信/支付宝/飞书/小红书/抖音/美团/设置/任意包名/URL） |
+| 查手机已装应用及包名 | `daily-pilot phone list-apps --query 微信 --json` |
+| 查当前前台正在运行的 App | `daily-pilot phone current-app --json` |
 | 看当前屏幕（UI树 + 截图 + OCR） | `daily-pilot phone look --json` |
 | 快速截屏（优先 14KB `plfd` 快通道） | `daily-pilot phone shot --json` |
 | 按文字自动查找并点击 | `daily-pilot phone tap --text "发送" --json` |
-| 按坐标点击 | `daily-pilot phone tap --x 540 --y 1200 --json` |
+| 按坐标点击 / 长按 | `daily-pilot phone tap --x 540 --y 1200 --json` / `daily-pilot phone long-press 540 1200 --ms 800 --json` |
 | 滑动 / 翻页 | `daily-pilot phone swipe 540 1800 540 600 --ms 300` |
-| 输入文字 | `daily-pilot phone type "hello"` |
-| 按系统键 | `daily-pilot phone key home`（支持 `home/back/enter/power/wakeup`） |
+| 输入文字（含原生中文输入） | `daily-pilot phone type "hello"` |
+| 按系统键 | `daily-pilot phone key home`（支持 `home/back/enter/recents/notifications/power/wakeup`） |
 | 后台直接读短信验证码（默认关闭，按需开启） | `daily-pilot phone sms-codes --limit 5 --json` |
 
-### 二、全天录音、通话录音与隐私/地点控制
+### 二、伴侣 App 全量灵活配置与模块遥控（90+ 参数全开放，绝不写死默认）
 | 目的 | 命令 |
 |---|---|
+| **自省伴侣 App 全部 90+ 可配参数**（看分组/中文名/默认值/当前值） | `daily-pilot phone config schema --json`（可按 `--group rec` 筛选） |
+| 读取伴侣 App 全部或单个配置项 | `daily-pilot phone config get --json` / `daily-pilot phone config get mod_rec_cfg.bitrate_kbps --json` |
+| **修改任意一个或多个伴侣 App 参数** | `daily-pilot phone config set mod_rec_cfg.bitrate_kbps=48 mod_loc_cfg.quality=high --json`（也支持 `--json-data`） |
+| 将任意伴侣 App 参数恢复默认 | `daily-pilot phone config reset mod_rec_cfg.bitrate_kbps --json` |
+| 查看或开关全部 10 个伴侣模块 | `daily-pilot phone module --json` / `daily-pilot phone module loc on --json`（支持 `rec/loc/notif/calllog/events/care/alerts/cleanup/power/glasses`） |
 | 查看/开关/临时暂停全天环境录音 | `daily-pilot phone rec status --json`（支持 `on` / `off` / `start` / `stop` / `pause --minutes 30` / `resume`） |
 | 检查手机自带电话/微信通话录音并看品牌指引 | `daily-pilot phone call-rec --json` |
-| 查看当前静默时段、家位置/Wi-Fi与地点规则 | `daily-pilot phone privacy show --json` |
-| 设置夜间停录时段（默认推荐 23:00-07:00） | `daily-pilot phone privacy set --night 23:00-07:00 --json`（关闭传 `--night off`） |
-| 一键把当前位置+Wi-Fi设为「家」并开启夜间在家不录 | `daily-pilot phone privacy set --home-here --night 23:00-07:00 --night-home-only true --json` |
-| 把当前位置标为常去地点（如公司） | `daily-pilot phone privacy set --add-place 公司:work --json` |
-| 屏蔽某 App 不记录通知 | `daily-pilot phone privacy set --skip-notif com.example.app --json` |
+| 快捷查看/设置夜间停录、家位置/Wi-Fi 与常去地点 | `daily-pilot phone privacy show --json` / `daily-pilot phone privacy set --night 23:00-07:00 --home-here --json` |
+| 修改任意电脑端配置项（不用手改 JSON） | `daily-pilot setup set record.tick_interval_minutes=15 --json` |
 
-### 三、连接维护与数据拉取
+### 三、直调底层 32 个方法、排障日志与连接维护
 | 目的 | 命令 |
 |---|---|
+| 直调伴侣 App 任意原生方法（支持 `--arg` 与 `--json-data`） | `daily-pilot phone ctl help --json` / `daily-pilot phone ctl selftest --json` / `daily-pilot phone ctl fix --json` |
+| 读伴侣 App 运行日志 / 内部时间轴 / 分模块耗电 | `daily-pilot phone app-log --lines 100 --json` / `daily-pilot phone timeline --json` / `daily-pilot phone power --days 7 --json` |
 | 插线开启双通道无线（免 ADB 伴侣桥接 + ADB 5555） | `daily-pilot phone wireless --json` |
 | 查看或重新配对免 ADB 伴侣无线桥接（拔线/重启不断连） | `daily-pilot phone bridge status --json`（重配加 `pair`） |
 | 配通出门 5G 跨网远程控制（Tailscale） | `daily-pilot phone remote-setup --json` |
 | 重启后自动扫描恢复无线 ADB | `daily-pilot phone restore-wireless --json` |
-| 伴侣 App 自检 / 状态 | `daily-pilot phone ctl selftest --json` |
 | 安全拉取伴侣录音/通知/定位 + 系统通话录音 | `daily-pilot phone pull --json` |
 
 ## 实用经验

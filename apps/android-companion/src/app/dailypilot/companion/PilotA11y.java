@@ -152,6 +152,14 @@ public class PilotA11y extends AccessibilityService {
         return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("x", x).put("y", y);
     }
 
+    static JSONObject longPress(int x, int y, int ms) throws Exception {
+        PilotA11y svc = inst;
+        if (svc == null) return errA11y();
+        int dur = Math.max(400, Math.min(5000, ms));
+        boolean ok = dispatchLine(svc, x, y, x, y, dur);
+        return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("action", "long_press").put("x", x).put("y", y).put("ms", dur);
+    }
+
     static JSONObject tapText(String target) throws Exception {
         PilotA11y svc = inst;
         if (svc == null) return errA11y();

@@ -421,6 +421,62 @@ def bridge_key(key: str) -> dict[str, Any]:
         return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
 
 
+def bridge_long_press(x: int, y: int, duration_ms: int = 800) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/a11y/long-press",
+            method="POST",
+            body={"x": int(x), "y": int(y), "ms": int(duration_ms)},
+            timeout=10.0,
+        )
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_open_app(package: str = "", url: str = "") -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/app/open",
+            method="POST",
+            body={"package": package, "url": url},
+            timeout=10.0,
+        )
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_list_apps(query: str = "") -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        qs = f"?{urllib.parse.urlencode({'query': query})}" if query else ""
+        res = _http_json(ep["host"], ep["port"], ep["token"], f"/app/list{qs}", method="GET", timeout=12.0)
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
 def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
     """Incrementally pull timeline/notif/rec/events/health from companion App without ADB."""
     ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
