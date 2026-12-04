@@ -4,6 +4,57 @@ from __future__ import annotations
 
 from typing import Any
 
+PERMISSION_EXPLAINER: list[dict[str, Any]] = [
+    {
+        "id": "usb_debug_and_inject",
+        "title": "USB 调试 & 模拟点击（安全设置）",
+        "required_for": "AI 操控手机（必开）",
+        "who_sets": "手机开发者选项手动打开（仅一次）",
+        "if_granted": "AI 可以看懂屏幕、帮你点击/滑动/输入，且安装时由电脑自动批完大部分权限，不用你在手机点 20 次弹窗。",
+        "if_denied": "AI 只能看屏幕截图，点不动任何按钮（小米/OPPO/vivo 最常见卡点）。",
+    },
+    {
+        "id": "keep_alive",
+        "title": "自启动 / 电池无限制 / 锁后台",
+        "required_for": "全天录音、通知记录与无线恢复稳定运行（推荐开）",
+        "who_sets": "电脑先自动加系统白名单，手机只需点 1–2 下设电池「无限制」",
+        "if_granted": "锁屏一整天录音、定位和无线恢复不会掉线。",
+        "if_denied": "国产手机锁屏 10–30 分钟会把 App 杀掉，导致全天记录断档。",
+    },
+    {
+        "id": "mic_and_overlay",
+        "title": "麦克风 + 悬浮窗（后台拉起录音）",
+        "required_for": "手机全天录音（若你选「只控手机不录音」可不开）",
+        "who_sets": "电脑经 ADB 自动授予",
+        "if_granted": "锁屏和切到后台时也能稳定录下日常对话与会议。",
+        "if_denied": "Android 14+ 锁屏后系统会拦截后台开麦，录音会中断或空白。",
+    },
+    {
+        "id": "notif_and_sms",
+        "title": "通知使用权 + 后台读短信",
+        "required_for": "后台秒读短信验证码 + 通知记录",
+        "who_sets": "电脑经 ADB 自动授予（部分机型需在应用详情右上角点「允许受限设置」）",
+        "if_granted": "AI 在后台直接读出登录验证码，不切走当前 App；同时记录重要通知。",
+        "if_denied": "验证码要你手动看，个人记录里没有通知来源。",
+    },
+    {
+        "id": "location_and_usage",
+        "title": "后台定位 + 应用使用情况",
+        "required_for": "个人记录时间线（去了哪、用了多久 App）",
+        "who_sets": "电脑经 ADB 自动授予",
+        "if_granted": "第二大脑日报能自动串起全天行程轨迹与软件使用情况。",
+        "if_denied": "日报里没有位置轨迹，但手机控制和微信读取完全不受影响。",
+    },
+    {
+        "id": "write_secure_settings",
+        "title": "安全设置写入（WRITE_SECURE_SETTINGS）",
+        "required_for": "手机重启后免插线恢复无线控制",
+        "who_sets": "电脑经 ADB 自动授予（无需手机手点）",
+        "if_granted": "手机重启后在 App 里点一下按钮即可重新拉起无线调试，免重新插线。",
+        "if_denied": "每次手机重启都要插一次 USB 线重新激活无线连接。",
+    },
+]
+
 BRAND_GUIDES: dict[str, dict[str, Any]] = {
     "xiaomi": {
         "display": "小米 / 红米（HyperOS / MIUI）",
@@ -12,6 +63,11 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
         "extra_switches": [
             "打开「USB 安装」（装 App 需要，否则会报 INSTALL_FAILED_USER_RESTRICTED）",
             "打开「USB 调试（安全设置）」（AI 模拟点击/滑动必须开！需要登录小米账号并插 SIM 卡，按提示等倒计时点确认）",
+        ],
+        "sideload_warnings": [
+            "非应用商店安装时会弹出 7–10 秒倒计时「USB 安装 / 安全风险提示」，必须盯着屏幕倒计时结束后立刻点「继续安装」，超时会被系统取消。",
+            "如果安全守护提示未备案/风险应用，点「仍要安装 / 授权本次安装」即可（开源代码全在本地，不联网上传）。",
+            "若系统设置里「通知使用权」开关呈灰色，进「设置 → 应用设置 → 应用管理 → Daily Pilot → 右上角三个点 → 允许受限设置」。",
         ],
         "keep_alive": [
             "设置 → 应用设置 → 应用管理 → Daily Pilot → 开启「自启动」",
@@ -28,6 +84,10 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "打开「仅充电模式下允许 ADB 调试」",
             "打开「允许通过 ADB 安装应用」（若有该选项）",
         ],
+        "sideload_warnings": [
+            "华为/荣耀默认开启「纯净模式 / 增强防护」，会直接拦截非应用市场 APK！请先到「设置 → 系统和更新 → 纯净模式」关闭增强防护（或弹窗时点「了解风险 → 仍要安装」并输锁屏密码）。",
+            "若通知/无障碍开关呈灰色，进「设置 → 应用和服务 → 应用管理 → Daily Pilot → 右上角四个点/三个点 → 允许受限设置」。",
+        ],
         "keep_alive": [
             "设置 → 应用和服务 → 应用启动管理 → 找到 Daily Pilot → 关掉「自动管理」，打开允许自启动/后台活动",
         ],
@@ -39,6 +99,10 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
         "usb_debug": "设置 → 系统设置 → 开发者选项 → 打开「USB 调试」",
         "extra_switches": [
             "打开「禁止权限监控」（开发者选项最底部，否则可能拦 ADB 模拟点击与授权）",
+        ],
+        "sideload_warnings": [
+            "非官方商店安装会弹出安全检测或密码确认，点「仍要安装 / 无视风险安装」即可。",
+            "Android 13+ 若受限开关灰色，进应用信息右上角「⋮」点「允许受限设置」。",
         ],
         "keep_alive": [
             "设置 → 应用 → 应用管理 → Daily Pilot → 耗电管理 → 允许完全后台行为、允许自启动",
@@ -53,6 +117,10 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "打开「USB 模拟点击」（否则 AI 点击屏幕会被拦截）",
             "打开「允许通过 USB 安装应用」",
         ],
+        "sideload_warnings": [
+            "安装非商店 APK 时可能弹出风险提示或需要输入 vivo 账号密码，确认并点「继续安装」即可。",
+            "Android 13+ 若受限开关灰色，进应用信息右上角「⋮」点「允许受限设置」。",
+        ],
         "keep_alive": [
             "设置 → 应用与权限 → 权限管理 → 自启动 → 打开 Daily Pilot；电池 → 后台耗电管理 → 允许后台高耗电",
         ],
@@ -63,6 +131,9 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
         "dev_options": "设置 → 关于手机 → 软件信息 → 连续点击「编译编号」7 次",
         "usb_debug": "设置 → 开发者选项 → 打开「USB 调试」",
         "extra_switches": [],
+        "sideload_warnings": [
+            "如果开启了「自动拦截程序（Auto Blocker）」，请在「设置 → 安全和隐私 → 自动拦截程序」里临时关闭，否则会禁止 USB 安装与 ADB 指令。",
+        ],
         "keep_alive": [
             "设置 → 应用程序 → Daily Pilot → 电池 → 选「不受限制」",
         ],
@@ -74,6 +145,9 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
         "usb_debug": "设置 → 系统 → 开发者选项 → 打开「USB 调试」",
         "extra_switches": [
             "如点击/安装被拦，检查开发者选项中是否有「USB 安装」「安全调试 / 模拟点击」「禁止权限监控」开关",
+        ],
+        "sideload_warnings": [
+            "非应用商店安装弹风险提示时选择「仍要安装 / 继续安装」；Android 13+ 若权限灰色，在应用详情右上角「⋮」点「允许受限设置」。",
         ],
         "keep_alive": [
             "设置 → 应用 → Daily Pilot → 电池 → 选「不受限制 / 不优化」",
@@ -114,12 +188,18 @@ def translate_adb_error(stderr: str, brand_key: str = "generic") -> dict[str, An
             "user_action": "请解锁手机屏幕，在弹出的「允许 USB 调试吗？」窗口勾选「一律允许使用这台计算机进行调试」，然后点「允许」。如没弹窗，拔下数据线重插一次。",
             "raw": stderr.strip(),
         }
-    if "install_failed_user_restricted" in low or "install_canceled_by_user" in low:
+    if any(k in low for k in (
+        "install_failed_user_restricted",
+        "install_canceled_by_user",
+        "install_failed_verification_failure",
+        "install_failed_aborted",
+    )):
         extra = "；".join(guide["extra_switches"]) or "允许 USB 安装"
+        sideload = " ".join(guide.get("sideload_warnings", []))
         return {
             "code": "ERR_USB_INSTALL_RESTRICTED",
-            "title": "手机拦截了 USB 安装（或未在倒计时内点确认）",
-            "user_action": f"请在手机开发者选项中确认开启「{extra}」。然后让 AI 重试安装，同时盯着手机屏幕，弹窗出现时立刻点「继续安装」。",
+            "title": "手机拦截了非商店 APK 安装（或倒计时内未点确认）",
+            "user_action": f"因为这是开源自编安装包而非应用商店上架，系统会做安全拦截。请按步骤处理：① {extra}；② {sideload} 然后让 AI 重新推装。",
             "raw": stderr.strip(),
         }
     if "inject_events" in low or "securityexception" in low:

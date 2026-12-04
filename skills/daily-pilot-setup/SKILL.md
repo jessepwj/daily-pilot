@@ -55,7 +55,13 @@ daily-pilot doctor --json
 接着按顺序推进，**每步自己检测通过再进下一步**：
 
 1. **自动备好 ADB**：自己运行 `daily-pilot phone ensure-adb`（缺了会自动下官方 platform-tools，不麻烦用户）。
-2. **引导插线开 USB 调试**：先跑 `daily-pilot phone guide --brand <品牌>`，只把「开发者选项 + USB 调试 + 品牌必开开关」用 3 行大白话发给用户，请用户插上数据线并勾选「一律允许调试」。
+2. **先讲明白「权限与安全」+「非商店安装弹窗」，再引导插线**：
+   - 先跑 `daily-pilot phone guide --brand <品牌> --json` 和 `daily-pilot phone permissions-info --json`。
+   - **开权限前必须用大白话给用户说清楚（绝不闷头让用户瞎点）**：
+     - 告诉用户：因为 App 需要帮你操作手机和后台记录，权限比较高，但**所有数据全留在你自己的手机和电脑本地，App 不开任何网络端口**，而且大部分权限会由电脑自动授予，不需要你手点 20 个框；
+     - 用最简 4 条说清 **「给了能干嘛 / 不给会怎样」**：① 开发者选项与安全调试（给了 AI 才能点屏幕，不给只能看图点不动）；② 后台自启/省电无限制（给了锁屏不断档，不给手机会杀后台）；③ 麦克风/悬浮窗（录音用，不录可不开）；④ 通知/短信/定位（后台秒读验证码+补全时间线，不给不影响基础控屏）。
+   - **推装 APK 前必须提前打预防针**：明确告知这是开源自编包而非应用商店上架，按该品牌的 `sideload_warnings` 提醒用户会弹什么风险提示/纯净模式/倒计时（如小米 7–10 秒倒计时点「继续安装」、华为关「纯净模式」增强防护、三星关「自动拦截程序」），避免用户被弹窗吓到点取消。
+   - 再把该品牌的「开发者选项 + USB 调试 + 必开开关」用 3 行发给用户，请用户插上数据线并点「一律允许调试」。
 3. **探测并装预编译伴侣 App**：
    ```bash
    daily-pilot phone setup --json
@@ -63,8 +69,8 @@ daily-pilot doctor --json
    - 该命令会自动识别手机型号/分辨率 → 从 Release 下载预编译 `daily-pilot-companion.apk` → 安装并自动授予全套权限与保活白名单（无需用户装 JDK/Android SDK）。
    - 如果返回错误码：
      - `ERR_UNAUTHORIZED`：请用户看手机屏幕点「允许」。
-     - `ERR_USB_INSTALL_RESTRICTED`：请用户打开「USB 安装」并盯着手机弹窗点「继续安装」，然后你自动重试。
-     - `ERR_INJECT_EVENTS`：请用户打开「USB 调试（安全设置）/ 模拟点击」，然后你自动复测点击。
+     - `ERR_USB_INSTALL_RESTRICTED`：手机拦截了非商店 APK（或倒计时超时），按该品牌的 `sideload_warnings` 一步步教用户放行并盯着弹窗点「继续安装」，然后你自动重试。
+     - `ERR_INJECT_EVENTS`：请用户打开「USB 调试（安全设置）/ 模拟点击 / 禁止权限监控」，然后你自动复测点击。
      - `ERR_NO_DEVICE`：提醒检查是否用了仅充电线、或通知栏把 USB 模式切为「传输文件」。
 4. **真机功能通关验收（必做，不过关绝不进下一步）**：
    - 运行 `daily-pilot verify --module phone --json`，必须全部通过：
@@ -73,8 +79,9 @@ daily-pilot doctor --json
      - `sms_background_read`（真测后台短信验证码权限）
      - `companion_selftest`（伴侣 App 自检全绿、无红灯）
    - 若任意一项为 `false`，按 `fix` 自动修或发一句指引请用户点一下，修完重跑直到全绿。
-5. **可选拔线无线化**（出一道小选择题）：
-   > 手机已经完全可用了！要不要顺手开「同 Wi-Fi 无线连接」（以后不用插线也能控制）？A. 现在就开（推荐） / B. 先用着数据线
+5. **可选拔线无线化（顺带说清远程范围）**：
+   > 手机已经完全可用了！要不要顺手开「同 Wi-Fi 无线连接」（在家/公司同一个 Wi-Fi 下不用插线也能控制，手机重启后也能在 App 里一键恢复）？A. 现在就开（推荐） / B. 先用着数据线
+   > （补充：如果以后想出门用 5G 跨网控制家里电脑或手机，再按需配 Tailscale 即可，现在不需要装。）
 
    选 A 就执行 `daily-pilot phone wireless`，然后请用户**拔掉 USB 线**，重跑 `daily-pilot verify --module phone --require-wireless --json` 确认拔线后真的还能控制！
 

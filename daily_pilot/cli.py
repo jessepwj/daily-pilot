@@ -17,7 +17,7 @@ from daily_pilot.audio.transcribe import transcribe_audio
 from daily_pilot.config import apply_answers, migrate_config, show_redacted_config
 from daily_pilot.doctor import run_doctor
 from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
-from daily_pilot.phone.brands import get_brand_guide
+from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
 from daily_pilot.phone.companion import ctl_call, grant_permissions, install_apk, pull_companion_data
 from daily_pilot.phone.control import (
     enable_wireless,
@@ -112,8 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
     ph_sub = sp_phone.add_subparsers(dest="phone_cmd", required=True)
     ph_sub.add_parser("ensure-adb", help="检查并在缺失时自动下载官方 ADB platform-tools")
     ph_sub.add_parser("devices", help="列出当前连接的安卓设备")
-    ph_guide = ph_sub.add_parser("guide", help="输出指定手机品牌的开发者选项与保活指引")
+    ph_guide = ph_sub.add_parser("guide", help="输出指定手机品牌的开发者选项、非商店安装拦截与保活指引")
     ph_guide.add_argument("--brand", default="xiaomi", choices=["xiaomi", "huawei", "oppo", "vivo", "samsung", "generic"])
+    ph_sub.add_parser("permissions-info", help="输出每项安卓权限的透明说明（给了能干嘛 / 不给会怎样）")
     ph_setup = ph_sub.add_parser("setup", help="一键识别手机、下载预编译伴侣 APK、安装并授全套权限")
     ph_setup.add_argument("--apk", default=None)
     ph_setup.add_argument("--serial", default=None)
@@ -274,6 +275,12 @@ def main(argv: list[str] | None = None) -> int:
             return _emit({"ok": True, "devices": list_connected_devices()}, as_json)
         if args.phone_cmd == "guide":
             return _emit({"ok": True, "brand": args.brand, "guide": get_brand_guide(args.brand)}, as_json)
+        if args.phone_cmd == "permissions-info":
+            return _emit({
+                "ok": True,
+                "security_note": "所有数据均保存在用户自己的手机与电脑本地，伴侣 App 不开放任何网络监听端口，仅响应本机 ADB 通道。",
+                "permissions": PERMISSION_EXPLAINER,
+            }, as_json)
         if args.phone_cmd == "setup":
             adb_res = ensure_adb(auto_download=True)
             if not adb_res.get("ok"):
