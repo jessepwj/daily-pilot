@@ -1,5 +1,9 @@
 # Daily Pilot
 
+> **支持环境与已知限制**
+> - **电脑**：仅支持 **Windows 10/11**（推荐，单机即可跑齐全部功能）和 **macOS**（手机控制 + 个人记录完整可用；PC 微信 4.x 本地直读仅支持 Windows，Mac 需可选远程连一台 Windows 电脑）。暂不支持 Linux 桌面开箱。
+> - **手机**：仅支持 **Android 12 及以上**（不支持 iPhone / iOS，不支持纯血鸿蒙 HarmonyOS NEXT）。
+
 让你的 AI 助手（默认 **Codex**，同时兼容 **Claude Code / Antigravity / Cursor**）手把手带你装好并日常使用的个人效率工具箱：
 
 1. **安卓手机控制（仅支持 Android 12+，不支持 iPhone）**：插上 USB 线由 AI 一步步引导接入、开权限前先给透明说明（**短信读取默认关闭**，按需开启）、自动下载预编译伴侣 App（无需装 JDK/Android SDK）、支持 14KB 快通道截屏、Windows/macOS 原生 OCR 读屏、点击滑动、同 Wi-Fi 无线连接与重启后免插线恢复，以及可选的**出门 5G 跨网远程控制（Tailscale 一键配置与校验）**。
