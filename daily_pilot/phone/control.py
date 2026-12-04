@@ -215,7 +215,17 @@ def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:
 
 
 def read_sms_codes(limit: int = 5, serial: str | None = None) -> dict[str, Any]:
-    """Read recent SMS verification codes in background via content://sms/inbox without opening SMS app."""
+    """Read recent SMS verification codes in background (opt-in only; disabled by default for privacy)."""
+    if not load_config().get("phone", {}).get("allow_sms_read", False):
+        return {
+            "ok": False,
+            "code": "ERR_SMS_DISABLED",
+            "title": "短信读取权限默认已关闭（保护短信隐私）",
+            "user_action": (
+                "如需开启 AI 后台自动读验证码，运行 `daily-pilot setup apply --json-data '{\"phone.allow_sms_read\":true}'` "
+                "并执行 `daily-pilot phone grant --with-sms` 即可开启。"
+            ),
+        }
     target = resolve_target_serial(serial)
     if not target.get("ok"):
         return target

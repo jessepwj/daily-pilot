@@ -31,6 +31,7 @@ from daily_pilot.phone.control import (
     tap_text,
     tap_xy,
 )
+from daily_pilot.phone.remote import setup_phone_remote_tailscale
 from daily_pilot.record.collector import run_collect_tick
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
@@ -77,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ver.add_argument("--module", default="all", choices=["all", "phone", "wechat", "asr", "record"])
     sp_ver.add_argument("--serial", default=None)
     sp_ver.add_argument("--require-wireless", action="store_true", help="要求验证拔线后的无线连接")
+    sp_ver.add_argument("--require-remote", action="store_true", help="要求验证出门 5G 跨网远程控制（Tailscale）")
     sp_ver.add_argument("--require-published", action="store_true", help="要求验证已跑通至少一次整理发布与知识库检索")
     sp_ver.add_argument("--require-scheduler", action="store_true", help="要求验证后台定时采集已安装")
     sp_ver.add_argument("--no-live-asr", action="store_true", help="跳过真实 MiniMax API 联网探测")
@@ -118,9 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
     ph_setup = ph_sub.add_parser("setup", help="一键识别手机、下载预编译伴侣 APK、安装并授全套权限")
     ph_setup.add_argument("--apk", default=None)
     ph_setup.add_argument("--serial", default=None)
-    ph_grant = ph_sub.add_parser("grant", help="重新授予伴侣 App 权限与白名单")
+    ph_grant = ph_sub.add_parser("grant", help="重新授予伴侣 App 权限与白名单（默认不授短信权限）")
     ph_grant.add_argument("--serial", default=None)
     ph_grant.add_argument("--brand", default="generic")
+    ph_grant.add_argument("--with-sms", action="store_true", help="按需显式授予后台短信读取权限")
     ph_ctl = ph_sub.add_parser("ctl", help="通过无端口 ContentProvider 与伴侣 App 通信（selftest/status/fix）")
     ph_ctl.add_argument("method", help="例如 selftest / status / fix")
     ph_ctl.add_argument("--serial", default=None)
@@ -153,6 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
     ph_sms.add_argument("--serial", default=None)
     ph_wl = ph_sub.add_parser("wireless", help="插线状态下开启同 Wi-Fi 无线调试（tcpip 5555）")
     ph_wl.add_argument("--serial", default=None)
+    ph_rmt = ph_sub.add_parser("remote-setup", help="可选：配通出门 5G 跨网远程控制（Tailscale 双端探测、保活与 5555 连通验证）")
+    ph_rmt.add_argument("--serial", default=None)
     ph_rst = ph_sub.add_parser("restore-wireless", help="手机重启后扫描恢复无线调试")
     ph_rst.add_argument("--ip", default=None)
     ph_pull = ph_sub.add_parser("pull", help="安全拉取伴侣 App 录音/定位/通知（默认不删手机文件）")
@@ -236,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
                 module=args.module,
                 serial=args.serial,
                 require_wireless=args.require_wireless,
+                require_remote=args.require_remote,
                 require_published_note=args.require_published,
                 require_scheduler=args.require_scheduler,
                 live_asr=not args.no_live_asr,
@@ -287,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
                 return _emit(adb_res, as_json)
             return _emit(install_apk(apk_path=args.apk, serial=args.serial), as_json)
         if args.phone_cmd == "grant":
-            return _emit(grant_permissions(serial=args.serial, brand_key=args.brand), as_json)
+            return _emit(grant_permissions(serial=args.serial, brand_key=args.brand, include_sms=True if args.with_sms else None), as_json)
         if args.phone_cmd == "ctl":
             return _emit(ctl_call(args.method, serial=args.serial), as_json)
         if args.phone_cmd == "look":
@@ -310,6 +316,8 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(read_sms_codes(limit=args.limit, serial=args.serial), as_json)
         if args.phone_cmd == "wireless":
             return _emit(enable_wireless(serial=args.serial), as_json)
+        if args.phone_cmd == "remote-setup":
+            return _emit(setup_phone_remote_tailscale(serial=args.serial), as_json)
         if args.phone_cmd == "restore-wireless":
             return _emit(restore_wireless_after_reboot(ip=args.ip), as_json)
         if args.phone_cmd == "pull":

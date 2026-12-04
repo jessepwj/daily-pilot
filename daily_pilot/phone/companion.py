@@ -24,9 +24,13 @@ RUNTIME_PERMISSIONS = [
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.READ_PHONE_STATE",
     "android.permission.READ_CALL_LOG",
-    "android.permission.READ_SMS",
     "android.permission.ACTIVITY_RECOGNITION",
     "android.permission.WRITE_SECURE_SETTINGS",
+]
+
+# SMS read is OPT-IN ONLY (disabled by default for user privacy)
+OPTIONAL_SMS_PERMISSIONS = [
+    "android.permission.READ_SMS",
 ]
 
 APPOPS_ALLOW = [
@@ -105,13 +109,20 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
     }
 
 
-def grant_permissions(serial: str | None = None, brand_key: str = "generic") -> dict[str, Any]:
-    """Grant runtime permissions, appops, notification listener, and battery whitelist (with MIUI retry)."""
+def grant_permissions(
+    serial: str | None = None,
+    brand_key: str = "generic",
+    include_sms: bool | None = None,
+) -> dict[str, Any]:
+    """Grant runtime permissions, appops, notification listener, and battery whitelist (SMS is opt-in)."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
         return target
     dev_serial = target["serial"]
-    pkg = load_config().get("phone", {}).get("app_package", APP_PACKAGE)
+    cfg = load_config().get("phone", {})
+    pkg = cfg.get("app_package", APP_PACKAGE)
+    want_sms = bool(cfg.get("allow_sms_read", False)) if include_sms is None else bool(include_sms)
+    perms_to_grant = list(RUNTIME_PERMISSIONS) + (OPTIONAL_SMS_PERMISSIONS if want_sms else [])
 
     granted: list[str] = []
     failed: list[str] = []
@@ -123,7 +134,7 @@ def grant_permissions(serial: str | None = None, brand_key: str = "generic") -> 
             time.sleep(2.5)
         granted.clear()
         failed.clear()
-        for perm in RUNTIME_PERMISSIONS:
+        for perm in perms_to_grant:
             p = run_adb(["shell", "pm", "grant", pkg, perm], serial=dev_serial, timeout=8)
             if p.returncode == 0:
                 granted.append(perm)
@@ -146,6 +157,7 @@ def grant_permissions(serial: str | None = None, brand_key: str = "generic") -> 
     return {
         "ok": True,
         "package": pkg,
+        "sms_permission_granted": want_sms,
         "granted_count": len(granted),
         "failed": failed,
     }

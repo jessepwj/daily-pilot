@@ -47,7 +47,7 @@ daily-pilot doctor --json
 
 ---
 
-## 第二步：安卓手机傻瓜式接入（插 USB → 装预编译 App → 验收）
+## 第二步：安卓手机傻瓜式接入（仅支持 Android 12+，不做 iPhone）
 
 **先问一句品牌选择题**（以便给出精准菜单名）：
 > 你的安卓手机是哪个品牌？A. 小米/红米（常见） / B. 华为/荣耀 / C. OPPO/一加 / D. vivo/iQOO / E. 三星或其他
@@ -59,14 +59,15 @@ daily-pilot doctor --json
    - 先跑 `daily-pilot phone guide --brand <品牌> --json` 和 `daily-pilot phone permissions-info --json`。
    - **开权限前必须用大白话给用户说清楚（绝不闷头让用户瞎点）**：
      - 告诉用户：因为 App 需要帮你操作手机和后台记录，权限比较高，但**所有数据全留在你自己的手机和电脑本地，App 不开任何网络端口**，而且大部分权限会由电脑自动授予，不需要你手点 20 个框；
-     - 用最简 4 条说清 **「给了能干嘛 / 不给会怎样」**：① 开发者选项与安全调试（给了 AI 才能点屏幕，不给只能看图点不动）；② 后台自启/省电无限制（给了锁屏不断档，不给手机会杀后台）；③ 麦克风/悬浮窗（录音用，不录可不开）；④ 通知/短信/定位（后台秒读验证码+补全时间线，不给不影响基础控屏）。
+     - 用最简 4 条说清 **「给了能干嘛 / 不给会怎样」**：① 开发者选项与安全调试（给了 AI 才能点屏幕，不给只能看图点不动）；② 后台自启/省电无限制（给了锁屏不断档，不给手机会杀后台）；③ 麦克风/悬浮窗（录音用，不录可不开）；④ 通知与定位（补全时间线，不给不影响基础控屏）。
+     - **主动强调短信隐私**：**「后台读短信权限默认关闭，我不会碰你的短信；如果以后你想让我帮你后台自动读登录验证码，随时告诉我再单独打开。」**
    - **推装 APK 前必须提前打预防针**：明确告知这是开源自编包而非应用商店上架，按该品牌的 `sideload_warnings` 提醒用户会弹什么风险提示/纯净模式/倒计时（如小米 7–10 秒倒计时点「继续安装」、华为关「纯净模式」增强防护、三星关「自动拦截程序」），避免用户被弹窗吓到点取消。
    - 再把该品牌的「开发者选项 + USB 调试 + 必开开关」用 3 行发给用户，请用户插上数据线并点「一律允许调试」。
 3. **探测并装预编译伴侣 App**：
    ```bash
    daily-pilot phone setup --json
    ```
-   - 该命令会自动识别手机型号/分辨率 → 从 Release 下载预编译 `daily-pilot-companion.apk` → 安装并自动授予全套权限与保活白名单（无需用户装 JDK/Android SDK）。
+   - 该命令会自动识别手机型号/分辨率 → 从 Release 下载预编译 `daily-pilot-companion.apk` → 安装并自动授予全套基础权限与保活白名单（默认不授短信权限，无需用户装 JDK/Android SDK）。
    - 如果返回错误码：
      - `ERR_UNAUTHORIZED`：请用户看手机屏幕点「允许」。
      - `ERR_USB_INSTALL_RESTRICTED`：手机拦截了非商店 APK（或倒计时超时），按该品牌的 `sideload_warnings` 一步步教用户放行并盯着弹窗点「继续安装」，然后你自动重试。
@@ -76,14 +77,16 @@ daily-pilot doctor --json
    - 运行 `daily-pilot verify --module phone --json`，必须全部通过：
      - `screen_read`（真截到屏 + 读出文字）
      - `input_injection`（真测无害按键注入——专门抓出小米漏开「USB 调试（安全设置）」的暗坑！）
-     - `sms_background_read`（真测后台短信验证码权限）
      - `companion_selftest`（伴侣 App 自检全绿、无红灯）
    - 若任意一项为 `false`，按 `fix` 自动修或发一句指引请用户点一下，修完重跑直到全绿。
-5. **可选拔线无线化（顺带说清远程范围）**：
-   > 手机已经完全可用了！要不要顺手开「同 Wi-Fi 无线连接」（在家/公司同一个 Wi-Fi 下不用插线也能控制，手机重启后也能在 App 里一键恢复）？A. 现在就开（推荐） / B. 先用着数据线
-   > （补充：如果以后想出门用 5G 跨网控制家里电脑或手机，再按需配 Tailscale 即可，现在不需要装。）
+5. **无线连接 + 出门 5G 远程控制（一道简短选择题）**：
+   > 手机已经完全可用了！你想开启哪一档无线连接？
+   > - **A. 同 Wi-Fi 无线连接（推荐默认）**：在家/公司同一个 Wi-Fi 下拔掉线也能控制，手机重启后在 App 里点一下即可恢复
+   > - **B. 同 Wi-Fi + 出门 5G 跨网远程控制（额外配 Tailscale）**：手机带出门用 5G 也能连回电脑；因为 Android 同时只能开 1 个 VPN，出门开梯子时会临时顶掉它，所以没放进安装包里，单独配更稳
+   > - **C. 先用着数据线**
 
-   选 A 就执行 `daily-pilot phone wireless`，然后请用户**拔掉 USB 线**，重跑 `daily-pilot verify --module phone --require-wireless --json` 确认拔线后真的还能控制！
+   - 选 A：执行 `daily-pilot phone wireless`，请用户拔掉 USB 线，跑 `daily-pilot verify --module phone --require-wireless --json` 验通。
+   - 选 B：先跑 `daily-pilot phone wireless`，再跑 `daily-pilot phone remote-setup --json`（自动检查电脑与手机 Tailscale、给手机 Tailscale 加后台白名单、保存 `tailscale_ip` 并实测 `5555` 连通），最后跑 `daily-pilot verify --module phone --require-remote --json` 验通！
 
 ---
 

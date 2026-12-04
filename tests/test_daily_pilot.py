@@ -473,3 +473,20 @@ def test_all_skill_cli_commands_are_valid() -> None:
             assert args.cmd
             checked += 1
     assert checked >= 20
+
+
+def test_sms_disabled_by_default_and_permissions_explainer(isolated_home: Path) -> None:
+    from daily_pilot.phone.brands import PERMISSION_EXPLAINER
+    from daily_pilot.phone.control import read_sms_codes
+
+    cfg = load_config()
+    assert cfg["phone"]["allow_sms_read"] is False
+    assert cfg["phone"]["remote_tailscale"] is False
+
+    res = read_sms_codes()
+    assert res["ok"] is False
+    assert res["code"] == "ERR_SMS_DISABLED"
+
+    ids = {p["id"] for p in PERMISSION_EXPLAINER}
+    assert "sms_read_opt_in" in ids
+    assert "usb_debug_and_inject" in ids

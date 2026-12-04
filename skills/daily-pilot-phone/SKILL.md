@@ -32,14 +32,15 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 滑动 / 翻页 | `daily-pilot phone swipe 540 1800 540 600 --ms 300` |
 | 输入文字 | `daily-pilot phone type "hello"` |
 | 按系统键 | `daily-pilot phone key home`（支持 `home/back/enter/power/wakeup`） |
-| **后台直接读短信验证码**（不打开短信 App） | `daily-pilot phone sms-codes --limit 5 --json` |
+| **后台直接读短信验证码**（默认关闭，需先按需开启） | `daily-pilot phone sms-codes --limit 5 --json` |
 | 插线切同 Wi-Fi 无线调试 | `daily-pilot phone wireless --json` |
+| 配通出门 5G 跨网远程控制（Tailscale） | `daily-pilot phone remote-setup --json` |
 | 重启后自动扫描恢复无线 ADB | `daily-pilot phone restore-wireless --json` |
 | 伴侣 App 自检 / 状态 | `daily-pilot phone ctl selftest --json` |
 | 安全拉取伴侣录音/通知/定位 | `daily-pilot phone pull --json` |
 
 ## 实用经验
 
-- **读验证码永远优先 `sms-codes`**，又快又不切走当前正在登录的 App 页面。
+- **读验证码（按需开启）**：短信权限默认关闭保护隐私；若用户说想让 AI 自动读短信验证码，先征得确认，再执行 `daily-pilot setup apply --json-data '{"phone.allow_sms_read":true}'` 和 `daily-pilot phone grant --with-sms`，之后即可用 `sms-codes` 后台秒读而不切走当前页面。
 - **中文输入**：若目标 App 没响应广播输入，可先通过 `look` 确认输入框焦点，必要时协助用户装好 ADBKeyBoard 或走剪贴板粘贴。
-- **进阶功能（按需才提）**：如果用户明确问「出门在外用 5G 怎么连手机」或「怎么配 AI 眼镜」，再展开介绍 Tailscale 组网或打开 `phone.glasses_enabled`。
+- **出门 5G 远程控制**：如果用户想带手机出门用 5G 也能远程控制，直接跑 `daily-pilot phone remote-setup --json` 引导配通 Tailscale（并提醒单 VPN 冲突）。AI 眼镜等外设仅在用户主动问起时再展开。

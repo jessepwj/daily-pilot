@@ -74,9 +74,11 @@ def default_config() -> dict[str, Any]:
             "app_package": APP_PACKAGE,
             "allow_control": True,
             "allow_send": True,
+            "allow_sms_read": False,
             "screen_on_guard": True,
             "delete_after_pull": False,
             "wireless_prefer": True,
+            "remote_tailscale": False,
             "glasses_enabled": False,
         },
         "wechat": {

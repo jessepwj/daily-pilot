@@ -45,8 +45,8 @@ def _check(name: str, passed: bool, detail: str, fix: str = "", evidence: Any = 
     return out
 
 
-def verify_phone(serial: str | None = None, require_wireless: bool = False) -> dict[str, Any]:
-    """Prove Android phone is actually controllable: connect + look + harmless input injection + SMS + companion."""
+def verify_phone(serial: str | None = None, require_wireless: bool = False, require_remote: bool = False) -> dict[str, Any]:
+    """Prove Android phone is actually controllable: connect + look + harmless input injection + companion (+ opt-in SMS/5G)."""
     checks: list[dict[str, Any]] = []
     target = resolve_target_serial(serial)
     if not target.get("ok"):
@@ -68,6 +68,22 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False) -> d
             False,
             "当前仍走 USB 线，尚未验证拔线后的无线连接",
             fix="先运行 `daily-pilot phone wireless`，再拔掉 USB 线重跑 `daily-pilot verify --module phone --require-wireless`。",
+        ))
+
+    if require_remote:
+        from daily_pilot.phone.remote import check_pc_tailscale
+        from daily_pilot.config import load_devices
+
+        pc_ts = check_pc_tailscale()
+        reg = load_devices()
+        default_dev = reg.get("devices", {}).get(reg.get("default", ""), {})
+        phone_ts_ip = default_dev.get("tailscale_ip", "")
+        ts_ok = bool(pc_ts.get("ok") and phone_ts_ip)
+        checks.append(_check(
+            "remote_5g_tailscale",
+            ts_ok,
+            f"出门 5G 跨网控制已打通（电脑 {pc_ts.get('ip')} <-> 手机 {phone_ts_ip}）" if ts_ok else "尚未打通 Tailscale 跨网控制",
+            fix="" if ts_ok else "运行 `daily-pilot phone remote-setup --json` 完成 Tailscale 配对与验证。",
         ))
 
     # 1. Real screen read (UI tree + screenshot + OCR)
@@ -97,14 +113,21 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False) -> d
         tr = translate_adb_error(inj_raw)
         checks.append(_check("input_injection", False, tr["title"], fix=tr["user_action"], evidence=tr["code"]))
 
-    # 3. Background SMS code read permission check
-    sms = read_sms_codes(limit=1, serial=dev_serial)
-    checks.append(_check(
-        "sms_background_read",
-        bool(sms.get("ok")),
-        "后台短信验证码读取权限实测通过" if sms.get("ok") else f"后台短信读取失败：{sms.get('error', '')}",
-        fix="" if sms.get("ok") else "请运行 `daily-pilot phone grant` 或在手机上允许 Daily Pilot / Shell 读取短信。",
-    ))
+    # 3. Background SMS code read permission check (opt-in only; skipped when disabled by default)
+    if load_config().get("phone", {}).get("allow_sms_read", False):
+        sms = read_sms_codes(limit=1, serial=dev_serial)
+        checks.append(_check(
+            "sms_background_read",
+            bool(sms.get("ok")),
+            "后台短信验证码读取权限实测通过" if sms.get("ok") else f"后台短信读取失败：{sms.get('error', '')}",
+            fix="" if sms.get("ok") else "请运行 `daily-pilot phone grant --with-sms` 授予短信读取权限。",
+        ))
+    else:
+        checks.append(_check(
+            "sms_background_read",
+            True,
+            "短信读取权限默认保持关闭（保护隐私；需要时可随时按需开启）",
+        ))
 
     # 4. Companion App live ContentProvider self-test (matches SelfTest.java schema: light/red/problems)
     st = ctl_call("selftest", serial=dev_serial)
@@ -393,6 +416,7 @@ def run_verify(
     module: str = "all",
     serial: str | None = None,
     require_wireless: bool = False,
+    require_remote: bool = False,
     require_published_note: bool = False,
     require_scheduler: bool = False,
     live_asr: bool = True,
@@ -402,7 +426,7 @@ def run_verify(
     modules: list[dict[str, Any]] = []
 
     if module in ("all", "phone") and (module == "phone" or cfg.get("phone", {}).get("enabled", True)):
-        modules.append(verify_phone(serial=serial, require_wireless=require_wireless))
+        modules.append(verify_phone(serial=serial, require_wireless=require_wireless, require_remote=require_remote))
     if module in ("all", "wechat") and (module == "wechat" or cfg.get("wechat", {}).get("enabled", False)):
         modules.append(verify_wechat())
     if module in ("all", "asr"):
