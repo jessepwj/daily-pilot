@@ -108,22 +108,22 @@ def test_version_notice_and_full_update_e2e(isolated_home: Path, tmp_path: Path)
     manifest_file = tmp_path / "release-manifest.json"
     manifest = {
         "schema": 1,
-        "version": "1.1.0",
-        "tag": "v1.1.0",
+        "version": "9.9.0",
+        "tag": "v9.9.0",
         "components": {
-            "cli_version": "1.1.0",
-            "skills_version": "1.1.0",
-            "android_apk_version": "1.1.0",
-            "plfd_jar_version": "1.1.0",
+            "cli_version": "9.9.0",
+            "skills_version": "9.9.0",
+            "android_apk_version": "9.9.0",
+            "plfd_jar_version": "9.9.0",
         },
         "artifacts": {
             "companion_apk": {
-                "version": "1.1.0",
+                "version": "9.9.0",
                 "url": str(fake_apk),
                 "sha256": hashlib.sha256(fake_apk.read_bytes()).hexdigest(),
             },
             "plfd_jar": {
-                "version": "1.1.0",
+                "version": "9.9.0",
                 "url": str(fake_plfd),
                 "sha256": hashlib.sha256(fake_plfd.read_bytes()).hexdigest(),
             },
@@ -136,7 +136,7 @@ def test_version_notice_and_full_update_e2e(isolated_home: Path, tmp_path: Path)
     assert ref["ok"] is True
     notice = get_update_notice(allow_bg_refresh=False)
     assert notice is not None
-    assert notice["latest_version"] == "1.1.0"
+    assert notice["latest_version"] == "9.9.0"
     assert "[UPDATE_AVAILABLE]" in notice["message"]
 
     # 2. Run full update (skip git pull in unit test; test deps + config + skills + SHA256 artifacts + pending phone flag)
@@ -145,7 +145,7 @@ def test_version_notice_and_full_update_e2e(isolated_home: Path, tmp_path: Path)
     assert upd["steps"]["skills"]["ok"] is True
     assert "companion_apk" in upd["steps"]["artifacts"]
     assert "plfd_jar" in upd["steps"]["artifacts"]
-    assert load_state()["pending_phone_apk_update"] == "1.1.0"
+    assert load_state()["pending_phone_apk_update"] == "9.9.0"
 
 
 def test_brand_guides_and_adb_error_translation() -> None:
@@ -606,3 +606,98 @@ def test_check_update_script_and_ego_style_notice(isolated_home: Path, tmp_path:
     assert "[daily-pilot:update]" in p.stdout
     assert "9.9.9" in p.stdout
     assert "新增通话分边与轻量声纹" in p.stdout
+
+
+def test_companion_bridge_dual_channel_fallback(isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify PC transparently falls back to token-authenticated Companion Bridge when ADB has no device."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from daily_pilot.config import upsert_device
+    from daily_pilot.phone import adb as adb_mod
+    from daily_pilot.phone.bridge import bridge_ping
+    from daily_pilot.phone.companion import ctl_call, pull_companion_data
+    from daily_pilot.phone.control import look_screen, tap_xy
+
+    expected_tok = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    sample_content = b'{"iso":"2026-12-04T16:40:00+08:00","m":"loc","k":"fix"}\n'
+
+    class MockBridge(BaseHTTPRequestHandler):
+        def _auth(self) -> bool:
+            return self.headers.get("X-DailyPilot-Token") == expected_tok
+
+        def _json(self, code: int, obj: dict) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if not self._auth():
+                self._json(403, {"ok": False, "error": "unauthorized"})
+                return
+            if self.path == "/ping":
+                self._json(200, {"ok": True, "bridge": True, "a11y_ready": True, "sdk": 28})
+            elif self.path.startswith("/files?dir=timeline"):
+                self._json(200, {"ok": True, "entries": [{"path": "timeline/20261204.jsonl", "size": len(sample_content)}]})
+            elif self.path.startswith("/files"):
+                self._json(200, {"ok": True, "entries": []})
+            elif self.path.startswith("/file?path=timeline%2F20261204.jsonl"):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(sample_content)))
+                self.end_headers()
+                self.wfile.write(sample_content)
+            else:
+                self._json(404, {"ok": False})
+
+        def do_POST(self) -> None:
+            if not self._auth():
+                self._json(403, {"ok": False, "error": "unauthorized"})
+                return
+            ln = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            if self.path == "/ctl":
+                self._json(200, {"ok": True, "light": "green", "red": 0, "method": body.get("method")})
+            elif self.path == "/a11y/look":
+                self._json(200, {
+                    "ok": True,
+                    "screen_on": True,
+                    "ui_nodes": [{"text": "发送", "desc": "", "clickable": True, "cx": 900, "cy": 1800, "bounds": [850, 1750, 950, 1850]}],
+                })
+            elif self.path == "/a11y/tap":
+                self._json(200, {"ok": True, "x": body.get("x"), "y": body.get("y")})
+            else:
+                self._json(404, {"ok": False})
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), MockBridge)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        upsert_device("honor_20", {"lan_ip": "127.0.0.1", "bridge_token": expected_tok, "bridge_port": port}, make_default=True)
+        # Simulate ADB completely offline (e.g. Honor 20 unplugged USB and killed port 5555!)
+        monkeypatch.setattr(adb_mod, "list_connected_devices", lambda: [])
+        monkeypatch.setattr("daily_pilot.phone.companion.resolve_target_serial", lambda s=None: {"ok": False, "code": "ERR_NO_DEVICE"})
+        monkeypatch.setattr("daily_pilot.phone.control.resolve_target_serial", lambda s=None: {"ok": False, "code": "ERR_NO_DEVICE"})
+
+        p = bridge_ping()
+        assert p["ok"] is True and p["ping"]["a11y_ready"] is True
+
+        v = look_screen(with_ocr=False)
+        assert v["ok"] is True and v["transport"] == "companion_bridge" and v["tree_count"] == 1
+
+        tp = tap_xy(900, 1800)
+        assert tp["ok"] is True and tp["transport"] == "companion_bridge"
+
+        ct = ctl_call("selftest")
+        assert ct["ok"] is True and ct["transport"] == "companion_bridge" and ct["data"]["light"] == "green"
+
+        pl = pull_companion_data(data_dir=tmp_path / "pulled_phone")
+        assert pl["ok"] is True and pl["transport"] == "companion_bridge" and pl["downloaded_files"] == 1
+        assert (tmp_path / "pulled_phone" / "timeline" / "20261204.jsonl").read_bytes() == sample_content
+    finally:
+        srv.shutdown()
+        srv.server_close()

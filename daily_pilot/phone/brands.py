@@ -55,11 +55,11 @@ PERMISSION_EXPLAINER: list[dict[str, Any]] = [
     },
     {
         "id": "write_secure_settings",
-        "title": "安全设置写入（WRITE_SECURE_SETTINGS）",
-        "required_for": "手机重启后免插线恢复无线控制",
-        "who_sets": "电脑经 ADB 自动授予（无需手机手点）",
-        "if_granted": "手机重启后在 App 里点一下按钮即可重新拉起无线调试，免重新插线。",
-        "if_denied": "每次手机重启都要插一次 USB 线重新激活无线连接。",
+        "title": "安全设置写入 + 免 ADB 无障碍无线桥接（拔线/重启不断连）",
+        "required_for": "彻底摆脱 USB 线：华为/荣耀老安卓拔线或手机重启后持续无线控屏与数据同步（强烈推荐）",
+        "who_sets": "首次插线由电脑自动配对 32 位随机口令并自动开启无障碍服务（无需手点）",
+        "if_granted": "拔掉数据线或手机重启后，就算系统关掉 ADB 5555 端口，也能经仅限局域网/Tailscale 的加密口令通道无缝无线同步录音与控屏；公网来源全部拒绝。",
+        "if_denied": "每次拔线（部分华为/荣耀机型）或手机重启（Android 8–10）都需要重新插一次 USB 线恢复连接。",
     },
 ]
 
@@ -99,7 +99,8 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
         "dev_options": "设置 → 关于手机 → 连续点击「版本号」7 次（需要输入锁屏密码）",
         "usb_debug": "设置 → 系统和更新 → 开发者选项 → 打开「USB 调试」",
         "extra_switches": [
-            "打开「仅充电模式下允许 ADB 调试」",
+            "打开「“仅充电”模式下允许 ADB 调试」（关键！否则拔线后系统易关掉 ADB 5555）",
+            "若有「连接 USB 时总是提示」，建议关闭",
             "打开「允许通过 ADB 安装应用」（若有该选项）",
         ],
         "sideload_warnings": [

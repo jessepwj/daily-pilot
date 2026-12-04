@@ -1,0 +1,477 @@
+"""Zero-daemon LAN / Tailscale wireless bridge to Daily Pilot Android Companion (PcBridge + PilotA11y).
+
+When ADB 5555 is unavailable (e.g. Huawei/Honor EMUI kills adbd on USB unplug, or Android 8-10
+reboots without Android 11+ wireless debugging), Daily Pilot transparently falls back to this
+token-authenticated private-network bridge for BOTH data sync AND AccessibilityService screen control.
+"""
+
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import json
+import re
+import secrets
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import APP_PACKAGE
+from daily_pilot.config import home_dir, load_config, load_devices, upsert_device
+from daily_pilot.phone.adb import probe_device_info, resolve_target_serial, run_adb
+from daily_pilot.phone.ocr import run_ocr
+
+DEFAULT_BRIDGE_PORT = 18765
+A11Y_COMPONENT = f"{APP_PACKAGE}/{APP_PACKAGE}.PilotA11y"
+
+
+def _default_device_entry() -> tuple[str, dict[str, Any]]:
+    reg = load_devices()
+    alias = str(reg.get("default", "") or "")
+    devs = reg.get("devices", {}) if isinstance(reg.get("devices"), dict) else {}
+    if alias and alias in devs and isinstance(devs[alias], dict):
+        return alias, devs[alias]
+    for k, v in devs.items():
+        if isinstance(v, dict):
+            return str(k), v
+    return "", {}
+
+
+def _http_json(
+    host: str,
+    port: int,
+    token: str,
+    path: str,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    url = f"http://{host}:{port}{path}"
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    headers = {"X-DailyPilot-Token": token}
+    if data is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {"ok": True, "data": obj}
+
+
+def _http_download(host: str, port: int, token: str, rel_path: str, dest: Path, timeout: float = 60.0) -> bool:
+    q = urllib.parse.urlencode({"path": rel_path})
+    url = f"http://{host}:{port}/file?{q}"
+    req = urllib.request.Request(url, headers={"X-DailyPilot-Token": token}, method="GET")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, tmp.open("wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+        tmp.replace(dest)
+        return True
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return False
+
+
+def _arp_lan_candidates() -> list[str]:
+    """Read local ARP neighbors for fast DHCP IP rediscovery if the phone changed LAN IP."""
+    try:
+        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=4)
+        ips = re.findall(r"\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b", proc.stdout)
+        seen: set[str] = set()
+        out: list[str] = []
+        for ip in ips:
+            if ip.endswith(".255") or ip.endswith(".0") or ip in seen:
+                continue
+            seen.add(ip)
+            out.append(ip)
+        return out[:48]
+    except Exception:
+        return []
+
+
+def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True) -> dict[str, Any]:
+    """Find a reachable LAN or Tailscale Companion Bridge endpoint using the paired token."""
+    alias, entry = _default_device_entry()
+    token = str(entry.get("bridge_token", "") or "").strip()
+    port = int(entry.get("bridge_port", DEFAULT_BRIDGE_PORT) or DEFAULT_BRIDGE_PORT)
+    if len(token) < 16:
+        return {
+            "ok": False,
+            "code": "ERR_BRIDGE_UNPAIRED",
+            "error": "尚未配对免 ADB 无线桥接（请插一次 USB 线运行 `daily-pilot phone setup` 或 `daily-pilot phone wireless` 完成自动配对）",
+        }
+
+    candidates: list[tuple[str, str]] = []
+    if entry.get("lan_ip"):
+        candidates.append(("lan", str(entry["lan_ip"])))
+    if entry.get("tailscale_ip"):
+        candidates.append(("tailscale", str(entry["tailscale_ip"])))
+
+    for kind, host in candidates:
+        try:
+            ping = _http_json(host, port, token, "/ping", timeout=timeout)
+            if ping.get("ok"):
+                return {
+                    "ok": True,
+                    "alias": alias,
+                    "host": host,
+                    "port": port,
+                    "token": token,
+                    "kind": kind,
+                    "transport": "companion_bridge",
+                    "address": f"bridge://{host}:{port}",
+                    "ping": ping,
+                }
+        except Exception:
+            continue
+
+    if allow_arp_scan:
+        tried = {h for _, h in candidates}
+        arp_ips = [ip for ip in _arp_lan_candidates() if ip not in tried]
+
+        def _probe(ip: str) -> tuple[str, dict[str, Any]] | None:
+            try:
+                p = _http_json(ip, port, token, "/ping", timeout=0.45)
+                if p.get("ok"):
+                    return ip, p
+            except Exception:
+                return None
+            return None
+
+        if arp_ips:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+                for hit in ex.map(_probe, arp_ips):
+                    if hit is not None:
+                        new_ip, ping = hit
+                        if alias:
+                            upsert_device(alias, {"lan_ip": new_ip}, make_default=True)
+                        return {
+                            "ok": True,
+                            "alias": alias,
+                            "host": new_ip,
+                            "port": port,
+                            "token": token,
+                            "kind": "lan_rediscovered",
+                            "transport": "companion_bridge",
+                            "address": f"bridge://{new_ip}:{port}",
+                            "ping": ping,
+                        }
+
+    return {
+        "ok": False,
+        "code": "ERR_BRIDGE_UNREACHABLE",
+        "error": f"免 ADB 无线桥接暂不可达（已尝试 {[h for _, h in candidates]}:{port}）。请确认手机与电脑同 Wi-Fi（或已开 Tailscale）且 Daily Pilot 在后台运行。",
+    }
+
+
+def enable_a11y_via_adb(serial: str) -> dict[str, Any]:
+    """Non-destructively append Daily Pilot PilotA11y to Android enabled_accessibility_services."""
+    cur = run_adb(["shell", "settings", "get", "secure", "enabled_accessibility_services"], serial=serial, timeout=8)
+    raw = (cur.stdout or "").strip()
+    if raw in ("null", "None"):
+        raw = ""
+    parts = [p.strip() for p in raw.split(":") if p.strip()]
+    if A11Y_COMPONENT not in parts:
+        parts.append(A11Y_COMPONENT)
+    joined = ":".join(parts)
+    p1 = run_adb(["shell", "settings", "put", "secure", "enabled_accessibility_services", joined], serial=serial, timeout=8)
+    p2 = run_adb(["shell", "settings", "put", "secure", "accessibility_enabled", "1"], serial=serial, timeout=8)
+    return {
+        "ok": p1.returncode == 0 and p2.returncode == 0,
+        "component": A11Y_COMPONENT,
+        "services": joined,
+    }
+
+
+def pair_bridge_via_adb(serial: str | None = None, port: int = DEFAULT_BRIDGE_PORT) -> dict[str, Any]:
+    """One-time USB/ADB pairing: write 32-char token to companion, start service, enable PilotA11y, verify ping."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    info = probe_device_info(dev_serial)
+    alias = info.get("alias", "android_phone")
+
+    reg = load_devices()
+    existing = reg.get("devices", {}).get(alias, {}) if isinstance(reg.get("devices"), dict) else {}
+    token = str(existing.get("bridge_token", "") or "").strip()
+    if len(token) < 32:
+        token = secrets.token_hex(16)
+
+    # Start CamService so PcBridge binds immediately
+    pkg = load_config().get("phone", {}).get("app_package", APP_PACKAGE)
+    run_adb(["shell", "am", "start-foreground-service", "-n", f"{pkg}/{pkg}.CamService"], serial=dev_serial, timeout=8)
+    run_adb(["shell", "am", "startservice", "-n", f"{pkg}/{pkg}.CamService"], serial=dev_serial, timeout=8)
+
+    # Write bridge_token + bridge_port into companion config via Ctl (triggers PcBridge.sync immediately)
+    from daily_pilot.phone.companion import ctl_call
+
+    cfg_res = ctl_call("set_config", payload={"bridge_token": token, "bridge_port": int(port)}, serial=dev_serial, allow_bridge_fallback=False)
+    a11y_res = enable_a11y_via_adb(dev_serial)
+
+    upsert_device(
+        alias,
+        {
+            "bridge_token": token,
+            "bridge_port": int(port),
+            "lan_ip": info.get("lan_ip") or existing.get("lan_ip", ""),
+            "tailscale_ip": info.get("tailscale_ip") or existing.get("tailscale_ip", ""),
+        },
+        make_default=True,
+    )
+
+    # Wait briefly for ServerSocket + PilotA11y to bind, then verify live over LAN/Tailscale
+    time.sleep(1.2)
+    live = resolve_bridge(timeout=2.0, allow_arp_scan=False)
+    return {
+        "ok": bool(cfg_res.get("ok") and live.get("ok")),
+        "paired": bool(cfg_res.get("ok")),
+        "live": bool(live.get("ok")),
+        "address": live.get("address", ""),
+        "a11y_enabled": bool(a11y_res.get("ok")),
+        "a11y_ready": bool((live.get("ping") or {}).get("a11y_ready", False)),
+        "ping": live.get("ping"),
+        "error": "" if live.get("ok") else (live.get("error") or cfg_res.get("error", "")),
+    }
+
+
+def bridge_ping() -> dict[str, Any]:
+    return resolve_bridge(timeout=2.0, allow_arp_scan=True)
+
+
+def bridge_ctl(method: str, payload: dict[str, Any] | None = None, raw_arg: str | None = None) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    arg_val: str | None = raw_arg
+    if arg_val is None and payload is not None:
+        b64 = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        arg_val = f"b64:{b64}"
+    try:
+        data = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/ctl",
+            method="POST",
+            body={"method": method, "arg": arg_val},
+            timeout=15.0,
+        )
+        return {
+            "ok": bool(data.get("ok", True)),
+            "transport": "companion_bridge",
+            "address": ep["address"],
+            "data": data,
+        }
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_look(with_ocr: bool = True) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/a11y/look",
+            method="POST",
+            body={"screenshot": True},
+            timeout=12.0,
+        )
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+    if not res.get("ok"):
+        return res
+
+    shot_path = ""
+    ocr_rows: list[dict[str, Any]] = []
+    ocr_engine = "skipped"
+    b64_img = res.get("screenshot_jpeg_b64")
+    if isinstance(b64_img, str) and len(b64_img) > 200:
+        shots = home_dir() / "shots"
+        shots.mkdir(parents=True, exist_ok=True)
+        out_jpg = shots / "latest.jpg"
+        out_jpg.write_bytes(base64.b64decode(b64_img))
+        shot_path = str(out_jpg)
+        if with_ocr:
+            ocr_res = run_ocr(shot_path)
+            ocr_rows = ocr_res.get("rows", [])
+            ocr_engine = ocr_res.get("engine", "none")
+
+    raw_nodes = res.get("ui_nodes") if isinstance(res.get("ui_nodes"), list) else []
+    elements = [
+        {
+            "text": n.get("text", ""),
+            "desc": n.get("desc", ""),
+            "label": n.get("text") or n.get("desc") or "",
+            "clickable": bool(n.get("clickable", False)),
+            "cx": int(n.get("cx", 0)),
+            "cy": int(n.get("cy", 0)),
+            "bounds": n.get("bounds", []),
+        }
+        for n in raw_nodes
+        if isinstance(n, dict)
+    ]
+
+    return {
+        "ok": True,
+        "serial": ep["address"],
+        "transport": "companion_bridge",
+        "screen_on": bool(res.get("screen_on", True)),
+        "screenshot": shot_path,
+        "tree_count": len(elements),
+        "elements": elements[:80],
+        "ocr_engine": ocr_engine,
+        "ocr_rows": ocr_rows[:80],
+    }
+
+
+def bridge_tap(x: int | None = None, y: int | None = None, text: str | None = None) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    body: dict[str, Any] = {"text": text} if text else {"x": int(x or 0), "y": int(y or 0)}
+    try:
+        res = _http_json(ep["host"], ep["port"], ep["token"], "/a11y/tap", method="POST", body=body, timeout=10.0)
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/a11y/swipe",
+            method="POST",
+            body={"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": duration_ms},
+            timeout=10.0,
+        )
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_type(text: str) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/a11y/type",
+            method="POST",
+            body={"text": text},
+            timeout=10.0,
+        )
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_key(key: str) -> dict[str, Any]:
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(
+            ep["host"],
+            ep["port"],
+            ep["token"],
+            "/a11y/key",
+            method="POST",
+            body={"key": key},
+            timeout=10.0,
+        )
+        res.setdefault("serial", ep["address"])
+        res.setdefault("transport", "companion_bridge")
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
+    """Incrementally pull timeline/notif/rec/events/health from companion App without ADB."""
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    cfg = load_config()
+    base_dir = data_dir or (Path(cfg["paths"]["data_dir"]).expanduser() / "phone")
+    base_dir.mkdir(parents=True, exist_ok=True)
+
+    pulled_folders: list[str] = []
+    downloaded = 0
+    skipped = 0
+
+    for sub in ("timeline", "notif", "rec", "events", "health"):
+        try:
+            listing = _http_json(
+                ep["host"],
+                ep["port"],
+                ep["token"],
+                f"/files?{urllib.parse.urlencode({'dir': sub})}",
+                timeout=12.0,
+            )
+        except Exception:
+            continue
+        if not listing.get("ok"):
+            continue
+        entries = listing.get("entries") or []
+        sub_touched = False
+        for item in entries:
+            rel = str(item.get("path", "")).strip()
+            size = int(item.get("size", -1) or -1)
+            if not rel:
+                continue
+            local_file = base_dir / rel
+            if local_file.is_file() and size >= 0 and local_file.stat().st_size == size:
+                skipped += 1
+                sub_touched = True
+                continue
+            if _http_download(ep["host"], ep["port"], ep["token"], rel, local_file):
+                downloaded += 1
+                sub_touched = True
+        if sub_touched:
+            pulled_folders.append(sub)
+
+    return {
+        "ok": True,
+        "transport": "companion_bridge",
+        "serial": ep["address"],
+        "dest": str(base_dir),
+        "pulled_folders": pulled_folders,
+        "downloaded_files": downloaded,
+        "unchanged_files": skipped,
+        "delete_after_pull": False,
+    }

@@ -5,6 +5,8 @@ from __future__ import annotations
 import concurrent.futures
 import re
 import socket
+import subprocess
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,11 @@ def is_screen_interactive(serial: str) -> bool:
 def take_screenshot(serial: str | None = None, out_path: str | None = None, use_fastdev: bool = True) -> dict[str, Any]:
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_look
+
+        view = bridge_look(with_ocr=False)
+        if view.get("ok") and view.get("screenshot"):
+            return {"ok": True, "path": view["screenshot"], "method": "companion_bridge_a11y", "serial": view.get("serial", "")}
         return target
     dev_serial = target["serial"]
 
@@ -90,9 +97,14 @@ def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
 
 
 def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, Any]:
-    """Capture UI tree + screenshot + optional cross-platform OCR in one call."""
+    """Capture UI tree + screenshot + optional cross-platform OCR in one call (ADB first, seamless Bridge fallback)."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_look
+
+        br = bridge_look(with_ocr=with_ocr)
+        if br.get("ok"):
+            return br
         return target
     dev_serial = target["serial"]
 
@@ -120,6 +132,11 @@ def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, A
 def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_tap
+
+        br = bridge_tap(x=x, y=y)
+        if br.get("ok"):
+            return br
         return target
     dev_serial = target["serial"]
     p = run_adb(["shell", "input", "tap", str(x), str(y)], serial=dev_serial, timeout=10)
@@ -130,6 +147,13 @@ def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
 
 def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
     """Find text on screen via UI tree first, then cross-platform OCR, and tap its center."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_tap
+
+        br = bridge_tap(text=query)
+        if br.get("ok"):
+            return br
     view = look_screen(serial=serial, with_ocr=True)
     if not view.get("ok"):
         return view
@@ -138,14 +162,14 @@ def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
 
     for el in view.get("elements", []):
         if q in (el.get("label") or "").lower():
-            res = tap_xy(el["cx"], el["cy"], serial=dev_serial)
+            res = tap_xy(el["cx"], el["cy"], serial=None if view.get("transport") == "companion_bridge" else dev_serial)
             res["matched"] = el["label"]
             res["source"] = "ui_tree"
             return res
 
     for row in view.get("ocr_rows", []):
         if q in str(row.get("text", "")).lower():
-            res = tap_xy(int(row["cx"]), int(row["cy"]), serial=dev_serial)
+            res = tap_xy(int(row["cx"]), int(row["cy"]), serial=None if view.get("transport") == "companion_bridge" else dev_serial)
             res["matched"] = row["text"]
             res["source"] = "ocr"
             return res
@@ -160,6 +184,11 @@ def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
 def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, serial: str | None = None) -> dict[str, Any]:
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_swipe
+
+        br = bridge_swipe(x1, y1, x2, y2, duration_ms=duration_ms)
+        if br.get("ok"):
+            return br
         return target
     dev_serial = target["serial"]
     p = run_adb(
@@ -175,22 +204,31 @@ def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, serial: st
 def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_type
+
+        br = bridge_type(text)
+        if br.get("ok"):
+            return br
         return target
     dev_serial = target["serial"]
-    # ASCII uses input text; non-ASCII uses clipboard broadcast or ADBKeyBoard fallback hint
+    # ASCII uses input text; non-ASCII prefers PilotA11y native setText if bridge is alive, else broadcast
     if all(ord(ch) < 128 for ch in text):
         escaped = text.replace(" ", "%s").replace("&", r"\&").replace("'", r"\'")
         p = run_adb(["shell", "input", "text", escaped], serial=dev_serial, timeout=10)
         if p.returncode != 0:
             return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
         return {"ok": True, "action": "type", "method": "adb_input_text", "serial": dev_serial}
-    # For Chinese text: set clipboard via cmd clipboard + paste (KEYCODE_PASTE = 279)
+    from daily_pilot.phone.bridge import bridge_type
+
+    br = bridge_type(text)
+    if br.get("ok"):
+        return br
     run_adb(["shell", "am", "broadcast", "-a", "ADB_INPUT_TEXT", "--es", "msg", text], serial=dev_serial, timeout=8)
     return {
         "ok": True,
         "action": "type",
         "method": "adb_broadcast",
-        "note": "已尝试发送中文广播；若输入框未上字，可在手机安装 ADBKeyBoard 或由伴侣剪贴板粘贴。",
+        "note": "已尝试发送中文广播；若输入框未上字，可在手机安装 ADBKeyBoard 或由伴侣无障碍通道直接输入。",
         "serial": dev_serial,
     }
 
@@ -207,6 +245,11 @@ def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:
     code = aliases.get(keycode.lower(), keycode)
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_key
+
+        br = bridge_key(keycode)
+        if br.get("ok"):
+            return br
         return target
     p = run_adb(["shell", "input", "keyevent", code], serial=target["serial"], timeout=10)
     if p.returncode != 0:
@@ -263,9 +306,20 @@ def read_sms_codes(limit: int = 5, serial: str | None = None) -> dict[str, Any]:
 
 
 def enable_wireless(serial: str | None = None) -> dict[str, Any]:
-    """Switch a USB-connected phone to wireless ADB (tcpip 5555) and verify LAN connection."""
+    """Enable dual-channel wireless control: Companion Bridge (survives unplug/reboot on Android 8-16) + ADB tcpip 5555."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_ping
+
+        br = bridge_ping()
+        if br.get("ok"):
+            return {
+                "ok": True,
+                "wireless_address": br["address"],
+                "adb_wireless_ok": False,
+                "companion_bridge": br,
+                "hint": "当前免 ADB 伴侣无线通道已连通（不依赖 5555 端口，拔线或重启后依然可用）。",
+            }
         return target
     dev_serial = target["serial"]
     info = probe_device_info(dev_serial)
@@ -273,18 +327,46 @@ def enable_wireless(serial: str | None = None) -> dict[str, Any]:
     if not lan_ip:
         return {"ok": False, "error": "手机未获取局域网 Wi-Fi IP，请先让手机和电脑连到同一个 Wi-Fi。"}
 
-    p = run_adb(["tcpip", "5555"], serial=dev_serial, timeout=10)
-    if p.returncode != 0:
-        return {"ok": False, **translate_adb_error(p.stderr or p.stdout, info.get("brand_key", "generic"))}
+    # 1. Pair & verify Companion Bridge + PilotA11y FIRST (never killed by Huawei unplug or Android 9 reboot!)
+    from daily_pilot.phone.bridge import pair_bridge_via_adb
 
+    bridge_res = pair_bridge_via_adb(serial=dev_serial)
+
+    # 2. Also enable ADB tcpip 5555 as primary fast channel (with proper settle wait + timeout guard)
+    adb_ok = False
+    adb_out = ""
     addr = f"{lan_ip}:5555"
-    c = run_adb(["connect", addr], timeout=10)
+    try:
+        p = run_adb(["tcpip", "5555"], serial=dev_serial, timeout=10)
+        if p.returncode == 0:
+            time.sleep(2.0)
+            c = run_adb(["connect", addr], timeout=12)
+            adb_out = (c.stdout + " " + c.stderr).strip()
+            adb_ok = c.returncode == 0 and "connected" in c.stdout.lower()
+        else:
+            adb_out = (p.stderr or p.stdout).strip()
+    except subprocess.TimeoutExpired:
+        adb_out = "adb connect 5555 超时（已自动启用免 ADB 伴侣无线通道兜底）"
+    except Exception as exc:
+        adb_out = str(exc)
+
     upsert_device(info["alias"], {"lan_ip": lan_ip}, make_default=True)
+    ok = bool(adb_ok or bridge_res.get("ok"))
     return {
-        "ok": c.returncode == 0 and "connected" in c.stdout.lower(),
-        "wireless_address": addr,
-        "output": (c.stdout + " " + c.stderr).strip(),
-        "hint": "现在可以拔掉 USB 线，手机和电脑在同一个 Wi-Fi 下可直接控制。",
+        "ok": ok,
+        "wireless_address": addr if adb_ok else bridge_res.get("address", addr),
+        "adb_wireless_ok": adb_ok,
+        "adb_output": adb_out,
+        "companion_bridge": bridge_res,
+        "hint": (
+            "双通道无线均已打通！现在可以拔掉 USB 线；即便华为/老安卓拔线或重启导致 5555 断开，也会自动走免 ADB 伴侣无线通道继续同步和控屏。"
+            if (adb_ok and bridge_res.get("ok"))
+            else (
+                "免 ADB 伴侣无线通道已打通（不依赖 5555 端口），现在可直接拔线使用。"
+                if bridge_res.get("ok")
+                else "无线 ADB 已连通，现在可以拔掉 USB 线。"
+            )
+        ),
     }
 
 

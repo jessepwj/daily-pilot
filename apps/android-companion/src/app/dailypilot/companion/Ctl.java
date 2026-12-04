@@ -116,7 +116,7 @@ public class Ctl extends ContentProvider {
 
     // ---------- 分发 ----------
 
-    private static JSONObject dispatch(Context c, String method, String arg) throws Exception {
+    static JSONObject dispatch(Context c, String method, String arg) throws Exception {
         long now = System.currentTimeMillis();
         switch (method) {
             case "ping": return ok().put("t", now);
@@ -366,6 +366,7 @@ public class Ctl extends ContentProvider {
         List<String> changed = new ArrayList<>();
         JSONObject merged = ConfigWatch.patchConfig(c, patch, "adb", changed);
         if (!changed.isEmpty()) Store.log(c, "Ctl set_config(adb) 改了 " + changed);
+        if (changed.contains("bridge_token") || changed.contains("bridge_port")) PcBridge.sync(c);
         return ok().put("changed", new JSONArray(changed)).put("config", merged);
     }
 

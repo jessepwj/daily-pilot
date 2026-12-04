@@ -223,7 +223,8 @@ public class CamService extends Service {
         af.addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(aclRx, af, Context.RECEIVER_EXPORTED);
         else registerReceiver(aclRx, af);
-        Store.log(this, "服务启动 v0.1");
+        PcBridge.sync(this);
+        Store.log(this, "服务启动 v1.1.0");
     }
 
     private Notification lastNotif;
@@ -340,6 +341,7 @@ public class CamService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         goForeground();
+        PcBridge.sync(this);
         h.post(this::work);
         return START_STICKY;
     }
@@ -348,6 +350,7 @@ public class CamService extends Service {
 
     @Override public void onDestroy() {
         Store.log(this, "服务被停");
+        try { PcBridge.stop(); } catch (Throwable ignored) { }
         try { unregisterReceiver(aclRx); } catch (Throwable ignored) { }
         try { ModHost.stopAll(this); } catch (Throwable ignored) { }
         link.close();

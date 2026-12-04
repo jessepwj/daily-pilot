@@ -19,6 +19,7 @@ from daily_pilot.config import apply_answers, migrate_config, show_redacted_conf
 from daily_pilot.doctor import run_doctor
 from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
 from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
+from daily_pilot.phone.bridge import bridge_ping, pair_bridge_via_adb
 from daily_pilot.phone.companion import (
     call_rec_status,
     configure_privacy,
@@ -166,8 +167,11 @@ def build_parser() -> argparse.ArgumentParser:
     ph_sms = ph_sub.add_parser("sms-codes", help="后台读取最近短信验证码（不打开短信 App）")
     ph_sms.add_argument("--limit", type=int, default=5)
     ph_sms.add_argument("--serial", default=None)
-    ph_wl = ph_sub.add_parser("wireless", help="插线状态下开启同 Wi-Fi 无线调试（tcpip 5555）")
+    ph_wl = ph_sub.add_parser("wireless", help="开启双通道无线连接（免 ADB 伴侣无线桥接 + ADB tcpip 5555，拔线/重启不断连）")
     ph_wl.add_argument("--serial", default=None)
+    ph_br = ph_sub.add_parser("bridge", help="查看或重新配对免 ADB 伴侣无线桥接（局域网/Tailscale + 32位随机口令 + 无障碍控屏）")
+    ph_br.add_argument("action", nargs="?", default="status", choices=["status", "pair"])
+    ph_br.add_argument("--serial", default=None)
     ph_rmt = ph_sub.add_parser("remote-setup", help="可选：配通出门 5G 跨网远程控制（Tailscale 双端探测、保活与 5555 连通验证）")
     ph_rmt.add_argument("--serial", default=None)
     ph_rst = ph_sub.add_parser("restore-wireless", help="手机重启后扫描恢复无线调试")
@@ -368,6 +372,10 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(read_sms_codes(limit=args.limit, serial=args.serial), as_json)
         if args.phone_cmd == "wireless":
             return _emit(enable_wireless(serial=args.serial), as_json)
+        if args.phone_cmd == "bridge":
+            if args.action == "pair":
+                return _emit(pair_bridge_via_adb(serial=args.serial), as_json)
+            return _emit(bridge_ping(), as_json)
         if args.phone_cmd == "remote-setup":
             return _emit(setup_phone_remote_tailscale(serial=args.serial), as_json)
         if args.phone_cmd == "restore-wireless":

@@ -265,6 +265,8 @@ final class Defaults {
 
         // ---------- 时间线标签（TimelineView.java / Tl.java：内嵌同一份网页 + 离线缓存，App 底部第一个标签）----------
         add(G_WEB, "tl_url", 's', "", "时间线数据来源（电脑地址）", "底部「时间线」标签在 App 里直接显示电脑上 tl-serve 的同一份网页（不开浏览器），只用这里的 主机:端口，形如 http://电脑地址:8765/index.html。留空 = 还没配（标签里会提示；电脑端若在手机上起了本机中转 127.0.0.1:18766 则走中转）。必须是私网或 Tailscale 地址（100.64–127.x、10.x、172.16–31.x、192.168.x、127.x、*.ts.net），公网地址会被拒绝。电脑连不上时显示手机上存的上一次那一页并说明是旧的。");
+        add(G_WEB, "bridge_token", 's', "", "免 ADB 无线桥接配对口令", "由电脑端 `daily-pilot phone setup` 自动写入的 32 位随机口令。留空 = 关闭无线桥接端口；开启后仅接受局域网/Tailscale 内带口令的配对电脑连接，用于华为/老安卓拔线或重启后无缝保持无线控屏与数据同步。");
+        add(G_WEB, "bridge_port", 'i', 18765, "免 ADB 无线桥接端口", "缺省 18765，仅在配置了 bridge_token 时监听局域网/Tailscale。");
     }
 
     private Defaults() { }

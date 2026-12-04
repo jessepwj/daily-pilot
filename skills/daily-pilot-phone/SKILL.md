@@ -50,7 +50,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 ### 三、连接维护与数据拉取
 | 目的 | 命令 |
 |---|---|
-| 插线切同 Wi-Fi 无线调试 | `daily-pilot phone wireless --json` |
+| 插线开启双通道无线（免 ADB 伴侣桥接 + ADB 5555） | `daily-pilot phone wireless --json` |
+| 查看或重新配对免 ADB 伴侣无线桥接（拔线/重启不断连） | `daily-pilot phone bridge status --json`（重配加 `pair`） |
 | 配通出门 5G 跨网远程控制（Tailscale） | `daily-pilot phone remote-setup --json` |
 | 重启后自动扫描恢复无线 ADB | `daily-pilot phone restore-wireless --json` |
 | 伴侣 App 自检 / 状态 | `daily-pilot phone ctl selftest --json` |

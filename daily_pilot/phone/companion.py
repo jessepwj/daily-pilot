@@ -99,12 +99,16 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
             return {"ok": False, "device": info, **translate_adb_error(combined2 or combined, brand_key)}
 
     grant_res = grant_permissions(serial=dev_serial, brand_key=brand_key)
+    from daily_pilot.phone.bridge import pair_bridge_via_adb
+
+    bridge_res = pair_bridge_via_adb(serial=dev_serial)
     update_state(installed_apk_version=__version__, pending_phone_apk_update="")
     return {
         "ok": True,
         "device": info,
         "apk": apk_res["path"],
         "grants": grant_res,
+        "wireless_bridge": bridge_res,
         "keep_alive_tips": get_brand_guide(brand_key)["keep_alive"],
     }
 
@@ -171,10 +175,17 @@ def ctl_call(
     payload: dict[str, Any] | None = None,
     serial: str | None = None,
     raw_arg: str | None = None,
+    allow_bridge_fallback: bool = True,
 ) -> dict[str, Any]:
-    """Call companion ContentProvider (`Ctl`) over ADB without opening any network port."""
+    """Call companion ContentProvider (`Ctl`) over ADB, falling back to LAN/Tailscale Bridge if ADB is offline."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        if allow_bridge_fallback:
+            from daily_pilot.phone.bridge import bridge_ctl
+
+            br = bridge_ctl(method, payload=payload, raw_arg=raw_arg)
+            if br.get("ok"):
+                return br
         return target
     dev_serial = target["serial"]
 
@@ -211,9 +222,14 @@ def ctl_call(
 
 
 def pull_companion_data(serial: str | None = None, data_dir: Path | None = None) -> dict[str, Any]:
-    """Safely pull companion logs/locations/notifications/recordings (never deletes old files by default)."""
+    """Safely pull companion logs/locations/notifications/recordings (ADB first, seamless Bridge fallback)."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
+        from daily_pilot.phone.bridge import bridge_pull
+
+        br = bridge_pull(data_dir=data_dir)
+        if br.get("ok"):
+            return br
         return target
     dev_serial = target["serial"]
     cfg = load_config()
@@ -442,9 +458,7 @@ def configure_privacy(
 ) -> dict[str, Any]:
     """Update companion app recording schedule, home no-record zone, named places, and notif filters."""
     target = resolve_target_serial(serial)
-    if not target.get("ok"):
-        return target
-    dev_serial = target["serial"]
+    dev_serial = target["serial"] if target.get("ok") else None
 
     cur_res = get_privacy_settings(serial=dev_serial)
     if not cur_res.get("ok"):
@@ -476,6 +490,11 @@ def configure_privacy(
     ssids = list(cur_res["home"]["ssids"])
     probed: dict[str, Any] | None = None
     if home_here:
+        if not dev_serial:
+            return {
+                "ok": False,
+                "error": "当前走免 ADB 无线通道，请直接在手机 Daily Pilot App 设置页点「把现在位置设为家」，或传入 --home-wifi <家里Wi-Fi名>。",
+            }
         probed = _probe_phone_wifi_and_location(dev_serial)
         if probed["lat"] is not None and probed["lon"] is not None:
             patch["home_lat"] = probed["lat"]
@@ -508,7 +527,7 @@ def configure_privacy(
         pname = parts[0]
         pkind = parts[1] if len(parts) > 1 and parts[1] in ("work", "known") else "known"
         if probed is None:
-            probed = _probe_phone_wifi_and_location(dev_serial)
+            probed = _probe_phone_wifi_and_location(dev_serial) if dev_serial else {"ssid": "", "lat": None, "lon": None}
         places = [p for p in cur_res["places"] if isinstance(p, dict) and p.get("name") != pname]
         entry: dict[str, Any] = {
             "name": pname,

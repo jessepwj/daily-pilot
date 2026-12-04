@@ -6,7 +6,7 @@
 
 让你的 AI 助手（默认 **Codex**，同时兼容 **Claude Code / Antigravity / Cursor**）手把手带你装好并日常使用的个人效率工具箱：
 
-1. **安卓手机控制与录音隐私管理（仅支持 Android 8.0+，不支持 iPhone）**：插上 USB 线由 AI 一步步引导接入、开权限前先给透明说明（**短信读取默认关闭**，按需开启）、自动下载预编译伴侣 App（无需装 JDK/Android SDK）、支持 14KB 快通道截屏、Windows/macOS 原生 OCR 读屏、点击滑动、同 Wi-Fi 无线连接与重启后免插线恢复、全天环境录音遥控、夜间/在家不录与常去地点配置、手机自带电话/微信通话双声道录音拉取与分边，以及可选的**出门 5G 跨网远程控制（Tailscale 一键配置与校验）**。
+1. **安卓手机控制与录音隐私管理（仅支持 Android 8.0+，不支持 iPhone）**：首次插线一键装预编译伴侣 App 并自动配好 **双通道无线（ADB 快通道 + 免 ADB 伴侣无障碍无线桥接）**——即便华为/荣耀拔线或 Android 8–10 重启关闭了 ADB 5555，也自动无缝切换免 ADB 无线通道继续控屏与同步录音/通知/定位（带 32 位随机口令，严格拒绝公网来源），同时支持 14KB 快通道截屏、跨平台 OCR 读屏、全天录音遥控、夜间/在家不录、电话/微信通话双声道分边，以及可选的**出门 5G 跨网远程控制（Tailscale）**。
 2. **Windows PC 微信 4.x 只读记录提取**：单机 Windows 开箱直读（零 SSH、零落盘内存解密、严格 WAL 校验、Windows DPAPI 加密保护密钥，同时保留远程 SSH 模式）。
 3. **轻量化个人记录 + Obsidian 第二大脑（越用越好用）**：ASR 默认推荐 **MiniMax API**（最便宜套餐就行），同时兼容其他 OpenAI 兼容语音套餐（硅基流动 SenseVoice / Groq / OpenAI），并自带 **<1GB 纯本地 CPU 备选**（`faster-whisper small int8`）与可选 **<80MB 轻量 ONNX 声纹识别**（免 PyTorch，自动标出本人说话）；单任务后台轻采集，由你当前的 AI 助手直接整理进 Obsidian 知识库（`claude-obsidian` 精简结构）+ 本地 HTML 时间线网页，并在每次整理后基于真实数据给出 1–2 条可一键执行的配置优化建议。
 4. **自动检查更新 + 由用户决定是否一键升级**：每条命令自动附带 0ms 缓存检查（并附独立检查脚本 `scripts/check_update.py` 与 `daily-pilot check-update`），检测到新版时输出 `[daily-pilot:update]` 提示版本号与亮点，由用户自己决定是否运行 `daily-pilot update` 整体更新（代码 + 4 个 Skill + 依赖 + 手机 App，失败自动回滚）。

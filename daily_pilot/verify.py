@@ -46,29 +46,52 @@ def _check(name: str, passed: bool, detail: str, fix: str = "", evidence: Any = 
 
 
 def verify_phone(serial: str | None = None, require_wireless: bool = False, require_remote: bool = False) -> dict[str, Any]:
-    """Prove Android phone is actually controllable: connect + look + harmless input injection + companion (+ opt-in SMS/5G)."""
+    """Prove Android phone is actually controllable: ADB or Companion Bridge + look + control + companion selftest."""
     checks: list[dict[str, Any]] = []
     target = resolve_target_serial(serial)
-    if not target.get("ok"):
-        checks.append(_check(
-            "connection",
-            False,
-            target.get("title") or target.get("error") or "手机未连接",
-            fix=target.get("user_action", "请插上 USB 线并打开 USB 调试后重试。"),
-        ))
-        return {"module": "phone", "ok": False, "checks": checks}
+    via_bridge = False
+    bridge_info: dict[str, Any] = {}
 
-    dev_serial = target["serial"]
-    transport = target.get("transport", "usb")
-    checks.append(_check("connection", True, f"已连接手机 {dev_serial}（通道：{transport}）"))
+    if target.get("ok"):
+        dev_serial = target["serial"]
+        transport = target.get("transport", "usb")
+        checks.append(_check("connection", True, f"已连接手机 {dev_serial}（通道：{transport}）"))
+    else:
+        from daily_pilot.phone.bridge import bridge_ping
+
+        br = bridge_ping()
+        if br.get("ok"):
+            via_bridge = True
+            bridge_info = br
+            dev_serial = br["address"]
+            transport = "companion_bridge"
+            checks.append(_check("connection", True, f"已通过免 ADB 伴侣无线桥接连接手机 {dev_serial}（无需插线，不依赖 5555 端口）"))
+        else:
+            checks.append(_check(
+                "connection",
+                False,
+                target.get("title") or target.get("error") or "手机未连接",
+                fix=target.get("user_action", "请插上 USB 线并打开 USB 调试后重试，或确认手机与电脑同 Wi-Fi 且 Daily Pilot 在后台运行。"),
+            ))
+            return {"module": "phone", "ok": False, "checks": checks}
 
     if require_wireless and transport == "usb":
-        checks.append(_check(
-            "wireless_channel",
-            False,
-            "当前仍走 USB 线，尚未验证拔线后的无线连接",
-            fix="先运行 `daily-pilot phone wireless`，再拔掉 USB 线重跑 `daily-pilot verify --module phone --require-wireless`。",
-        ))
+        from daily_pilot.phone.bridge import bridge_ping
+
+        br = bridge_ping()
+        if br.get("ok"):
+            checks.append(_check(
+                "wireless_channel",
+                True,
+                f"免 ADB 伴侣无线桥接已实测连通（{br['address']}，拔掉 USB 线后仍可继续控屏与同步）",
+            ))
+        else:
+            checks.append(_check(
+                "wireless_channel",
+                False,
+                "当前仍走 USB 线，尚未验证拔线后的无线连接",
+                fix="先运行 `daily-pilot phone wireless`，再拔掉 USB 线重跑 `daily-pilot verify --module phone --require-wireless`。",
+            ))
 
     if require_remote:
         from daily_pilot.phone.remote import check_pc_tailscale
@@ -86,35 +109,45 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False, requ
             fix="" if ts_ok else "运行 `daily-pilot phone remote-setup --json` 完成 Tailscale 配对与验证。",
         ))
 
-    # 1. Real screen read (UI tree + screenshot + OCR)
-    view = look_screen(serial=dev_serial, with_ocr=True)
+    # 1. Real screen read (UI tree + screenshot/OCR over ADB, or PilotA11y UI tree + Android 11+ shot over Bridge)
+    view = look_screen(serial=None if via_bridge else dev_serial, with_ocr=True)
     shot_path = Path(view.get("screenshot", "")) if view.get("screenshot") else None
     shot_ok = bool(shot_path and shot_path.is_file() and shot_path.stat().st_size > 2000)
     readable_ok = (view.get("tree_count", 0) > 0) or (len(view.get("ocr_rows", [])) > 0)
+    screen_ok = bool(view.get("ok") and readable_ok and (True if via_bridge else shot_ok))
     checks.append(_check(
         "screen_read",
-        bool(view.get("ok") and shot_ok and readable_ok),
+        screen_ok,
         (
-            f"读屏成功（UI节点 {view.get('tree_count', 0)} 个，OCR {len(view.get('ocr_rows', []))} 行，引擎 {view.get('ocr_engine')}）"
-            if (view.get("ok") and shot_ok and readable_ok)
-            else "读屏未拿到有效文字或截图过小（可能黑屏锁屏或缺少 OCR 语言包）"
+            f"读屏成功（通道：{transport}，UI节点 {view.get('tree_count', 0)} 个，OCR {len(view.get('ocr_rows', []))} 行，引擎 {view.get('ocr_engine')}）"
+            if screen_ok
+            else "读屏未拿到有效文字或截图过小（可能黑屏锁屏或无障碍服务未开启）"
         ),
-        fix="" if (shot_ok and readable_ok) else "请点亮并解锁手机屏幕后复测；Windows 需确认系统已装中文语言包。",
+        fix="" if screen_ok else "请点亮并解锁手机屏幕后复测；若走免 ADB 通道请确认 Daily Pilot 无障碍服务已开启。",
         evidence={"screenshot": str(shot_path) if shot_path else "", "tree_count": view.get("tree_count", 0)},
     ))
 
-    # 2. Harmless input injection check (catches Xiaomi missing 'USB debugging (Security settings)'!)
-    inj = run_adb(["shell", "input", "keyevent", "KEYCODE_UNKNOWN"], serial=dev_serial, timeout=10)
-    inj_raw = (inj.stdout + "\n" + inj.stderr).strip()
-    inj_ok = inj.returncode == 0 and "securityexception" not in inj_raw.lower() and "inject_events" not in inj_raw.lower()
-    if inj_ok:
-        checks.append(_check("input_injection", True, "无害输入注入实测通过（具备点击/滑动/按键权限）"))
+    # 2. Control capability check (ADB input injection OR Companion PilotA11y bound)
+    if via_bridge:
+        a11y_ok = bool((bridge_info.get("ping") or {}).get("a11y_ready", False))
+        checks.append(_check(
+            "input_injection",
+            a11y_ok,
+            "免 ADB 无障碍操控服务（PilotA11y）已在线，拔线/重启可稳定点击滑动与输入中文" if a11y_ok else "免 ADB 无障碍操控服务未开启",
+            fix="" if a11y_ok else "请在手机「设置 → 无障碍 → 已安装服务」开启「Daily Pilot 无线操控」，或插一次 USB 线运行 `daily-pilot phone wireless` 自动开启。",
+        ))
     else:
-        tr = translate_adb_error(inj_raw)
-        checks.append(_check("input_injection", False, tr["title"], fix=tr["user_action"], evidence=tr["code"]))
+        inj = run_adb(["shell", "input", "keyevent", "KEYCODE_UNKNOWN"], serial=dev_serial, timeout=10)
+        inj_raw = (inj.stdout + "\n" + inj.stderr).strip()
+        inj_ok = inj.returncode == 0 and "securityexception" not in inj_raw.lower() and "inject_events" not in inj_raw.lower()
+        if inj_ok:
+            checks.append(_check("input_injection", True, "无害输入注入实测通过（具备点击/滑动/按键权限）"))
+        else:
+            tr = translate_adb_error(inj_raw)
+            checks.append(_check("input_injection", False, tr["title"], fix=tr["user_action"], evidence=tr["code"]))
 
     # 3. Background SMS code read permission check (opt-in only; skipped when disabled by default)
-    if load_config().get("phone", {}).get("allow_sms_read", False):
+    if load_config().get("phone", {}).get("allow_sms_read", False) and not via_bridge:
         sms = read_sms_codes(limit=1, serial=dev_serial)
         checks.append(_check(
             "sms_background_read",
@@ -129,8 +162,8 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False, requ
             "短信读取权限默认保持关闭（保护隐私；需要时可随时按需开启）",
         ))
 
-    # 4. Companion App live ContentProvider self-test (matches SelfTest.java schema: light/red/problems)
-    st = ctl_call("selftest", serial=dev_serial)
+    # 4. Companion App live self-test (works over BOTH ADB ContentProvider and Companion Bridge!)
+    st = ctl_call("selftest", serial=None if via_bridge else dev_serial)
     data = st.get("data") if isinstance(st.get("data"), dict) else {}
     red_items: list[str] = []
     fix_hints: list[str] = []
