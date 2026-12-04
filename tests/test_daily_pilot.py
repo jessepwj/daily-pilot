@@ -1,0 +1,266 @@
+"""Comprehensive unit & end-to-end tests for Daily Pilot."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from daily_pilot import __version__
+from daily_pilot.config import (
+    apply_answers,
+    load_config,
+    load_secrets,
+    load_state,
+    migrate_config,
+    show_redacted_config,
+)
+from daily_pilot.phone.brands import detect_brand_key, translate_adb_error
+from daily_pilot.record.packer import pack_day_bundle
+from daily_pilot.record.publisher import publish_daily_record
+from daily_pilot.record.vault import init_vault, query_vault
+from daily_pilot.skill_sync import SKILL_NAMES, check_skills_status, install_skills
+from daily_pilot.updater import run_full_update
+from daily_pilot.version_check import get_update_notice, refresh_cache
+from daily_pilot.wechat.dpapi import load_keys, save_keys
+from daily_pilot.wechat.exporter import parse_wechat_message
+from daily_pilot.wechat.wal import PAGE_SIZE, checksum, committed_frames
+
+
+@pytest.fixture()
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    dp_home = tmp_path / "dp_home"
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(dp_home))
+    monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
+    return dp_home
+
+
+def test_config_answers_and_secret_masking(isolated_home: Path) -> None:
+    res = apply_answers({
+        "user.name": "Alice",
+        "asr.provider": "minimax",
+        "secrets": {"MINIMAX_API_KEY": "mm_test_secret_12345678"},
+    })
+    assert res["ok"] is True
+    cfg = load_config()
+    assert cfg["user"]["name"] == "Alice"
+    assert load_secrets()["MINIMAX_API_KEY"] == "mm_test_secret_12345678"
+
+    redacted = show_redacted_config()
+    assert redacted["secrets"]["MINIMAX_API_KEY"] == "mm_t...5678"
+    assert "1234" not in json.dumps(redacted)
+
+    mig = migrate_config()
+    assert mig["schema_version"] == 1
+
+
+def test_skill_install_and_drift_detection(isolated_home: Path, tmp_path: Path) -> None:
+    target = tmp_path / "codex_skills"
+    res = install_skills(targets=[str(target)], prefer_symlink=False)
+    assert res["ok"] is True
+    assert len(res["installed"]) == len(SKILL_NAMES)
+
+    st = check_skills_status()
+    assert st["installed"] is True
+    assert len(st["outdated"]) == 0
+    assert len(st["missing"]) == 0
+
+    # Simulate stale skill drift
+    setup_md = target / "daily-pilot-setup" / "SKILL.md"
+    setup_md.write_text("# old content\n", encoding="utf-8")
+    st2 = check_skills_status()
+    assert len(st2["outdated"]) == 1
+
+    # Notice should immediately surface local skill drift
+    notice = get_update_notice(allow_bg_refresh=False)
+    assert notice is not None
+    assert "Skill" in notice["message"]
+
+
+def test_version_notice_and_full_update_e2e(isolated_home: Path, tmp_path: Path) -> None:
+    skill_dir = tmp_path / "ai_skills"
+    install_skills(targets=[str(skill_dir)])
+
+    # Create mock v1.1.0 artifacts & manifest
+    fake_apk = tmp_path / "daily-pilot-companion.apk"
+    fake_apk.write_bytes(b"PK\x03\x04mock-apk-v1.1.0")
+    fake_plfd = tmp_path / "plfd.jar"
+    fake_plfd.write_bytes(b"PK\x03\x04mock-plfd-v1.1.0")
+
+    manifest_file = tmp_path / "release-manifest.json"
+    manifest = {
+        "schema": 1,
+        "version": "1.1.0",
+        "tag": "v1.1.0",
+        "components": {
+            "cli_version": "1.1.0",
+            "skills_version": "1.1.0",
+            "android_apk_version": "1.1.0",
+            "plfd_jar_version": "1.1.0",
+        },
+        "artifacts": {
+            "companion_apk": {
+                "version": "1.1.0",
+                "url": str(fake_apk),
+                "sha256": hashlib.sha256(fake_apk.read_bytes()).hexdigest(),
+            },
+            "plfd_jar": {
+                "version": "1.1.0",
+                "url": str(fake_plfd),
+                "sha256": hashlib.sha256(fake_plfd.read_bytes()).hexdigest(),
+            },
+        },
+    }
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # 1. Refresh cache & verify tool-run notice triggers
+    ref = refresh_cache(manifest_url=str(manifest_file))
+    assert ref["ok"] is True
+    notice = get_update_notice(allow_bg_refresh=False)
+    assert notice is not None
+    assert notice["latest_version"] == "1.1.0"
+    assert "[UPDATE_AVAILABLE]" in notice["message"]
+
+    # 2. Run full update (skip git pull in unit test; test deps + config + skills + SHA256 artifacts + pending phone flag)
+    upd = run_full_update(manifest_url=str(manifest_file), skip_code=True, push_phone=False)
+    assert upd["ok"] is True
+    assert upd["steps"]["skills"]["ok"] is True
+    assert "companion_apk" in upd["steps"]["artifacts"]
+    assert "plfd_jar" in upd["steps"]["artifacts"]
+    assert load_state()["pending_phone_apk_update"] == "1.1.0"
+
+
+def test_brand_guides_and_adb_error_translation() -> None:
+    assert detect_brand_key("Xiaomi", "Redmi") == "xiaomi"
+    assert detect_brand_key("HUAWEI", "HONOR") == "huawei"
+    assert detect_brand_key("OnePlus", "OPPO") == "oppo"
+
+    e1 = translate_adb_error("error: device unauthorized.", "xiaomi")
+    assert e1["code"] == "ERR_UNAUTHORIZED"
+
+    e2 = translate_adb_error("Failure [INSTALL_FAILED_USER_RESTRICTED]", "xiaomi")
+    assert e2["code"] == "ERR_USB_INSTALL_RESTRICTED"
+    assert "USB 安装" in e2["user_action"]
+
+    e3 = translate_adb_error("java.lang.SecurityException: Injecting to another application requires INJECT_EVENTS", "xiaomi")
+    assert e3["code"] == "ERR_INJECT_EVENTS"
+
+
+def test_wal_strict_checksum_and_committed_frames() -> None:
+    salt1, salt2 = 0x11223344, 0x55667788
+    hdr_prefix = struct.pack(">6I", 0x377F0682, 3007000, PAGE_SIZE, 1, salt1, salt2)
+    c1, c2 = checksum(hdr_prefix, (0, 0), "<")
+    wal = bytearray(hdr_prefix + struct.pack(">2I", c1, c2))
+
+    # Frame 1 (committed, db_size=2)
+    page1 = bytes([0xAB]) * PAGE_SIZE
+    f1_head8 = struct.pack(">2I", 1, 2)
+    s1 = checksum(f1_head8, (c1, c2), "<")
+    s1 = checksum(page1, s1, "<")
+    wal.extend(f1_head8 + struct.pack(">4I", salt1, salt2, s1[0], s1[1]) + page1)
+
+    # Frame 2 (uncommitted, db_size=0) -> must be ignored!
+    page2 = bytes([0xCD]) * PAGE_SIZE
+    f2_head8 = struct.pack(">2I", 2, 0)
+    s2 = checksum(f2_head8, s1, "<")
+    s2 = checksum(page2, s2, "<")
+    wal.extend(f2_head8 + struct.pack(">4I", salt1, salt2, s2[0], s2[1]) + page2)
+
+    frames, db_pages = committed_frames(bytes(wal))
+    assert len(frames) == 1
+    assert frames[0][0] == 1
+    assert db_pages == 2
+
+    # Corrupt 1 byte inside page1 -> checksum must fail loudly
+    bad = bytearray(wal)
+    bad[32 + 24 + 10] ^= 0xFF
+    with pytest.raises(ValueError, match="checksum"):
+        committed_frames(bytes(bad))
+
+
+def test_wechat_keys_storage_and_message_parser(isolated_home: Path) -> None:
+    sample_keys = {"contact/contact.db": {"enc_key": "00" * 32}}
+    p = save_keys(sample_keys)
+    assert p.exists()
+    assert load_keys() == sample_keys
+
+    assert parse_wechat_message(1, "你好世界", False) == ("text", "你好世界")
+    assert parse_wechat_message(1, "wxid_abc:\n群里说一句", True) == ("text", "群里说一句")
+    kind, txt = parse_wechat_message(
+        (2000 << 32) | 49,
+        "<msg><appmsg><wcpayinfo><feedesc>￥200.00</feedesc><pay_memo>聚餐AA</pay_memo></wcpayinfo></appmsg></msg>",
+        False,
+    )
+    assert kind == "transfer"
+    assert "200.00" in txt
+
+
+def test_vault_pack_and_publish_second_brain(isolated_home: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    vault_dir = tmp_path / "obsidian_vault"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(vault_dir)})
+
+    v = init_vault(vault_dir)
+    assert v["ok"] is True
+    assert (vault_dir / ".obsidian" / "app.json").is_file()
+    assert (vault_dir / "AGENTS.md").is_file()
+
+    # Seed mock PC presence & WeChat data
+    (data_dir / "pc").mkdir(parents=True)
+    (data_dir / "pc" / "2026-12-04.jsonl").write_text(
+        json.dumps({"ts": 1, "time": "10:00:00", "app": "VSCode", "title": "daily-pilot"}) + "\n",
+        encoding="utf-8",
+    )
+    (data_dir / "wechat").mkdir(parents=True)
+    (data_dir / "wechat" / "2026-12-04.json").write_text(
+        json.dumps({
+            "chats": [{
+                "username": "wxid_demo",
+                "display_name": "张三",
+                "is_group": False,
+                "messages": [{"time": "2026-12-04 10:15:00", "text": "周五下午三点开会"}],
+            }]
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    packed = pack_day_bundle("2026-12-04")
+    assert packed["ok"] is True
+    assert packed["coverage"]["pc_samples"] == 1
+    assert packed["coverage"]["wechat_chats"] == 1
+    assert "张三" in Path(packed["bundle_md"]).read_text(encoding="utf-8")
+
+    pub = publish_daily_record({
+        "date": "2026-12-04",
+        "summary": "敲定了 Daily Pilot 初版架构。",
+        "timeline": [{"time": "10:15", "title": "沟通会议", "detail": "和张三确认周五三点开会"}],
+        "todos": ["周五 15:00 参加 [[张三]] 的对齐会"],
+        "decisions": ["统一采用 Obsidian 第二大脑作为记录落点"],
+        "people": [{"name": "张三", "note": "约了周五下午三点开会"}],
+    })
+    assert pub["ok"] is True
+    assert Path(pub["daily_md"]).is_file()
+    assert Path(pub["timeline_html"]).is_file()
+    assert (vault_dir / "wiki" / "people" / "张三.md").is_file()
+
+    q = query_vault("周五")
+    assert q["ok"] is True
+    assert len(q["hits"]) >= 2
+
+
+def test_cli_subprocess_smoke(isolated_home: Path) -> None:
+    env = dict(os.environ, DAILY_PILOT_HOME=str(isolated_home), DAILY_PILOT_NO_BG_UPDATE_CHECK="1")
+    for cmd in (
+        [sys.executable, "-m", "daily_pilot", "--json", "doctor"],
+        [sys.executable, "-m", "daily_pilot", "doctor", "--json"],
+    ):
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=20)
+        data = json.loads(p.stdout)
+        assert data["version"] == __version__
+        assert isinstance(data["checks"], list) and len(data["checks"]) >= 6

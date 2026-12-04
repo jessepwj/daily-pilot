@@ -1,0 +1,342 @@
+"""Unified Daily Pilot CLI (`daily-pilot` / `dp` / `python -m daily_pilot`).
+
+Every command automatically appends a zero-latency update notice when any component
+(CLI, skills, dependencies, Android APK, or plfd.jar) has a newer version available.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import __version__
+from daily_pilot.audio.transcribe import transcribe_audio
+from daily_pilot.config import apply_answers, migrate_config, show_redacted_config
+from daily_pilot.doctor import run_doctor
+from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
+from daily_pilot.phone.brands import get_brand_guide
+from daily_pilot.phone.companion import ctl_call, grant_permissions, install_apk, pull_companion_data
+from daily_pilot.phone.control import (
+    enable_wireless,
+    input_text,
+    look_screen,
+    press_key,
+    read_sms_codes,
+    restore_wireless_after_reboot,
+    swipe,
+    take_screenshot,
+    tap_text,
+    tap_xy,
+)
+from daily_pilot.record.collector import run_collect_tick
+from daily_pilot.record.packer import pack_day_bundle
+from daily_pilot.record.publisher import publish_daily_record
+from daily_pilot.record.vault import init_vault, query_vault
+from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
+from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
+from daily_pilot.updater import run_full_update
+from daily_pilot.version_check import get_update_notice, refresh_cache
+from daily_pilot.wechat.exporter import pull_wechat, smoke_test_filehelper
+from daily_pilot.wechat.keys import check_wechat_deps, detect_wechat_installations, extract_windows_keys
+
+
+def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = False) -> int:
+    notice = None if skip_update_notice else get_update_notice(allow_bg_refresh=True)
+    if notice:
+        result = dict(result)
+        result["update_notice"] = notice
+
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if notice:
+            print("\n" + notice["message"])
+    return 0 if result.get("ok", True) else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="daily-pilot",
+        description="Daily Pilot: 安卓手机控制 + 本地微信记录读取 + 轻量化个人记录与 Obsidian 第二大脑",
+    )
+    p.add_argument("--version", action="version", version=f"daily-pilot {__version__}")
+    p.add_argument("--json", action="store_true", dest="as_json", help="输出结构化 JSON（便于 AI 助手解析）")
+
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    # --- doctor ---
+    sub.add_parser("doctor", help="全项红黄绿体检（OS/ADB/手机/微信/ASR/知识库/Skill/版本）")
+
+    # --- setup ---
+    sp_setup = sub.add_parser("setup", help="初始化与写入配置")
+    s_sub = sp_setup.add_subparsers(dest="setup_cmd", required=True)
+    s_sub.add_parser("init", help="初始化默认配置文件与知识库骨架")
+    s_sub.add_parser("show", help="查看当前配置（密钥自动脱敏）")
+    s_apply = s_sub.add_parser("apply", help="由 AI 一次性写入结构化配置 JSON（含密钥）")
+    s_apply.add_argument("--json-data", required=True, help="JSON 字符串或 JSON 文件路径")
+
+    # --- skill ---
+    sp_skill = sub.add_parser("skill", help="管理并同步全部 4 个 Daily Pilot Skill")
+    sk_sub = sp_skill.add_subparsers(dest="skill_cmd", required=True)
+    sk_inst = sk_sub.add_parser("install", help="安装/同步 Skill 到检测到的 AI 助手目录")
+    sk_inst.add_argument("--target", action="append", default=None, help="指定目标目录（可多次传）")
+    sk_inst.add_argument("--symlink", action="store_true", help="优先使用软链")
+    sk_sub.add_parser("status", help="检查各 AI 目录中 Skill 的版本同步状态")
+    sk_sub.add_parser("detect", help="探测本机已安装的 AI 助手技能目录")
+
+    # --- vault (Obsidian Second Brain) ---
+    sp_vault = sub.add_parser("vault", help="Obsidian 第二大脑知识库（claude-obsidian 精简结构）")
+    v_sub = sp_vault.add_subparsers(dest="vault_cmd", required=True)
+    v_init = v_sub.add_parser("init", help="初始化或安全接入已有 Obsidian 知识库")
+    v_init.add_argument("--dir", default=None, help="知识库目录路径（默认 ~/DailyPilotNotes）")
+    v_q = v_sub.add_parser("query", help="检索知识库中的日记、待办、决定与人物")
+    v_q.add_argument("keyword", help="关键词")
+    v_q.add_argument("--dir", default=None)
+
+    # --- phone ---
+    sp_phone = sub.add_parser("phone", help="安卓手机接入、装 App 与日常操控")
+    ph_sub = sp_phone.add_subparsers(dest="phone_cmd", required=True)
+    ph_sub.add_parser("ensure-adb", help="检查并在缺失时自动下载官方 ADB platform-tools")
+    ph_sub.add_parser("devices", help="列出当前连接的安卓设备")
+    ph_guide = ph_sub.add_parser("guide", help="输出指定手机品牌的开发者选项与保活指引")
+    ph_guide.add_argument("--brand", default="xiaomi", choices=["xiaomi", "huawei", "oppo", "vivo", "samsung", "generic"])
+    ph_setup = ph_sub.add_parser("setup", help="一键识别手机、下载预编译伴侣 APK、安装并授全套权限")
+    ph_setup.add_argument("--apk", default=None)
+    ph_setup.add_argument("--serial", default=None)
+    ph_grant = ph_sub.add_parser("grant", help="重新授予伴侣 App 权限与白名单")
+    ph_grant.add_argument("--serial", default=None)
+    ph_grant.add_argument("--brand", default="generic")
+    ph_ctl = ph_sub.add_parser("ctl", help="通过无端口 ContentProvider 与伴侣 App 通信（selftest/status/fix）")
+    ph_ctl.add_argument("method", help="例如 selftest / status / fix")
+    ph_ctl.add_argument("--serial", default=None)
+    ph_look = ph_sub.add_parser("look", help="读取当前屏幕（无障碍树 + 截图 + 跨平台 OCR）")
+    ph_look.add_argument("--serial", default=None)
+    ph_look.add_argument("--no-ocr", action="store_true")
+    ph_shot = ph_sub.add_parser("shot", help="截屏（优先 plfd 快通道）")
+    ph_shot.add_argument("--out", default=None)
+    ph_shot.add_argument("--serial", default=None)
+    ph_tap = ph_sub.add_parser("tap", help="点击坐标或屏幕上的文字")
+    ph_tap.add_argument("--x", type=int, default=None)
+    ph_tap.add_argument("--y", type=int, default=None)
+    ph_tap.add_argument("--text", default=None)
+    ph_tap.add_argument("--serial", default=None)
+    ph_swipe = ph_sub.add_parser("swipe", help="滑动屏幕")
+    ph_swipe.add_argument("x1", type=int)
+    ph_swipe.add_argument("y1", type=int)
+    ph_swipe.add_argument("x2", type=int)
+    ph_swipe.add_argument("y2", type=int)
+    ph_swipe.add_argument("--ms", type=int, default=300)
+    ph_swipe.add_argument("--serial", default=None)
+    ph_type = ph_sub.add_parser("type", help="向当前焦点输入框输入文本")
+    ph_type.add_argument("text")
+    ph_type.add_argument("--serial", default=None)
+    ph_key = ph_sub.add_parser("key", help="发送按键（home/back/enter/power/wakeup）")
+    ph_key.add_argument("keycode")
+    ph_key.add_argument("--serial", default=None)
+    ph_sms = ph_sub.add_parser("sms-codes", help="后台读取最近短信验证码（不打开短信 App）")
+    ph_sms.add_argument("--limit", type=int, default=5)
+    ph_sms.add_argument("--serial", default=None)
+    ph_wl = ph_sub.add_parser("wireless", help="插线状态下开启同 Wi-Fi 无线调试（tcpip 5555）")
+    ph_wl.add_argument("--serial", default=None)
+    ph_rst = ph_sub.add_parser("restore-wireless", help="手机重启后扫描恢复无线调试")
+    ph_rst.add_argument("--ip", default=None)
+    ph_pull = ph_sub.add_parser("pull", help="安全拉取伴侣 App 录音/定位/通知（默认不删手机文件）")
+    ph_pull.add_argument("--serial", default=None)
+
+    # --- wechat ---
+    sp_wx = sub.add_parser("wechat", help="Windows 本地 PC 微信 4.x 只读聊天记录提取与查询")
+    wx_sub = sp_wx.add_subparsers(dest="wechat_cmd", required=True)
+    wx_sub.add_parser("detect", help="检测微信 4.x / 3.x 安装状态与依赖")
+    wx_setup = wx_sub.add_parser("setup", help="提取微信 4.x 密钥并用 Windows DPAPI 保护保存")
+    wx_setup.add_argument("--db-dir", default=None)
+    wx_setup.add_argument("--force", action="store_true")
+    wx_smoke = wx_sub.add_parser("smoke", help="10 秒闭环验收：只读拉取「文件传输助手」最近消息")
+    wx_smoke.add_argument("--hours", type=int, default=24)
+    wx_pull = wx_sub.add_parser("pull", help="按时间窗拉取微信聊天记录（零落盘内存解密）")
+    wx_pull.add_argument("--hours", type=int, default=24)
+    wx_pull.add_argument("--date", default="")
+    wx_pull.add_argument("--chat", default="")
+
+    # --- audio ---
+    sp_audio = sub.add_parser("audio", help="轻量语音切段与转写（默认 MiniMax API）")
+    au_sub = sp_audio.add_subparsers(dest="audio_cmd", required=True)
+    au_tr = au_sub.add_parser("transcribe", help="转写单个音频文件")
+    au_tr.add_argument("file")
+
+    # --- collect ---
+    sp_col = sub.add_parser("collect", help="统一单任务后台轻采集（电脑/手机/微信/ASR）")
+    sp_col.add_argument("--tick", action="store_true", help="执行一次采集心跳")
+    sp_col.add_argument("--install-schedule", action="store_true", help="安装单一后台采集计划任务")
+    sp_col.add_argument("--uninstall-schedule", action="store_true", help="卸载后台采集计划任务")
+    sp_col.add_argument("--schedule-status", action="store_true", help="查看后台采集计划任务状态")
+    sp_col.add_argument("--interval", type=int, default=None, help="采集间隔分钟数（默认 30）")
+
+    # --- record ---
+    sp_rec = sub.add_parser("record", help="个人记录素材打包（给 AI 会话整理）与发布到 Obsidian 第二大脑")
+    rec_sub = sp_rec.add_subparsers(dest="record_cmd", required=True)
+    rec_pack = rec_sub.add_parser("pack", help="打包指定日期全部素材为干净 JSON + Markdown")
+    rec_pack.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
+    rec_pub = rec_sub.add_parser("publish", help="将 AI 整理好的结构化日报写入 Obsidian 知识库并生成本地 HTML 时间线")
+    rec_pub.add_argument("--input", required=True, help="JSON 字符串或 JSON 文件路径")
+    rec_pub.add_argument("--vault", default=None)
+
+    # --- update ---
+    sp_upd = sub.add_parser("update", help="检查更新或一键整体更新（代码 + 依赖 + 全部 Skill + 配置迁移 + APK/plfd）")
+    sp_upd.add_argument("--check", action="store_true", help="立即联网检查最新版本（不执行更新）")
+    sp_upd.add_argument("--check-bg", action="store_true", help=argparse.SUPPRESS)
+    sp_upd.add_argument("--dry-run", action="store_true", help="只预览更新计划，不落盘")
+    sp_upd.add_argument("--manifest-url", default=None, help="自定义 release-manifest.json URL 或本地路径")
+    sp_upd.add_argument("--skip-code", action="store_true", help="跳过代码更新，仅同步 Skill/依赖/APK")
+    sp_upd.add_argument("--no-phone", action="store_true", help="不尝试向当前手机推送 APK")
+
+    return p
+
+
+def _load_json_arg(raw: str) -> dict[str, Any]:
+    p = Path(raw).expanduser()
+    if p.is_file():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return json.loads(raw)
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    as_json_flag = "--json" in raw_argv
+    cleaned_argv = [a for a in raw_argv if a != "--json"]
+    parser = build_parser()
+    args = parser.parse_args(cleaned_argv)
+    as_json = bool(args.as_json) or as_json_flag
+
+    # Background silent update cache refresh (never prints anything)
+    if args.cmd == "update" and args.check_bg:
+        refresh_cache(manifest_url=args.manifest_url, timeout=4.0)
+        return 0
+
+    if args.cmd == "doctor":
+        return _emit(run_doctor(), as_json, skip_update_notice=True)
+
+    if args.cmd == "setup":
+        if args.setup_cmd == "init":
+            m = migrate_config()
+            v = init_vault()
+            return _emit({"ok": True, "config": m, "vault": v}, as_json)
+        if args.setup_cmd == "show":
+            return _emit({"ok": True, **show_redacted_config()}, as_json)
+        if args.setup_cmd == "apply":
+            data = _load_json_arg(args.json_data)
+            return _emit(apply_answers(data), as_json)
+
+    if args.cmd == "skill":
+        if args.skill_cmd == "install":
+            return _emit(install_skills(targets=args.target, prefer_symlink=args.symlink), as_json)
+        if args.skill_cmd == "status":
+            return _emit({"ok": True, **check_skills_status()}, as_json)
+        if args.skill_cmd == "detect":
+            return _emit({"ok": True, "assistants": discover_ai_skill_roots()}, as_json)
+
+    if args.cmd == "vault":
+        if args.vault_cmd == "init":
+            return _emit(init_vault(args.dir), as_json)
+        if args.vault_cmd == "query":
+            return _emit(query_vault(args.keyword, vault_dir=args.dir), as_json)
+
+    if args.cmd == "phone":
+        if args.phone_cmd == "ensure-adb":
+            return _emit(ensure_adb(auto_download=True), as_json)
+        if args.phone_cmd == "devices":
+            return _emit({"ok": True, "devices": list_connected_devices()}, as_json)
+        if args.phone_cmd == "guide":
+            return _emit({"ok": True, "brand": args.brand, "guide": get_brand_guide(args.brand)}, as_json)
+        if args.phone_cmd == "setup":
+            adb_res = ensure_adb(auto_download=True)
+            if not adb_res.get("ok"):
+                return _emit(adb_res, as_json)
+            return _emit(install_apk(apk_path=args.apk, serial=args.serial), as_json)
+        if args.phone_cmd == "grant":
+            return _emit(grant_permissions(serial=args.serial, brand_key=args.brand), as_json)
+        if args.phone_cmd == "ctl":
+            return _emit(ctl_call(args.method, serial=args.serial), as_json)
+        if args.phone_cmd == "look":
+            return _emit(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
+        if args.phone_cmd == "shot":
+            return _emit(take_screenshot(serial=args.serial, out_path=args.out), as_json)
+        if args.phone_cmd == "tap":
+            if args.text:
+                return _emit(tap_text(args.text, serial=args.serial), as_json)
+            if args.x is not None and args.y is not None:
+                return _emit(tap_xy(args.x, args.y, serial=args.serial), as_json)
+            return _emit({"ok": False, "error": "请传入 --text <文字> 或 --x <X> --y <Y>"}, as_json)
+        if args.phone_cmd == "swipe":
+            return _emit(swipe(args.x1, args.y1, args.x2, args.y2, args.ms, serial=args.serial), as_json)
+        if args.phone_cmd == "type":
+            return _emit(input_text(args.text, serial=args.serial), as_json)
+        if args.phone_cmd == "key":
+            return _emit(press_key(args.keycode, serial=args.serial), as_json)
+        if args.phone_cmd == "sms-codes":
+            return _emit(read_sms_codes(limit=args.limit, serial=args.serial), as_json)
+        if args.phone_cmd == "wireless":
+            return _emit(enable_wireless(serial=args.serial), as_json)
+        if args.phone_cmd == "restore-wireless":
+            return _emit(restore_wireless_after_reboot(ip=args.ip), as_json)
+        if args.phone_cmd == "pull":
+            return _emit(pull_companion_data(serial=args.serial), as_json)
+
+    if args.cmd == "wechat":
+        if args.wechat_cmd == "detect":
+            return _emit({"ok": True, "deps": check_wechat_deps(), "installations": detect_wechat_installations()}, as_json)
+        if args.wechat_cmd == "setup":
+            return _emit(extract_windows_keys(db_dir=args.db_dir, force=args.force), as_json)
+        if args.wechat_cmd == "smoke":
+            return _emit(smoke_test_filehelper(hours=args.hours), as_json)
+        if args.wechat_cmd == "pull":
+            return _emit(pull_wechat(hours=args.hours, chat_filter=args.chat, date_str=args.date), as_json)
+
+    if args.cmd == "audio":
+        if args.audio_cmd == "transcribe":
+            return _emit(transcribe_audio(args.file), as_json)
+
+    if args.cmd == "collect":
+        if args.install_schedule:
+            return _emit(install_scheduler(args.interval), as_json)
+        if args.uninstall_schedule:
+            return _emit(uninstall_scheduler(), as_json)
+        if args.schedule_status:
+            return _emit({"ok": True, **scheduler_status()}, as_json)
+        return _emit(run_collect_tick(), as_json)
+
+    if args.cmd == "record":
+        if args.record_cmd == "pack":
+            return _emit(pack_day_bundle(args.date), as_json)
+        if args.record_cmd == "publish":
+            data = _load_json_arg(args.input)
+            return _emit(publish_daily_record(data, vault_dir=args.vault), as_json)
+
+    if args.cmd == "update":
+        if args.check:
+            refreshed = refresh_cache(manifest_url=args.manifest_url, timeout=8.0)
+            notice = get_update_notice(allow_bg_refresh=False)
+            return _emit(
+                {"ok": refreshed.get("ok", False), "cache": refreshed, "update_notice": notice},
+                as_json,
+                skip_update_notice=True,
+            )
+        return _emit(
+            run_full_update(
+                manifest_url=args.manifest_url,
+                dry_run=args.dry_run,
+                skip_code=args.skip_code,
+                push_phone=not args.no_phone,
+            ),
+            as_json,
+            skip_update_notice=True,
+        )
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

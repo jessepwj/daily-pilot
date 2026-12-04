@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "daily-pilot"
+version = "1.0.0"
+description = "AI-assisted Android phone control, local WeChat record reader, and lightweight daily life recorder"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+wechat = [
+    "pycryptodome>=3.20.0",
+    "zstandard>=0.22.0",
+    "silk-python>=0.2.5",
+]
+local-asr = [
+    "faster-whisper>=1.0.0",
+    "numpy>=1.26.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+daily-pilot = "daily_pilot.cli:main"
+dp = "daily_pilot.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["daily_pilot*"]
+
+[tool.setuptools.package-data]
+daily_pilot = ["phone/*.ps1", "phone/*.swift"]

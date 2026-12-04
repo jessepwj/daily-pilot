@@ -1,0 +1,323 @@
+"""Minimal, safe configuration, secrets, device registry, and schema migration."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import platform
+import shutil
+import stat
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import APP_PACKAGE, CONFIG_SCHEMA_VERSION, DEFAULT_GITHUB_REPO
+
+SECRET_KEYS = ("MINIMAX_API_KEY",)
+
+
+def home_dir() -> Path:
+    override = os.environ.get("DAILY_PILOT_HOME")
+    if override:
+        p = Path(override).expanduser()
+    else:
+        p = Path.home() / ".daily-pilot"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def config_path() -> Path:
+    return home_dir() / "config.json"
+
+
+def secrets_path() -> Path:
+    return home_dir() / "secrets.env"
+
+
+def devices_path() -> Path:
+    return home_dir() / "devices.json"
+
+
+def state_path() -> Path:
+    return home_dir() / "state.json"
+
+
+def bin_dir() -> Path:
+    p = home_dir() / "bin"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def default_data_dir() -> str:
+    return str(Path.home() / "DailyPilotData")
+
+
+def default_config() -> dict[str, Any]:
+    is_win = platform.system() == "Windows"
+    return {
+        "schema_version": CONFIG_SCHEMA_VERSION,
+        "user": {
+            "name": "",
+            "timezone": "Asia/Shanghai",
+        },
+        "paths": {
+            "data_dir": default_data_dir(),
+            "output_dir": str(Path.home() / "DailyPilotNotes"),
+        },
+        "ai": {
+            "preferred": "codex",
+            "schedule_mode": "ai-session",
+        },
+        "phone": {
+            "enabled": True,
+            "default_device": "",
+            "app_package": APP_PACKAGE,
+            "allow_control": True,
+            "allow_send": True,
+            "screen_on_guard": True,
+            "delete_after_pull": False,
+            "wireless_prefer": True,
+            "glasses_enabled": False,
+        },
+        "wechat": {
+            "enabled": is_win,
+            "mode": "local" if is_win else "remote",
+            "account_dir": "",
+            "remote_host": "",
+            "remote_user": "",
+            "remote_key": "",
+            "remote_python": "python",
+            "transcribe_voice": True,
+        },
+        "asr": {
+            "provider": "minimax",
+            "minimax_model": "asr-1.0",
+            "minimax_group_id": "",
+            "local_model": "small",
+            "silence_db": -35,
+            "min_silence_sec": 1.2,
+            "max_chunk_sec": 240,
+        },
+        "record": {
+            "tick_interval_minutes": 30,
+            "collect_pc_presence": True,
+            "collect_phone": True,
+            "collect_wechat": is_win,
+            "obsidian_writeback_hook": "",
+        },
+        "update": {
+            "github_repo": DEFAULT_GITHUB_REPO,
+            "check_interval_hours": 12,
+            "auto_remind": True,
+            "channel": "stable",
+        },
+    }
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def load_config() -> dict[str, Any]:
+    cfg = default_config()
+    p = config_path()
+    if p.exists():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg = _deep_merge(cfg, raw)
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(cfg: dict[str, Any], backup: bool = True) -> Path:
+    p = config_path()
+    if backup and p.exists():
+        shutil.copy2(p, p.with_suffix(".json.bak"))
+    merged = _deep_merge(default_config(), cfg)
+    merged["schema_version"] = CONFIG_SCHEMA_VERSION
+    p.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def migrate_config() -> dict[str, Any]:
+    """Migrate user config in-place to CONFIG_SCHEMA_VERSION without losing user values."""
+    p = config_path()
+    if not p.exists():
+        cfg = default_config()
+        save_config(cfg, backup=False)
+        return {"migrated": False, "created": True, "schema_version": CONFIG_SCHEMA_VERSION}
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    old_ver = int(raw.get("schema_version", 0))
+    merged = _deep_merge(default_config(), raw)
+    changed = (old_ver != CONFIG_SCHEMA_VERSION) or (merged != raw)
+    if changed:
+        merged["schema_version"] = CONFIG_SCHEMA_VERSION
+        save_config(merged, backup=True)
+    return {
+        "migrated": changed,
+        "from_version": old_ver,
+        "schema_version": CONFIG_SCHEMA_VERSION,
+    }
+
+
+def get_nested(cfg: dict[str, Any], dotted_key: str, default: Any = None) -> Any:
+    cur: Any = cfg
+    for part in dotted_key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def set_nested(cfg: dict[str, Any], dotted_key: str, value: Any) -> dict[str, Any]:
+    parts = dotted_key.split(".")
+    cur = cfg
+    for part in parts[:-1]:
+        if part not in cur or not isinstance(cur[part], dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = value
+    return cfg
+
+
+def load_secrets() -> dict[str, str]:
+    out: dict[str, str] = {}
+    p = secrets_path()
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k:
+                out[k] = v
+    for k in SECRET_KEYS:
+        if os.environ.get(k):
+            out[k] = os.environ[k]
+    return out
+
+
+def save_secrets(updates: dict[str, str]) -> Path:
+    existing = load_secrets()
+    for k, v in updates.items():
+        if v is None:
+            continue
+        existing[k.strip()] = str(v).strip()
+    p = secrets_path()
+    lines = ["# Daily Pilot secrets (keep private, never commit)"]
+    for k in sorted(existing):
+        lines.append(f"{k}={existing[k]}")
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if platform.system() != "Windows":
+        try:
+            os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+    return p
+
+
+def mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "***"
+    return f"{val[:4]}...{val[-4:]}"
+
+
+def show_redacted_config() -> dict[str, Any]:
+    cfg = load_config()
+    sec = load_secrets()
+    return {
+        "home_dir": str(home_dir()),
+        "config": cfg,
+        "secrets": {k: mask_secret(v) for k, v in sec.items()},
+    }
+
+
+def apply_answers(answers: dict[str, Any]) -> dict[str, Any]:
+    """AI-friendly single-shot configuration writer. Supports dotted keys + `secrets` dict."""
+    cfg = load_config()
+    sec_updates: dict[str, str] = {}
+    for k, v in answers.items():
+        if k == "secrets" and isinstance(v, dict):
+            for sk, sv in v.items():
+                if sv:
+                    sec_updates[sk] = str(sv)
+        elif "." in k:
+            set_nested(cfg, k, v)
+        elif isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k] = _deep_merge(cfg[k], v)
+        else:
+            cfg[k] = v
+    cfg_p = save_config(cfg)
+    sec_p = save_secrets(sec_updates) if sec_updates else secrets_path()
+    return {
+        "ok": True,
+        "config_path": str(cfg_p),
+        "secrets_path": str(sec_p),
+        "secrets_saved": sorted(sec_updates.keys()),
+    }
+
+
+def load_devices() -> dict[str, Any]:
+    p = devices_path()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "devices" in data:
+                return data
+        except Exception:
+            pass
+    return {"default": "", "devices": {}}
+
+
+def save_devices(data: dict[str, Any]) -> Path:
+    p = devices_path()
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def upsert_device(alias: str, info: dict[str, Any], make_default: bool = False) -> dict[str, Any]:
+    reg = load_devices()
+    existing = reg["devices"].get(alias, {})
+    merged = {**existing, **info}
+    reg["devices"][alias] = merged
+    if make_default or not reg.get("default"):
+        reg["default"] = alias
+    save_devices(reg)
+    return reg
+
+
+def load_state() -> dict[str, Any]:
+    p = state_path()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state: dict[str, Any]) -> Path:
+    p = state_path()
+    p.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def update_state(**kwargs: Any) -> dict[str, Any]:
+    st = load_state()
+    st.update(kwargs)
+    save_state(st)
+    return st

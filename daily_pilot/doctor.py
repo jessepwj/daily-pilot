@@ -1,0 +1,197 @@
+"""Structured green/yellow/red diagnostics for humans and AI assistants."""
+
+from __future__ import annotations
+
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import __version__
+from daily_pilot.audio.ffmpeg_util import find_ffmpeg
+from daily_pilot.config import config_path, load_config, load_devices, load_secrets
+from daily_pilot.phone.adb import find_adb, list_connected_devices
+from daily_pilot.scheduler import scheduler_status
+from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots
+from daily_pilot.version_check import get_update_notice
+from daily_pilot.wechat.dpapi import load_keys
+from daily_pilot.wechat.keys import check_wechat_deps, detect_wechat_installations
+
+
+def _item(name: str, level: str, summary: str, fix: str = "", extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    d: dict[str, Any] = {"name": name, "level": level, "summary": summary}
+    if fix:
+        d["fix"] = fix
+    if extra:
+        d["extra"] = extra
+    return d
+
+
+def run_doctor() -> dict[str, Any]:
+    cfg = load_config()
+    sec = load_secrets()
+    checks: list[dict[str, Any]] = []
+
+    # 1. Runtime & config
+    checks.append(_item(
+        "runtime",
+        "green",
+        f"Daily Pilot v{__version__} | {platform.system()} | Python {sys.version.split()[0]}",
+    ))
+    if config_path().exists():
+        checks.append(_item("config", "green", f"配置文件已就绪：{config_path()}"))
+    else:
+        checks.append(_item(
+            "config",
+            "yellow",
+            "尚未初始化配置（正在使用默认配置）",
+            fix="运行 `daily-pilot setup init` 生成配置。",
+        ))
+
+    # 2. Skills sync
+    sk = check_skills_status()
+    if not sk["installed"]:
+        checks.append(_item(
+            "skills",
+            "yellow",
+            "尚未将 4 个 Daily Pilot Skill 安装到 AI 助手目录",
+            fix="运行 `daily-pilot skill install` 自动安装到检测到的 AI 助手（Codex / Claude / Antigravity）。",
+            extra={"detected_assistants": [a for a in discover_ai_skill_roots() if a["detected"]]},
+        ))
+    elif sk["outdated"] or sk["missing"]:
+        checks.append(_item(
+            "skills",
+            "yellow",
+            f"检测到 {len(sk['outdated'])} 个 Skill 落后、{len(sk['missing'])} 个缺失",
+            fix="运行 `daily-pilot skill install` 或 `daily-pilot update` 整体同步。",
+        ))
+    else:
+        checks.append(_item("skills", "green", f"全部 Skill 已同步（v{__version__}，目录：{', '.join(sk['roots'])}）"))
+
+    # 3. Obsidian Second Brain Vault
+    vault_dir = Path(cfg["paths"]["output_dir"]).expanduser()
+    if (vault_dir / "wiki" / "index.md").is_file():
+        checks.append(_item("vault", "green", f"Obsidian 第二大脑知识库已就绪：{vault_dir}"))
+    else:
+        checks.append(_item(
+            "vault",
+            "yellow",
+            f"知识库目录尚未初始化：{vault_dir}",
+            fix="运行 `daily-pilot vault init` 创建 Obsidian 第二大脑基础结构。",
+        ))
+
+    # 4. Android ADB & Phone
+    adb = find_adb()
+    if not adb:
+        checks.append(_item(
+            "adb",
+            "red" if cfg.get("phone", {}).get("enabled", True) else "yellow",
+            "未检测到 adb 工具",
+            fix="运行 `daily-pilot phone ensure-adb` 自动下载官方 platform-tools。",
+        ))
+    else:
+        devs = list_connected_devices()
+        ready = [d for d in devs if d["state"] == "device"]
+        unauth = [d for d in devs if d["state"] == "unauthorized"]
+        if ready:
+            checks.append(_item(
+                "phone",
+                "green",
+                f"已连接 {len(ready)} 台安卓手机：{', '.join(d['serial'] for d in ready)}",
+                extra={"devices": ready},
+            ))
+        elif unauth:
+            checks.append(_item(
+                "phone",
+                "red",
+                f"发现未授权手机：{unauth[0]['serial']}",
+                fix="请在手机屏幕上点「一律允许使用这台计算机进行调试」→「允许」。",
+            ))
+        else:
+            saved = load_devices().get("devices", {})
+            checks.append(_item(
+                "phone",
+                "yellow",
+                f"当前未检测到在线手机（已登记 {len(saved)} 台）",
+                fix="插上 USB 数据线并打开 USB 调试，再运行 `daily-pilot phone setup`。",
+            ))
+
+    # 5. Windows WeChat
+    wx_enabled = bool(cfg.get("wechat", {}).get("enabled", False))
+    wx_mode = cfg.get("wechat", {}).get("mode", "local")
+    if wx_enabled:
+        if wx_mode == "local" and platform.system() == "Windows":
+            deps = check_wechat_deps()
+            scan = detect_wechat_installations()
+            keys = load_keys()
+            if not deps["ok"]:
+                checks.append(_item("wechat", "red", f"缺少微信读取依赖：{', '.join(deps['missing'])}", fix=deps["install_cmd"]))
+            elif not scan["v4_accounts"]:
+                msg = "检测到旧版微信 3.x，请升级到 PC 微信 4.x" if scan["v3_dirs"] else "未找到 PC 微信 4.x 数据目录"
+                checks.append(_item("wechat", "red", msg, fix="安装登录 PC 微信 4.x 后运行 `daily-pilot wechat setup`。"))
+            elif not keys:
+                checks.append(_item("wechat", "yellow", "已找到微信 4.x 目录，但尚未提取解密密钥", fix="运行 `daily-pilot wechat setup` 提取密钥。"))
+            else:
+                checks.append(_item("wechat", "green", f"Windows 本地微信 4.x 已就绪（已保护保存 {len(keys)} 个库密钥）"))
+        elif wx_mode == "remote":
+            host = cfg.get("wechat", {}).get("remote_host", "")
+            checks.append(_item(
+                "wechat",
+                "green" if host else "yellow",
+                f"微信远程模式 -> {host}" if host else "微信处于远程模式但尚未配置 Windows 主机地址",
+                fix="" if host else "配置 `wechat.remote_host` 或改为在 Windows 本机使用。",
+            ))
+        else:
+            checks.append(_item("wechat", "yellow", "当前系统为非 Windows，本地微信直读不可用（可改 remote 或用安卓通知）"))
+    else:
+        checks.append(_item("wechat", "green", "微信读取未开启（按需可随时运行 `daily-pilot wechat setup` 开启）"))
+
+    # 6. ASR (Lightweight MiniMax default)
+    asr_provider = cfg.get("asr", {}).get("provider", "minimax")
+    ffmpeg = find_ffmpeg()
+    if asr_provider == "minimax":
+        has_key = bool(sec.get("MINIMAX_API_KEY"))
+        if has_key and ffmpeg:
+            checks.append(_item("asr", "green", "轻量语音转写已就绪（ffmpeg + MiniMax API）"))
+        else:
+            missing = []
+            if not has_key:
+                missing.append("MINIMAX_API_KEY")
+            if not ffmpeg:
+                missing.append("ffmpeg")
+            checks.append(_item(
+                "asr",
+                "yellow",
+                f"录音转写缺少：{', '.join(missing)}（不影响手机控制和微信文字读取）",
+                fix="运行 `daily-pilot setup apply --json-data '{\"secrets\":{\"MINIMAX_API_KEY\":\"你的Key\"}}'` 或安装 ffmpeg。",
+            ))
+    else:
+        checks.append(_item("asr", "green", f"ASR 已配置为本地模式（{cfg.get('asr', {}).get('local_model', 'small')}）"))
+
+    # 7. Background single-tick collector
+    sched = scheduler_status()
+    if sched.get("installed"):
+        checks.append(_item("scheduler", "green", f"后台轻量采集任务已安装（{sched.get('platform')}）"))
+    else:
+        checks.append(_item(
+            "scheduler",
+            "yellow",
+            "后台采集任务尚未安装（AI 定时会话整理前可顺手采集，或安装单任务后台采集）",
+            fix="运行 `daily-pilot collect install-schedule` 一键安装后台轻采集。",
+        ))
+
+    # 8. Update status
+    notice = get_update_notice(allow_bg_refresh=True)
+    if notice:
+        checks.append(_item("update", "yellow", notice["message"], fix="运行 `daily-pilot update` 整体一键更新。"))
+    else:
+        checks.append(_item("update", "green", f"当前已是已知最新状态（v{__version__}）"))
+
+    reds = sum(1 for c in checks if c["level"] == "red")
+    yellows = sum(1 for c in checks if c["level"] == "yellow")
+    return {
+        "ok": reds == 0,
+        "version": __version__,
+        "summary": {"red": reds, "yellow": yellows, "green": len(checks) - reds - yellows},
+        "checks": checks,
+    }

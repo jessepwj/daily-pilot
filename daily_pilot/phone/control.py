@@ -1,0 +1,321 @@
+"""High-level Android UI control: look, screenshot, tap/tap-text, swipe, type, SMS codes, wireless ADB."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import re
+import socket
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+from daily_pilot.config import home_dir, load_config, load_devices, upsert_device
+from daily_pilot.phone.adb import probe_device_info, resolve_target_serial, run_adb
+from daily_pilot.phone.brands import translate_adb_error
+from daily_pilot.phone.fastdev import fast_screenshot
+from daily_pilot.phone.ocr import run_ocr
+
+
+def _shot_dir() -> Path:
+    d = home_dir() / "shots"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def is_screen_interactive(serial: str) -> bool:
+    p = run_adb(["shell", "dumpsys", "power"], serial=serial, timeout=8)
+    text = p.stdout
+    if "mWakefulness=Awake" in text or "Display Power: state=ON" in text:
+        return True
+    return False
+
+
+def take_screenshot(serial: str | None = None, out_path: str | None = None, use_fastdev: bool = True) -> dict[str, Any]:
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+
+    dest = Path(out_path).expanduser().resolve() if out_path else (_shot_dir() / "latest.png")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    if use_fastdev:
+        jpg = dest.with_suffix(".jpg")
+        if fast_screenshot(dev_serial, jpg):
+            return {"ok": True, "path": str(jpg), "method": "plfd", "serial": dev_serial}
+
+    p = run_adb(["exec-out", "screencap", "-p"], serial=dev_serial, timeout=15, binary=True)
+    if p.returncode != 0 or len(p.stdout) < 500:
+        return {"ok": False, "error": "screencap 失败", "raw": p.stderr.decode("utf-8", errors="ignore")}
+    dest.write_bytes(p.stdout)
+    return {"ok": True, "path": str(dest), "method": "adb_screencap", "serial": dev_serial}
+
+
+def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
+    run_adb(["shell", "uiautomator", "dump", "/sdcard/dp_ui.xml"], serial=serial, timeout=12)
+    cat = run_adb(["shell", "cat", "/sdcard/dp_ui.xml"], serial=serial, timeout=10)
+    xml_text = cat.stdout.strip()
+    if not xml_text.startswith("<"):
+        return []
+    elements: list[dict[str, Any]] = []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    bounds_re = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+    for node in root.iter("node"):
+        text = (node.attrib.get("text") or "").strip()
+        desc = (node.attrib.get("content-desc") or "").strip()
+        clickable = node.attrib.get("clickable") == "true"
+        bounds = node.attrib.get("bounds") or ""
+        if not text and not desc and not clickable:
+            continue
+        m = bounds_re.match(bounds)
+        if not m:
+            continue
+        x1, y1, x2, y2 = map(int, m.groups())
+        if x2 <= x1 or y2 <= y1:
+            continue
+        elements.append({
+            "text": text,
+            "desc": desc,
+            "label": text or desc,
+            "clickable": clickable,
+            "cx": (x1 + x2) // 2,
+            "cy": (y1 + y2) // 2,
+            "bounds": [x1, y1, x2, y2],
+        })
+    return elements
+
+
+def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, Any]:
+    """Capture UI tree + screenshot + optional cross-platform OCR in one call."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+
+    tree = dump_ui_tree(dev_serial)
+    shot = take_screenshot(serial=dev_serial, use_fastdev=True)
+    ocr_rows: list[dict[str, Any]] = []
+    ocr_engine = "skipped"
+    if with_ocr and shot.get("ok"):
+        ocr_res = run_ocr(shot["path"])
+        ocr_rows = ocr_res.get("rows", [])
+        ocr_engine = ocr_res.get("engine", "none")
+
+    return {
+        "ok": True,
+        "serial": dev_serial,
+        "screen_on": is_screen_interactive(dev_serial),
+        "screenshot": shot.get("path", ""),
+        "tree_count": len(tree),
+        "elements": tree[:80],
+        "ocr_engine": ocr_engine,
+        "ocr_rows": ocr_rows[:80],
+    }
+
+
+def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(["shell", "input", "tap", str(x), str(y)], serial=dev_serial, timeout=10)
+    if p.returncode != 0 or "securityexception" in (p.stderr + p.stdout).lower():
+        return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
+    return {"ok": True, "action": "tap", "x": x, "y": y, "serial": dev_serial}
+
+
+def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
+    """Find text on screen via UI tree first, then cross-platform OCR, and tap its center."""
+    view = look_screen(serial=serial, with_ocr=True)
+    if not view.get("ok"):
+        return view
+    dev_serial = view["serial"]
+    q = query.strip().lower()
+
+    for el in view.get("elements", []):
+        if q in (el.get("label") or "").lower():
+            res = tap_xy(el["cx"], el["cy"], serial=dev_serial)
+            res["matched"] = el["label"]
+            res["source"] = "ui_tree"
+            return res
+
+    for row in view.get("ocr_rows", []):
+        if q in str(row.get("text", "")).lower():
+            res = tap_xy(int(row["cx"]), int(row["cy"]), serial=dev_serial)
+            res["matched"] = row["text"]
+            res["source"] = "ocr"
+            return res
+
+    return {
+        "ok": False,
+        "error": f"当前屏幕上未找到包含「{query}」的文字",
+        "screenshot": view.get("screenshot", ""),
+    }
+
+
+def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, serial: str | None = None) -> dict[str, Any]:
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(
+        ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
+        serial=dev_serial,
+        timeout=10,
+    )
+    if p.returncode != 0 or "securityexception" in (p.stderr + p.stdout).lower():
+        return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
+    return {"ok": True, "action": "swipe", "serial": dev_serial}
+
+
+def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    # ASCII uses input text; non-ASCII uses clipboard broadcast or ADBKeyBoard fallback hint
+    if all(ord(ch) < 128 for ch in text):
+        escaped = text.replace(" ", "%s").replace("&", r"\&").replace("'", r"\'")
+        p = run_adb(["shell", "input", "text", escaped], serial=dev_serial, timeout=10)
+        if p.returncode != 0:
+            return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
+        return {"ok": True, "action": "type", "method": "adb_input_text", "serial": dev_serial}
+    # For Chinese text: set clipboard via cmd clipboard + paste (KEYCODE_PASTE = 279)
+    run_adb(["shell", "am", "broadcast", "-a", "ADB_INPUT_TEXT", "--es", "msg", text], serial=dev_serial, timeout=8)
+    return {
+        "ok": True,
+        "action": "type",
+        "method": "adb_broadcast",
+        "note": "已尝试发送中文广播；若输入框未上字，可在手机安装 ADBKeyBoard 或由伴侣剪贴板粘贴。",
+        "serial": dev_serial,
+    }
+
+
+def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:
+    aliases = {
+        "home": "KEYCODE_HOME",
+        "back": "KEYCODE_BACK",
+        "enter": "KEYCODE_ENTER",
+        "power": "KEYCODE_POWER",
+        "recents": "KEYCODE_APP_SWITCH",
+        "wakeup": "KEYCODE_WAKEUP",
+    }
+    code = aliases.get(keycode.lower(), keycode)
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    p = run_adb(["shell", "input", "keyevent", code], serial=target["serial"], timeout=10)
+    if p.returncode != 0:
+        return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
+    return {"ok": True, "action": "key", "keycode": code, "serial": target["serial"]}
+
+
+def read_sms_codes(limit: int = 5, serial: str | None = None) -> dict[str, Any]:
+    """Read recent SMS verification codes in background via content://sms/inbox without opening SMS app."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    p = run_adb(
+        [
+            "shell", "content", "query",
+            "--uri", "content://sms/inbox",
+            "--projection", "date:address:body",
+            "--sort", "date DESC",
+        ],
+        serial=dev_serial,
+        timeout=12,
+    )
+    if p.returncode != 0:
+        return {"ok": False, "error": (p.stderr or p.stdout).strip()}
+
+    items: list[dict[str, Any]] = []
+    code_re = re.compile(r"(?<!\d)(\d{4,6})(?!\d)")
+    for line in p.stdout.splitlines():
+        if not line.startswith("Row:"):
+            continue
+        m_addr = re.search(r"address=([^,]+)", line)
+        m_body = re.search(r"body=(.*)$", line)
+        body = m_body.group(1).strip() if m_body else ""
+        codes = code_re.findall(body)
+        items.append({
+            "address": m_addr.group(1).strip() if m_addr else "",
+            "body": body,
+            "codes": codes,
+        })
+        if len(items) >= limit:
+            break
+    return {"ok": True, "serial": dev_serial, "messages": items}
+
+
+def enable_wireless(serial: str | None = None) -> dict[str, Any]:
+    """Switch a USB-connected phone to wireless ADB (tcpip 5555) and verify LAN connection."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    info = probe_device_info(dev_serial)
+    lan_ip = info.get("lan_ip", "")
+    if not lan_ip:
+        return {"ok": False, "error": "手机未获取局域网 Wi-Fi IP，请先让手机和电脑连到同一个 Wi-Fi。"}
+
+    p = run_adb(["tcpip", "5555"], serial=dev_serial, timeout=10)
+    if p.returncode != 0:
+        return {"ok": False, **translate_adb_error(p.stderr or p.stdout, info.get("brand_key", "generic"))}
+
+    addr = f"{lan_ip}:5555"
+    c = run_adb(["connect", addr], timeout=10)
+    upsert_device(info["alias"], {"lan_ip": lan_ip}, make_default=True)
+    return {
+        "ok": c.returncode == 0 and "connected" in c.stdout.lower(),
+        "wireless_address": addr,
+        "output": (c.stdout + " " + c.stderr).strip(),
+        "hint": "现在可以拔掉 USB 线，手机和电脑在同一个 Wi-Fi 下可直接控制。",
+    }
+
+
+def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768, port_end: int = 47000) -> dict[str, Any]:
+    """After phone reboot, scan Android wireless debugging port on LAN IP and restore tcpip 5555."""
+    host = ip
+    if not host:
+        reg = load_devices()
+        default_alias = reg.get("default", "")
+        entry = reg.get("devices", {}).get(default_alias, {})
+        host = entry.get("lan_ip") or entry.get("tailscale_ip")
+    if not host:
+        return {"ok": False, "error": "未找到已保存的手机 IP，请传入 --ip <手机局域网IP>"}
+
+    def _probe(port: int) -> int | None:
+        try:
+            with socket.create_connection((host, port), timeout=0.18):
+                return port
+        except OSError:
+            return None
+
+    open_ports: list[int] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=200) as ex:
+        for res in ex.map(_probe, range(port_start, port_end)):
+            if res is not None:
+                open_ports.append(res)
+
+    for port in open_ports:
+        addr = f"{host}:{port}"
+        c = run_adb(["connect", addr], timeout=6)
+        if c.returncode == 0 and "connected" in c.stdout.lower():
+            run_adb(["tcpip", "5555"], serial=addr, timeout=10)
+            c2 = run_adb(["connect", f"{host}:5555"], timeout=8)
+            run_adb(["disconnect", addr], timeout=5)
+            return {
+                "ok": "connected" in c2.stdout.lower(),
+                "discovered_port": port,
+                "wireless_address": f"{host}:5555",
+            }
+    return {
+        "ok": False,
+        "code": "ERR_WIRELESS_5555_LOST",
+        "error": f"未在 {host} 发现开放的无线调试端口。请先在手机 Daily Pilot App 点「无线恢复」开关（或开发者选项里开一次无线调试）再重试。",
+    }

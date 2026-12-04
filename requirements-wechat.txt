@@ -1,0 +1,5 @@
+# Windows local WeChat 4.x read-only decryption & voice decoding
+pycryptodome>=3.20.0
+zstandard>=0.22.0
+# Note: install silk-python (import pysilk), NOT the empty 'pysilk' package on PyPI.
+silk-python>=0.2.5

@@ -1,0 +1,2 @@
+# Core runtime uses Python 3.10+ standard library only (zero heavy installs).
+# Optional packages live in requirements-wechat.txt and requirements-local-asr.txt.

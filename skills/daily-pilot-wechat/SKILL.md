@@ -1,0 +1,41 @@
+---
+name: daily-pilot-wechat
+description: 只读提取并整理 Windows PC 微信 4.x 本地聊天记录（零落盘内存解密 + 严格 WAL 校验 + DPAPI 密钥保护，兼支持可选远程 SSH 模式）。当用户说「查一下我微信里和某某聊了什么」「帮我总结今天微信群/私聊」「把微信聊天记到知识库」「微信读不出来了」时触发。
+---
+
+# Daily Pilot 微信聊天记录读取与整理
+
+本模块为**纯只读、零落盘内存解密**读取器，默认面向单机 Windows（无需 SSH/Tailscale），同时也兼容已配置的远程 Windows 模式。
+
+## 交互与自愈原则
+
+1. **先跑工具，遇错自己先诊断**：
+   - 返回 `ERR_NO_WECHAT_KEYS` 或 `ERR_KEY_EXPIRED`（微信重登/升级后常见）：直接引导或执行 `daily-pilot wechat setup --force` 重新提取密钥并加密存盘，再重跑一次验证。
+   - 返回 `missing_key_shards` 非空（微信新建了 `message_N.db` 分片）：同上，运行 `daily-pilot wechat setup --force` 补齐新分片密钥。
+   - 返回 `ERR_WECHAT_3X_UNSUPPORTED`：说明用户还在用旧版微信 3.x，提示升级到官方 PC 微信 4.x。
+   - 返回 `ERR_WECHAT_NOT_RUNNING`：请用户打开电脑微信登录后重试。
+   - 若用户遇到未知版本偏移或环境报错，根据原始错误信息灵活排查，不要只回一句“失败了”。
+2. **给用户简明选择题**：
+   - 当用户只说「帮我看看微信」范围太宽时，给一个 3 选 1 的小选择题：
+     > 你想看哪一块？A. 今天全部重要私聊和群聊摘要（推荐） / B. 查某一个具体联系人或群 / C. 把今天微信里的待办和决定直接存进第二大脑
+3. **诚实说明数据边界**：
+   - 文字、引用、转账、红包、文件标题、合并转发、位置、通话记录都可完整读到；图片/视频原件在数据库里只留占位（`[图片]`），不要脑补图片内容。
+4. **更新提醒**：命令输出若含 `[UPDATE_AVAILABLE]`，顺口问用户是否运行 `daily-pilot update` 整体更新。
+
+---
+
+## 常用命令速查
+
+| 目的 | 命令 |
+|---|---|
+| 检测微信版本、数据目录与依赖 | `daily-pilot wechat detect --json` |
+| 提取/刷新微信 4.x 密钥（DPAPI 加密保存） | `daily-pilot wechat setup --json`（强刷加 `--force`） |
+| 10 秒闭环验收（只查文件传输助手） | `daily-pilot wechat smoke --json` |
+| 拉取最近 N 小时聊天 | `daily-pilot wechat pull --hours 24 --json` |
+| 按日期拉取整天聊天 | `daily-pilot wechat pull --date 2026-12-04 --json` |
+| 只查某个人或某个群 | `daily-pilot wechat pull --hours 72 --chat "张三" --json` |
+
+## 整理与写回知识库
+
+- 读回聊天记录后，按「关键结论 → 谁答应了什么（待办）→ 做了什么决定 → 涉及人物」提炼给用户。
+- 如果产生了重要决定、承诺或待办，主动问一句：「要不要顺手记进你的 Obsidian 第二大脑（`wiki/todos.md` 和对应人物页）？」用户同意就直接用 `daily-pilot record publish` 或写入知识库并回读核对。

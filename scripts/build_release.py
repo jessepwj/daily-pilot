@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Generate release-manifest.json with component versions and SHA256 checksums."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default="jessepwj/daily-pilot")
+    ap.add_argument("--dist-dir", default=str(REPO_ROOT / "dist"))
+    ap.add_argument("--out", default=str(REPO_ROOT / "dist" / "release-manifest.json"))
+    args = ap.parse_args()
+
+    version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    tag = f"v{version}"
+    base_url = f"https://github.com/{args.repo}/releases/download/{tag}"
+    dist = Path(args.dist_dir)
+
+    artifacts: dict[str, dict[str, str]] = {}
+    apk = dist / "daily-pilot-companion.apk"
+    if apk.is_file():
+        artifacts["companion_apk"] = {
+            "version": version,
+            "filename": apk.name,
+            "url": f"{base_url}/{apk.name}",
+            "sha256": sha256_file(apk),
+        }
+    plfd = dist / "plfd.jar"
+    if plfd.is_file():
+        artifacts["plfd_jar"] = {
+            "version": version,
+            "filename": plfd.name,
+            "url": f"{base_url}/{plfd.name}",
+            "sha256": sha256_file(plfd),
+        }
+
+    manifest = {
+        "schema": 1,
+        "version": version,
+        "tag": tag,
+        "published_at": datetime.now(timezone.utc).isoformat(),
+        "repo": args.repo,
+        "components": {
+            "cli_version": version,
+            "skills_version": version,
+            "android_apk_version": version,
+            "plfd_jar_version": version,
+            "config_schema_version": 1,
+        },
+        "artifacts": artifacts,
+    }
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

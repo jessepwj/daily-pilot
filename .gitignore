@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+uv.lock
+dist/
+build/
+
+# Android build outputs & local toolchains
+apps/android-companion/out/
+apps/android-plfd/out/
+*.jks
+*.keystore
+*.apk
+*.dex
+
+# User runtime state, secrets, logs & personal data
+.env
+secrets.env
+config.json
+devices.json
+all_keys.json
+*.dpapi
+.scratch/
+logs/
+.DS_Store
+Thumbs.db

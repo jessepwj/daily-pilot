@@ -1,0 +1,328 @@
+"""Atomic full-stack updater: code + Python deps + AI skills + config schema + APK/plfd + rollback."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import REPO_ROOT, __version__
+from daily_pilot.config import (
+    bin_dir,
+    home_dir,
+    load_config,
+    load_state,
+    migrate_config,
+    update_state,
+)
+from daily_pilot.skill_sync import install_skills
+from daily_pilot.version_check import (
+    compute_deps_hash,
+    fetch_remote_manifest,
+    is_newer,
+    refresh_cache,
+)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download_or_copy(url_or_path: str, dest: Path, expected_sha256: str = "") -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    if url_or_path.startswith(("http://", "https://")):
+        req = urllib.request.Request(
+            url_or_path,
+            headers={"User-Agent": f"daily-pilot/{__version__}"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+    else:
+        src = Path(url_or_path).expanduser()
+        shutil.copy2(src, tmp)
+
+    if expected_sha256:
+        actual = _sha256_file(tmp)
+        if actual.lower() != expected_sha256.lower():
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"SHA256 mismatch for {dest.name}: got {actual}, expected {expected_sha256}")
+    tmp.replace(dest)
+    return dest
+
+
+def _is_git_repo(path: Path) -> bool:
+    return (path / ".git").exists()
+
+
+def _run_git(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _update_code_git(target_tag: str = "") -> dict[str, Any]:
+    status = _run_git(["status", "--porcelain"])
+    if status.returncode != 0:
+        return {"ok": False, "method": "git", "error": status.stderr.strip()}
+    if status.stdout.strip():
+        return {
+            "ok": False,
+            "method": "git",
+            "blocked": True,
+            "error": "工作区存在未提交改动，已阻止覆盖。请先提交/暂存或使用干净安装目录。",
+        }
+    head_before = _run_git(["rev-parse", "HEAD"]).stdout.strip()
+    fetch = _run_git(["fetch", "--tags", "origin"])
+    if fetch.returncode != 0:
+        return {"ok": False, "method": "git", "error": fetch.stderr.strip(), "head_before": head_before}
+
+    if target_tag:
+        ref = target_tag
+    else:
+        ref = "origin/main"
+    merge = _run_git(["merge", "--ff-only", ref])
+    if merge.returncode != 0:
+        return {
+            "ok": False,
+            "method": "git",
+            "error": merge.stderr.strip() or merge.stdout.strip(),
+            "head_before": head_before,
+        }
+    head_after = _run_git(["rev-parse", "HEAD"]).stdout.strip()
+    return {
+        "ok": True,
+        "method": "git",
+        "head_before": head_before,
+        "head_after": head_after,
+        "changed": head_before != head_after,
+    }
+
+
+def _update_code_tarball(tarball_url: str, expected_sha256: str = "") -> dict[str, Any]:
+    """Fallback update for non-git installs (e.g., ZIP/tarball users)."""
+    with tempfile.TemporaryDirectory(prefix="dp-upd-") as td:
+        td_path = Path(td)
+        archive = _download_or_copy(tarball_url, td_path / "release.tar.gz", expected_sha256)
+        extract_dir = td_path / "extract"
+        extract_dir.mkdir()
+        with tarfile.open(archive, "r:gz") as tf:
+            tf.extractall(extract_dir, filter="data")
+        roots = [p for p in extract_dir.iterdir() if p.is_dir()]
+        src_root = roots[0] if len(roots) == 1 else extract_dir
+
+        backup_dir = home_dir() / "update-backup"
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        backup_dir.mkdir(parents=True)
+
+        managed = ("VERSION", "daily_pilot", "skills", "scripts", "requirements.txt", "requirements-wechat.txt")
+        for item in managed:
+            dst = REPO_ROOT / item
+            if dst.exists():
+                if dst.is_dir():
+                    shutil.copytree(dst, backup_dir / item)
+                else:
+                    shutil.copy2(dst, backup_dir / item)
+        try:
+            for item in managed:
+                src = src_root / item
+                if not src.exists():
+                    continue
+                dst = REPO_ROOT / item
+                if dst.is_dir():
+                    shutil.rmtree(dst)
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+        except Exception as exc:
+            # Roll back immediately
+            for item in managed:
+                b = backup_dir / item
+                if not b.exists():
+                    continue
+                dst = REPO_ROOT / item
+                if dst.is_dir():
+                    shutil.rmtree(dst)
+                    shutil.copytree(b, dst)
+                else:
+                    shutil.copy2(b, dst)
+            return {"ok": False, "method": "tarball", "error": str(exc), "rolled_back": True}
+    return {"ok": True, "method": "tarball", "changed": True}
+
+
+def _sync_python_deps(include_wechat: bool = False) -> dict[str, Any]:
+    """Install/update Python dependencies when requirements hash changes."""
+    st = load_state()
+    new_hash = compute_deps_hash()
+    old_hash = st.get("deps_hash", "")
+    reqs = [REPO_ROOT / "requirements.txt"]
+    if include_wechat and (REPO_ROOT / "requirements-wechat.txt").exists():
+        reqs.append(REPO_ROOT / "requirements-wechat.txt")
+
+    has_packages = False
+    for r in reqs:
+        if r.exists():
+            for line in r.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    has_packages = True
+                    break
+
+    if not has_packages or new_hash == old_hash:
+        update_state(deps_hash=new_hash)
+        return {"ok": True, "skipped": True, "deps_hash": new_hash}
+
+    cmd = [sys.executable, "-m", "pip", "install", "--quiet"]
+    for r in reqs:
+        cmd.extend(["-r", str(r)])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
+    update_state(deps_hash=new_hash)
+    return {"ok": True, "skipped": False, "deps_hash": new_hash}
+
+
+def _download_android_artifacts(manifest: dict[str, Any]) -> dict[str, Any]:
+    artifacts = manifest.get("artifacts", {})
+    downloaded: dict[str, Any] = {}
+    bdir = bin_dir()
+
+    for key, fname in (("companion_apk", "daily-pilot-companion.apk"), ("plfd_jar", "plfd.jar")):
+        info = artifacts.get(key)
+        if not isinstance(info, dict) or not info.get("url"):
+            continue
+        dest = bdir / fname
+        _download_or_copy(info["url"], dest, info.get("sha256", ""))
+        downloaded[key] = {
+            "path": str(dest),
+            "version": info.get("version", manifest.get("version", "")),
+            "sha256": _sha256_file(dest),
+        }
+    return downloaded
+
+
+def run_full_update(
+    manifest_url: str | None = None,
+    dry_run: bool = False,
+    skip_code: bool = False,
+    push_phone: bool = True,
+) -> dict[str, Any]:
+    """Execute one-click full-stack update across code, deps, skills, config, and phone artifacts."""
+    cfg = load_config()
+    manifest = fetch_remote_manifest(manifest_url=manifest_url, timeout=15.0)
+    remote_ver = str(manifest.get("version", __version__))
+
+    report: dict[str, Any] = {
+        "ok": True,
+        "current_version": __version__,
+        "target_version": remote_ver,
+        "dry_run": dry_run,
+        "steps": {},
+    }
+
+    if dry_run:
+        report["steps"]["plan"] = {
+            "code_needs_update": is_newer(remote_ver, __version__),
+            "artifacts": list((manifest.get("artifacts") or {}).keys()),
+            "will_sync_skills": True,
+            "will_migrate_config": True,
+        }
+        return report
+
+    head_before = ""
+    code_changed = False
+    if not skip_code and is_newer(remote_ver, __version__):
+        tarball = (manifest.get("artifacts") or {}).get("source_tarball")
+        if _is_git_repo(REPO_ROOT) and not tarball:
+            res = _update_code_git(manifest.get("tag", ""))
+            head_before = res.get("head_before", "")
+            code_changed = bool(res.get("changed"))
+            report["steps"]["code"] = res
+            if not res.get("ok"):
+                report["ok"] = False
+                return report
+        elif isinstance(tarball, dict) and tarball.get("url"):
+            res = _update_code_tarball(tarball["url"], tarball.get("sha256", ""))
+            code_changed = bool(res.get("changed"))
+            report["steps"]["code"] = res
+            if not res.get("ok"):
+                report["ok"] = False
+                return report
+        else:
+            report["steps"]["code"] = {"ok": True, "skipped": True, "reason": "no_remote_source"}
+    else:
+        report["steps"]["code"] = {"ok": True, "skipped": True, "reason": "up_to_date_or_skipped"}
+
+    try:
+        # 2. Sync Python deps
+        include_wx = bool(cfg.get("wechat", {}).get("enabled")) and os.name == "nt"
+        deps_res = _sync_python_deps(include_wechat=include_wx)
+        report["steps"]["deps"] = deps_res
+        if not deps_res.get("ok"):
+            raise RuntimeError(f"Dependency sync failed: {deps_res.get('error')}")
+
+        # 3. Migrate config schema
+        report["steps"]["config"] = migrate_config()
+
+        # 4. Sync ALL installed AI skills
+        report["steps"]["skills"] = install_skills()
+
+        # 5. Download Android APK & plfd.jar artifacts
+        dl = _download_android_artifacts(manifest)
+        report["steps"]["artifacts"] = dl
+
+        if "plfd_jar" in dl:
+            update_state(downloaded_plfd_version=dl["plfd_jar"]["version"])
+
+        if "companion_apk" in dl:
+            apk_ver = dl["companion_apk"]["version"]
+            apk_path = dl["companion_apk"]["path"]
+            update_state(downloaded_apk_version=apk_ver)
+            pushed = False
+            push_info: dict[str, Any] = {"pushed": False}
+            if push_phone:
+                try:
+                    from daily_pilot.phone.adb import list_connected_devices
+                    from daily_pilot.phone.companion import install_apk
+
+                    devs = [d for d in list_connected_devices() if d.get("state") == "device"]
+                    if devs:
+                        push_info = install_apk(apk_path, serial=devs[0]["serial"])
+                        pushed = bool(push_info.get("ok"))
+                except Exception as exc:
+                    push_info = {"pushed": False, "error": str(exc)}
+            if pushed:
+                update_state(installed_apk_version=apk_ver, pending_phone_apk_update="")
+            else:
+                update_state(pending_phone_apk_update=apk_ver)
+                push_info["pending"] = True
+                push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
+            report["steps"]["phone_apk"] = push_info
+
+        # Refresh local version cache
+        refresh_cache(manifest_url=manifest_url, timeout=5.0)
+        return report
+    except Exception as exc:
+        report["ok"] = False
+        report["error"] = str(exc)
+        if code_changed and head_before and _is_git_repo(REPO_ROOT):
+            rb = _run_git(["reset", "--hard", head_before])
+            report["rolled_back"] = rb.returncode == 0
+        return report

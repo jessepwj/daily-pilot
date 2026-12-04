@@ -1,0 +1,263 @@
+"""Cross-platform ADB discovery, automatic platform-tools download, and device routing."""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from daily_pilot.config import bin_dir, load_devices, upsert_device
+from daily_pilot.phone.brands import detect_brand_key, translate_adb_error
+
+PLATFORM_TOOLS_URLS = {
+    "Windows": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
+    "Darwin": "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip",
+    "Linux": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip",
+}
+
+
+def find_adb() -> str | None:
+    exe = "adb.exe" if platform.system() == "Windows" else "adb"
+    local_adb = bin_dir() / "platform-tools" / exe
+    if local_adb.is_file():
+        return str(local_adb)
+    on_path = shutil.which("adb")
+    if on_path:
+        return on_path
+    for env_var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(env_var)
+        if root:
+            p = Path(root).expanduser() / "platform-tools" / exe
+            if p.is_file():
+                return str(p)
+    for guess in (
+        Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / exe,
+        Path.home() / "Android" / "Sdk" / "platform-tools" / exe,
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / exe,
+    ):
+        if guess.is_file():
+            return str(guess)
+    return None
+
+
+def ensure_adb(auto_download: bool = True) -> dict[str, Any]:
+    existing = find_adb()
+    if existing:
+        return {"ok": True, "adb": existing, "downloaded": False}
+    if not auto_download:
+        return {
+            "ok": False,
+            "code": "ERR_NO_ADB",
+            "error": "未找到 adb 工具。运行 `daily-pilot phone ensure-adb` 可自动下载官方 platform-tools。",
+        }
+    system = platform.system()
+    url = PLATFORM_TOOLS_URLS.get(system)
+    if not url:
+        return {"ok": False, "code": "ERR_NO_ADB", "error": f"不支持自动下载 {system} 版 platform-tools"}
+    dest_root = bin_dir()
+    zip_path = dest_root / "platform-tools.zip"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "daily-pilot"})
+        with urllib.request.urlopen(req, timeout=120) as resp, zip_path.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(dest_root)
+        zip_path.unlink(missing_ok=True)
+        exe = "adb.exe" if system == "Windows" else "adb"
+        adb_path = dest_root / "platform-tools" / exe
+        if system != "Windows" and adb_path.exists():
+            adb_path.chmod(adb_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if adb_path.is_file():
+            return {"ok": True, "adb": str(adb_path), "downloaded": True}
+        return {"ok": False, "code": "ERR_NO_ADB", "error": "解压 platform-tools 后仍未找到 adb"}
+    except Exception as exc:
+        zip_path.unlink(missing_ok=True)
+        return {"ok": False, "code": "ERR_NO_ADB", "error": f"自动下载 platform-tools 失败：{exc}"}
+
+
+def run_adb(
+    args: list[str],
+    serial: str | None = None,
+    timeout: float = 20.0,
+    binary: bool = False,
+) -> subprocess.CompletedProcess[Any]:
+    adb = find_adb()
+    if not adb:
+        raise FileNotFoundError("ERR_NO_ADB: adb not found")
+    cmd = [adb]
+    if serial:
+        cmd.extend(["-s", serial])
+    cmd.extend(args)
+    if binary:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def list_connected_devices() -> list[dict[str, Any]]:
+    adb = find_adb()
+    if not adb:
+        return []
+    proc = subprocess.run(
+        [adb, "devices", "-l"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+    out: list[dict[str, Any]] = []
+    for line in proc.stdout.splitlines()[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        serial, state = parts[0], parts[1]
+        meta: dict[str, str] = {}
+        for tok in parts[2:]:
+            if ":" in tok:
+                k, v = tok.split(":", 1)
+                meta[k] = v
+        out.append({
+            "serial": serial,
+            "state": state,
+            "transport": "wireless" if ":" in serial else "usb",
+            "model": meta.get("model", ""),
+            "product": meta.get("product", ""),
+        })
+    return out
+
+
+def cleanup_offline_zombies() -> list[str]:
+    removed: list[str] = []
+    for d in list_connected_devices():
+        if d["state"] == "offline" and d["transport"] == "wireless":
+            try:
+                run_adb(["disconnect", d["serial"]], timeout=5)
+                removed.append(d["serial"])
+            except Exception:
+                pass
+    return removed
+
+
+def probe_device_info(serial: str) -> dict[str, Any]:
+    """Inspect Android manufacturer/model/SDK/resolution/LAN IP and save to devices.json."""
+    def prop(name: str) -> str:
+        p = run_adb(["shell", "getprop", name], serial=serial, timeout=8)
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    manufacturer = prop("ro.product.manufacturer")
+    brand = prop("ro.product.brand")
+    model = prop("ro.product.model")
+    market_name = prop("ro.product.marketname") or prop("ro.config.marketing_name") or model
+    android_ver = prop("ro.build.version.release")
+    sdk_int = prop("ro.build.version.sdk")
+    brand_key = detect_brand_key(manufacturer, brand)
+
+    wm = run_adb(["shell", "wm", "size"], serial=serial, timeout=8).stdout
+    m_size = re.search(r"(\d+)x(\d+)", wm)
+    width, height = (int(m_size.group(1)), int(m_size.group(2))) if m_size else (1080, 2400)
+
+    ip_out = run_adb(["shell", "ip", "-f", "inet", "addr", "show", "wlan0"], serial=serial, timeout=8).stdout
+    m_ip = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", ip_out)
+    lan_ip = m_ip.group(1) if m_ip else ""
+
+    ts_out = run_adb(["shell", "ip", "-f", "inet", "addr"], serial=serial, timeout=8).stdout
+    m_ts = re.search(r"inet\s+(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)/", ts_out)
+    tailscale_ip = m_ts.group(1) if m_ts else ""
+
+    info = {
+        "serial": serial if ":" not in serial else "",
+        "usb_serial": serial if ":" not in serial else "",
+        "brand": brand,
+        "manufacturer": manufacturer,
+        "brand_key": brand_key,
+        "model": model,
+        "market_name": market_name,
+        "android_version": android_ver,
+        "sdk": int(sdk_int) if sdk_int.isdigit() else 0,
+        "width": width,
+        "height": height,
+        "lan_ip": lan_ip,
+        "tailscale_ip": tailscale_ip,
+    }
+    alias = re.sub(r"[^a-zA-Z0-9_-]+", "_", (market_name or serial)).strip("_").lower() or "main"
+    upsert_device(alias, info, make_default=True)
+    info["alias"] = alias
+    return info
+
+
+def resolve_target_serial(explicit: str | None = None) -> dict[str, Any]:
+    """Select best active ADB serial (explicit -> USB -> LAN -> Tailscale) or return diagnostic error."""
+    if not find_adb():
+        return {
+            "ok": False,
+            "code": "ERR_NO_ADB",
+            "title": "未安装 adb 工具",
+            "user_action": "运行 `daily-pilot phone ensure-adb` 自动下载官方 ADB 工具。",
+        }
+
+    cleanup_offline_zombies()
+    devs = list_connected_devices()
+    if explicit:
+        for d in devs:
+            if d["serial"] == explicit:
+                if d["state"] == "device":
+                    return {"ok": True, "serial": explicit, "transport": d["transport"]}
+                return {"ok": False, **translate_adb_error(d["state"])}
+        # Allow alias lookup
+        reg = load_devices().get("devices", {})
+        if explicit in reg:
+            entry = reg[explicit]
+            return _connect_registered(entry)
+        return {"ok": False, **translate_adb_error("device not found")}
+
+    ready = [d for d in devs if d["state"] == "device"]
+    if ready:
+        # Prefer USB over wireless
+        ready.sort(key=lambda x: 0 if x["transport"] == "usb" else 1)
+        return {"ok": True, "serial": ready[0]["serial"], "transport": ready[0]["transport"]}
+
+    unauth = [d for d in devs if d["state"] == "unauthorized"]
+    if unauth:
+        return {"ok": False, **translate_adb_error("unauthorized")}
+
+    # Try saved default device over LAN / Tailscale
+    reg = load_devices()
+    default_alias = reg.get("default", "")
+    if default_alias and default_alias in reg.get("devices", {}):
+        res = _connect_registered(reg["devices"][default_alias])
+        if res.get("ok"):
+            return res
+
+    return {"ok": False, **translate_adb_error("no devices/emulators found")}
+
+
+def _connect_registered(entry: dict[str, Any]) -> dict[str, Any]:
+    candidates: list[tuple[str, str]] = []
+    if entry.get("lan_ip"):
+        candidates.append((f"{entry['lan_ip']}:5555", "lan"))
+    if entry.get("tailscale_ip"):
+        candidates.append((f"{entry['tailscale_ip']}:5555", "tailscale"))
+    last_err = "no devices/emulators found"
+    for addr, mode in candidates:
+        p = run_adb(["connect", addr], timeout=6)
+        if p.returncode == 0 and ("connected to" in p.stdout.lower() or "already connected" in p.stdout.lower()):
+            return {"ok": True, "serial": addr, "transport": mode}
+        last_err = (p.stdout + " " + p.stderr).strip() or last_err
+    return {"ok": False, **translate_adb_error(last_err, entry.get("brand_key", "generic"))}
