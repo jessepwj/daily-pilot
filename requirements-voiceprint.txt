@@ -1,0 +1,4 @@
+# Optional ultra-light speaker voiceprint recognition (<80MB total, zero PyTorch)
+# Uses CAM++ 192-dim Chinese speaker embedding ONNX model via sherpa-onnx.
+sherpa-onnx>=1.10.0
+numpy>=1.24.0

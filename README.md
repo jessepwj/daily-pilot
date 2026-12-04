@@ -6,10 +6,10 @@
 
 让你的 AI 助手（默认 **Codex**，同时兼容 **Claude Code / Antigravity / Cursor**）手把手带你装好并日常使用的个人效率工具箱：
 
-1. **安卓手机控制（仅支持 Android 8.0+，不支持 iPhone）**：插上 USB 线由 AI 一步步引导接入、开权限前先给透明说明（**短信读取默认关闭**，按需开启）、自动下载预编译伴侣 App（无需装 JDK/Android SDK）、支持 14KB 快通道截屏、Windows/macOS 原生 OCR 读屏、点击滑动、同 Wi-Fi 无线连接与重启后免插线恢复，以及可选的**出门 5G 跨网远程控制（Tailscale 一键配置与校验）**。
+1. **安卓手机控制与录音隐私管理（仅支持 Android 8.0+，不支持 iPhone）**：插上 USB 线由 AI 一步步引导接入、开权限前先给透明说明（**短信读取默认关闭**，按需开启）、自动下载预编译伴侣 App（无需装 JDK/Android SDK）、支持 14KB 快通道截屏、Windows/macOS 原生 OCR 读屏、点击滑动、同 Wi-Fi 无线连接与重启后免插线恢复、全天环境录音遥控、夜间/在家不录与常去地点配置、手机自带电话/微信通话双声道录音拉取与分边，以及可选的**出门 5G 跨网远程控制（Tailscale 一键配置与校验）**。
 2. **Windows PC 微信 4.x 只读记录提取**：单机 Windows 开箱直读（零 SSH、零落盘内存解密、严格 WAL 校验、Windows DPAPI 加密保护密钥，同时保留远程 SSH 模式）。
-3. **轻量化个人记录 + Obsidian 第二大脑**：ASR 默认推荐 **MiniMax API**（最便宜套餐就行），同时兼容用户手头已有的其他 OpenAI 兼容语音套餐（如硅基流动 SenseVoice / Groq / OpenAI，支持一键实测调用），并自带 **<1GB 纯本地 CPU 备选**（`faster-whisper small int8`，免装 PyTorch）；单任务后台轻采集，由你当前正在用的 AI 助手（及其定时会话）直接整理并沉淀进 Obsidian 知识库（`claude-obsidian` 精简结构）+ 本地 HTML 时间线网页。
-4. **运行即反馈更新 + 一键整体更新**：任意命令执行完自动提示是否有新版（含核心代码、4 个 Skill、依赖、手机 App），运行 `daily-pilot update` 一次性整体同步，失败自动回滚。
+3. **轻量化个人记录 + Obsidian 第二大脑（越用越好用）**：ASR 默认推荐 **MiniMax API**（最便宜套餐就行），同时兼容其他 OpenAI 兼容语音套餐（硅基流动 SenseVoice / Groq / OpenAI），并自带 **<1GB 纯本地 CPU 备选**（`faster-whisper small int8`）与可选 **<80MB 轻量 ONNX 声纹识别**（免 PyTorch，自动标出本人说话）；单任务后台轻采集，由你当前的 AI 助手直接整理进 Obsidian 知识库（`claude-obsidian` 精简结构）+ 本地 HTML 时间线网页，并在每次整理后基于真实数据给出 1–2 条可一键执行的配置优化建议。
+4. **自动检查更新 + 由用户决定是否一键升级**：每条命令自动附带 0ms 缓存检查（并附独立检查脚本 `scripts/check_update.py` 与 `daily-pilot check-update`），检测到新版时输出 `[daily-pilot:update]` 提示版本号与亮点，由用户自己决定是否运行 `daily-pilot update` 整体更新（代码 + 4 个 Skill + 依赖 + 手机 App，失败自动回滚）。
 
 ---
 
@@ -46,15 +46,20 @@ AI 会自动触发 `daily-pilot-setup` Skill：先自动体检，再出 1-2 道�
 ```bash
 daily-pilot doctor                  # 全项红黄绿体检
 daily-pilot verify                  # 真可用通关验收（确保每项能力实测跑通，输出 ready_to_exit）
+daily-pilot check-update            # 快速检查是否有新版（不自动升级，由用户决定）
 daily-pilot setup init              # 初始化配置与 Obsidian 第二大脑
 daily-pilot phone setup             # 自动下 ADB + 预编译 APK 并装好授权
 daily-pilot phone look              # 读屏（无障碍树 + 截屏 + 跨平台 OCR）
+daily-pilot phone rec status        # 查看/开关/暂停伴侣 App 全天环境录音
+daily-pilot phone call-rec          # 查看手机自带电话/微信通话录音状态与品牌开启指引
+daily-pilot phone privacy show      # 查看夜间停录时段、家位置/Wi-Fi 与常去地点配置
+daily-pilot voiceprint status       # 查看轻量免 PyTorch 声纹识别（<80MB CAM++ ONNX）状态
 daily-pilot wechat setup            # Windows 本地微信 4.x 提取密钥（DPAPI 加密）
 daily-pilot wechat smoke            # 10 秒验收：只读查「文件传输助手」
 daily-pilot collect --tick          # 统一单次轻采集（电脑/手机/微信/ASR）
-daily-pilot record pack             # 打包当天素材供 AI 会话直接整理
+daily-pilot record pack             # 打包当天素材 + 自动生成可顺手优化建议
 daily-pilot vault query "关键词"     # 检索 Obsidian 第二大脑
 daily-pilot update                  # 一键整体更新（代码 + Skill + 依赖 + 手机 App）
 ```
 
-> 进阶能力（可选，默认关闭不影响正常使用）：AI 智能眼镜拍照（在伴侣 App 设置中开启）、Tailscale 跨网控制、Mac 远程连 Windows 微信、纯本地 `faster-whisper` 离线转写（`pip install -r requirements-local-asr.txt`）。
+> 进阶能力（可选，默认关闭不影响正常使用）：轻量 ONNX 声纹识别（`pip install -r requirements-voiceprint.txt`）、纯本地 `faster-whisper` 离线转写（`pip install -r requirements-local-asr.txt`）、Tailscale 出门 5G 远程控制、AI 智能眼镜拍照（伴侣 App 设置中开启）、Mac 远程连 Windows 微信。

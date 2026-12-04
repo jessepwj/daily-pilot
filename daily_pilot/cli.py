@@ -14,11 +14,21 @@ from typing import Any
 
 from daily_pilot import __version__
 from daily_pilot.audio.transcribe import transcribe_audio
+from daily_pilot.audio.voiceprint import enroll_voiceprint, setup_voiceprint, voiceprint_status
 from daily_pilot.config import apply_answers, migrate_config, show_redacted_config
 from daily_pilot.doctor import run_doctor
 from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
 from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
-from daily_pilot.phone.companion import ctl_call, grant_permissions, install_apk, pull_companion_data
+from daily_pilot.phone.companion import (
+    call_rec_status,
+    configure_privacy,
+    ctl_call,
+    get_privacy_settings,
+    grant_permissions,
+    install_apk,
+    pull_companion_data,
+    rec_control,
+)
 from daily_pilot.phone.control import (
     enable_wireless,
     input_text,
@@ -33,7 +43,7 @@ from daily_pilot.phone.control import (
 )
 from daily_pilot.phone.remote import setup_phone_remote_tailscale
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
-from daily_pilot.record.packer import pack_day_bundle
+from daily_pilot.record.packer import dismiss_optimization_hint, pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
 from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
@@ -162,8 +172,27 @@ def build_parser() -> argparse.ArgumentParser:
     ph_rmt.add_argument("--serial", default=None)
     ph_rst = ph_sub.add_parser("restore-wireless", help="手机重启后扫描恢复无线调试")
     ph_rst.add_argument("--ip", default=None)
-    ph_pull = ph_sub.add_parser("pull", help="安全拉取伴侣 App 录音/定位/通知（默认不删手机文件）")
+    ph_pull = ph_sub.add_parser("pull", help="安全拉取伴侣 App 录音/定位/通知及系统通话录音（默认不删手机文件）")
     ph_pull.add_argument("--serial", default=None)
+    ph_rec = ph_sub.add_parser("rec", help="控制伴侣 App 全天环境录音（on/off/status/start/stop/pause/resume）")
+    ph_rec.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "start", "stop", "pause", "resume"])
+    ph_rec.add_argument("--minutes", type=int, default=0, help="暂停/停止/强制录制的分钟数")
+    ph_rec.add_argument("--serial", default=None)
+    ph_crec = ph_sub.add_parser("call-rec", help="检查手机自带电话/微信通话自动录音状态并给出该品牌开启指引")
+    ph_crec.add_argument("--serial", default=None)
+    ph_priv = ph_sub.add_parser("privacy", help="查看或配置录音静默时段、在家不录、常去地点与隐私通知屏蔽")
+    priv_sub = ph_priv.add_subparsers(dest="privacy_cmd", required=True)
+    priv_show = priv_sub.add_parser("show", help="查看当前录音静默时段、家位置/Wi-Fi与地点配置")
+    priv_show.add_argument("--serial", default=None)
+    priv_set = priv_sub.add_parser("set", help="设置夜间停录时段、把当前位置/Wi-Fi设为家、添加常去地点或屏蔽通知")
+    priv_set.add_argument("--night", default=None, help="夜间停录时段，如 23:00-07:00，或传 off 关闭")
+    priv_set.add_argument("--night-home-only", default=None, choices=["true", "false"], help="true=夜间只在家停录；false=到点一律停录")
+    priv_set.add_argument("--home-here", action="store_true", help="把手机当前定位与当前 Wi-Fi 一键设为「家」")
+    priv_set.add_argument("--home-wifi", default=None, help="手动指定家里 Wi-Fi 名称（多个用逗号分隔）")
+    priv_set.add_argument("--home-radius", type=int, default=None, help="家的判定半径（米，默认 300）")
+    priv_set.add_argument("--add-place", default=None, help="把当前位置/Wi-Fi 添加为常去地点，如 公司:work 或 健身房:known")
+    priv_set.add_argument("--skip-notif", default=None, help="屏蔽不记录通知的应用包名（多个用逗号分隔）")
+    priv_set.add_argument("--serial", default=None)
 
     # --- wechat ---
     sp_wx = sub.add_parser("wechat", help="Windows 本地 PC 微信 4.x 只读聊天记录提取与查询")
@@ -185,6 +214,16 @@ def build_parser() -> argparse.ArgumentParser:
     au_tr = au_sub.add_parser("transcribe", help="转写单个音频文件")
     au_tr.add_argument("file")
 
+    # --- voiceprint ---
+    sp_vp = sub.add_parser("voiceprint", help="可选：超轻量免 PyTorch 声纹识别（<80MB CAM++ ONNX，自动标出本人说话）")
+    vp_sub = sp_vp.add_subparsers(dest="vp_cmd", required=True)
+    vp_sub.add_parser("status", help="查看声纹依赖、28MB 模型与已注册声纹档案")
+    vp_sub.add_parser("setup", help="验证轻量依赖并自动下载 28MB CAM++ ONNX 中文声纹模型")
+    vp_en = vp_sub.add_parser("enroll", help="从一段 30 秒以上单人语音注册声纹（默认名称「本人」）")
+    vp_en.add_argument("file", help="清晰的单人音频路径（m4a/mp3/wav）")
+    vp_en.add_argument("--name", default="本人", help="说话人名称（默认 本人）")
+    vp_en.add_argument("--append", action="store_true", help="向已有声纹追加一个新场景原型（如轻声/室外）")
+
     # --- collect ---
     sp_col = sub.add_parser("collect", help="统一单任务后台轻采集（电脑/手机/微信/ASR）")
     sp_col.add_argument("--tick", action="store_true", help="执行一次采集心跳")
@@ -203,6 +242,13 @@ def build_parser() -> argparse.ArgumentParser:
     rec_pub = rec_sub.add_parser("publish", help="将 AI 整理好的结构化日报写入 Obsidian 知识库并生成本地 HTML 时间线")
     rec_pub.add_argument("--input", required=True, help="JSON 字符串或 JSON 文件路径")
     rec_pub.add_argument("--vault", default=None)
+    rec_dis = rec_sub.add_parser("dismiss-hint", help="忽略某条整理后的配置优化建议（以后不再重复提醒）")
+    rec_dis.add_argument("hint_id", help="建议 ID，例如 rec_night_privacy / voiceprint_self")
+
+    # --- check-update (fast Ego-style check shortcut) ---
+    sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本，不自动更新")
+    sp_chk.add_argument("--force", action="store_true", help="忽略 12 小时缓存，立即联网检查")
+    sp_chk.add_argument("--manifest-url", default=None)
 
     # --- update ---
     sp_upd = sub.add_parser("update", help="检查更新或一键整体更新（代码 + 依赖 + 全部 Skill + 配置迁移 + APK/plfd）")
@@ -328,6 +374,28 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(restore_wireless_after_reboot(ip=args.ip), as_json)
         if args.phone_cmd == "pull":
             return _emit(pull_companion_data(serial=args.serial), as_json)
+        if args.phone_cmd == "rec":
+            return _emit(rec_control(action=args.action, minutes=args.minutes, serial=args.serial), as_json)
+        if args.phone_cmd == "call-rec":
+            return _emit(call_rec_status(serial=args.serial), as_json)
+        if args.phone_cmd == "privacy":
+            if args.privacy_cmd == "show":
+                return _emit(get_privacy_settings(serial=args.serial), as_json)
+            if args.privacy_cmd == "set":
+                nho = None if args.night_home_only is None else (args.night_home_only == "true")
+                return _emit(
+                    configure_privacy(
+                        serial=args.serial,
+                        night_range=args.night,
+                        night_home_only=nho,
+                        home_here=args.home_here,
+                        home_wifi=args.home_wifi,
+                        home_radius=args.home_radius,
+                        add_place=args.add_place,
+                        skip_notif_pkg=args.skip_notif,
+                    ),
+                    as_json,
+                )
 
     if args.cmd == "wechat":
         if args.wechat_cmd == "detect":
@@ -342,6 +410,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "audio":
         if args.audio_cmd == "transcribe":
             return _emit(transcribe_audio(args.file), as_json)
+
+    if args.cmd == "voiceprint":
+        if args.vp_cmd == "status":
+            return _emit(voiceprint_status(), as_json)
+        if args.vp_cmd == "setup":
+            return _emit(setup_voiceprint(), as_json)
+        if args.vp_cmd == "enroll":
+            return _emit(enroll_voiceprint(args.file, name=args.name, append=args.append), as_json)
 
     if args.cmd == "collect":
         if args.install_schedule:
@@ -360,6 +436,35 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_cmd == "publish":
             data = _load_json_arg(args.input)
             return _emit(publish_daily_record(data, vault_dir=args.vault), as_json)
+        if args.record_cmd == "dismiss-hint":
+            return _emit(dismiss_optimization_hint(args.hint_id), as_json)
+
+    if args.cmd == "check-update":
+        if args.force:
+            refreshed = refresh_cache(manifest_url=args.manifest_url, timeout=6.0)
+            notice = get_update_notice(allow_bg_refresh=False)
+            return _emit(
+                {
+                    "ok": refreshed.get("ok", False),
+                    "current_version": __version__,
+                    "update_available": bool(notice),
+                    "update_notice": notice,
+                    "cache": refreshed,
+                },
+                as_json,
+                skip_update_notice=True,
+            )
+        notice = get_update_notice(allow_bg_refresh=True)
+        return _emit(
+            {
+                "ok": True,
+                "current_version": __version__,
+                "update_available": bool(notice),
+                "update_notice": notice,
+            },
+            as_json,
+            skip_update_notice=True,
+        )
 
     if args.cmd == "update":
         if args.check:

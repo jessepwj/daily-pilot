@@ -48,13 +48,34 @@ def _multipart_post(
         return json.loads(resp.read().decode("utf-8"))
 
 
+def parse_minimax_segments(res: dict[str, Any], offset_sec: float = 0.0) -> list[dict[str, Any]]:
+    """Extract structured sentence segments (`start`, `end`, `speaker`, `text`) from ASR JSON."""
+    segs = res.get("segments")
+    out: list[dict[str, Any]] = []
+    if isinstance(segs, list) and segs:
+        for s in segs:
+            if not isinstance(s, dict):
+                continue
+            txt = str(s.get("text", "")).strip()
+            if not txt:
+                continue
+            item: dict[str, Any] = {
+                "start": round(float(s.get("start", 0.0) or 0.0) + offset_sec, 2),
+                "end": round(float(s.get("end", 0.0) or 0.0) + offset_sec, 2),
+                "text": txt,
+            }
+            spk = str(s.get("speaker") or s.get("spk") or "").strip()
+            if spk:
+                item["speaker"] = spk
+            out.append(item)
+    return out
+
+
 def parse_minimax_response(res: dict[str, Any]) -> str:
     """Extract clean transcript text from MiniMax `verbose_json` or `text` payload."""
-    segs = res.get("segments")
-    if isinstance(segs, list) and segs:
-        parts = [str(s.get("text", "")).strip() for s in segs if isinstance(s, dict) and str(s.get("text", "")).strip()]
-        if parts:
-            return "\n".join(parts)
+    segs = parse_minimax_segments(res)
+    if segs:
+        return "\n".join(s["text"] for s in segs)
     direct = res.get("text") or (res.get("data", {}).get("text") if isinstance(res.get("data"), dict) else "")
     return str(direct or "").strip()
 
@@ -181,7 +202,47 @@ def transcribe_file_local(audio_path: Path) -> dict[str, Any]:
     return {"ok": True, "provider": "local", "model": model_name, "text": text}
 
 
-def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
+def _format_transcript_lines(segments: list[dict[str, Any]], fallback_text: str = "") -> str:
+    if not segments:
+        return fallback_text
+    lines: list[str] = []
+    for s in segments:
+        txt = str(s.get("text", "")).strip()
+        if not txt:
+            continue
+        tag = s.get("side") or s.get("speaker_match") or s.get("speaker") or ""
+        if tag:
+            lines.append(f"[{tag}] {txt}")
+        else:
+            lines.append(txt)
+    return "\n".join(lines) if lines else fallback_text
+
+
+def _postprocess_segments(audio_path: Path, segments: list[dict[str, Any]], source_kind: str = "rec") -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    if not segments:
+        return meta
+    try:
+        from daily_pilot.audio.call_sides import annotate_stereo_segments, is_stereo
+
+        if source_kind in ("call", "app_call") or is_stereo(audio_path):
+            side_stats = annotate_stereo_segments(audio_path, segments)
+            if any(side_stats.get(k, 0) > 0 for k in ("对方", "本方", "双方")):
+                meta["stereo_sides"] = side_stats
+    except Exception:
+        pass
+    try:
+        from daily_pilot.audio.voiceprint import annotate_voiceprint_segments
+
+        vp_stats = annotate_voiceprint_segments(audio_path, segments)
+        if vp_stats.get("applied"):
+            meta["voiceprint"] = vp_stats
+    except Exception:
+        pass
+    return meta
+
+
+def transcribe_audio(audio_path: str | Path, source_kind: str = "rec") -> dict[str, Any]:
     """Split long audio with ffmpeg silencedetect and transcribe each speech chunk."""
     p = Path(audio_path).expanduser().resolve()
     if not p.is_file():
@@ -190,7 +251,7 @@ def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
     cfg = load_config().get("asr", {})
     provider = str(cfg.get("provider") or "minimax").strip().lower()
     if provider == "none":
-        return {"ok": True, "provider": "none", "file": str(p), "segments": [], "text": ""}
+        return {"ok": True, "provider": "none", "file": str(p), "source_kind": source_kind, "segments": [], "text": ""}
 
     if provider == "local":
         fn = transcribe_file_local
@@ -203,12 +264,19 @@ def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
     if p.stat().st_size < 2 * 1024 * 1024 or not find_ffmpeg():
         res = fn(p)
         if res.get("ok"):
+            raw_obj = res.get("raw") if isinstance(res.get("raw"), dict) else {}
+            out_segs = parse_minimax_segments(raw_obj, offset_sec=0.0)
+            if not out_segs and res.get("text"):
+                out_segs = [{"start": 0.0, "end": 0.0, "text": res["text"]}]
+            extra = _postprocess_segments(p, out_segs, source_kind=source_kind)
             return {
                 "ok": True,
                 "provider": provider,
                 "file": str(p),
-                "segments": [{"start": 0.0, "end": 0.0, "text": res["text"]}] if res.get("text") else [],
-                "text": res.get("text", ""),
+                "source_kind": source_kind,
+                "segments": out_segs,
+                "text": _format_transcript_lines(out_segs, res.get("text", "")),
+                **extra,
             }
         return res
 
@@ -219,7 +287,7 @@ def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
         max_chunk_sec=float(cfg.get("max_chunk_sec", 240)),
     )
     if not segs:
-        return {"ok": True, "provider": provider, "file": str(p), "segments": [], "text": ""}
+        return {"ok": True, "provider": provider, "file": str(p), "source_kind": source_kind, "segments": [], "text": ""}
 
     out_segs: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="dp-asr-") as td:
@@ -228,14 +296,21 @@ def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
             r = fn(chunk_mp3)
             if not r.get("ok"):
                 return r
-            if r.get("text"):
+            raw_obj = r.get("raw") if isinstance(r.get("raw"), dict) else {}
+            sub_segs = parse_minimax_segments(raw_obj, offset_sec=st)
+            if sub_segs:
+                out_segs.extend(sub_segs)
+            elif r.get("text"):
                 out_segs.append({"start": round(st, 1), "end": round(en, 1), "text": r["text"]})
 
-    full_text = "\n".join(s["text"] for s in out_segs)
+    extra = _postprocess_segments(p, out_segs, source_kind=source_kind)
+    full_text = _format_transcript_lines(out_segs)
     return {
         "ok": True,
         "provider": provider,
         "file": str(p),
+        "source_kind": source_kind,
         "segments": out_segs,
         "text": full_text,
+        **extra,
     }

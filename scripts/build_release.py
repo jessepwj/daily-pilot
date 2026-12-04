@@ -25,6 +25,7 @@ def main() -> int:
     ap.add_argument("--repo", default="jessepwj/daily-pilot")
     ap.add_argument("--dist-dir", default=str(REPO_ROOT / "dist"))
     ap.add_argument("--out", default=str(REPO_ROOT / "dist" / "release-manifest.json"))
+    ap.add_argument("--notes", default="", help="一句话中文版本亮点（用于更新提醒展示给用户）")
     args = ap.parse_args()
 
     version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -56,6 +57,7 @@ def main() -> int:
         "tag": tag,
         "published_at": datetime.now(timezone.utc).isoformat(),
         "repo": args.repo,
+        "notes": args.notes.strip(),
         "components": {
             "cli_version": version,
             "skills_version": version,

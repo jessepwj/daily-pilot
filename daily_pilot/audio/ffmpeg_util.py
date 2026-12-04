@@ -20,8 +20,16 @@ def find_ffmpeg() -> str | None:
     return shutil.which("ffmpeg")
 
 
+def find_ffprobe() -> str | None:
+    exe = "ffprobe.exe" if platform.system() == "Windows" else "ffprobe"
+    local_bin = bin_dir() / exe
+    if local_bin.is_file():
+        return str(local_bin)
+    return shutil.which("ffprobe")
+
+
 def probe_duration_sec(audio_path: Path) -> float:
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = find_ffprobe()
     if not ffprobe:
         return 0.0
     p = subprocess.run(

@@ -20,7 +20,8 @@ description: 只读提取并整理 Windows PC 微信 4.x 本地聊天记录（�
      > 你想看哪一块？A. 今天全部重要私聊和群聊摘要（推荐） / B. 查某一个具体联系人或群 / C. 把今天微信里的待办和决定直接存进第二大脑
 3. **诚实说明数据边界**：
    - 文字、引用、转账、红包、文件标题、合并转发、位置、通话记录都可完整读到；图片/视频原件在数据库里只留占位（`[图片]`），不要脑补图片内容。
-4. **更新提醒**：命令输出若含 `[UPDATE_AVAILABLE]`，顺口问用户是否运行 `daily-pilot update` 整体更新。
+4. **自动检查更新（Ego Lite 风格，由用户自己决定）**：
+   - 命令输出若含 `[daily-pilot:update]`（或 `[UPDATE_AVAILABLE]` / `update_notice`，也可随时运行 `daily-pilot check-update` 或 `python scripts/check_update.py`），**先完成当前微信查询/整理任务**，再在回复末尾告诉用户新版本号与更新亮点，由用户自己决定是否运行 `daily-pilot update` 整体更新。
 
 ---
 

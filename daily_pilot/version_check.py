@@ -204,14 +204,19 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
         return None
 
     target_ver = remote_ver if (remote_ver and is_newer(remote_ver, __version__)) else __version__
+    notes = str(manifest.get("notes") or manifest.get("changelog") or "").strip()
+    notes_preview = notes.splitlines()[0][:140] if notes else ""
+    summary_suffix = f" 亮点：{notes_preview}" if notes_preview else ""
     return {
         "update_available": True,
         "current_version": __version__,
         "latest_version": target_ver,
         "items": reasons,
+        "notes": notes_preview,
         "command": "daily-pilot update",
+        "user_decision_rule": "请先完成当前手头任务，再向用户说明新版本号与亮点，由用户自己决定是否更新；仅在用户同意后运行 `daily-pilot update`。",
         "message": (
-            f"[UPDATE_AVAILABLE] 当前 v{__version__} -> 最新 v{target_ver}"
-            f"（待更新：{'、'.join(reasons)}）。运行 `daily-pilot update` 可整体一键更新。"
+            f"[daily-pilot:update] [UPDATE_AVAILABLE] 发现新版本 v{target_ver}（当前 v{__version__}；待更新：{'、'.join(reasons)}）。"
+            f"{summary_suffix} 请先完成当前任务，再询问用户是否运行 `daily-pilot update` 整体更新（由用户决定）。"
         ),
     }

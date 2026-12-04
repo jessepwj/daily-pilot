@@ -8,7 +8,110 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import load_config
+from daily_pilot.config import load_config, load_state, update_state
+
+
+def dismiss_optimization_hint(hint_id: str) -> dict[str, Any]:
+    """Persist a dismissed optimization hint ID so the user is never nagged about it again."""
+    hid = (hint_id or "").strip()
+    if not hid:
+        return {"ok": False, "error": "请指定要忽略的建议 ID"}
+    st = load_state()
+    dismissed = list(st.get("dismissed_hints") or [])
+    if hid not in dismissed:
+        dismissed.append(hid)
+    update_state(dismissed_hints=dismissed)
+    return {"ok": True, "dismissed": dismissed}
+
+
+def build_optimization_hints(
+    data_dir: Path,
+    cfg: dict[str, Any],
+    transcripts: list[dict[str, Any]],
+    phone_timeline: list[str],
+    coverage: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Generate concise, evidence-backed config recommendations so Daily Pilot improves with use."""
+    st = load_state()
+    dismissed = set(st.get("dismissed_hints") or [])
+    hints: list[dict[str, Any]] = []
+
+    rec_dir = data_dir / "phone" / "rec"
+    has_any_rec_audio = rec_dir.is_dir() and any(rec_dir.rglob("*.m4a"))
+    has_call_events = any("call/" in line or "phone_call" in line or "voip_call" in line for line in phone_timeline)
+    has_call_transcripts = any(t.get("source_kind") in ("call", "app_call") for t in transcripts)
+    has_loc_events = any("loc/" in line for line in phone_timeline)
+    asr_provider = str(cfg.get("asr", {}).get("provider") or "minimax").strip().lower()
+
+    # 1. Recording privacy / quiet hours & Home location
+    if "rec_night_privacy" not in dismissed and (has_any_rec_audio or coverage.get("phone_transcripts", 0) > 0):
+        hints.append({
+            "id": "rec_night_privacy",
+            "title": "设置夜间停录时段与「在家不录」规则",
+            "reason": "检测到手机正在录音；设置夜间停录（默认推荐 23:00–07:00）和家的定位/Wi-Fi 后，可避免录进夜间空白或家庭隐私。",
+            "recommended_action": "回家连上家里 Wi-Fi 时，让 AI 执行一键设置（也可先只按时间停录）。",
+            "command": "daily-pilot phone privacy set --night 23:00-07:00 --home-here",
+            "dismiss_command": "daily-pilot record dismiss-hint rec_night_privacy",
+        })
+
+    # 2. Phone / WeChat system call recording
+    if "call_recording_missing" not in dismissed and has_call_events and not has_call_transcripts:
+        hints.append({
+            "id": "call_recording_missing",
+            "title": "开启手机自带「通话 / 微信语音自动录音」",
+            "reason": "今天检测到电话或语音通话事件，但尚未拉到通话录音（Android 限制第三方 App 录通话对方声音，需开启系统自带通话录音）。",
+            "recommended_action": "查看你手机品牌对应的 2 行开启路径，开启后 Daily Pilot 会自动拉取并按双声道区分对方/本方。",
+            "command": "daily-pilot phone call-rec --json",
+            "dismiss_command": "daily-pilot record dismiss-hint call_recording_missing",
+        })
+
+    # 3. Lightweight voiceprint enrollment
+    if "voiceprint_self" not in dismissed and coverage.get("phone_transcripts", 0) > 0:
+        try:
+            from daily_pilot.audio.voiceprint import voiceprint_status
+
+            vp = voiceprint_status()
+            if not vp.get("has_self_profile"):
+                hints.append({
+                    "id": "voiceprint_self",
+                    "title": "花 30 秒注册本人声纹（<80MB 轻量 ONNX，免 PyTorch）",
+                    "reason": "今天已有环境录音转写，但尚未建本人声纹档案；注册后每句环境对话会自动标出哪句是「本人」说的，整理更准。",
+                    "recommended_action": "录一段 30 秒清晰的自己说话录音，运行声纹建档。",
+                    "command": "daily-pilot voiceprint setup && daily-pilot voiceprint enroll <音频路径> --name 本人",
+                    "dismiss_command": "daily-pilot record dismiss-hint voiceprint_self",
+                })
+        except Exception:
+            pass
+
+    # 4. All-day recording not yet enabled
+    if (
+        "enable_all_day_rec" not in dismissed
+        and cfg.get("phone", {}).get("enabled", True)
+        and asr_provider != "none"
+        and coverage.get("phone_timeline", 0) > 0
+        and not has_any_rec_audio
+    ):
+        hints.append({
+            "id": "enable_all_day_rec",
+            "title": "开启伴侣 App 全天环境录音（可选）",
+            "reason": "你的手机伴侣 App 与语音转写都已就绪，但当前尚未产生全天录音文件（默认关闭保护隐私）。",
+            "recommended_action": "如需自动记录日常口头讨论与会议，可开启全天录音并顺手配上夜间 23:00–07:00 自动停录。",
+            "command": "daily-pilot phone rec on && daily-pilot phone privacy set --night 23:00-07:00",
+            "dismiss_command": "daily-pilot record dismiss-hint enable_all_day_rec",
+        })
+
+    # 5. Named frequent places
+    if "named_places" not in dismissed and has_loc_events:
+        hints.append({
+            "id": "named_places",
+            "title": "标记常去地点（家 / 公司）让时间线更易读",
+            "reason": "今天已采集到定位轨迹；标记「家」和「公司」后，时间线会直接显示地点名称，同时支持在家自动停录。",
+            "recommended_action": "在公司或在家时让 AI 一键把当前位置与 Wi-Fi 存为标记点。",
+            "command": "daily-pilot phone privacy set --add-place 公司:work",
+            "dismiss_command": "daily-pilot record dismiss-hint named_places",
+        })
+
+    return hints[:3]
 
 
 def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
@@ -40,7 +143,11 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 try:
                     t = json.loads(fp.read_text(encoding="utf-8"))
                     if t.get("text"):
-                        transcripts.append({"file": fp.stem, "text": t["text"][:3000]})
+                        transcripts.append({
+                            "file": fp.stem,
+                            "source_kind": t.get("source_kind", "rec"),
+                            "text": t["text"][:3000],
+                        })
                 except Exception:
                     pass
 
@@ -117,6 +224,8 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "wechat_chats": len(wx_chats),
     }
 
+    hints = build_optimization_hints(data_dir, cfg, transcripts, phone_timeline, coverage)
+
     bundle = {
         "date": day,
         "coverage": coverage,
@@ -125,6 +234,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "phone_notifs": notifs[:50],
         "phone_timeline": phone_timeline[:60],
         "wechat_chats": wx_chats,
+        "optimization_hints": hints,
     }
 
     json_path = bundle_dir / f"{day}.json"
@@ -149,7 +259,8 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     if transcripts:
         md_lines.append("## 手机录音转写")
         for t in transcripts:
-            md_lines.append(f"### {t['file']}\n{t['text']}\n")
+            src_label = {"call": "电话录音", "app_call": "微信/应用通话"}.get(t.get("source_kind", ""), "环境录音")
+            md_lines.append(f"### {t['file']}（{src_label}）\n{t['text']}\n")
     if notifs:
         md_lines.append("## 手机通知摘录")
         md_lines.extend(f"- {n}" for n in notifs[:40])
@@ -161,6 +272,11 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
             md_lines.append(f"### {c['chat']}（{tag}，{c['count']} 条）")
             md_lines.extend(f"- {m}" for m in c["messages"])
             md_lines.append("")
+    if hints:
+        md_lines.append("## 可顺手优化的配置建议（供 AI 在汇报结尾挑 1–2 条问用户，由用户决定）")
+        for h in hints:
+            md_lines.append(f"- **[{h['id']}] {h['title']}**：{h['reason']}（命令：`{h['command']}`；忽略：`{h['dismiss_command']}`）")
+        md_lines.append("")
 
     md_path = bundle_dir / f"{day}.md"
     md_path.write_text("\n".join(md_lines), encoding="utf-8")
@@ -169,6 +285,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "ok": True,
         "date": day,
         "coverage": coverage,
+        "optimization_hints": hints,
         "bundle_json": str(json_path),
         "bundle_md": str(md_path),
     }

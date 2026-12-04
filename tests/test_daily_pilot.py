@@ -448,6 +448,8 @@ def test_all_skill_cli_commands_are_valid() -> None:
                 s = (
                     s.replace("<品牌>", "xiaomi")
                     .replace("<路径>", "/tmp/demo")
+                    .replace("<音频路径>", "/tmp/demo.m4a")
+                    .replace("<hint_id>", "rec_night_privacy")
                     .replace("<xxx>", "phone")
                     .replace("YYYY-MM-DD", "2026-12-04")
                 )
@@ -465,6 +467,8 @@ def test_all_skill_cli_commands_are_valid() -> None:
             raw = (
                 raw.replace("<品牌>", "xiaomi")
                 .replace("<路径>", "/tmp/demo")
+                .replace("<音频路径>", "/tmp/demo.m4a")
+                .replace("<hint_id>", "rec_night_privacy")
                 .replace("<xxx>", "phone")
                 .replace("YYYY-MM-DD", "2026-12-04")
             )
@@ -540,3 +544,65 @@ def test_claude_obsidian_three_layer_and_non_destructive_attach(isolated_home: P
     hot = (vault / "wiki" / "hot.md").read_text(encoding="utf-8")
     assert "对齐了 claude-obsidian 三层知识库" in hot
     assert "实测荣耀手机接入" in hot
+
+
+def test_call_sides_and_voiceprint_cosine() -> None:
+    from daily_pilot.audio.call_sides import classify_side
+    from daily_pilot.audio.voiceprint import cosine_similarity
+
+    assert classify_side(100.0, 100.0) == ""
+    assert classify_side(1200.0, 200.0) == "对方"
+    assert classify_side(200.0, 1200.0) == "本方"
+    assert classify_side(800.0, 700.0) == "双方"
+
+    assert round(cosine_similarity([1.0, 0.0], [1.0, 0.0]), 4) == 1.0
+    assert round(cosine_similarity([1.0, 0.0], [0.0, 1.0]), 4) == 0.0
+
+
+def test_optimization_hints_and_dismiss(isolated_home: Path, tmp_path: Path) -> None:
+    from daily_pilot.record.packer import dismiss_optimization_hint
+
+    data_dir = tmp_path / "data"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})
+
+    (data_dir / "phone" / "timeline").mkdir(parents=True)
+    (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(
+        json.dumps({"iso": "2026-12-04T10:00:00+08:00", "m": "call", "k": "voip_call"}) + "\n"
+        + json.dumps({"iso": "2026-12-04T10:05:00+08:00", "m": "loc", "k": "fix"}) + "\n",
+        encoding="utf-8",
+    )
+    (data_dir / "phone" / "transcripts").mkdir(parents=True)
+    (data_dir / "phone" / "transcripts" / "rec_20261204_101500.json").write_text(
+        json.dumps({"ok": True, "source_kind": "rec", "text": "讨论下午方案"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    p1 = pack_day_bundle("2026-12-04")
+    hint_ids = {h["id"] for h in p1["optimization_hints"]}
+    assert "rec_night_privacy" in hint_ids
+    assert "call_recording_missing" in hint_ids
+
+    dismiss_optimization_hint("rec_night_privacy")
+    p2 = pack_day_bundle("2026-12-04")
+    hint_ids2 = {h["id"] for h in p2["optimization_hints"]}
+    assert "rec_night_privacy" not in hint_ids2
+
+
+def test_check_update_script_and_ego_style_notice(isolated_home: Path, tmp_path: Path) -> None:
+    manifest = tmp_path / "release-manifest.json"
+    manifest.write_text(
+        json.dumps({"version": "9.9.9", "notes": "新增通话分边与轻量声纹", "components": {}}),
+        encoding="utf-8",
+    )
+    env = dict(os.environ, DAILY_PILOT_HOME=str(isolated_home), DAILY_PILOT_NO_BG_UPDATE_CHECK="1")
+    p = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_update.py"), "--force", "--manifest-url", str(manifest)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+    )
+    assert p.returncode == 0
+    assert "[daily-pilot:update]" in p.stdout
+    assert "9.9.9" in p.stdout
+    assert "新增通话分边与轻量声纹" in p.stdout

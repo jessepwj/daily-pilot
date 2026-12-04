@@ -77,6 +77,7 @@ def default_config() -> dict[str, Any]:
             "allow_sms_read": False,
             "screen_on_guard": True,
             "delete_after_pull": False,
+            "pull_system_call_rec": True,
             "wireless_prefer": True,
             "remote_tailscale": False,
             "glasses_enabled": False,

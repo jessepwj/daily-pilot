@@ -1,17 +1,16 @@
 ---
 name: daily-pilot-record
-description: 每日个人记录采集、整理并沉淀到 Obsidian 第二大脑知识库（claude-obsidian 基础结构）+ 生成本地时间线网页；也用于查最近跟谁定了什么、谁欠谁什么、有哪些待办没办完。不锁死任何特定 AI，直接用用户当前的 Codex / Claude / Antigravity 会话（含定时会话）完成理解与总结。
+description: 每日个人记录采集、整理并沉淀到 Obsidian 第二大脑知识库（claude-obsidian 基础结构）+ 生成本地时间线网页；也用于查最近跟谁定了什么、谁欠谁什么、有哪些待办没办完、配置轻量声纹识别以及整理后给出个性化配置优化建议。不锁死任何特定 AI，直接用用户当前的 Codex / Claude / Antigravity 会话（含定时会话）完成理解与总结。
 ---
 
 # Daily Pilot 个人记录整理与第二大脑（Obsidian）
 
-本 Skill 把「手机录音/通知/定位 + 电脑活动 + Windows 微信聊天」汇总成每天的清晰记录，并直接沉淀进你的 **Obsidian 第二大脑知识库**（`wiki/daily/`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`、`wiki/index.md`、`wiki/log.md`）。
+本 Skill 把「手机环境录音 / 电话与微信通话录音 / 通知 / 定位 + 电脑活动 + Windows 微信聊天」汇总成每天的清晰记录，直接沉淀进你的 **Obsidian 第二大脑知识库**（`wiki/daily/`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`、`wiki/index.md`、`wiki/log.md`），并在每次整理完后给出**基于当天真实数据的配置优化建议**，让系统越用越顺手。
 
-## 核心设计：默认每日 2 次自动整理 + 用你现在的 AI 干活
+## 核心设计：默认每日 2 次自动整理 + 越用越好用
 
-- 不需要额外购买昂贵的外部编排 API，也不锁死 `claude -p`。
-- **默认自动节奏（每天 2 次，可按需调成 3 次）**：**中午 12:30（上午半天总结）+ 晚上 22:30（全天完整总结）**。
-- **唤醒方式由当前 AI 自行选最快的**：优先绑定当前会话原生的心跳/定时任务机制（Codex 定时任务/心跳、Claude Code 定时会话、Antigravity `/schedule`），到点醒来跑完下面 3 步并直接把结果汇报给用户。
+- 不锁死特定 AI 或外部编排 API，直接用你当前的 Codex / Claude / Antigravity 会话干活。
+- **默认自动节奏（每天 2 次，可按需调成 3 次）**：**中午 12:30（上午半天总结）+ 晚上 22:30（全天完整总结）**，优先绑定当前会话原生的心跳/定时任务机制。
 - **首次使用或补跑多天**：支持一键回溯最近 3–5 天（默认推荐 3 天）：
   ```bash
   daily-pilot record backfill --days 3 --json
@@ -20,7 +19,7 @@ description: 每日个人记录采集、整理并沉淀到 Obsidian 第二大脑
 
 ---
 
-## 每日整理标准流程（3 步闭环）
+## 每日整理标准流程（4 步闭环）
 
 ### 第 1 步：采集最新数据并打包当日素材
 ```bash
@@ -30,7 +29,7 @@ daily-pilot record pack --date YYYY-MM-DD --json
 （如省略 `--date`，默认今天；凌晨跑昨天全天时传入昨天日期。）
 
 ### 第 2 步：由你（当前 AI）直接阅读素材包并提炼
-读取上一步输出的 `bundle_md`（或 `bundle_json`），按以下高价值维度整理（**宁缺毋滥，不编造没证据的事实**）：
+读取上一步输出的 `bundle_md`（或 `bundle_json`），按以下高价值维度整理（**宁缺毋滥，不编造没证据的事实**；注意利用转写里自带的 `[对方]`/`[本方]` 双声道标签和 `[本人]` 声纹标签）：
 1. **今日概览**（2–4 句大白话讲清今天干了什么、最重要的进展）。
 2. **时间线**（按时间串联主要工作/交流/外出片段，注明信息来源；没有数据的时段坦诚标明空缺，不脑补）。
 3. **新增待办与承诺**（明确谁答应了谁做什么、截止时间）。
@@ -59,15 +58,28 @@ JSON 格式：
 ```
 发布后**必须做收尾检查**：确认返回的 `daily_md` 和 `timeline_html` 已生成，把今日精简摘要 + 新增待办发给用户确认；若有不准的地方，按用户反馈直接修正并重新发布。
 
+### 第 4 步：顺手给 1–2 条「推荐配置优化建议」（让系统越用越好用，由用户决定）
+查看第 1 步 `pack` 返回的 `optimization_hints`（以及你在整理中观察到的真实痛点，如夜间空白录音、有通话没通话录音、未命名常去地点、多人对话分不清谁是本人）：
+- **有实质可改进项才提，每次最多挑 1–2 条**，用极简选择题附在日报汇报末尾，给出默认推荐，**由用户决定要不要改**；
+- 用户说「好 / 帮我配」→ 你直接执行对应配置命令（如 `daily-pilot phone privacy set --night 23:00-07:00 --home-here`、`daily-pilot phone call-rec`、`daily-pilot voiceprint setup`）；
+- 用户说「不用了 / 以后别提醒这个」→ 立刻执行 `daily-pilot record dismiss-hint <hint_id>` 永久记录忽略，绝不下次重复唠叨！
+
 ---
 
-## 平时查询与顺手记进第二大脑
+## 进阶能力速查（声纹识别 / 隐私规则 / 第二大脑查询）
 
-- **先查再答**：当用户问「上次跟某某怎么定的」「我还有什么待办」「最近谁欠我什么」时，先看知识库的 `wiki/hot.md` 或跑 `daily-pilot vault query "关键词" --json`，核对 `wiki/todos.md`、`wiki/decisions.md`、`wiki/people/` 原文后再回答。
-- **顺手记一笔（save 原则）**：平时对话里出现重要决定、有价值的研究进展或新承诺时，顺手用 Obsidian 双链 `[[页面名]]` 更新对应活页（`wiki/decisions.md` / `wiki/todos.md` / `wiki/projects/`）并在 `wiki/log.md` 记一行；普通闲聊不落库。
-- **可选完整增强**：如果用户想要 `/autoresearch`、`/canvas`、`/wiki-lint` 等高阶玩法，运行 `daily-pilot vault install-claude-obsidian` 即可在同一个目录无缝叠加完整 `claude-obsidian` 插件（零迁移成本）。
+| 能力 | 命令与说明 |
+|---|---|
+| 查看声纹识别状态 | `daily-pilot voiceprint status --json`（超轻量 CAM++ ONNX，全套 `<80MB`，无需 PyTorch） |
+| 一键备好声纹模型 | 先 `pip install -r requirements-voiceprint.txt`，再运行 `daily-pilot voiceprint setup --json` |
+| 注册本人（或家人/同事）声纹 | 让用户录一段 30 秒清晰单人语音，运行 `daily-pilot voiceprint enroll <音频路径> --name 本人 --json`（换场景补充加 `--append`）；建档后环境录音自动标出 `[本人]` |
+| 调整夜间停录 / 设家 / 标地点 | `daily-pilot phone privacy show --json` / `daily-pilot phone privacy set --night 23:00-07:00 --home-here --json` |
+| 查看电话/微信通话录音指引 | `daily-pilot phone call-rec --json` |
+| 查询第二大脑历史记录 | 先看 `wiki/hot.md` 或跑 `daily-pilot vault query "关键词" --json`，核对原文后再回答 |
+| 可选叠加完整 `claude-obsidian` | `daily-pilot vault install-claude-obsidian`（同目录零迁移，解锁 `/autoresearch`、`/canvas`、`/wiki-lint`） |
 
-## 交互与自愈约定
+## 交互、自愈与更新检查约定
 
-- 如果某条数据源缺席（比如手机没连上、微信密钥过期、还没填 MiniMax API Key），**先照常整理已有的其他数据源并明确说明哪条线缺了**，然后用一道小选择题问用户要不要现在顺手修好，绝不要因为缺一条线就整天罢工。
-- 若工具输出带 `[UPDATE_AVAILABLE]`，顺口提醒用户可运行 `daily-pilot update` 整体更新。
+- **顺手记一笔（save 原则）**：平时对话里出现重要决定、有价值的研究进展或新承诺时，顺手用 Obsidian 双链 `[[页面名]]` 更新对应活页并在 `wiki/log.md` 记一行；普通闲聊不落库。
+- **单源缺席不罢工**：如果某条数据源缺席（如手机离线、微信密钥过期、未填 ASR Key），先照常整理已有的其他数据源并明确说明哪条线缺了，再用一道小选择题问用户要不要顺手修好。
+- **自动检查更新（Ego Lite 风格，不与上游失联）**：每次整理完如任意命令输出含 `[daily-pilot:update]`（或主动跑 `daily-pilot check-update` / `python scripts/check_update.py` 检出新版本），**先交完今天的整理结果**，再在结尾把新版本号与优化亮点清楚告知用户，**由用户自己决定是否运行 `daily-pilot update`**（用户同意后再升级，升级后自动同步新版 Skill）。

@@ -166,7 +166,12 @@ def grant_permissions(
     }
 
 
-def ctl_call(method: str, payload: dict[str, Any] | None = None, serial: str | None = None) -> dict[str, Any]:
+def ctl_call(
+    method: str,
+    payload: dict[str, Any] | None = None,
+    serial: str | None = None,
+    raw_arg: str | None = None,
+) -> dict[str, Any]:
     """Call companion ContentProvider (`Ctl`) over ADB without opening any network port."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
@@ -174,7 +179,9 @@ def ctl_call(method: str, payload: dict[str, Any] | None = None, serial: str | N
     dev_serial = target["serial"]
 
     cmd = ["shell", "content", "call", "--uri", f"content://{APP_PROVIDER_AUTHORITY}", "--method", method]
-    if payload is not None:
+    if raw_arg is not None:
+        cmd.extend(["--arg", raw_arg])
+    elif payload is not None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         b64 = base64.b64encode(raw).decode("ascii")
         # Ctl.java expects "b64:<base64>" for JSON arguments
@@ -241,10 +248,297 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
         if p.returncode == 0:
             pulled.append(sub)
 
+    call_rec_res: dict[str, Any] = {"pulled_sources": [], "skipped": True}
+    if cfg.get("phone", {}).get("pull_system_call_rec", True):
+        call_rec_res = pull_call_recordings(serial=dev_serial, data_dir=base_dir)
+
     return {
         "ok": True,
         "serial": dev_serial,
         "dest": str(base_dir),
         "pulled_folders": pulled,
+        "call_recordings": call_rec_res,
         "delete_after_pull": bool(cfg.get("phone", {}).get("delete_after_pull", False)),
+    }
+
+
+def _candidate_call_rec_dirs(brand_key: str) -> list[tuple[str, str]]:
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for key in (brand_key, "generic"):
+        for src, path in get_brand_guide(key).get("call_rec_dirs", []):
+            if path not in seen:
+                seen.add(path)
+                out.append((src, path))
+    return out
+
+
+def pull_call_recordings(serial: str | None = None, data_dir: Path | None = None) -> dict[str, Any]:
+    """Pull system-built-in Phone / WeChat call recordings (read-only, never deletes phone files)."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    info = probe_device_info(dev_serial)
+    brand_key = info.get("brand_key", "generic")
+    cfg = load_config()
+    base_dir = data_dir or (Path(cfg["paths"]["data_dir"]).expanduser() / "phone")
+    call_root = base_dir / "call_rec"
+
+    pulled_sources: list[dict[str, Any]] = []
+    for src_name, remote_dir in _candidate_call_rec_dirs(brand_key):
+        chk = run_adb(["shell", "test", "-d", remote_dir, "&&", "echo", "yes"], serial=dev_serial, timeout=8)
+        if "yes" not in chk.stdout:
+            continue
+        ls = run_adb(["shell", "ls", remote_dir], serial=dev_serial, timeout=10)
+        files = [f.strip() for f in ls.stdout.splitlines() if f.strip()]
+        if not files:
+            continue
+        local_dest = call_root / src_name
+        local_dest.mkdir(parents=True, exist_ok=True)
+        p = run_adb(["pull", f"{remote_dir}/.", str(local_dest)], serial=dev_serial, timeout=180)
+        if p.returncode == 0:
+            pulled_sources.append({
+                "source": src_name,
+                "remote_dir": remote_dir,
+                "local_dir": str(local_dest),
+                "file_count": len(files),
+            })
+
+    return {
+        "ok": True,
+        "brand": brand_key,
+        "pulled_sources": pulled_sources,
+        "has_call_recordings": len(pulled_sources) > 0,
+    }
+
+
+def call_rec_status(serial: str | None = None) -> dict[str, Any]:
+    """Check whether system Phone/WeChat call recordings exist on phone and return brand guide."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+    info = probe_device_info(dev_serial)
+    brand_key = info.get("brand_key", "generic")
+    guide = get_brand_guide(brand_key)
+
+    found: list[dict[str, Any]] = []
+    for src_name, remote_dir in _candidate_call_rec_dirs(brand_key):
+        chk = run_adb(["shell", "test", "-d", remote_dir, "&&", "echo", "yes"], serial=dev_serial, timeout=8)
+        if "yes" not in chk.stdout:
+            continue
+        ls = run_adb(["shell", "ls", remote_dir], serial=dev_serial, timeout=10)
+        audio_files = [
+            f.strip() for f in ls.stdout.splitlines()
+            if f.strip().lower().endswith((".mp3", ".m4a", ".wav", ".aac", ".amr", ".opus", ".ogg"))
+        ]
+        found.append({"source": src_name, "remote_dir": remote_dir, "audio_count": len(audio_files)})
+
+    return {
+        "ok": True,
+        "device": info,
+        "brand": brand_key,
+        "detected_dirs": found,
+        "has_recordings": any(d["audio_count"] > 0 for d in found),
+        "why_system_recorder": (
+            "Android 系统限制第三方 App 在通话/微信语音期间获取对方声音（伴侣 App 会自动暂停并在挂断后续录）。"
+            "开启手机自带「通话自动录音 / 应用通话录音」后，Daily Pilot 会自动拉取并按双声道区分对方与本方。"
+        ),
+        "enable_guide": guide.get("call_recording", []),
+    }
+
+
+def rec_control(action: str = "status", minutes: int = 0, serial: str | None = None) -> dict[str, Any]:
+    """Enable/disable or control the companion app's all-day microphone recording module."""
+    act = (action or "status").strip().lower()
+    if act == "on":
+        m = ctl_call("module", raw_arg="rec:on", serial=serial)
+        if not m.get("ok"):
+            return m
+        r = ctl_call("rec", payload={"cmd": "start", "minutes": max(0, int(minutes))}, serial=serial)
+        return {"ok": r.get("ok", True), "action": "on", "module": m.get("data"), "rec": r.get("data")}
+    if act == "off":
+        m = ctl_call("module", raw_arg="rec:off", serial=serial)
+        return {"ok": m.get("ok", True), "action": "off", "module": m.get("data")}
+    if act in ("status", "start", "stop", "pause", "resume"):
+        payload: dict[str, Any] = {"cmd": act}
+        if minutes and minutes > 0:
+            payload["minutes"] = int(minutes)
+        r = ctl_call("rec", payload=payload, serial=serial)
+        return {"ok": r.get("ok", False), "action": act, "rec": r.get("data"), "error": r.get("error", "")}
+    return {"ok": False, "error": f"不支持的录音动作：{action}（支持 on/off/status/start/stop/pause/resume）"}
+
+
+def _probe_phone_wifi_and_location(serial: str) -> dict[str, Any]:
+    """Best-effort read of phone's current Wi-Fi SSID and last known GPS/network coordinates."""
+    ssid = ""
+    lat: float | None = None
+    lon: float | None = None
+
+    wifi_proc = run_adb(["shell", "dumpsys", "wifi"], serial=serial, timeout=10)
+    if wifi_proc.returncode == 0:
+        for pat in (r'mWifiInfo[^\n]*SSID:\s*"([^"]+)"', r'SSID:\s*"([^"]+)"'):
+            m = re.search(pat, wifi_proc.stdout)
+            if m and m.group(1) and "<unknown" not in m.group(1).lower():
+                ssid = m.group(1).strip()
+                break
+
+    loc_proc = run_adb(["shell", "dumpsys", "location"], serial=serial, timeout=10)
+    if loc_proc.returncode == 0:
+        m = re.search(r"Location\[[a-zA-Z0-9_]+\s+(-?\d+\.\d+),(-?\d+\.\d+)", loc_proc.stdout)
+        if m:
+            try:
+                lat = round(float(m.group(1)), 6)
+                lon = round(float(m.group(2)), 6)
+            except ValueError:
+                pass
+
+    return {"ssid": ssid, "lat": lat, "lon": lon}
+
+
+def get_privacy_settings(serial: str | None = None) -> dict[str, Any]:
+    """Read recording quiet hours, home location/Wi-Fi, named places, and notification privacy rules."""
+    r = ctl_call("get_config", serial=serial)
+    if not r.get("ok"):
+        return r
+    cfg = (r.get("data") or {}).get("config") or {}
+    rec_cfg = cfg.get("mod_rec_cfg") if isinstance(cfg.get("mod_rec_cfg"), dict) else {}
+    notif_cfg = cfg.get("mod_notif_cfg") if isinstance(cfg.get("mod_notif_cfg"), dict) else {}
+    return {
+        "ok": True,
+        "recording_enabled": bool(cfg.get("mod_rec", False)),
+        "night_quiet": {
+            "enabled": bool(rec_cfg.get("night_enabled", False)),
+            "from": rec_cfg.get("night_from", ""),
+            "to": rec_cfg.get("night_to", ""),
+            "home_only": bool(rec_cfg.get("night_home_only", True)),
+        },
+        "home": {
+            "lat": float(cfg.get("home_lat", 0.0) or 0.0),
+            "lon": float(cfg.get("home_lon", 0.0) or 0.0),
+            "radius_m": int(cfg.get("home_radius", 300) or 300),
+            "ssids": list(cfg.get("home_ssids") or []),
+            "at_home_stop_glasses": bool(cfg.get("at_home_stop", True)),
+        },
+        "places": list(cfg.get("places") or []),
+        "notif_privacy": {
+            "private_pkgs": list(notif_cfg.get("private_pkgs") or []),
+            "skip_pkgs": list(notif_cfg.get("skip_pkgs") or []),
+        },
+        "cleanup_dry_run": bool((cfg.get("mod_cleanup_cfg") or {}).get("dry_run", True)),
+    }
+
+
+def configure_privacy(
+    serial: str | None = None,
+    night_range: str | None = None,
+    night_home_only: bool | None = None,
+    home_here: bool = False,
+    home_wifi: str | None = None,
+    home_radius: int | None = None,
+    add_place: str | None = None,
+    skip_notif_pkg: str | None = None,
+) -> dict[str, Any]:
+    """Update companion app recording schedule, home no-record zone, named places, and notif filters."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return target
+    dev_serial = target["serial"]
+
+    cur_res = get_privacy_settings(serial=dev_serial)
+    if not cur_res.get("ok"):
+        return cur_res
+
+    patch: dict[str, Any] = {}
+    notes: list[str] = []
+
+    if night_range is not None:
+        nr = night_range.strip().lower()
+        if nr in ("off", "none", "disable", "0"):
+            patch["mod_rec_cfg.night_enabled"] = False
+            notes.append("已关闭夜间停录（改为全天录）")
+        else:
+            m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)\s*[-–~]\s*([01]?\d|2[0-3]):([0-5]\d)$", nr)
+            if not m:
+                return {"ok": False, "error": f"夜间时段格式不对：{night_range}（应如 23:00-07:00 或 off）"}
+            n_from = f"{int(m.group(1)):02d}:{m.group(2)}"
+            n_to = f"{int(m.group(3)):02d}:{m.group(4)}"
+            patch["mod_rec_cfg.night_enabled"] = True
+            patch["mod_rec_cfg.night_from"] = n_from
+            patch["mod_rec_cfg.night_to"] = n_to
+            notes.append(f"已开启夜间停录：{n_from}–{n_to}")
+
+    if night_home_only is not None:
+        patch["mod_rec_cfg.night_home_only"] = bool(night_home_only)
+        notes.append("夜间仅在家停录" if night_home_only else "夜间无论在哪一律停录")
+
+    ssids = list(cur_res["home"]["ssids"])
+    probed: dict[str, Any] | None = None
+    if home_here:
+        probed = _probe_phone_wifi_and_location(dev_serial)
+        if probed["lat"] is not None and probed["lon"] is not None:
+            patch["home_lat"] = probed["lat"]
+            patch["home_lon"] = probed["lon"]
+            notes.append(f"已将当前位置设为家（{probed['lat']}, {probed['lon']}）")
+        if probed["ssid"] and probed["ssid"] not in ssids:
+            ssids.append(probed["ssid"])
+            patch["home_ssids"] = ssids
+            notes.append(f"已将当前 Wi-Fi「{probed['ssid']}」加入家里 Wi-Fi")
+        if probed["lat"] is None and not probed["ssid"]:
+            return {
+                "ok": False,
+                "error": "暂时未从手机读到定位或 Wi-Fi 名称（请打开定位/连上家里 Wi-Fi，或直接传 --home-wifi <Wi-Fi名>）",
+            }
+
+    if home_wifi:
+        for s in [x.strip() for x in home_wifi.split(",") if x.strip()]:
+            if s not in ssids:
+                ssids.append(s)
+        patch["home_ssids"] = ssids
+        notes.append(f"已更新家里 Wi-Fi：{ssids}")
+
+    if home_radius is not None and home_radius >= 50:
+        patch["home_radius"] = int(home_radius)
+        notes.append(f"家的判定半径设为 {int(home_radius)} 米")
+
+    if add_place:
+        # Format: "公司:work" or "健身房:known" or "公司"
+        parts = [x.strip() for x in add_place.split(":", 1)]
+        pname = parts[0]
+        pkind = parts[1] if len(parts) > 1 and parts[1] in ("work", "known") else "known"
+        if probed is None:
+            probed = _probe_phone_wifi_and_location(dev_serial)
+        places = [p for p in cur_res["places"] if isinstance(p, dict) and p.get("name") != pname]
+        entry: dict[str, Any] = {
+            "name": pname,
+            "kind": pkind,
+            "lat": probed["lat"] if probed["lat"] is not None else 0.0,
+            "lon": probed["lon"] if probed["lon"] is not None else 0.0,
+            "radius": 300,
+            "ssids": [probed["ssid"]] if probed["ssid"] else [],
+        }
+        places.append(entry)
+        patch["places"] = places
+        notes.append(f"已添加常用地点「{pname}」({pkind})")
+
+    if skip_notif_pkg:
+        skips = list(cur_res["notif_privacy"]["skip_pkgs"])
+        for pkg in [x.strip() for x in skip_notif_pkg.split(",") if x.strip()]:
+            if pkg not in skips:
+                skips.append(pkg)
+        patch["mod_notif_cfg.skip_pkgs"] = skips
+        notes.append(f"已屏蔽通知记录包名：{skip_notif_pkg}")
+
+    if not patch:
+        return {"ok": True, "changed": [], "settings": cur_res, "note": "未传入要修改的参数，返回当前设置"}
+
+    res = ctl_call("set_config", payload=patch, serial=dev_serial)
+    if not res.get("ok"):
+        return res
+    return {
+        "ok": True,
+        "notes": notes,
+        "changed": (res.get("data") or {}).get("changed", []),
+        "settings": get_privacy_settings(serial=dev_serial),
     }

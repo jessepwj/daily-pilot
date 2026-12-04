@@ -44,26 +44,52 @@ def run_collect_tick() -> dict[str, Any]:
         except Exception as exc:
             results["sources"]["phone"] = {"ok": False, "error": str(exc)}
 
-    # 3. Lightweight ASR on any newly pulled audio files
+    # 3. Lightweight ASR on any newly pulled audio files (companion nested rec/YYYYMMDD/*.m4a + system call_rec/)
     rec_dir = data_dir / "phone" / "rec"
+    call_rec_dir = data_dir / "phone" / "call_rec"
     trans_dir = data_dir / "phone" / "transcripts"
+    audio_candidates: list[tuple[Path, str, str]] = []
+    audio_exts = (".m4a", ".mp3", ".wav", ".aac", ".ogg", ".amr", ".opus")
+
     if rec_dir.is_dir():
+        for audio_file in sorted(rec_dir.rglob("*")):
+            if not audio_file.is_file() or audio_file.suffix.lower() not in audio_exts:
+                continue
+            if audio_file.stat().st_size < 2048:
+                continue
+            # Skip raw .aac if finished .m4a sibling already exists
+            if audio_file.suffix.lower() == ".aac" and audio_file.with_suffix(".m4a").is_file():
+                continue
+            audio_candidates.append((audio_file, "rec", audio_file.stem))
+
+    if call_rec_dir.is_dir():
+        for audio_file in sorted(call_rec_dir.rglob("*")):
+            if not audio_file.is_file() or audio_file.suffix.lower() not in audio_exts:
+                continue
+            if audio_file.stat().st_size < 2048:
+                continue
+            src_sub = audio_file.parent.name
+            src_kind = "app_call" if "app" in src_sub.lower() else "call"
+            mtime_day = datetime.fromtimestamp(audio_file.stat().st_mtime).strftime("%Y%m%d")
+            safe_stem = f"{src_kind}_{mtime_day}_{audio_file.stem}"
+            audio_candidates.append((audio_file, src_kind, safe_stem))
+
+    if audio_candidates:
         trans_dir.mkdir(parents=True, exist_ok=True)
         transcribed = 0
         errors: list[str] = []
-        for audio_file in sorted(rec_dir.glob("*")):
-            if audio_file.suffix.lower() not in (".m4a", ".mp3", ".wav", ".aac", ".ogg", ".amr"):
-                continue
-            out_json = trans_dir / f"{audio_file.stem}.json"
+        for audio_file, src_kind, stem_key in audio_candidates:
+            out_json = trans_dir / f"{stem_key}.json"
             if out_json.exists():
                 continue
-            tr = transcribe_audio(audio_file)
+            tr = transcribe_audio(audio_file, source_kind=src_kind)
             if tr.get("ok"):
+                tr["file_mtime"] = datetime.fromtimestamp(audio_file.stat().st_mtime).isoformat()
                 out_json.write_text(json.dumps(tr, ensure_ascii=False, indent=2), encoding="utf-8")
                 transcribed += 1
             else:
                 errors.append(tr.get("title") or tr.get("error") or "unknown")
-                if tr.get("code") in ("ERR_NO_MINIMAX_KEY", "ERR_MINIMAX_RATE_LIMIT"):
+                if tr.get("code") in ("ERR_NO_MINIMAX_KEY", "ERR_MINIMAX_RATE_LIMIT", "ERR_NO_ASR_KEY"):
                     break
         results["sources"]["asr"] = {"ok": len(errors) == 0, "transcribed": transcribed, "errors": errors}
 
