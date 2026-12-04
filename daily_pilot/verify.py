@@ -102,23 +102,32 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False) -> d
         fix="" if sms.get("ok") else "请运行 `daily-pilot phone grant` 或在手机上允许 Daily Pilot / Shell 读取短信。",
     ))
 
-    # 4. Companion App live ContentProvider self-test
+    # 4. Companion App live ContentProvider self-test (matches SelfTest.java schema: light/red/problems)
     st = ctl_call("selftest", serial=dev_serial)
-    ctl_ok = bool(st.get("ok")) and ("error" not in st)
+    data = st.get("data") if isinstance(st.get("data"), dict) else {}
     red_items: list[str] = []
-    if isinstance(st.get("data"), dict):
-        for item in st["data"].get("items", []):
-            if isinstance(item, dict) and item.get("level") == "red":
-                red_items.append(str(item.get("name") or item.get("msg") or item))
-    if ctl_ok and not red_items:
-        checks.append(_check("companion_selftest", True, "伴侣 App ContentProvider 通信及自检全绿"))
-    else:
+    fix_hints: list[str] = []
+    for prob in data.get("problems", []):
+        if isinstance(prob, dict) and prob.get("level") == "red":
+            red_items.append(str(prob.get("text") or prob.get("id") or prob))
+            if prob.get("fix_adb"):
+                fix_hints.append(str(prob["fix_adb"]))
+    light = str(data.get("light", ""))
+    red_count = int(data.get("red", len(red_items)) or 0)
+    ctl_ok = bool(data) and red_count == 0 and light != "red"
+    if ctl_ok:
         checks.append(_check(
             "companion_selftest",
-            False,
-            f"伴侣 App 未响应或存在红灯项：{red_items or st.get('error', '未返回有效自检结果')}",
-            fix="请先打开一次手机上的 Daily Pilot App，然后运行 `daily-pilot phone grant` 和 `daily-pilot phone ctl fix` 再复测。",
+            True,
+            f"伴侣 App ContentProvider 通信及自检通过（灯态：{light or 'green'}，黄灯 {data.get('yellow', 0)} 项）",
         ))
+    else:
+        reason = data.get("light_reason") or "; ".join(red_items) or st.get("error") or "未返回有效自检结果"
+        fix_text = (
+            "可尝试运行 `daily-pilot phone grant` 与 `daily-pilot phone ctl fix`；"
+            + (f"App 建议命令：{'; '.join(fix_hints)}" if fix_hints else "若尚未打开过 App，请先在手机点开一次 Daily Pilot。")
+        )
+        checks.append(_check("companion_selftest", False, f"伴侣 App 自检未过：{reason}", fix=fix_text))
 
     return {"module": "phone", "ok": all(c["passed"] for c in checks), "checks": checks}
 

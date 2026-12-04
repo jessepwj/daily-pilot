@@ -676,7 +676,7 @@ public class LogActivity extends Activity {
                         File out = new File(dir, "log-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".txt");
                         SimpleDateFormat sf = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US);
                         StringBuilder sb = new StringBuilder();
-                        sb.append("# 日知日志导出  筛选：").append(flt).append("  共 ").append(f.size()).append(" 条  导出于 ")
+                        sb.append("# Daily Pilot日志导出  筛选：").append(flt).append("  共 ").append(f.size()).append(" 条  导出于 ")
                                 .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append('\n');
                         for (Entry e : f) {
                             sb.append(sf.format(new Date(e.ts))).append("  [").append(e.label).append(']').append(e.err ? "[出错]" : "").append("  ").append(e.text).append('\n');

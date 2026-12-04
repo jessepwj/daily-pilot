@@ -27,7 +27,7 @@ import java.net.URL;
  */
 final class Tl {
     static final String DEF_URL = "";   // 没有缺省地址：必须由 config.json 的 tl_url 配（或有本机中转）
-    private static final String UNSET_MSG = "还没有配置时间线的电脑地址（config.json 的 tl_url，形如 http://电脑地址:8765/index.html），手机上也没有本机中转。电脑端装好日知后会自动写入。";
+    private static final String UNSET_MSG = "还没有配置时间线的电脑地址（config.json 的 tl_url，形如 http://电脑地址:8765/index.html），手机上也没有本机中转。电脑端装好Daily Pilot后会自动写入。";
     /** 手机本机中转的端口（要跟 scripts/tl_relay.py 的 RELAY_PORT 一致）。 */
     static final int RELAY_PORT = 18766;
     private static final String RELAY_BASE = "http://127.0.0.1:" + RELAY_PORT;

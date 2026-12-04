@@ -35,7 +35,7 @@ import java.util.TreeSet;
  *   3. apk 的包名是自己，versionCode 比现在装的高，签名证书和现在装的一致。
  * 系统在安装时本来还会再核对一次签名和版本（签名不同、版本更低的更新装不上），这里是提前拒绝并说清原因。
  *
- * 安装结果由系统回调 UpdResult（要用户确认时发通知「日知新版已准备好，点一下安装」）；装成功时自己的进程会被系统结束，
+ * 安装结果由系统回调 UpdResult（要用户确认时发通知「Daily Pilot新版已准备好，点一下安装」）；装成功时自己的进程会被系统结束，
  * 新进程起来后由 Boot（MY_PACKAGE_REPLACED）调 afterReplaced 补记「已装好」。状态都写在 files/update.json，电脑用 Ctl update_status 或 adb 读。
  * state：rejected（核对没过）/ installing（已交给系统）/ pending_user（系统要人点确认，通知已发）/ failed（系统装失败）/ installed（装好了）。
  */
@@ -242,11 +242,11 @@ final class Updater {
     private static void notifyPending(Context c, Intent confirm, String toName) {
         try {
             NotificationManager nm = c.getSystemService(NotificationManager.class);
-            if (nm.getNotificationChannel(CH_UPDATE) == null) nm.createNotificationChannel(new NotificationChannel(CH_UPDATE, "日知更新", NotificationManager.IMPORTANCE_HIGH));
+            if (nm.getNotificationChannel(CH_UPDATE) == null) nm.createNotificationChannel(new NotificationChannel(CH_UPDATE, "Daily Pilot更新", NotificationManager.IMPORTANCE_HIGH));
             confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             PendingIntent go = PendingIntent.getActivity(c, 7, confirm, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             String text = "点一下，系统会问是否更新" + (toName == null || toName.isEmpty() ? "" : "到 " + toName) + "，选「更新」就行。";
-            Notification n = new Notification.Builder(c, CH_UPDATE).setContentTitle("日知新版已准备好，点一下安装").setContentText(text)
+            Notification n = new Notification.Builder(c, CH_UPDATE).setContentTitle("Daily Pilot新版已准备好，点一下安装").setContentText(text)
                     .setStyle(new Notification.BigTextStyle().bigText(text)).setSmallIcon(Notifs.statIcon(c))
                     .setAutoCancel(true).setContentIntent(go).setCategory(Notification.CATEGORY_STATUS).build();
             nm.notify(NOTIF_ID, n);

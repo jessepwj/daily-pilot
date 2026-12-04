@@ -5,14 +5,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
+import socket
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from daily_pilot import __version__
+from daily_pilot import REPO_ROOT, __version__
+from daily_pilot.audio.transcribe import classify_minimax_http_error, parse_minimax_response
+from daily_pilot.cli import build_parser
 from daily_pilot.config import (
     apply_answers,
     load_config,
@@ -22,6 +28,7 @@ from daily_pilot.config import (
     show_redacted_config,
 )
 from daily_pilot.phone.brands import detect_brand_key, translate_adb_error
+from daily_pilot.phone.fastdev import recv_frame, send_frame
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
 from daily_pilot.record.vault import init_vault, query_vault
@@ -306,3 +313,115 @@ def test_verify_gate_blocks_until_actually_working(isolated_home: Path, tmp_path
     v2 = run_verify(module="all", require_published_note=True, require_scheduler=False, live_asr=False)
     assert v2["ready_to_exit"] is True
     assert v2["blockers"] == []
+
+
+def test_plfd_length_prefixed_frame_roundtrip() -> None:
+    """Verify exact 4-byte big-endian wire framing matching pl.fastdev.Server.java."""
+    s1, s2 = socket.socketpair()
+    try:
+        token = b"0123456789abcdef01234567"
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"J" * 2048
+
+        def server() -> None:
+            got_tok = recv_frame(s2)
+            assert got_tok == token
+            send_frame(s2, b"ok")
+            cmd = recv_frame(s2)
+            assert cmd == b"screenshot q=80 fmt=jpeg"
+            send_frame(s2, fake_jpg)
+
+        t = threading.Thread(target=server, daemon=True)
+        t.start()
+        send_frame(s1, token)
+        assert recv_frame(s1) == b"ok"
+        send_frame(s1, b"screenshot q=80 fmt=jpeg")
+        assert recv_frame(s1) == fake_jpg
+        t.join(timeout=3)
+    finally:
+        s1.close()
+        s2.close()
+
+
+def test_minimax_response_and_error_classification() -> None:
+    verbose = {
+        "segments": [
+            {"id": 0, "start": 0.0, "end": 2.5, "text": "今天上午开了产品会"},
+            {"id": 1, "start": 2.6, "end": 5.0, "text": "确定周五发布初版"},
+        ]
+    }
+    assert "今天上午开了产品会" in parse_minimax_response(verbose)
+    assert "确定周五发布初版" in parse_minimax_response(verbose)
+
+    # 422 No clear speaker (711) -> empty ok, NOT a broken key
+    no_spk = classify_minimax_http_error(422, '{"error":"No clear speaker (711)"}')
+    assert no_spk["ok"] is True and no_spk.get("no_speaker") is True
+
+    # 401 -> auth error; 402 -> quota error
+    assert classify_minimax_http_error(401, "invalid api key")["code"] == "ERR_MINIMAX_AUTH"
+    assert classify_minimax_http_error(402, "insufficient balance")["code"] == "ERR_MINIMAX_RATE_LIMIT"
+
+
+def test_packer_reads_companion_yyyymmdd_notif_and_timeline(isolated_home: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})
+
+    (data_dir / "phone" / "notif").mkdir(parents=True)
+    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(
+        json.dumps({"iso": "2026-12-04T09:15:00+08:00", "app": "微信", "title": "李四", "text": "合同已发邮箱"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    (data_dir / "phone" / "timeline").mkdir(parents=True)
+    (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(
+        json.dumps({"iso": "2026-12-04T09:20:00+08:00", "m": "loc", "k": "arrive_office"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    packed = pack_day_bundle("2026-12-04")
+    assert packed["coverage"]["phone_notifs"] == 1
+    assert packed["coverage"]["phone_timeline"] == 1
+    md = Path(packed["bundle_md"]).read_text(encoding="utf-8")
+    assert "合同已发邮箱" in md
+
+
+def test_all_skill_cli_commands_are_valid() -> None:
+    """Parse every `daily-pilot ...` command mentioned in the 4 SKILL.md files against cli.build_parser()."""
+    parser = build_parser()
+    cmd_re = re.compile(r"`(daily-pilot [^`]+)`")
+    block_re = re.compile(r"```bash\n(.*?)```", re.DOTALL)
+    checked = 0
+    for sk in (REPO_ROOT / "skills").glob("*/SKILL.md"):
+        text = sk.read_text(encoding="utf-8")
+        # 1. Every full command inside ```bash blocks must parse as-is
+        for bm in block_re.finditer(text):
+            for line in bm.group(1).splitlines():
+                s = line.strip()
+                if not s.startswith("daily-pilot "):
+                    continue
+                s = (
+                    s.replace("<品牌>", "xiaomi")
+                    .replace("<路径>", "/tmp/demo")
+                    .replace("<xxx>", "phone")
+                    .replace("YYYY-MM-DD", "2026-12-04")
+                )
+                tokens = [t for t in shlex.split(s)[1:] if t != "--json"]
+                args = parser.parse_args(tokens)
+                assert args.cmd
+                checked += 1
+        # 2. Inline code references must also match real subcommands
+        for m in cmd_re.finditer(text):
+            raw = m.group(1).strip()
+            if raw == "daily-pilot record publish":
+                raw += " --input /tmp/demo.json"
+            if raw == "daily-pilot setup apply":
+                raw += " --json-data '{}'"
+            raw = (
+                raw.replace("<品牌>", "xiaomi")
+                .replace("<路径>", "/tmp/demo")
+                .replace("<xxx>", "phone")
+                .replace("YYYY-MM-DD", "2026-12-04")
+            )
+            tokens = [t for t in shlex.split(raw)[1:] if t != "--json"]
+            args = parser.parse_args(tokens)
+            assert args.cmd
+            checked += 1
+    assert checked >= 20

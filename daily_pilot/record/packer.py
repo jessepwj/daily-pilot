@@ -44,13 +44,53 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 except Exception:
                     pass
 
+    day_compact = day.replace("-", "")
     notifs: list[str] = []
-    notif_dir = data_dir / "phone" / "notifs"
-    if notif_dir.is_dir():
-        for fp in sorted(notif_dir.glob(f"*{day}*")):
+    for folder in ("notif", "notifs"):
+        notif_dir = data_dir / "phone" / folder
+        if not notif_dir.is_dir():
+            continue
+        for fp in sorted(notif_dir.glob("*")):
+            if day not in fp.name and day_compact not in fp.name:
+                continue
             for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]:
-                if line.strip():
-                    notifs.append(line.strip()[:240])
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        hhmm = str(obj.get("iso", ""))[11:16]
+                        app = obj.get("app") or obj.get("pkg") or ""
+                        title = obj.get("title") or ""
+                        body = obj.get("text") or obj.get("body") or ""
+                        notifs.append(f"[{hhmm}] {app} {title}: {body}".strip()[:240])
+                        continue
+                except Exception:
+                    pass
+                notifs.append(s[:240])
+
+    phone_timeline: list[str] = []
+    tl_dir = data_dir / "phone" / "timeline"
+    if tl_dir.is_dir():
+        for fp in sorted(tl_dir.glob("*")):
+            if day not in fp.name and day_compact not in fp.name:
+                continue
+            for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:100]:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        hhmm = str(obj.get("iso", ""))[11:16]
+                        mod = obj.get("m") or obj.get("mod") or ""
+                        ev = obj.get("k") or obj.get("ev") or ""
+                        phone_timeline.append(f"[{hhmm}] {mod}/{ev}".strip()[:160])
+                        continue
+                except Exception:
+                    pass
+                phone_timeline.append(s[:160])
 
     # 3. WeChat chats
     wx_chats: list[dict[str, Any]] = []
@@ -73,6 +113,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "pc_samples": len(pc_samples),
         "phone_transcripts": len(transcripts),
         "phone_notifs": len(notifs),
+        "phone_timeline": len(phone_timeline),
         "wechat_chats": len(wx_chats),
     }
 
@@ -82,6 +123,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "pc_top_apps": pc_apps.most_common(12),
         "transcripts": transcripts,
         "phone_notifs": notifs[:50],
+        "phone_timeline": phone_timeline[:60],
         "wechat_chats": wx_chats,
     }
 
@@ -108,6 +150,10 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.append("## 手机录音转写")
         for t in transcripts:
             md_lines.append(f"### {t['file']}\n{t['text']}\n")
+    if notifs:
+        md_lines.append("## 手机通知摘录")
+        md_lines.extend(f"- {n}" for n in notifs[:40])
+        md_lines.append("")
     if wx_chats:
         md_lines.append("## 微信聊天摘录")
         for c in wx_chats:

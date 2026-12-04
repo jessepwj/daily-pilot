@@ -176,7 +176,7 @@ final class SelfTest {
             boolean granted = c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
             if (granted && !nm.areNotificationsEnabled()) {
                 r.bad("notif_disabled", "yellow", "alerts", "本应用的通知在系统设置里被关了：提醒和常驻状态通知都看不到", null, null,
-                        "需要在手机设置 → 应用 → 日知 → 通知 里打开（App 内和 adb 都不方便改）");
+                        "需要在手机设置 → 应用 → Daily Pilot → 通知 里打开（App 内和 adb 都不方便改）");
             } else if (granted) r.ok("notif_enabled", "应用通知开着");
         } catch (Throwable ignored) { }
     }

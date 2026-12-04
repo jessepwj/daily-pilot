@@ -91,8 +91,9 @@ def default_config() -> dict[str, Any]:
         },
         "asr": {
             "provider": "minimax",
+            "base_url": "https://api.minimax.cn/v1",
             "minimax_model": "asr-1.0",
-            "minimax_group_id": "",
+            "language": "zh",
             "local_model": "small",
             "silence_db": -35,
             "min_silence_sec": 1.2,

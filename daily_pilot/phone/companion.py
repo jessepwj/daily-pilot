@@ -162,28 +162,30 @@ def ctl_call(method: str, payload: dict[str, Any] | None = None, serial: str | N
     if payload is not None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         b64 = base64.b64encode(raw).decode("ascii")
-        cmd.extend(["--arg", b64])
+        # Ctl.java expects "b64:<base64>" for JSON arguments
+        cmd.extend(["--arg", f"b64:{b64}"])
 
     proc = run_adb(cmd, serial=dev_serial, timeout=20)
     if proc.returncode != 0:
         return {"ok": False, "error": (proc.stderr or proc.stdout).strip()}
 
     out = proc.stdout.strip()
-    # Extract json=... or b64=... from `Result: Bundle[{...}]`
     m_b64 = re.search(r"b64=([A-Za-z0-9+/=]+)", out)
     if m_b64:
         try:
             decoded = base64.b64decode(m_b64.group(1)).decode("utf-8", errors="replace")
-            return {"ok": True, "data": json.loads(decoded)}
+            data = json.loads(decoded)
+            return {"ok": bool(data.get("ok", True)) if isinstance(data, dict) else True, "data": data}
         except Exception:
             pass
     m_json = re.search(r"json=(\{.*\})", out, re.DOTALL)
     if m_json:
         try:
-            return {"ok": True, "data": json.loads(m_json.group(1))}
+            data = json.loads(m_json.group(1))
+            return {"ok": bool(data.get("ok", True)) if isinstance(data, dict) else True, "data": data}
         except Exception:
             pass
-    return {"ok": True, "raw": out}
+    return {"ok": False, "error": "伴侣 App 未返回预期协议数据（可能未安装或未打开）", "raw": out}
 
 
 def pull_companion_data(serial: str | None = None, data_dir: Path | None = None) -> dict[str, Any]:
@@ -213,7 +215,8 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
         }
 
     pulled: list[str] = []
-    for sub in ("timeline", "notifs", "rec", "events", "calls"):
+    # Exact subdirs created by Store.dir(...) in Android companion app
+    for sub in ("timeline", "notif", "rec", "events", "health"):
         check = run_adb(["shell", "test", "-d", f"{remote_root}/{sub}", "&&", "echo", "yes"], serial=dev_serial, timeout=8)
         if "yes" not in check.stdout:
             continue

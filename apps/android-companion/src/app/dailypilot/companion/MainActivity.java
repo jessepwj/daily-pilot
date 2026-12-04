@@ -51,7 +51,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 首页「日知」：一屏看全状态。数据来自 Report.build(ctx)（G 写的诊断报告）和 config.json，
+ * 首页「Daily Pilot」：一屏看全状态。数据来自 Report.build(ctx)（G 写的诊断报告）和 config.json，
  * 后台线程取、主线程刷；页面可见时每 5 秒刷新一次，离开页面（onPause）就停。
  * 视觉：纯代码、跟随系统深浅色、统一调色板（见嵌套类 Ui，设置页和日志页也用它）。
  * 所有字段缺失一律不显示（整块都没数据才写「暂无数据」），每一块单独 try/catch，一块坏了不影响别的块，也不会崩。
@@ -213,7 +213,7 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) { }
         LinearLayout titles = ui.vbox();
-        titles.addView(ui.tv("日知", 24, ui.text, Ui.W_BOLD));
+        titles.addView(ui.tv("Daily Pilot", 24, ui.text, Ui.W_BOLD));
         subtitle = ui.tv("", 13, ui.sub, Ui.W_REG);
         subtitle.setSingleLine(true);
         titles.addView(subtitle);

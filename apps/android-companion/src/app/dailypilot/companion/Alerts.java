@@ -208,7 +208,7 @@ final class Alerts implements Mod {
             if (sb.length() > 0) sb.append("\n");
             sb.append("· ").append(p.optString("text"));
         }
-        String title = due.size() == 1 ? "日知有个严重问题" : "日知有 " + due.size() + " 个严重问题";
+        String title = due.size() == 1 ? "Daily Pilot有个严重问题" : "Daily Pilot有 " + due.size() + " 个严重问题";
         if (sendRaw(ID_RED, title, sb + "\n已持续 " + (limit / MIN) + " 分钟以上。让 AI 跑 app.py fix 可以自动修。", now)) {
             for (JSONObject p : due) {
                 try { sent.put("red:" + p.optString("id"), now); } catch (Throwable ignored) { }

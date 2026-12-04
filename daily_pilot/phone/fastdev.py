@@ -1,9 +1,17 @@
-"""On-demand 14KB fastdev (`plfd.jar`) screenshot & input acceleration over 127.0.0.1."""
+"""On-demand 14KB fastdev (`plfd.jar`) screenshot & input acceleration over 127.0.0.1.
+
+Protocol matches `apps/android-plfd/src/pl/fastdev/{Main,Server}.java`:
+- Launch: `CLASSPATH=/data/local/tmp/plfd.jar app_process / pl.fastdev.Main --port=N --token=<16+ chars> --idle=SEC`
+- Framing: 4-byte big-endian unsigned length prefix + raw bytes.
+- Auth: client sends token frame -> server replies `ok` frame.
+- Commands: `ping`, `info`, `screenshot q=75 fmt=jpeg`, `tap x=X y=Y`, `swipe x1=.. y1=.. x2=.. y2=.. dur=..`, `key <name>`.
+"""
 
 from __future__ import annotations
 
 import secrets
 import socket
+import struct
 import subprocess
 import time
 import urllib.request
@@ -15,6 +23,28 @@ from daily_pilot.config import bin_dir, load_config
 from daily_pilot.phone.adb import find_adb, run_adb
 
 REMOTE_JAR = "/data/local/tmp/plfd.jar"
+
+
+def send_frame(sock: socket.socket, payload: bytes) -> None:
+    sock.sendall(struct.pack(">I", len(payload)) + payload)
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("plfd connection closed")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def recv_frame(sock: socket.socket) -> bytes:
+    header = recv_exact(sock, 4)
+    (length,) = struct.unpack(">I", header)
+    if length <= 0 or length > 32 * 1024 * 1024:
+        raise ValueError(f"invalid plfd frame length: {length}")
+    return recv_exact(sock, length)
 
 
 def find_or_download_plfd() -> Path | None:
@@ -46,22 +76,20 @@ def push_plfd(serial: str) -> bool:
     return p.returncode == 0
 
 
-def fast_screenshot(serial: str, out_path: Path, quality: int = 75) -> bool:
-    """Take a fast JPEG screenshot via plfd; returns False so callers can cleanly fall back to screencap."""
+def _run_plfd_command(serial: str, command: str, port: int = 27841, idle_sec: int = 20) -> bytes | None:
     adb = find_adb()
     if not adb:
-        return False
+        return None
     chk = run_adb(["shell", "test", "-f", REMOTE_JAR, "&&", "echo", "ok"], serial=serial, timeout=5)
     if "ok" not in chk.stdout:
         if not push_plfd(serial):
-            return False
+            return None
 
-    token = secrets.token_hex(8)
-    port = 27841
+    token = secrets.token_hex(12)  # 24 chars (>= 16 required by Main.java)
     proc = subprocess.Popen(
         [
             adb, "-s", serial, "shell",
-            f"CLASSPATH={REMOTE_JAR} app_process / pl.fastdev.Main {port} {token} 15",
+            f"CLASSPATH={REMOTE_JAR} app_process / pl.fastdev.Main --port={port} --token={token} --idle={idle_sec}",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -69,33 +97,23 @@ def fast_screenshot(serial: str, out_path: Path, quality: int = 75) -> bool:
     )
     try:
         run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial, timeout=5)
-        time.sleep(0.35)
-        with socket.create_connection(("127.0.0.1", port), timeout=4.0) as sock:
-            sock.sendall(f"{token}\nSHOT {quality}\nQUIT\n".encode("ascii"))
-            header = b""
-            while b"\n" not in header:
-                chunk = sock.recv(256)
-                if not chunk:
-                    return False
-                header += chunk
-            line, rest = header.split(b"\n", 1)
-            parts = line.decode("ascii", errors="ignore").split()
-            if len(parts) < 2 or parts[0] != "OK":
-                return False
-            size = int(parts[1])
-            buf = bytearray(rest)
-            while len(buf) < size:
-                chunk = sock.recv(min(65536, size - len(buf)))
-                if not chunk:
-                    break
-                buf.extend(chunk)
-            if len(buf) >= size and size > 1000:
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(bytes(buf[:size]))
-                return True
-        return False
+        # Wait briefly for plfd server socket to bind
+        for _ in range(15):
+            time.sleep(0.12)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=4.0) as sock:
+                    sock.settimeout(6.0)
+                    send_frame(sock, token.encode("utf-8"))
+                    auth_reply = recv_frame(sock)
+                    if auth_reply != b"ok":
+                        return None
+                    send_frame(sock, command.encode("utf-8"))
+                    return recv_frame(sock)
+            except OSError:
+                continue
+        return None
     except Exception:
-        return False
+        return None
     finally:
         try:
             proc.terminate()
@@ -106,3 +124,13 @@ def fast_screenshot(serial: str, out_path: Path, quality: int = 75) -> bool:
             run_adb(["forward", "--remove", f"tcp:{port}"], serial=serial, timeout=4)
         except Exception:
             pass
+
+
+def fast_screenshot(serial: str, out_path: Path, quality: int = 80) -> bool:
+    """Take a fast JPEG screenshot via plfd; returns False so callers can cleanly fall back to screencap."""
+    data = _run_plfd_command(serial, f"screenshot q={quality} fmt=jpeg")
+    if not data or data.startswith(b"ERR:") or len(data) < 1000:
+        return False
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(data)
+    return True

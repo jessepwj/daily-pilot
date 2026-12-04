@@ -225,19 +225,47 @@ class LocalWeChatReader:
         return self.db_dir / Path(rel.replace("\\", "/"))
 
     def load_contacts(self) -> dict[str, str]:
+        names, _ = self.load_contacts_with_meta()
+        return names
+
+    def load_contacts_with_meta(self) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         enc = self._key_for("contact/contact.db")
         if not enc:
-            return {}
+            return {}, {}
         conn = decrypt_db_in_memory(self._path_of("contact/contact.db"), enc)
         names: dict[str, str] = {}
+        meta: dict[str, dict[str, Any]] = {}
         try:
-            for row in conn.execute("SELECT username, remark, nick_name FROM contact"):
-                u, remark, nick = row[0], row[1] or "", row[2] or ""
+            for row in conn.execute("SELECT username, remark, nick_name, verify_flag FROM contact"):
+                u, remark, nick, vf = row[0], row[1] or "", row[2] or "", row[3] or 0
                 if u:
                     names[u] = remark or nick or u
+                    meta[u] = {"remark": remark, "nick": nick, "verify_flag": vf}
         finally:
             conn.close()
-        return names
+        return names, meta
+
+    def _load_session_usernames(self) -> set[str]:
+        enc = self._key_for("session/session.db")
+        if not enc or not self._path_of("session/session.db").is_file():
+            return set()
+        try:
+            conn = decrypt_db_in_memory(self._path_of("session/session.db"), enc)
+            try:
+                return {r[0] for r in conn.execute("SELECT username FROM SessionTable") if r and r[0]}
+            finally:
+                conn.close()
+        except Exception:
+            return set()
+
+    def _detect_self_username(self, contacts: dict[str, str]) -> str:
+        account_dir = self.db_dir.parent.name
+        m = re.fullmatch(r"(.+)_([0-9a-fA-F]{4,})", account_dir)
+        cands = [m.group(1), account_dir] if m else [account_dir]
+        for c in cands:
+            if c in contacts:
+                return c
+        return cands[0]
 
     def pull_messages(
         self,
@@ -256,7 +284,7 @@ class LocalWeChatReader:
             }
 
         try:
-            contacts = self.load_contacts()
+            contacts, contact_meta = self.load_contacts_with_meta()
         except Exception as exc:
             msg = str(exc)
             if "file is not a database" in msg.lower():
@@ -269,6 +297,9 @@ class LocalWeChatReader:
                 }
             return {"ok": False, "code": "ERR_DB_OPEN_FAILED", "error": msg}
 
+        self_user = self._detect_self_username(contacts)
+        universe: set[str] = set(contacts.keys()) | self._load_session_usernames() | {"filehelper"}
+
         msg_dir = self.db_dir / "message"
         shards = sorted(msg_dir.glob("message_*.db")) if msg_dir.is_dir() else []
         missing_key_shards: list[str] = []
@@ -277,7 +308,6 @@ class LocalWeChatReader:
 
         for shard in shards:
             rel = f"message/{shard.name}"
-            # Prune old shards by mtime
             mtime = max(
                 shard.stat().st_mtime,
                 Path(str(shard) + "-wal").stat().st_mtime if Path(str(shard) + "-wal").exists() else 0.0,
@@ -290,26 +320,35 @@ class LocalWeChatReader:
                 continue
             conn = decrypt_db_in_memory(shard, enc)
             try:
-                # Build hash -> username lookup from contacts + filehelper
-                hash_map: dict[str, str] = {}
-                for uname in list(contacts.keys()) + ["filehelper"]:
-                    h = hashlib.md5(uname.encode("utf-8")).hexdigest()
-                    hash_map[f"Msg_{h}"] = uname
+                # Merge per-shard Name2Id table so group chats & non-friend threads resolve cleanly
+                name2id: dict[int, str] = {}
+                try:
+                    for rid, un in conn.execute("SELECT rowid, user_name FROM Name2Id"):
+                        if un:
+                            name2id[int(rid)] = un
+                            universe.add(un)
+                except sqlite3.OperationalError:
+                    pass
+
+                hash_map = {f"Msg_{hashlib.md5(u.encode('utf-8')).hexdigest()}": u for u in universe}
 
                 tables = [
                     r[0]
-                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'")
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg\\_%' ESCAPE '\\'")
                 ]
                 for tbl in tables:
                     uname = hash_map.get(tbl, tbl)
-                    if uname in SYSTEM_USERS:
+                    if uname in SYSTEM_USERS or uname.startswith(("gh_", "service_", "brand")):
+                        continue
+                    vf = contact_meta.get(uname, {}).get("verify_flag", 0)
+                    if vf and not uname.endswith("@chatroom"):
                         continue
                     display = "文件传输助手" if uname == "filehelper" else contacts.get(uname, uname)
                     if q and (q not in uname.lower() and q not in display.lower()):
                         continue
                     is_group = uname.endswith("@chatroom")
                     sql = (
-                        f'SELECT local_id, local_type, create_time, message_content, WCDB_CT_message_content '
+                        f'SELECT local_id, local_type, create_time, real_sender_id, message_content, WCDB_CT_message_content '
                         f'FROM "{tbl}" WHERE create_time >= ? AND create_time < ? '
                         f'ORDER BY create_time ASC LIMIT ?'
                     )
@@ -323,13 +362,18 @@ class LocalWeChatReader:
                         uname,
                         {"username": uname, "display_name": display, "is_group": is_group, "messages": []},
                     )
-                    for local_id, ltype, cts, content, ct in rows:
+                    for local_id, ltype, cts, rsid, content, ct in rows:
                         decoded = decode_content(content, ct)
                         kind, text = parse_wechat_message(ltype, decoded, is_group)
+                        sender_uid = name2id.get(int(rsid), "") if rsid is not None else ""
+                        from_me = bool(sender_uid and sender_uid == self_user)
+                        sender_name = "我" if from_me else (contacts.get(sender_uid, sender_uid) if sender_uid else "")
                         entry["messages"].append({
                             "id": local_id,
                             "ts": cts,
                             "time": datetime.fromtimestamp(cts).strftime("%Y-%m-%d %H:%M:%S"),
+                            "from_me": from_me,
+                            "sender": sender_name,
                             "kind": kind,
                             "text": text,
                         })
@@ -340,6 +384,7 @@ class LocalWeChatReader:
         return {
             "ok": True,
             "mode": "local",
+            "self_user": self_user,
             "start_ts": start_ts,
             "end_ts": end_ts,
             "chat_count": len(chat_list),

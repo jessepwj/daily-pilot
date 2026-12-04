@@ -15,7 +15,7 @@ final class Notifs {
 
     private static void ensure(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (nm.getNotificationChannel(CH_REMIND) == null) nm.createNotificationChannel(new NotificationChannel(CH_REMIND, "日知提醒", NotificationManager.IMPORTANCE_DEFAULT));
+        if (nm.getNotificationChannel(CH_REMIND) == null) nm.createNotificationChannel(new NotificationChannel(CH_REMIND, "Daily Pilot提醒", NotificationManager.IMPORTANCE_DEFAULT));
     }
 
     /** 通知小图标（res/drawable/ic_stat）；没有 R 类，按名字取，取不到退回系统图标。 */

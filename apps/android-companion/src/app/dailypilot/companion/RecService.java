@@ -107,7 +107,7 @@ public class RecService extends Service {
         String why = i == null ? "sticky" : i.getStringExtra("why");
         if (why != null && !why.isEmpty()) startWhy = why.contains("/") ? why.substring(0, why.indexOf('/')) : why;
         try {
-            startForeground(NID, buildNotif("日知 · 正在启动录音", ""), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            startForeground(NID, buildNotif("Daily Pilot · 正在启动录音", ""), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         } catch (Throwable t) {
             String m = String.valueOf(t);
             Store.log(this, "rec startForeground(microphone) 失败 " + m);
@@ -912,7 +912,7 @@ public class RecService extends Service {
             JSONObject st = Rec.status(this);
             long ms = st.optLong("today_rec_ms", 0);
             String dur = (ms / 3600_000L) + "小时" + ((ms / 60_000L) % 60) + "分";
-            String title = paused ? "日知 · 录音暂停中" : ("recording".equals(state) ? "日知 · 正在录音" : "日知 · 录音" + ("error".equals(state) ? "出错" : "启动中"));
+            String title = paused ? "Daily Pilot · 录音暂停中" : ("recording".equals(state) ? "Daily Pilot · 正在录音" : "Daily Pilot · 录音" + ("error".equals(state) ? "出错" : "启动中"));
             String text = (paused ? pauseText() + " · " : "") + "今天已录 " + dur + (seg != null ? " · 当前段 " + seg.name.replace("rec_", "").replace(".m4a", "") : "");
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NID, buildNotif(title, text));
         } catch (Throwable ignored) { }
