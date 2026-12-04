@@ -467,6 +467,7 @@ def test_all_skill_cli_commands_are_valid() -> None:
             raw = (
                 raw.replace("<品牌>", "xiaomi")
                 .replace("<路径>", "/tmp/demo")
+                .replace("<模式>", "merge")
                 .replace("<音频路径>", "/tmp/demo.m4a")
                 .replace("<hint_id>", "rec_night_privacy")
                 .replace("<xxx>", "phone")
@@ -749,6 +750,103 @@ def test_flexible_cli_config_and_kv_parsing(isolated_home: Path) -> None:
         ["phone", "app-log", "--lines", "50"],
         ["phone", "timeline"],
         ["phone", "power", "--days", "3"],
+        ["phone", "tap", "取消"],
+        ["phone", "unlock", "status"],
+        ["phone", "unlock", "config", "--mode", "swipe"],
+        ["phone", "unlock", "run"],
+        ["phone", "unlock", "sleep"],
+        ["vault", "info"],
+        ["vault", "init", "--dir", "/tmp/demo", "--mode", "merge"],
     ):
         ns = parser.parse_args(cmd)
-        assert ns.cmd in ("setup", "phone")
+        assert ns.cmd in ("setup", "phone", "vault")
+
+
+def test_vault_merge_preserves_existing_hot_md_and_unlock_safety(isolated_home: Path, tmp_path: Path) -> None:
+    from daily_pilot.phone.unlock import configure_unlock, ensure_unlocked, unlock_status
+    from daily_pilot.record.vault import update_hot_cache, vault_info
+
+    # 1. Existing claude-obsidian vault with custom hot.md must NEVER be overwritten on merge/publish!
+    existing_vault = tmp_path / "my_obsidian"
+    (existing_vault / "wiki").mkdir(parents=True)
+    custom_hot = "# 我的原有热缓存\n\n- 原有主线：做大做强\n"
+    (existing_vault / "wiki" / "hot.md").write_text(custom_hot, encoding="utf-8")
+
+    res = init_vault(existing_vault, mode="merge")
+    assert res["ok"] is True and res["mode"] == "merge"
+    update_hot_cache(existing_vault, "2026-12-04", "今天完成实测", ["明天复盘"])
+    hot_after = (existing_vault / "wiki" / "hot.md").read_text(encoding="utf-8")
+    assert "原有主线：做大做强" in hot_after
+    assert "<!-- daily-pilot:hot:start -->" in hot_after
+    assert "今天完成实测" in hot_after
+
+    # Second refresh replaces ONLY the delimited block, still keeping user content intact
+    update_hot_cache(existing_vault, "2026-12-05", "第二天新进展", [])
+    hot_after2 = (existing_vault / "wiki" / "hot.md").read_text(encoding="utf-8")
+    assert "原有主线：做大做强" in hot_after2
+    assert "第二天新进展" in hot_after2
+    assert "今天完成实测" not in hot_after2
+
+    info = vault_info(str(existing_vault))
+    assert info["ok"] is True and info["initialized"] is True
+
+    # 2. Unlock MUST be disabled by default and refuse to run until opted in
+    st0 = unlock_status()
+    assert st0["enabled"] is False
+    r0 = ensure_unlocked()
+    assert r0["ok"] is False and r0["code"] == "ERR_UNLOCK_DISABLED"
+
+    # Configure swipe unlock -> enables opt-in
+    c1 = configure_unlock(mode="swipe")
+    assert c1["ok"] is True and c1["enabled"] is True
+    assert unlock_status()["mode"] == "swipe"
+
+
+def test_vault_merge_and_subvault_idempotent(tmp_path: Path):
+    from daily_pilot.record.vault import init_vault
+
+    existing = tmp_path / "my-obsidian"
+    existing.mkdir()
+    (existing / "MyNote.md").write_text("# My Existing Note\n", encoding="utf-8")
+    (existing / "AGENTS.md").write_text("# User Original Rules\nKeep this.\n", encoding="utf-8")
+    (existing / "wiki").mkdir()
+    (existing / "wiki" / "index.md").write_text("# Old Index\n", encoding="utf-8")
+
+    res1 = init_vault(existing, mode="merge", save_to_config=False)
+    assert res1["mode"] == "merge"
+    assert (existing / "MyNote.md").read_text(encoding="utf-8") == "# My Existing Note\n"
+    agents_txt = (existing / "AGENTS.md").read_text(encoding="utf-8")
+    assert "# User Original Rules" in agents_txt
+    assert "<!-- daily-pilot:start -->" in agents_txt
+    assert "<!-- daily-pilot:start -->" in (existing / "wiki" / "index.md").read_text(encoding="utf-8")
+
+    # Idempotent second call must not duplicate markers
+    res2 = init_vault(existing, mode="merge", save_to_config=False)
+    assert res2["merged"] == []
+    assert (existing / "AGENTS.md").read_text(encoding="utf-8").count("<!-- daily-pilot:start -->") == 1
+
+    # Subvault mode isolates into DailyPilot/
+    sub_res = init_vault(existing, mode="subvault", save_to_config=False)
+    assert sub_res["mode"] == "subvault"
+    assert Path(sub_res["vault_dir"]) == existing / "DailyPilot"
+    assert (existing / "DailyPilot" / "wiki" / "hot.md").is_file()
+
+
+def test_skill_install_includes_universal_global_roots(tmp_path: Path, monkeypatch):
+    from daily_pilot import skill_sync
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".claude").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(skill_sync, "load_state", lambda: {})
+    monkeypatch.setattr(skill_sync, "update_state", lambda **kw: kw)
+
+    res = skill_sync.install_skills()
+    roots = set(res["roots"])
+    assert str((fake_home / ".agents" / "skills").resolve()) in roots
+    assert str((fake_home / ".codex" / "skills").resolve()) in roots
+    assert str((fake_home / ".claude" / "skills").resolve()) in roots
+    for r in roots:
+        assert (Path(r) / "daily-pilot-record" / "SKILL.md").is_file()
+        assert (Path(r) / "daily-pilot-setup" / "SKILL.md").is_file()
+

@@ -258,15 +258,23 @@ def run_full_update(
             if not res.get("ok"):
                 report["ok"] = False
                 return report
-        elif isinstance(tarball, dict) and tarball.get("url"):
-            res = _update_code_tarball(tarball["url"], tarball.get("sha256", ""))
+        else:
+            # Support non-git ZIP/tarball installs seamlessly via manifest source_tarball or GitHub tag archive
+            tb_url = ""
+            tb_sha = ""
+            if isinstance(tarball, dict) and tarball.get("url"):
+                tb_url = str(tarball["url"])
+                tb_sha = str(tarball.get("sha256", ""))
+            else:
+                repo = str(manifest.get("repo") or cfg.get("update", {}).get("github_repo", "jessepwj/daily-pilot"))
+                tag = str(manifest.get("tag") or f"v{remote_ver}")
+                tb_url = f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
+            res = _update_code_tarball(tb_url, tb_sha)
             code_changed = bool(res.get("changed"))
             report["steps"]["code"] = res
             if not res.get("ok"):
                 report["ok"] = False
                 return report
-        else:
-            report["steps"]["code"] = {"ok": True, "skipped": True, "reason": "no_remote_source"}
     else:
         report["steps"]["code"] = {"ok": True, "skipped": True, "reason": "up_to_date_or_skipped"}
 

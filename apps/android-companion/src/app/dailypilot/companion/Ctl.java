@@ -213,7 +213,7 @@ public class Ctl extends ContentProvider {
     /** 各开关的当前生效值（config 里没写就是模块自己的缺省）。 */
     static JSONObject modules(JSONObject cfg) throws JSONException {
         JSONObject m = new JSONObject();
-        m.put("glasses", cfg.optBoolean("enabled", true));
+        m.put("glasses", cfg.optBoolean("enabled", false));
         for (String n : MODS) m.put(n, cfg.optBoolean("mod_" + n, modDefault(n)));
         return m;
     }

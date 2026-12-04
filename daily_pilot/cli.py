@@ -53,10 +53,11 @@ from daily_pilot.phone.control import (
     tap_xy,
 )
 from daily_pilot.phone.remote import setup_phone_remote_tailscale
+from daily_pilot.phone.unlock import configure_unlock, ensure_unlocked, sleep_screen, unlock_status
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
 from daily_pilot.record.packer import dismiss_optimization_hint, pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
-from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault
+from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault, vault_info
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
 from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
 from daily_pilot.updater import run_full_update
@@ -128,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     v_sub = sp_vault.add_subparsers(dest="vault_cmd", required=True)
     v_init = v_sub.add_parser("init", help="初始化或安全接入已有 Obsidian 知识库")
     v_init.add_argument("--dir", default=None, help="知识库目录路径（默认 ~/DailyPilotNotes）")
+    v_init.add_argument("--mode", default="auto", choices=["auto", "merge", "subvault", "new"], help="接入方式：auto（自动）/ merge（增量挂载已有库，推荐）/ subvault（建独立子库）/ new（全新建库）")
+    v_sub.add_parser("info", help="查看当前生效的 Obsidian 第二大脑路径与统计（供本机所有 AI Agent 共享查询）")
     v_q = v_sub.add_parser("query", help="检索知识库中的日记、待办、决定与人物")
     v_q.add_argument("keyword", help="关键词")
     v_q.add_argument("--dir", default=None)
@@ -195,13 +198,28 @@ def build_parser() -> argparse.ArgumentParser:
     ph_lp.add_argument("y", type=int)
     ph_lp.add_argument("--ms", type=int, default=800)
     ph_lp.add_argument("--serial", default=None)
+    ph_ul = ph_sub.add_parser("unlock", help="按需开启的锁屏自动解锁与防锁机校准（默认关闭）")
+    ul_sub = ph_ul.add_subparsers(dest="unlock_cmd", required=False)
+    ul_sub.add_parser("status", help="查看自动解锁开关状态、配置与安全注意事项")
+    ul_cfg = ul_sub.add_parser("config", help="配置并开启/关闭自动解锁（密码仅存本机受保护文件，支持自定义校准脚本）")
+    ul_cfg.add_argument("--mode", default="swipe", choices=["swipe", "pin", "password", "pattern", "script"])
+    ul_cfg.add_argument("--pin", default=None, help="PIN 或密码（仅存本机 secrets.env，绝不入库）")
+    ul_cfg.add_argument("--pattern-y8", type=int, default=None, help="九宫格底行 Y 坐标（参考 1080x2400 为 2000）")
+    ul_cfg.add_argument("--pattern-side", default="right", choices=["left", "right"])
+    ul_cfg.add_argument("--steps-json", default=None, help="自定义校准步骤 JSON 数组或文件路径（用于 script 模式）")
+    ul_cfg.add_argument("--disable", action="store_true", help="关闭自动解锁")
+    ul_run = ul_sub.add_parser("run", help="执行一次唤醒并解锁（单次失败立即停止，绝不重试防锁机）")
+    ul_run.add_argument("--serial", default=None)
+    ul_slp = ul_sub.add_parser("sleep", help="操作完成后立即熄屏重新锁上")
+    ul_slp.add_argument("--serial", default=None)
     ph_look = ph_sub.add_parser("look", help="读取当前屏幕（无障碍树 + 截图 + 跨平台 OCR）")
     ph_look.add_argument("--serial", default=None)
     ph_look.add_argument("--no-ocr", action="store_true")
     ph_shot = ph_sub.add_parser("shot", help="截屏（优先 plfd 快通道）")
     ph_shot.add_argument("--out", default=None)
     ph_shot.add_argument("--serial", default=None)
-    ph_tap = ph_sub.add_parser("tap", help="点击坐标或屏幕上的文字")
+    ph_tap = ph_sub.add_parser("tap", help="点击坐标或屏幕上的文字（支持位置参数或 --text）")
+    ph_tap.add_argument("target_text", nargs="?", default=None, help="可选直接传要点击的文字，等价于 --text")
     ph_tap.add_argument("--x", type=int, default=None)
     ph_tap.add_argument("--y", type=int, default=None)
     ph_tap.add_argument("--text", default=None)
@@ -240,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     ph_crec = ph_sub.add_parser("call-rec", help="检查手机自带电话/微信通话自动录音状态并给出该品牌开启指引")
     ph_crec.add_argument("--serial", default=None)
     ph_priv = ph_sub.add_parser("privacy", help="查看或配置录音静默时段、在家不录、常去地点与隐私通知屏蔽")
-    priv_sub = ph_priv.add_subparsers(dest="privacy_cmd", required=True)
+    priv_sub = ph_priv.add_subparsers(dest="privacy_cmd", required=False)
     priv_show = priv_sub.add_parser("show", help="查看当前录音静默时段、家位置/Wi-Fi与地点配置")
     priv_show.add_argument("--serial", default=None)
     priv_set = priv_sub.add_parser("set", help="设置夜间停录时段、把当前位置/Wi-Fi设为家、添加常去地点或屏蔽通知")
@@ -385,7 +403,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "vault":
         if args.vault_cmd == "init":
-            return _emit(init_vault(args.dir), as_json)
+            return _emit(init_vault(args.dir, mode=args.mode), as_json)
+        if args.vault_cmd == "info":
+            return _emit(vault_info(), as_json)
         if args.vault_cmd == "query":
             return _emit(query_vault(args.keyword, vault_dir=args.dir), as_json)
         if args.vault_cmd == "install-claude-obsidian":
@@ -447,16 +467,40 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(current_app(serial=args.serial), as_json)
         if args.phone_cmd == "long-press":
             return _emit(long_press(args.x, args.y, duration_ms=args.ms, serial=args.serial), as_json)
+        if args.phone_cmd == "unlock":
+            if not args.unlock_cmd or args.unlock_cmd == "status":
+                return _emit(unlock_status(), as_json)
+            if args.unlock_cmd == "config":
+                steps = None
+                if args.steps_json:
+                    p_steps = Path(args.steps_json).expanduser()
+                    steps = json.loads(p_steps.read_text(encoding="utf-8")) if p_steps.is_file() else json.loads(args.steps_json)
+                return _emit(
+                    configure_unlock(
+                        mode=args.mode,
+                        pin=args.pin,
+                        pattern_y8=args.pattern_y8,
+                        pattern_side=args.pattern_side,
+                        steps=steps,
+                        disable=args.disable,
+                    ),
+                    as_json,
+                )
+            if args.unlock_cmd == "run":
+                return _emit(ensure_unlocked(serial=args.serial), as_json)
+            if args.unlock_cmd == "sleep":
+                return _emit(sleep_screen(serial=args.serial), as_json)
         if args.phone_cmd == "look":
             return _emit(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
         if args.phone_cmd == "shot":
             return _emit(take_screenshot(serial=args.serial, out_path=args.out), as_json)
         if args.phone_cmd == "tap":
-            if args.text:
-                return _emit(tap_text(args.text, serial=args.serial), as_json)
+            t_query = args.text or args.target_text
+            if t_query:
+                return _emit(tap_text(t_query, serial=args.serial), as_json)
             if args.x is not None and args.y is not None:
                 return _emit(tap_xy(args.x, args.y, serial=args.serial), as_json)
-            return _emit({"ok": False, "error": "请传入 --text <文字> 或 --x <X> --y <Y>"}, as_json)
+            return _emit({"ok": False, "error": "请传入文字（如 `tap 取消` 或 `--text 取消`）或 `--x <X> --y <Y>`"}, as_json)
         if args.phone_cmd == "swipe":
             return _emit(swipe(args.x1, args.y1, args.x2, args.y2, args.ms, serial=args.serial), as_json)
         if args.phone_cmd == "type":
@@ -482,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.phone_cmd == "call-rec":
             return _emit(call_rec_status(serial=args.serial), as_json)
         if args.phone_cmd == "privacy":
-            if args.privacy_cmd == "show":
+            if not args.privacy_cmd or args.privacy_cmd == "show":
                 return _emit(get_privacy_settings(serial=args.serial), as_json)
             if args.privacy_cmd == "set":
                 nho = None if args.night_home_only is None else (args.night_home_only == "true")

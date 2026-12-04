@@ -33,7 +33,14 @@ def main() -> int:
     base_url = f"https://github.com/{args.repo}/releases/download/{tag}"
     dist = Path(args.dist_dir)
 
-    artifacts: dict[str, dict[str, str]] = {}
+    artifacts: dict[str, dict[str, str]] = {
+        "source_tarball": {
+            "version": version,
+            "filename": f"{tag}.tar.gz",
+            "url": f"https://github.com/{args.repo}/archive/refs/tags/{tag}.tar.gz",
+            "sha256": "",
+        }
+    }
     apk = dist / "daily-pilot-companion.apk"
     if apk.is_file():
         artifacts["companion_apk"] = {

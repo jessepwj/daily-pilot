@@ -38,14 +38,16 @@ def _dir_sha256(path: Path) -> str:
 
 
 def discover_ai_skill_roots() -> list[dict[str, Any]]:
-    """Detect common AI assistant skill directories on the user's machine (Codex first)."""
+    """Detect common global AI assistant skill directories on the user's machine."""
     home = Path.home()
     candidates = [
+        ("agents", home / ".agents" / "skills", home / ".agents"),
         ("codex", home / ".codex" / "skills", home / ".codex"),
         ("claude", home / ".claude" / "skills", home / ".claude"),
-        ("agents", home / ".agents" / "skills", home / ".agents"),
         ("antigravity", home / ".gemini" / "antigravity" / "skills", home / ".gemini"),
         ("cursor", home / ".cursor" / "skills", home / ".cursor"),
+        ("opencode", home / ".config" / "opencode" / "skills", home / ".config" / "opencode"),
+        ("windsurf", home / ".codeium" / "windsurf" / "skills", home / ".codeium" / "windsurf"),
     ]
     found: list[dict[str, Any]] = []
     for name, skill_dir, parent_dir in candidates:
@@ -63,14 +65,19 @@ def install_skills(
     targets: list[str] | None = None,
     prefer_symlink: bool = False,
 ) -> dict[str, Any]:
-    """Install or update all Daily Pilot skills into target AI skill roots."""
+    """Install or update all Daily Pilot skills into global target AI skill roots."""
     src_root = repo_skills_dir()
     if not targets:
+        home = Path.home()
+        # Install globally into universal + major AI agent roots so EVERY AI on the machine
+        # (Codex, Claude Code, Antigravity, Cursor, OpenCode, Windsurf, etc.) shares Daily Pilot & the Second Brain
+        always = [
+            str(home / ".agents" / "skills"),
+            str(home / ".codex" / "skills"),
+            str(home / ".claude" / "skills"),
+        ]
         detected = [d["path"] for d in discover_ai_skill_roots() if d["detected"]]
-        if not detected:
-            # Default to Codex skills directory if no AI home folder exists yet
-            detected = [str(Path.home() / ".codex" / "skills")]
-        targets = detected
+        targets = list(dict.fromkeys(always + detected))
 
     # Merge with previously registered install roots so updates never leave stale copies
     st = load_state()

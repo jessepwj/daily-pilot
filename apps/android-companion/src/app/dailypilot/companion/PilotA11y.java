@@ -267,6 +267,10 @@ public class PilotA11y extends AccessibilityService {
         PilotA11y svc = inst;
         if (svc == null) return errA11y();
         String k = key == null ? "" : key.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("wakeup".equals(k) || "wake".equals(k)) {
+            boolean woke = wakeScreen(svc);
+            return new JSONObject().put("ok", woke).put("transport", "companion_bridge").put("key", "wakeup");
+        }
         int action;
         switch (k) {
             case "home": action = GLOBAL_ACTION_HOME; break;
@@ -278,10 +282,28 @@ public class PilotA11y extends AccessibilityService {
                 else action = GLOBAL_ACTION_POWER_DIALOG;
                 break;
             default:
-                return new JSONObject().put("ok", false).put("error", "免 ADB 无障碍通道不支持按键：" + key + "（支持 home/back/recents/notifications/power）");
+                return new JSONObject().put("ok", false).put("error", "免 ADB 无障碍通道不支持按键：" + key + "（支持 wakeup/home/back/recents/notifications/power）");
         }
         boolean ok = svc.performGlobalAction(action);
         return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("key", k);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean wakeScreen(Context ctx) {
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return false;
+            if (pm.isInteractive()) return true;
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
+                    "dailypilot:wakeup");
+            wl.acquire(3000);
+            try { Thread.sleep(250); } catch (InterruptedException ignored) { }
+            if (wl.isHeld()) wl.release();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean dispatchLine(final PilotA11y svc, int x1, int y1, int x2, int y2, int durationMs) {

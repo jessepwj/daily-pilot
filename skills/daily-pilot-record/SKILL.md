@@ -1,13 +1,22 @@
 ---
 name: daily-pilot-record
-description: 每日个人记录采集、整理并沉淀到 Obsidian 第二大脑知识库（claude-obsidian 基础结构）+ 生成本地时间线网页；也用于查最近跟谁定了什么、谁欠谁什么、有哪些待办没办完、配置轻量声纹识别以及整理后给出个性化配置优化建议。不锁死任何特定 AI，直接用用户当前的 Codex / Claude / Antigravity 会话（含定时会话）完成理解与总结。
+description: 全局共享的个人第二大脑知识库查询与每日记录整理技能（兼容 claude-obsidian）：用于查知识库、查最近跟谁定了什么、谁欠谁什么、有哪些未完待办、某天发生了什么、某个人之前的往来背景，以及每日采集整理写入 Obsidian、配置轻量声纹识别和整理后给出个性化配置优化建议。安装在电脑全局所有 AI Agent 下，任何 AI 会话都能直接调用同一个第二大脑。
 ---
 
-# Daily Pilot 个人记录整理与第二大脑（Obsidian）
+# Daily Pilot 个人记录整理与全局共享第二大脑（Obsidian）
 
-本 Skill 把「手机环境录音 / 电话与微信通话录音 / 通知 / 定位 + 电脑活动 + Windows 微信聊天」汇总成每天的清晰记录，直接沉淀进你的 **Obsidian 第二大脑知识库**（`wiki/daily/`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`、`wiki/index.md`、`wiki/log.md`），并在每次整理完后给出**基于当天真实数据的配置优化建议**，让系统越用越顺手。
+本 Skill 安装在电脑**全局所有 AI Agent 目录**下，负责两件事：
+1. **随时查第二大脑（全 AI 共享）**：无论你在 Codex、Claude Code、Antigravity 还是 Cursor 里问「我最近跟谁定了什么」「还有哪些待办」「张三之前聊过什么」，先跑 `daily-pilot vault info --json` 找到知识库路径，再看 `wiki/hot.md` 或跑 `daily-pilot vault query "关键词" --json` 核对原文再答；
+2. **每日自动整理沉淀**：把「手机环境录音 / 电话与微信通话录音 / 通知 / 定位 + 电脑活动 + Windows 微信聊天」沉淀进 **Obsidian 第二大脑**（`wiki/daily/`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`、`wiki/hot.md`、`wiki/index.md`、`wiki/log.md`），并在每次整理后给出 **1–2 条基于当天真实数据的配置优化建议**。
 
-## 核心设计：默认每日 2 次自动整理 + 越用越好用
+## 一、日常随时查询与记录（电脑上所有 AI 助手通用）
+
+当用户在任意对话里问「**我最近跟谁定了什么 / 谁欠谁什么 / 有哪些待办没做完 / 某天聊了什么 / 之前是怎么定的**」时，直接用下面命令检索知识库（不依赖当前工作目录）：
+1. **关键词检索第二大脑**：`daily-pilot vault query "<关键词>" --json`（查 `wiki/` 下日记、待办、决定、人物活页）。
+2. **快速看近期动态与待办**：先通过 `daily-pilot doctor --json` 拿到 `output_dir`（知识库根目录），直接读取 `<output_dir>/wiki/hot.md` 和 `<output_dir>/wiki/todos.md`，核对原文后再回答，不编造没证据的事实。
+3. **随时记一笔**：平时对话里出现重要决定、长期偏好或新待办时，直接按 Obsidian 双链 `[[页面名]]` 增量写入对应活页并在 `wiki/log.md` 记一行。
+
+## 二、核心设计：默认每日 2 次自动整理 + 越用越好用
 
 - 不锁死特定 AI 或外部编排 API，直接用你当前的 Codex / Claude / Antigravity 会话干活。
 - **默认自动节奏（每天 2 次，可按需调成 3 次）**：**中午 12:30（上午半天总结）+ 晚上 22:30（全天完整总结）**，优先绑定当前会话原生的心跳/定时任务机制。

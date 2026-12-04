@@ -27,6 +27,7 @@ from daily_pilot.phone.ocr import run_ocr
 
 DEFAULT_BRIDGE_PORT = 18765
 A11Y_COMPONENT = f"{APP_PACKAGE}/{APP_PACKAGE}.PilotA11y"
+_BRIDGE_CACHE: dict[str, Any] = {"ts": 0.0, "ep": None}
 
 
 def _default_device_entry() -> tuple[str, dict[str, Any]]:
@@ -103,7 +104,7 @@ def _arp_lan_candidates() -> list[str]:
         return []
 
 
-def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True) -> dict[str, Any]:
+def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache: bool = True) -> dict[str, Any]:
     """Find a reachable LAN or Tailscale Companion Bridge endpoint using the paired token."""
     alias, entry = _default_device_entry()
     token = str(entry.get("bridge_token", "") or "").strip()
@@ -115,6 +116,16 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True) -> dict[st
             "error": "尚未配对免 ADB 无线桥接（请插一次 USB 线运行 `daily-pilot phone setup` 或 `daily-pilot phone wireless` 完成自动配对）",
         }
 
+    cached = _BRIDGE_CACHE.get("ep")
+    if (
+        use_cache
+        and isinstance(cached, dict)
+        and (time.time() - float(_BRIDGE_CACHE.get("ts", 0.0))) < 25.0
+        and cached.get("token") == token
+        and cached.get("port") == port
+    ):
+        return cached
+
     candidates: list[tuple[str, str]] = []
     if entry.get("lan_ip"):
         candidates.append(("lan", str(entry["lan_ip"])))
@@ -125,7 +136,7 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True) -> dict[st
         try:
             ping = _http_json(host, port, token, "/ping", timeout=timeout)
             if ping.get("ok"):
-                return {
+                ep = {
                     "ok": True,
                     "alias": alias,
                     "host": host,
@@ -136,6 +147,9 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True) -> dict[st
                     "address": f"bridge://{host}:{port}",
                     "ping": ping,
                 }
+                _BRIDGE_CACHE["ts"] = time.time()
+                _BRIDGE_CACHE["ep"] = ep
+                return ep
         except Exception:
             continue
 

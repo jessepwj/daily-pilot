@@ -18,15 +18,19 @@
 ```bash
 git clone https://github.com/jessepwj/daily-pilot.git
 cd daily-pilot
-pip install -e .
-daily-pilot skill install
+
+# macOS 一键安装（自动建 .venv 并同步全局 Skill 到本机所有 AI 助手）：
+bash scripts/install.sh
+
+# Windows PowerShell 一键安装：
+# powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-装好后，直接打开你常用的 AI 助手（Codex / Claude Code / Antigravity）说一句：
+装好后，直接打开你常用的任意 AI 助手（Codex / Claude Code / Antigravity / Cursor）说一句：
 
 > **「帮我安装并配置 Daily Pilot」**
 
-AI 会自动触发 `daily-pilot-setup` Skill：先自动体检，再出 1-2 道简单选择题，把电脑端所有软件和预编译手机 App 自动配齐，只在手机上必须你点的几下给你最直白的指引。
+AI 会自动触发 `daily-pilot-setup` Skill：先用极简方式告诉你核心与进阶功能，再出 1-2 道默认推荐的选择题（**如果你已有 Obsidian 知识库，默认采用零破坏增量挂载合并，也支持新建或建独立子库**），把电脑端所有软件和预编译手机 App 自动配齐，并在最后交给你一张「开箱即用功能清单」。
 
 ---
 

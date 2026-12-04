@@ -23,7 +23,6 @@ RUNTIME_PERMISSIONS = [
     ("android.permission.ACCESS_BACKGROUND_LOCATION", 29),
     ("android.permission.POST_NOTIFICATIONS", 33),
     ("android.permission.READ_PHONE_STATE", 23),
-    ("android.permission.READ_CALL_LOG", 23),
     ("android.permission.ACTIVITY_RECOGNITION", 29),
     ("android.permission.WRITE_SECURE_SETTINGS", 23),
 ]

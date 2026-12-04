@@ -32,12 +32,13 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 查当前前台正在运行的 App | `daily-pilot phone current-app --json` |
 | 看当前屏幕（UI树 + 截图 + OCR） | `daily-pilot phone look --json` |
 | 快速截屏（优先 14KB `plfd` 快通道） | `daily-pilot phone shot --json` |
-| 按文字自动查找并点击 | `daily-pilot phone tap --text "发送" --json` |
+| 按文字自动查找并点击（支持直接传文字或 `--text`） | `daily-pilot phone tap "发送" --json` 或 `daily-pilot phone tap --text "发送" --json` |
 | 按坐标点击 / 长按 | `daily-pilot phone tap --x 540 --y 1200 --json` / `daily-pilot phone long-press 540 1200 --ms 800 --json` |
 | 滑动 / 翻页 | `daily-pilot phone swipe 540 1800 540 600 --ms 300` |
 | 输入文字（含原生中文输入） | `daily-pilot phone type "hello"` |
-| 按系统键 | `daily-pilot phone key home`（支持 `home/back/enter/recents/notifications/power/wakeup`） |
+| 按系统键（含免 ADB 亮屏唤醒） | `daily-pilot phone key wakeup`（支持 `wakeup/home/back/enter/recents/notifications/power`） |
 | 后台直接读短信验证码（默认关闭，按需开启） | `daily-pilot phone sms-codes --limit 5 --json` |
+| **锁屏自动解锁与熄屏**（默认关闭，按需校准开启） | `daily-pilot phone unlock status --json` / `daily-pilot phone unlock run --json` / `daily-pilot phone unlock sleep --json` |
 
 ### 二、伴侣 App 全量灵活配置与模块遥控（90+ 参数全开放，绝不写死默认）
 | 目的 | 命令 |
@@ -67,4 +68,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 
 - **通话 / 微信语音额外录音**：Android 系统限制第三方 App 在通话/微信语音期间获取对方声音（伴侣 App 会自动暂停并在挂断后续录）。想连通话双方声音一起记录，运行 `daily-pilot phone call-rec --json`，把该手机品牌对应的 2 行系统自带「通话自动录音 / 应用通话录音」步骤发给用户打开即可；之后 `daily-pilot phone pull` 会自动拉取并按双声道区分「对方 / 本方」。
 - **读验证码（按需开启）**：短信权限默认关闭保护隐私；若用户同意开启，先执行 `daily-pilot setup apply --json-data '{"phone.allow_sms_read":true}'` 和 `daily-pilot phone grant --with-sms`，之后即可用 `sms-codes` 后台秒读而不切走当前页面。
+- **AI 锁屏自动解锁（按需开启，严格防锁机）**：
+  - 默认关闭；只有用户明确需要无人值守解锁时，才先向用户说明注意事项（① 锁屏属安全窗口截屏黑屏，需靠 PIN 文本输入、九宫格中线扫点或现场校准一次后存成步骤脚本；② 密码仅存本机受保护文件，绝不写进知识库或聊天记录；③ **单次解锁失败绝不自动重试**，防止连续错 5 次触发系统倒计时锁机，失败会记诊断到 `unlock_fail.jsonl`）。
+  - 配置命令：`daily-pilot phone unlock config --mode pin --pin 1234`（或 `--mode pattern` / `--mode swipe` / `--mode script --steps-json steps.json`），校准跑通一次 `daily-pilot phone unlock run --json` 后即可稳定复用，操作完可用 `daily-pilot phone unlock sleep --json` 重新锁屏。
 - **出门 5G 远程控制**：如果用户想带手机出门用 5G 也能远程控制，运行 `daily-pilot phone remote-setup --json` 引导配通 Tailscale（并提醒单 VPN 冲突）。AI 眼镜等外设仅在用户主动问起时再展开。

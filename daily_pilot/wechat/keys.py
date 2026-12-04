@@ -26,22 +26,37 @@ def detect_wechat_installations() -> dict[str, Any]:
     docs = Path.home() / "Documents"
     candidates_v4 = [docs / "xwechat_files"]
 
-    # Check Tencent xwechat config ini for custom storage path
+    # Check Tencent xwechat config ini for custom storage path (handles both UTF-8 & GBK and root folders like D:\微信文件)
     appdata = os.environ.get("APPDATA", "")
     if appdata:
         ini_dir = Path(appdata) / "Tencent" / "xwechat" / "config"
         if ini_dir.is_dir():
             for ini in ini_dir.glob("*.ini"):
+                raw_bytes = b""
                 try:
-                    txt = ini.read_text(encoding="utf-8", errors="ignore")
-                    for line in txt.splitlines():
-                        line = line.strip()
-                        if "xwechat_files" in line.lower() and ":" in line:
-                            p = Path(line.split("=", 1)[-1].strip())
-                            if p.is_dir() and p not in candidates_v4:
-                                candidates_v4.append(p)
+                    raw_bytes = ini.read_bytes()
                 except Exception:
-                    pass
+                    continue
+                txt = ""
+                for enc in ("utf-8-sig", "utf-8", "gbk"):
+                    try:
+                        txt = raw_bytes.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                if not txt:
+                    txt = raw_bytes.decode("utf-8", errors="ignore")
+                for line in txt.splitlines():
+                    line = line.strip()
+                    if not line or ":" not in line:
+                        continue
+                    raw_path = line.split("=", 1)[-1].strip().strip('"') if "=" in line else line.strip('"')
+                    for cand in (Path(raw_path), Path(raw_path) / "xwechat_files"):
+                        try:
+                            if cand.is_dir() and cand not in candidates_v4:
+                                candidates_v4.append(cand)
+                        except OSError:
+                            pass
 
     # Also check common D:/E: root folders
     for drive in ("D:\\", "E:\\", "C:\\"):

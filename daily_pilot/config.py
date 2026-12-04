@@ -48,8 +48,23 @@ def bin_dir() -> Path:
     return p
 
 
+def _smart_storage_base(folder_name: str) -> str:
+    """On Windows, avoid filling a tight C: drive when D: has plenty of space."""
+    if platform.system() == "Windows":
+        try:
+            c_free = shutil.disk_usage("C:\\").free
+            d_root = Path("D:\\")
+            if d_root.is_dir():
+                d_free = shutil.disk_usage("D:\\").free
+                if c_free < 25 * (1024**3) and d_free > 30 * (1024**3):
+                    return str(d_root / folder_name)
+        except OSError:
+            pass
+    return str(Path.home() / folder_name)
+
+
 def default_data_dir() -> str:
-    return str(Path.home() / "DailyPilotData")
+    return _smart_storage_base("DailyPilotData")
 
 
 def default_config() -> dict[str, Any]:
@@ -62,7 +77,7 @@ def default_config() -> dict[str, Any]:
         },
         "paths": {
             "data_dir": default_data_dir(),
-            "output_dir": str(Path.home() / "DailyPilotNotes"),
+            "output_dir": _smart_storage_base("DailyPilotNotes"),
         },
         "ai": {
             "preferred": "codex",
@@ -75,6 +90,7 @@ def default_config() -> dict[str, Any]:
             "allow_control": True,
             "allow_send": True,
             "allow_sms_read": False,
+            "allow_auto_unlock": False,
             "screen_on_guard": True,
             "delete_after_pull": False,
             "pull_system_call_rec": True,
