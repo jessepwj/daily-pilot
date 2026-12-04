@@ -219,6 +219,9 @@ final class Care implements Mod {
 
         // ⑤ 心跳
         try { maybeHeartbeat(now); subErr.remove("hb"); } catch (Throwable t) { subErr.put("hb", String.valueOf(t)); }
+
+        // ⑥ 远程控制自愈（Android 11+：5555 丢失且连着 Wi-Fi 时自动打开无线调试，等电脑接手）
+        try { RemoteCtl.autoRestoreAsync(app, now); } catch (Throwable ignored) { }
         saveState();
     }
 

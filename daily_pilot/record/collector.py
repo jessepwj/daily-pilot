@@ -29,10 +29,17 @@ def run_collect_tick() -> dict[str, Any]:
         except Exception as exc:
             results["sources"]["pc"] = {"ok": False, "error": str(exc)}
 
-    # 2. Phone companion data pull (skip silently if phone not connected)
+    # 2. Phone companion data pull (if wireless 5555 dropped after reboot, try auto-restore first)
     if rec_cfg.get("collect_phone", True) and cfg.get("phone", {}).get("enabled", True):
         try:
             p_res = pull_companion_data()
+            if not p_res.get("ok") and p_res.get("code") in ("ERR_WIRELESS_5555_LOST", "ERR_NO_DEVICE", "ERR_DEVICE_OFFLINE"):
+                from daily_pilot.phone.control import restore_wireless_after_reboot
+
+                rst = restore_wireless_after_reboot()
+                if rst.get("ok"):
+                    p_res = pull_companion_data()
+                    p_res["auto_restored_wireless"] = True
             results["sources"]["phone"] = p_res
         except Exception as exc:
             results["sources"]["phone"] = {"ok": False, "error": str(exc)}

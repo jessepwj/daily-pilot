@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     // 下面这几个只在主线程读写
     private boolean resumed, fetching, again, force, recBusy;
     private volatile boolean remoteOk = true;            // 5555 还在不在（fetch 的后台线程里测）；丢了就在状态页顶上出「恢复远程控制」
+    private volatile boolean remoteDebugOn = false;      // 无线调试是否已自动打开等待电脑接手
     private String remoteMsg = "";                       // 点过按钮后的提示，主线程读写
     private long lastTouchMs;
     private String lastSig = "";
@@ -403,6 +404,7 @@ public class MainActivity extends Activity {
                     try { cfg = ConfigWatch.readConfig(app); } catch (Throwable ignored) { }
                     try { rec = Rec.status(app); } catch (Throwable ignored) { }   // 读文件，只能在这里（后台线程）读
                     remoteOk = RemoteCtl.tcpOk();
+                    remoteDebugOn = !remoteOk && RemoteCtl.debugOn(app);
                     if (remoteOk) { try { app.getSharedPreferences("gc_ui", MODE_PRIVATE).edit().putBoolean("remote_seen", true).apply(); } catch (Throwable ignored) { } }
                     final JSONObject fr = rep == null ? new JSONObject() : rep, fc = cfg, frec = rec;
                     final String fe = err;
@@ -547,7 +549,13 @@ public class MainActivity extends Activity {
         row.addView(new Ui.Dot(this, ui.badFill), ui.lp(ui.dp(10), ui.dp(10), 0, 7, 12, 0));
         LinearLayout col = ui.vbox();
         col.addView(ui.tv("连接失败，无法远程控制", 17, ui.text, Ui.W_BOLD));
-        TextView d = ui.tv(remoteMsg.isEmpty() ? "手机重启或没电关机过，电脑连不上了。点下面按钮，电脑会自己接手恢复（要连着 Wi-Fi）。" : remoteMsg, 14, ui.sub, Ui.W_REG);
+        String hint = remoteMsg;
+        if (hint.isEmpty()) {
+            hint = remoteDebugOn
+                    ? "已在后台自动打开无线调试，电脑很快会接手恢复，好了这里会自己消失。"
+                    : "手机重启或没电关机过，电脑连不上了。连着 Wi-Fi 时后台会自动尝试恢复，也可点下面按钮立即重试。";
+        }
+        TextView d = ui.tv(hint, 14, ui.sub, Ui.W_REG);
         d.setLineSpacing(0, 1.1f);
         d.setPadding(0, ui.dp(4), 0, 0);
         col.addView(d);

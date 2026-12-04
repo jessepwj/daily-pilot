@@ -288,8 +288,8 @@ def enable_wireless(serial: str | None = None) -> dict[str, Any]:
     }
 
 
-def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768, port_end: int = 47000) -> dict[str, Any]:
-    """After phone reboot, scan Android wireless debugging port on LAN IP and restore tcpip 5555."""
+def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768, port_end: int = 61000) -> dict[str, Any]:
+    """After phone reboot, scan Android wireless debugging port (auto-opened by companion Care.tick) and restore tcpip 5555."""
     host = ip
     if not host:
         reg = load_devices()
@@ -301,13 +301,13 @@ def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768
 
     def _probe(port: int) -> int | None:
         try:
-            with socket.create_connection((host, port), timeout=0.18):
+            with socket.create_connection((host, port), timeout=0.15):
                 return port
         except OSError:
             return None
 
     open_ports: list[int] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=200) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=256) as ex:
         for res in ex.map(_probe, range(port_start, port_end)):
             if res is not None:
                 open_ports.append(res)
@@ -318,14 +318,19 @@ def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768
         if c.returncode == 0 and "connected" in c.stdout.lower():
             run_adb(["tcpip", "5555"], serial=addr, timeout=10)
             c2 = run_adb(["connect", f"{host}:5555"], timeout=8)
+            restored = "connected" in c2.stdout.lower()
+            if restored:
+                # Close temporary wireless debugging port once 5555 is back (clean hygiene)
+                run_adb(["shell", "settings", "put", "global", "adb_wifi_enabled", "0"], serial=f"{host}:5555", timeout=6)
             run_adb(["disconnect", addr], timeout=5)
             return {
-                "ok": "connected" in c2.stdout.lower(),
+                "ok": restored,
                 "discovered_port": port,
                 "wireless_address": f"{host}:5555",
+                "adb_wifi_closed": restored,
             }
     return {
         "ok": False,
         "code": "ERR_WIRELESS_5555_LOST",
-        "error": f"未在 {host} 发现开放的无线调试端口。请先在手机 Daily Pilot App 点「无线恢复」开关（或开发者选项里开一次无线调试）再重试。",
+        "error": f"未在 {host} 发现开放的无线调试端口。手机重启后连上 Wi-Fi 时 App 后台会自动打开无线调试，也可手动点一下 App 里的「恢复远程控制」再重试。",
     }
