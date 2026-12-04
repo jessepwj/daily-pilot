@@ -32,7 +32,7 @@ from daily_pilot.phone.control import (
     tap_xy,
 )
 from daily_pilot.phone.remote import setup_phone_remote_tailscale
-from daily_pilot.record.collector import run_collect_tick
+from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
 from daily_pilot.record.vault import init_vault, query_vault
@@ -196,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     rec_sub = sp_rec.add_subparsers(dest="record_cmd", required=True)
     rec_pack = rec_sub.add_parser("pack", help="打包指定日期全部素材为干净 JSON + Markdown")
     rec_pack.add_argument("--date", default=None, help="YYYY-MM-DD（默认今天）")
+    rec_bf = rec_sub.add_parser("backfill", help="首次/补跑回溯最近 N 天（默认 3 天，最多 7 天）采集并逐天打包素材")
+    rec_bf.add_argument("--days", type=int, default=3, help="回溯天数（推荐 3，可选 1-7）")
     rec_pub = rec_sub.add_parser("publish", help="将 AI 整理好的结构化日报写入 Obsidian 知识库并生成本地 HTML 时间线")
     rec_pub.add_argument("--input", required=True, help="JSON 字符串或 JSON 文件路径")
     rec_pub.add_argument("--vault", default=None)
@@ -349,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "record":
         if args.record_cmd == "pack":
             return _emit(pack_day_bundle(args.date), as_json)
+        if args.record_cmd == "backfill":
+            return _emit(backfill_recent_days(args.days), as_json)
         if args.record_cmd == "publish":
             data = _load_json_arg(args.input)
             return _emit(publish_daily_record(data, vault_dir=args.vault), as_json)

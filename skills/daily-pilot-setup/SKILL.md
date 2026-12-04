@@ -128,18 +128,24 @@ daily-pilot doctor --json
    - 选 C：自动设 `asr.provider=local` 并执行 `pip install -r requirements-local-asr.txt`（默认走国内 `hf-mirror.com` 镜像下载约 245MB int8 模型，稳稳 <1GB）；
    - 选 A/B/C 后都自己检查 `ffmpeg`（缺则用 `winget` / `brew` 装好），并**立刻执行 `daily-pilot verify --module asr --json` 真打一次接口/模型确认真的能跑通**！
 
-2. **后台轻采集 + AI 定时整理会话（不锁死任何 AI，默认 Codex）**：
+2. **默认自动化配置：后台轻采集 + 每日 2 次自动整理（中午 + 晚上）**：
    - 自己运行 `daily-pilot collect --install-schedule` 安装唯一 1 个静默后台采集任务（每 30 分钟采一次，Windows 走 `pythonw` 不弹黑窗）。
-   - **顺手帮用户配好 AI 会话定时任务**（用用户当前正在用的 AI 订阅直接跑整理，无需再买外部大模型 API）：
-     - 如果你当前是 **Codex**：引导/直接建一个每天 22:30（或中午 12:30 + 晚上 22:30）的定时会话任务，提示词为：`按 daily-pilot-record skill 打包并整理今天的个人记录，写入我的 Obsidian 第二大脑知识库。`
-     - 如果你当前是 **Claude Code / Antigravity**：用对应的定时/自动化功能设同样的定时提示词。
+   - **默认把每日 2 次自动整理装好（中午 `12:30` 半天整理 + 晚上 `22:30` 全天整理；用户想改 3 次或调时间随时可改）**：
+     - **由你（当前 AI 助手）自行选择本平台最顺手、最快的自动唤醒机制**——**首选绑定当前会话的心跳/定时任务机制**（例如 Codex 原生定时任务/心跳、Claude Code 定时会话、Antigravity `/schedule`），不强求用户去配复杂外部网关。
+     - 定时唤醒提示词统一设为：`按 daily-pilot-record skill 采集、打包并整理今天的个人记录，写入我的 Obsidian 第二大脑知识库，然后把核心摘要与新增待办汇报给我。`
 
 3. **最终「真可用」通关总验收（拿到 `ready_to_exit: true` 才能退场！）**：
-   - 先用当前收集到的真实数据试跑一遍完整闭环：`daily-pilot collect --tick` → `daily-pilot record pack` → 由你整理出一篇试运行日报 → `daily-pilot record publish` 写入 Obsidian 第二大脑并生成本地 HTML 时间线。
-   - 然后执行最终总闸：
+   - 先用当前收集到的真实数据试跑一遍闭环验证：`daily-pilot collect --tick` → `daily-pilot record pack` → 发布试运行记录写入 Obsidian 第二大脑与本地 HTML 时间线。
+   - 执行最终总闸：
      ```bash
      daily-pilot verify --require-published --require-scheduler --json
      ```
-   - 校验每项模块都已实测可用（若用户明确关闭了录音/微信/手机某项，对应模块自动跳过不阻拦）：
-     - 若 `"ready_to_exit": false`：绝不结束！把 `blockers` 逐条修掉（能自己修的立刻修，需用户点的给极简指令）再重跑总闸。
-     - 只有 `"ready_to_exit": true` 时，才把最终绿灯清单、Obsidian 第二大脑路径、本地 HTML 时间线路径、以及平时一句大白话怎么用发给用户，正式退场！
+   - 若 `"ready_to_exit": false`：绝不退场！逐条修复 `blockers` 并重跑直到 `"ready_to_exit": true`。
+
+4. **通关后的临门一脚：主动询问是否做「首次回溯整理」（默认推荐最近 3 天）**：
+   - 拿到 `"ready_to_exit": true` 后，先告知用户全部已装好且每天中午 12:30 / 晚上 22:30 会自动整理并汇报，然后紧接着出一道极简选择题：
+     > 要不要趁热我现在就帮你做一次首次整理，把最近几天的记录（特别是微信聊天和手机数据）直接沉淀进你的 Obsidian 第二大脑？
+     > - **A. 整理最近 3 天（推荐，约 1 分钟，立刻看到第二大脑与待办效果）**
+     > - **B. 整理最近 5 天（更完整，多花 1–2 分钟）**
+     > - **C. 只整理今天 / 先不整理**
+   - 如果用户选 A 或 B：直接运行 `daily-pilot record backfill --days 3 --json`（或 `--days 5`）→ 依次读每天的 `bundle_md` 整理 → 逐天调 `daily-pilot record publish --input ...` 写进 Obsidian 第二大脑和 HTML 时间线 → **把这几天的核心事情、待办承诺、重要决定和涉及人物汇总汇报给用户**，至此完美退场！

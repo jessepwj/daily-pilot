@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from daily_pilot.audio.transcribe import transcribe_audio
 from daily_pilot.config import load_config, update_state
 from daily_pilot.phone.companion import pull_companion_data
+from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.presence import record_presence_tick
 from daily_pilot.wechat.exporter import pull_wechat
 
@@ -81,3 +82,56 @@ def run_collect_tick() -> dict[str, Any]:
 
     update_state(last_tick_at=datetime.now().isoformat())
     return results
+
+
+def backfill_recent_days(days: int = 3) -> dict[str, Any]:
+    """Pull & pack the last N days (default 3, max 7) for first-run Second Brain bootstrapping."""
+    n = max(1, min(int(days), 7))
+    cfg = load_config()
+    data_dir = Path(cfg["paths"]["data_dir"]).expanduser()
+    wx_enabled = bool(cfg.get("wechat", {}).get("enabled", False))
+
+    # First run a fresh tick for today (captures current PC presence + latest phone files)
+    run_collect_tick()
+
+    today = datetime.now().date()
+    day_list = [(today - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(n - 1, -1, -1)]
+    packed_days: list[dict[str, Any]] = []
+
+    for day in day_list:
+        wx_info: dict[str, Any] = {"skipped": not wx_enabled}
+        if wx_enabled:
+            try:
+                wx_res = pull_wechat(date_str=day)
+                if wx_res.get("ok"):
+                    wx_dir = data_dir / "wechat"
+                    wx_dir.mkdir(parents=True, exist_ok=True)
+                    (wx_dir / f"{day}.json").write_text(
+                        json.dumps(wx_res, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                wx_info = {
+                    "ok": bool(wx_res.get("ok")),
+                    "chat_count": wx_res.get("chat_count", 0),
+                    "message_count": wx_res.get("message_count", 0),
+                    "error": wx_res.get("error") or wx_res.get("title") or "",
+                }
+            except Exception as exc:
+                wx_info = {"ok": False, "error": str(exc)}
+
+        packed = pack_day_bundle(day)
+        packed_days.append({
+            "date": day,
+            "wechat": wx_info,
+            "coverage": packed.get("coverage", {}),
+            "bundle_md": packed.get("bundle_md", ""),
+            "bundle_json": packed.get("bundle_json", ""),
+        })
+
+    return {
+        "ok": True,
+        "days": n,
+        "dates": day_list,
+        "bundles": packed_days,
+        "next_step": "请由当前 AI 助手依次读取每个 bundle_md，提炼每天概览、时间线、待办、决定与人物后，分别调用 `daily-pilot record publish --input ...` 写入 Obsidian 第二大脑并向用户汇报。",
+    }

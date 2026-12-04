@@ -7,10 +7,16 @@ description: 每日个人记录采集、整理并沉淀到 Obsidian 第二大脑
 
 本 Skill 把「手机录音/通知/定位 + 电脑活动 + Windows 微信聊天」汇总成每天的清晰记录，并直接沉淀进你的 **Obsidian 第二大脑知识库**（`wiki/daily/`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`、`wiki/index.md`、`wiki/log.md`）。
 
-## 核心设计：直接用你现在的 AI 干活
+## 核心设计：默认每日 2 次自动整理 + 用你现在的 AI 干活
 
 - 不需要额外购买昂贵的外部编排 API，也不锁死 `claude -p`。
-- **最傻瓜的每日自动跑法**：在用户正在用的 AI 助手里（**默认推荐 Codex 定时任务**，Claude Code / Antigravity 也同样支持）建一个每天定时唤醒的会话，唤醒后直接按下面 3 步跑完即可。
+- **默认自动节奏（每天 2 次，可按需调成 3 次）**：**中午 12:30（上午半天总结）+ 晚上 22:30（全天完整总结）**。
+- **唤醒方式由当前 AI 自行选最快的**：优先绑定当前会话原生的心跳/定时任务机制（Codex 定时任务/心跳、Claude Code 定时会话、Antigravity `/schedule`），到点醒来跑完下面 3 步并直接把结果汇报给用户。
+- **首次使用或补跑多天**：支持一键回溯最近 3–5 天（默认推荐 3 天）：
+  ```bash
+  daily-pilot record backfill --days 3 --json
+  ```
+  跑完后逐天读 `bundle_md` 整理并发布，最后把这几天的关键事件、待办与人物一次性汇报给用户。
 
 ---
 

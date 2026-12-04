@@ -490,3 +490,21 @@ def test_sms_disabled_by_default_and_permissions_explainer(isolated_home: Path) 
     ids = {p["id"] for p in PERMISSION_EXPLAINER}
     assert "sms_read_opt_in" in ids
     assert "usb_debug_and_inject" in ids
+
+
+def test_backfill_recent_days_packs_multiple_days(isolated_home: Path, tmp_path: Path) -> None:
+    from daily_pilot.record.collector import backfill_recent_days
+
+    apply_answers({
+        "paths.data_dir": str(tmp_path / "data"),
+        "paths.output_dir": str(tmp_path / "vault"),
+        "phone.enabled": False,
+        "wechat.enabled": False,
+    })
+    res = backfill_recent_days(days=3)
+    assert res["ok"] is True
+    assert res["days"] == 3
+    assert len(res["bundles"]) == 3
+    for b in res["bundles"]:
+        assert Path(b["bundle_md"]).is_file()
+        assert Path(b["bundle_json"]).is_file()

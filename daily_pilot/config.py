@@ -106,6 +106,8 @@ def default_config() -> dict[str, Any]:
         },
         "record": {
             "tick_interval_minutes": 30,
+            "daily_slots": ["12:30", "22:30"],
+            "first_run_backfill_days": 3,
             "collect_pc_presence": True,
             "collect_phone": True,
             "collect_wechat": is_win,
