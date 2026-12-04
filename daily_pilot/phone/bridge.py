@@ -477,6 +477,44 @@ def bridge_list_apps(query: str = "") -> dict[str, Any]:
         return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
 
 
+def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
+    """Wirelessly push a signed companion APK over LAN/Tailscale Bridge and invoke Android PackageInstaller self-update."""
+    p = Path(apk_path).expanduser().resolve()
+    if not p.is_file():
+        return {"ok": False, "error": f"APK 文件不存在：{p}"}
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return ep
+    data = p.read_bytes()
+    url = f"http://{ep['host']}:{ep['port']}/update/upload"
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "X-DailyPilot-Token": ep["token"],
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(len(data)),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            obj = json.loads(raw)
+        ok = bool(isinstance(obj, dict) and obj.get("ok"))
+        return {
+            "ok": ok,
+            "pushed": ok,
+            "transport": "companion_bridge",
+            "address": ep["address"],
+            "apk": str(p),
+            "updater": obj,
+            "hint": "已通过免 ADB 无线通道把新版 APK 推给手机自更新（如手机弹出「Daily Pilot 新版已准备好」通知，点一下「更新」即可完成）。" if ok else "",
+        }
+    except Exception as exc:
+        return {"ok": False, "pushed": False, "transport": "companion_bridge", "error": str(exc)}
+
+
 def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
     """Incrementally pull timeline/notif/rec/events/health from companion App without ADB."""
     ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)

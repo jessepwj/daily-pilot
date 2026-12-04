@@ -173,18 +173,6 @@ final class PcBridge {
                 return;
             }
 
-            int contentLen = 0;
-            try { if (headers.containsKey("content-length")) contentLen = Integer.parseInt(headers.get("content-length")); } catch (Exception ignored) { }
-            if (contentLen > MAX_BODY) { sendJson(out, 413, err("body too large")); return; }
-            byte[] bodyBytes = new byte[Math.max(0, contentLen)];
-            int read = 0;
-            while (read < bodyBytes.length) {
-                int r = bis.read(bodyBytes, read, bodyBytes.length - read);
-                if (r < 0) break;
-                read += r;
-            }
-            String bodyStr = read > 0 ? new String(bodyBytes, 0, read, "UTF-8") : "";
-
             String path = fullPath;
             Map<String, String> q = new HashMap<>();
             int qi = fullPath.indexOf('?');
@@ -195,6 +183,25 @@ final class PcBridge {
                     if (eq > 0) q.put(URLDecoder.decode(kv.substring(0, eq), "UTF-8"), URLDecoder.decode(kv.substring(eq + 1), "UTF-8"));
                 }
             }
+
+            long contentLen = 0;
+            try { if (headers.containsKey("content-length")) contentLen = Long.parseLong(headers.get("content-length")); } catch (Exception ignored) { }
+
+            // Binary streaming route for wireless OTA APK self-update (token + private IP already verified above)
+            if ("POST".equals(httpMethod) && "/update/upload".equals(path)) {
+                handleApkUpload(ctx, bis, contentLen, out);
+                return;
+            }
+
+            if (contentLen > MAX_BODY) { sendJson(out, 413, err("body too large")); return; }
+            byte[] bodyBytes = new byte[(int) Math.max(0, contentLen)];
+            int read = 0;
+            while (read < bodyBytes.length) {
+                int r = bis.read(bodyBytes, read, bodyBytes.length - read);
+                if (r < 0) break;
+                read += r;
+            }
+            String bodyStr = read > 0 ? new String(bodyBytes, 0, read, "UTF-8") : "";
 
             dispatchRoute(ctx, httpMethod, path, q, bodyStr, out);
         } catch (Throwable ignored) {
@@ -295,6 +302,42 @@ final class PcBridge {
             default:
                 sendJson(out, 404, err("unknown route: " + path));
         }
+    }
+
+    private static void handleApkUpload(Context ctx, BufferedInputStream bis, long contentLen, OutputStream out) throws Exception {
+        long maxApk = 30L * 1024 * 1024;
+        if (contentLen <= 1024 || contentLen > maxApk) {
+            sendJson(out, 400, err("APK 大小不合法：" + contentLen));
+            return;
+        }
+        File updDir = Store.dir(ctx, Updater.DIR);
+        File tmp = new File(updDir, "daily-pilot-update.apk.part");
+        File dst = new File(updDir, "daily-pilot-update.apk");
+        long written = 0;
+        byte[] buf = new byte[32768];
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+            while (written < contentLen) {
+                int want = (int) Math.min(buf.length, contentLen - written);
+                int r = bis.read(buf, 0, want);
+                if (r < 0) break;
+                fos.write(buf, 0, r);
+                written += r;
+            }
+        }
+        if (written != contentLen) {
+            try { tmp.delete(); } catch (Throwable ignored) { }
+            sendJson(out, 400, err("APK 传输不完整：" + written + "/" + contentLen));
+            return;
+        }
+        if (dst.exists()) dst.delete();
+        if (!tmp.renameTo(dst)) {
+            try { tmp.delete(); } catch (Throwable ignored) { }
+            sendJson(out, 500, err("无法保存更新 APK"));
+            return;
+        }
+        Store.log(ctx, "PcBridge 收到无线推送 APK (" + written + " bytes)，触发 Updater 自更新");
+        JSONObject res = Updater.install(ctx, dst.getName());
+        sendJson(out, 200, res);
     }
 
     private static JSONObject openAppOrUrl(Context ctx, String pkg, String url) throws Exception {

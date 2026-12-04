@@ -655,7 +655,11 @@ def test_companion_bridge_dual_channel_fallback(isolated_home: Path, tmp_path: P
                 self._json(403, {"ok": False, "error": "unauthorized"})
                 return
             ln = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            raw_body = self.rfile.read(ln) if ln else b""
+            if self.path == "/update/upload":
+                self._json(200, {"ok": True, "state": "installing", "received_bytes": len(raw_body)})
+                return
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
             if self.path == "/ctl":
                 self._json(200, {"ok": True, "light": "green", "red": 0, "method": body.get("method")})
             elif self.path == "/a11y/look":
@@ -698,6 +702,13 @@ def test_companion_bridge_dual_channel_fallback(isolated_home: Path, tmp_path: P
         pl = pull_companion_data(data_dir=tmp_path / "pulled_phone")
         assert pl["ok"] is True and pl["transport"] == "companion_bridge" and pl["downloaded_files"] == 1
         assert (tmp_path / "pulled_phone" / "timeline" / "20261204.jsonl").read_bytes() == sample_content
+
+        from daily_pilot.phone.bridge import bridge_push_apk
+
+        fake_apk = tmp_path / "update.apk"
+        fake_apk.write_bytes(b"PK\x03\x04" + b"A" * 2048)
+        ota = bridge_push_apk(fake_apk)
+        assert ota["ok"] is True and ota["pushed"] is True and ota["updater"]["received_bytes"] == 2052
     finally:
         srv.shutdown()
         srv.server_close()

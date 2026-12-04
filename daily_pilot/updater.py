@@ -300,12 +300,19 @@ def run_full_update(
             if push_phone:
                 try:
                     from daily_pilot.phone.adb import list_connected_devices
+                    from daily_pilot.phone.bridge import bridge_push_apk
                     from daily_pilot.phone.companion import install_apk
 
                     devs = [d for d in list_connected_devices() if d.get("state") == "device"]
                     if devs:
                         push_info = install_apk(apk_path, serial=devs[0]["serial"])
                         pushed = bool(push_info.get("ok"))
+                    else:
+                        # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
+                        br = bridge_push_apk(apk_path)
+                        if br.get("ok"):
+                            push_info = br
+                            pushed = True
                 except Exception as exc:
                     push_info = {"pushed": False, "error": str(exc)}
             if pushed:
