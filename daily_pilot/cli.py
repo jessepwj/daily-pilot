@@ -35,7 +35,7 @@ from daily_pilot.phone.remote import setup_phone_remote_tailscale
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
-from daily_pilot.record.vault import init_vault, query_vault
+from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
 from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
 from daily_pilot.updater import run_full_update
@@ -108,6 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     v_q = v_sub.add_parser("query", help="检索知识库中的日记、待办、决定与人物")
     v_q.add_argument("keyword", help="关键词")
     v_q.add_argument("--dir", default=None)
+    v_co = v_sub.add_parser("install-claude-obsidian", help="可选：一键叠加安装开源 AgriciDaniel/claude-obsidian 完整技能包")
+    v_co.add_argument("--target", default=None, help="目标 AI Skill 目录（默认自动探测）")
 
     # --- phone ---
     sp_phone = sub.add_parser("phone", help="安卓手机接入、装 App 与日常操控")
@@ -275,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(init_vault(args.dir), as_json)
         if args.vault_cmd == "query":
             return _emit(query_vault(args.keyword, vault_dir=args.dir), as_json)
+        if args.vault_cmd == "install-claude-obsidian":
+            return _emit(install_claude_obsidian(target_skill_dir=args.target), as_json)
 
     if args.cmd == "phone":
         if args.phone_cmd == "ensure-adb":

@@ -40,9 +40,9 @@ daily-pilot doctor --json
 > - **B. 只配安卓手机控制**（5 分钟搞定，随时可再开别的）
 > - **C. 只配 Windows 微信读取与整理**
 >
-> **问题 2（整理结果存到哪里？）**
-> - **A. 新建一个 Obsidian 第二大脑文件夹（推荐）**：我自动帮你建好 `~/DailyPilotNotes`，装上 Obsidian 打开就能看每天记录、待办和人物关系
-> - **B. 接入你已有的 Obsidian 知识库**：告诉我路径，我只增量补目录，绝不覆盖你原来的笔记
+> **问题 2（第二大脑知识库放哪里？目录 100% 兼容 `claude-obsidian`）**
+> - **A. 新建一个 Obsidian 第二大脑文件夹（推荐）**：我帮你建好标准 `claude-obsidian` 三层结构（`.raw/` + `wiki/` + `hot.md`），用 Obsidian 打开就能用；以后想玩 `/canvas`、`/autoresearch` 时也能随时一键叠加完整 `claude-obsidian` 插件
+> - **B. 接入你已有的 `claude-obsidian` / Obsidian 知识库**：告诉我路径，我绝不覆盖你原来的笔记，直接增量挂载
 > - **C. 先存普通文件夹，以后再说**
 
 用户答完，立刻自动执行 `daily-pilot setup init`（或 `daily-pilot vault init --dir <路径>`）完成基础初始化。

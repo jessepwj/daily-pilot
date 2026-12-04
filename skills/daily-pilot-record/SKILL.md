@@ -61,13 +61,11 @@ JSON 格式：
 
 ---
 
-## 平时查询第二大脑（先查再答）
+## 平时查询与顺手记进第二大脑
 
-当用户问「上次跟某某怎么定的」「我还有什么待办」「最近谁欠我什么」时，先查知识库再回答：
-```bash
-daily-pilot vault query "关键词" --json
-```
-也可直接读取知识库下的 `wiki/todos.md`、`wiki/decisions.md`、`wiki/people/` 核对原文后回答。
+- **先查再答**：当用户问「上次跟某某怎么定的」「我还有什么待办」「最近谁欠我什么」时，先看知识库的 `wiki/hot.md` 或跑 `daily-pilot vault query "关键词" --json`，核对 `wiki/todos.md`、`wiki/decisions.md`、`wiki/people/` 原文后再回答。
+- **顺手记一笔（save 原则）**：平时对话里出现重要决定、有价值的研究进展或新承诺时，顺手用 Obsidian 双链 `[[页面名]]` 更新对应活页（`wiki/decisions.md` / `wiki/todos.md` / `wiki/projects/`）并在 `wiki/log.md` 记一行；普通闲聊不落库。
+- **可选完整增强**：如果用户想要 `/autoresearch`、`/canvas`、`/wiki-lint` 等高阶玩法，运行 `daily-pilot vault install-claude-obsidian` 即可在同一个目录无缝叠加完整 `claude-obsidian` 插件（零迁移成本）。
 
 ## 交互与自愈约定
 

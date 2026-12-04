@@ -508,3 +508,35 @@ def test_backfill_recent_days_packs_multiple_days(isolated_home: Path, tmp_path:
     for b in res["bundles"]:
         assert Path(b["bundle_md"]).is_file()
         assert Path(b["bundle_json"]).is_file()
+
+
+def test_claude_obsidian_three_layer_and_non_destructive_attach(isolated_home: Path, tmp_path: Path) -> None:
+    vault = tmp_path / "existing_vault"
+    (vault / "wiki").mkdir(parents=True)
+    custom_agents = "# My Existing Custom Vault Rules\n"
+    (vault / "AGENTS.md").write_text(custom_agents, encoding="utf-8")
+
+    res = init_vault(vault)
+    assert res["ok"] is True
+    assert res["claude_obsidian_compatible"] is True
+    # Must preserve existing user files untouched
+    assert (vault / "AGENTS.md").read_text(encoding="utf-8") == custom_agents
+    # Must create standard claude-obsidian layers
+    assert (vault / ".raw").is_dir()
+    assert (vault / "wiki" / "hot.md").is_file()
+    assert (vault / "wiki" / "overview.md").is_file()
+    assert (vault / "wiki" / "concepts").is_dir()
+    assert (vault / "CLAUDE.md").is_file()
+
+    # Publish must refresh wiki/hot.md
+    publish_daily_record({
+        "date": "2026-12-04",
+        "summary": "对齐了 claude-obsidian 三层知识库。",
+        "timeline": [],
+        "todos": ["实测荣耀手机接入"],
+        "decisions": [],
+        "people": [],
+    }, vault_dir=str(vault))
+    hot = (vault / "wiki" / "hot.md").read_text(encoding="utf-8")
+    assert "对齐了 claude-obsidian 三层知识库" in hot
+    assert "实测荣耀手机接入" in hot

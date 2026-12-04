@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.record.vault import append_log, ensure_index_link, get_vault_dir, init_vault
+from daily_pilot.record.vault import append_log, ensure_index_link, get_vault_dir, init_vault, update_hot_cache
 
 
 def _safe_filename(name: str) -> str:
@@ -120,8 +120,9 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
                 f.write(entry)
             updated_people.append(name)
 
-    # 5. Render standalone local HTML timeline page
+    # 5. Render standalone local HTML timeline page & refresh claude-obsidian hot.md cache
     html_file = _render_html(root, day, summary, timeline, todos, decisions)
+    update_hot_cache(root, day, summary, [str(t) for t in todos])
 
     append_log(root, f"日报 {day}", f"写入 {len(timeline)} 条时间线、{len(todos)} 条待办、{len(decisions)} 条决定")
 
