@@ -1,0 +1,388 @@
+"""Functional end-to-end verification gate (`daily-pilot verify`).
+
+Installing files is NOT enough: setup only exits when every enabled capability
+passes live functional verification (`ready_to_exit == True`).
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from daily_pilot import __version__
+from daily_pilot.audio.ffmpeg_util import find_ffmpeg
+from daily_pilot.audio.transcribe import transcribe_file_minimax
+from daily_pilot.config import load_config, load_secrets
+from daily_pilot.phone.adb import resolve_target_serial, run_adb
+from daily_pilot.phone.brands import translate_adb_error
+from daily_pilot.phone.companion import ctl_call
+from daily_pilot.phone.control import look_screen, read_sms_codes
+from daily_pilot.record.collector import run_collect_tick
+from daily_pilot.record.packer import pack_day_bundle
+from daily_pilot.record.vault import get_vault_dir, query_vault
+from daily_pilot.scheduler import scheduler_status
+from daily_pilot.skill_sync import check_skills_status
+from daily_pilot.wechat.dpapi import load_keys
+from daily_pilot.wechat.exporter import LocalWeChatReader
+from daily_pilot.wechat.keys import check_wechat_deps
+
+
+def _check(name: str, passed: bool, detail: str, fix: str = "", evidence: Any = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"name": name, "passed": passed, "detail": detail}
+    if fix:
+        out["fix"] = fix
+    if evidence is not None:
+        out["evidence"] = evidence
+    return out
+
+
+def verify_phone(serial: str | None = None, require_wireless: bool = False) -> dict[str, Any]:
+    """Prove Android phone is actually controllable: connect + look + harmless input injection + SMS + companion."""
+    checks: list[dict[str, Any]] = []
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        checks.append(_check(
+            "connection",
+            False,
+            target.get("title") or target.get("error") or "手机未连接",
+            fix=target.get("user_action", "请插上 USB 线并打开 USB 调试后重试。"),
+        ))
+        return {"module": "phone", "ok": False, "checks": checks}
+
+    dev_serial = target["serial"]
+    transport = target.get("transport", "usb")
+    checks.append(_check("connection", True, f"已连接手机 {dev_serial}（通道：{transport}）"))
+
+    if require_wireless and transport == "usb":
+        checks.append(_check(
+            "wireless_channel",
+            False,
+            "当前仍走 USB 线，尚未验证拔线后的无线连接",
+            fix="先运行 `daily-pilot phone wireless`，再拔掉 USB 线重跑 `daily-pilot verify --module phone --require-wireless`。",
+        ))
+
+    # 1. Real screen read (UI tree + screenshot + OCR)
+    view = look_screen(serial=dev_serial, with_ocr=True)
+    shot_path = Path(view.get("screenshot", "")) if view.get("screenshot") else None
+    shot_ok = bool(shot_path and shot_path.is_file() and shot_path.stat().st_size > 2000)
+    readable_ok = (view.get("tree_count", 0) > 0) or (len(view.get("ocr_rows", [])) > 0)
+    checks.append(_check(
+        "screen_read",
+        bool(view.get("ok") and shot_ok and readable_ok),
+        (
+            f"读屏成功（UI节点 {view.get('tree_count', 0)} 个，OCR {len(view.get('ocr_rows', []))} 行，引擎 {view.get('ocr_engine')}）"
+            if (view.get("ok") and shot_ok and readable_ok)
+            else "读屏未拿到有效文字或截图过小（可能黑屏锁屏或缺少 OCR 语言包）"
+        ),
+        fix="" if (shot_ok and readable_ok) else "请点亮并解锁手机屏幕后复测；Windows 需确认系统已装中文语言包。",
+        evidence={"screenshot": str(shot_path) if shot_path else "", "tree_count": view.get("tree_count", 0)},
+    ))
+
+    # 2. Harmless input injection check (catches Xiaomi missing 'USB debugging (Security settings)'!)
+    inj = run_adb(["shell", "input", "keyevent", "KEYCODE_UNKNOWN"], serial=dev_serial, timeout=10)
+    inj_raw = (inj.stdout + "\n" + inj.stderr).strip()
+    inj_ok = inj.returncode == 0 and "securityexception" not in inj_raw.lower() and "inject_events" not in inj_raw.lower()
+    if inj_ok:
+        checks.append(_check("input_injection", True, "无害输入注入实测通过（具备点击/滑动/按键权限）"))
+    else:
+        tr = translate_adb_error(inj_raw)
+        checks.append(_check("input_injection", False, tr["title"], fix=tr["user_action"], evidence=tr["code"]))
+
+    # 3. Background SMS code read permission check
+    sms = read_sms_codes(limit=1, serial=dev_serial)
+    checks.append(_check(
+        "sms_background_read",
+        bool(sms.get("ok")),
+        "后台短信验证码读取权限实测通过" if sms.get("ok") else f"后台短信读取失败：{sms.get('error', '')}",
+        fix="" if sms.get("ok") else "请运行 `daily-pilot phone grant` 或在手机上允许 Daily Pilot / Shell 读取短信。",
+    ))
+
+    # 4. Companion App live ContentProvider self-test
+    st = ctl_call("selftest", serial=dev_serial)
+    ctl_ok = bool(st.get("ok")) and ("error" not in st)
+    red_items: list[str] = []
+    if isinstance(st.get("data"), dict):
+        for item in st["data"].get("items", []):
+            if isinstance(item, dict) and item.get("level") == "red":
+                red_items.append(str(item.get("name") or item.get("msg") or item))
+    if ctl_ok and not red_items:
+        checks.append(_check("companion_selftest", True, "伴侣 App ContentProvider 通信及自检全绿"))
+    else:
+        checks.append(_check(
+            "companion_selftest",
+            False,
+            f"伴侣 App 未响应或存在红灯项：{red_items or st.get('error', '未返回有效自检结果')}",
+            fix="请先打开一次手机上的 Daily Pilot App，然后运行 `daily-pilot phone grant` 和 `daily-pilot phone ctl fix` 再复测。",
+        ))
+
+    return {"module": "phone", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+
+def verify_wechat(hours: int = 168) -> dict[str, Any]:
+    """Prove Windows local WeChat 4.x decryption actually decrypts real contacts & messages."""
+    cfg = load_config().get("wechat", {})
+    if not cfg.get("enabled", False):
+        return {"module": "wechat", "ok": True, "skipped": True, "checks": [_check("wechat_enabled", True, "用户未启用微信模块（跳过）")]}
+
+    if cfg.get("mode") == "remote":
+        from daily_pilot.wechat.exporter import pull_wechat
+
+        res = pull_wechat(hours=24)
+        ok = bool(res.get("ok"))
+        return {
+            "module": "wechat",
+            "ok": ok,
+            "checks": [_check(
+                "remote_pull",
+                ok,
+                f"远程微信实测成功（会话 {res.get('chat_count', 0)} 个）" if ok else f"远程微信拉取失败：{res.get('error') or res.get('title')}",
+                fix="" if ok else "检查远端 Windows 电脑是否开机、微信已登录且 SSH 连通。",
+            )],
+        }
+
+    checks: list[dict[str, Any]] = []
+    deps = check_wechat_deps()
+    checks.append(_check(
+        "wechat_deps",
+        deps["ok"],
+        "微信解密依赖已齐备" if deps["ok"] else f"缺少依赖：{', '.join(deps['missing'])}",
+        fix="" if deps["ok"] else deps["install_cmd"],
+    ))
+    keys = load_keys()
+    checks.append(_check(
+        "wechat_keys",
+        bool(keys),
+        f"已加载加密保护的微信密钥（{len(keys)} 项）" if keys else "尚未提取微信密钥",
+        fix="" if keys else "请先运行 `daily-pilot wechat setup` 提取密钥。",
+    ))
+    if not (deps["ok"] and keys):
+        return {"module": "wechat", "ok": False, "checks": checks}
+
+    reader = LocalWeChatReader()
+    try:
+        contacts = reader.load_contacts()
+        checks.append(_check(
+            "contact_db_decrypt",
+            len(contacts) > 0,
+            f"成功内存解密 contact.db（读出 {len(contacts)} 个联系人）" if contacts else "contact.db 解密成功但联系人为空",
+            fix="" if contacts else "请确认 PC 微信已正常登录并同步过联系人。",
+        ))
+    except Exception as exc:
+        checks.append(_check(
+            "contact_db_decrypt",
+            False,
+            f"contact.db 解密失败（密钥可能过期）：{exc}",
+            fix="请运行 `daily-pilot wechat setup --force` 重新提取密钥。",
+        ))
+        return {"module": "wechat", "ok": False, "checks": checks}
+
+    now = int(time.time())
+    pull = reader.pull_messages(start_ts=now - hours * 3600, end_ts=now, limit_per_chat=20)
+    if not pull.get("ok"):
+        checks.append(_check(
+            "message_db_decrypt",
+            False,
+            pull.get("title") or pull.get("error") or "消息库读取失败",
+            fix=pull.get("user_action", "请运行 `daily-pilot wechat setup --force` 后重试。"),
+        ))
+    else:
+        msg_cnt = int(pull.get("message_count", 0))
+        missing_shards = pull.get("missing_key_shards", [])
+        ok_msg = msg_cnt > 0 and not missing_shards
+        checks.append(_check(
+            "message_db_decrypt",
+            ok_msg,
+            (
+                f"成功解密消息库（最近 {hours} 小时读出 {pull.get('chat_count', 0)} 个会话、{msg_cnt} 条消息）"
+                if ok_msg
+                else (
+                    f"存在缺密钥的新分片：{missing_shards}"
+                    if missing_shards
+                    else "解密成功但最近窗口读出 0 条消息，尚无法确认最新聊天入库"
+                )
+            ),
+            fix=(
+                "请运行 `daily-pilot wechat setup --force` 补齐新分片密钥。"
+                if missing_shards
+                else ("" if ok_msg else "请用手机或电脑往「文件传输助手」发一句「测试」，等 3 秒后再复测。")
+            ),
+            evidence={"chat_count": pull.get("chat_count", 0), "message_count": msg_cnt},
+        ))
+
+    return {"module": "wechat", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+
+def verify_asr(live_api: bool = True) -> dict[str, Any]:
+    """Prove lightweight ASR (ffmpeg + MiniMax API or optional local Whisper) is actually usable."""
+    cfg = load_config().get("asr", {})
+    provider = cfg.get("provider", "minimax")
+    if provider == "none":
+        return {"module": "asr", "ok": True, "skipped": True, "checks": [_check("asr_disabled", True, "用户选择暂不启用语音转写（跳过）")]}
+
+    checks: list[dict[str, Any]] = []
+    if provider == "local":
+        try:
+            __import__("faster_whisper")
+            checks.append(_check("local_whisper", True, "本地 faster-whisper 已就绪"))
+        except ImportError:
+            checks.append(_check("local_whisper", False, "未安装 faster-whisper", fix="运行 `pip install -r requirements-local-asr.txt` 或改用 MiniMax API。"))
+        return {"module": "asr", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+    ffmpeg = find_ffmpeg()
+    checks.append(_check(
+        "ffmpeg",
+        bool(ffmpeg),
+        f"ffmpeg 可用：{ffmpeg}" if ffmpeg else "未找到 ffmpeg（长录音静音切段需要）",
+        fix="" if ffmpeg else "Windows 运行 `winget install Gyan.FFmpeg`；macOS 运行 `brew install ffmpeg`。",
+    ))
+    api_key = load_secrets().get("MINIMAX_API_KEY", "").strip()
+    checks.append(_check(
+        "minimax_key_present",
+        bool(api_key),
+        "已配置 MINIMAX_API_KEY" if api_key else "未配置 MINIMAX_API_KEY",
+        fix="" if api_key else "把 MiniMax API Key 写入 secrets.env，或把 `asr.provider` 设为 `none`。",
+    ))
+
+    if live_api and api_key and ffmpeg:
+        # Generate a tiny 0.6s silent mp3 via ffmpeg and hit MiniMax API to prove key & quota actually work
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix="dp-asr-verify-") as td:
+            sample = Path(td) / "probe.mp3"
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "0.6", "-b:a", "32k", str(sample)],
+                capture_output=True,
+                timeout=15,
+            )
+            if proc.returncode == 0 and sample.is_file():
+                res = transcribe_file_minimax(sample)
+                checks.append(_check(
+                    "minimax_live_probe",
+                    bool(res.get("ok")),
+                    "MiniMax ASR 接口实测连通（Key 与额度有效）" if res.get("ok") else f"MiniMax 接口实测失败：{res.get('title') or res.get('error')}",
+                    fix="" if res.get("ok") else res.get("user_action", "请核对 MINIMAX_API_KEY 是否正确及套餐是否有余额。"),
+                ))
+
+    return {"module": "asr", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+
+def verify_record(require_published_note: bool = False, require_scheduler: bool = False) -> dict[str, Any]:
+    """Prove daily collection, AI bundle packing, Obsidian Second Brain, and skills are actually working."""
+    checks: list[dict[str, Any]] = []
+
+    # 1. Skills installed and in sync
+    sk = check_skills_status()
+    sk_ok = bool(sk["installed"] and not sk["outdated"] and not sk["missing"])
+    checks.append(_check(
+        "skills_synced",
+        sk_ok,
+        "4 个 Daily Pilot Skill 均已安装且与当前版本一致" if sk_ok else "Skill 未安装或存在落后/缺失",
+        fix="" if sk_ok else "运行 `daily-pilot skill install` 同步全部 Skill。",
+    ))
+
+    # 2. Obsidian Second Brain vault structure
+    vault = get_vault_dir()
+    required_files = [vault / "wiki" / "index.md", vault / "wiki" / "todos.md", vault / "wiki" / "decisions.md", vault / ".obsidian" / "app.json"]
+    vault_ok = all(f.is_file() for f in required_files)
+    checks.append(_check(
+        "obsidian_vault",
+        vault_ok,
+        f"Obsidian 第二大脑结构完整：{vault}" if vault_ok else f"Obsidian 知识库结构不完整：{vault}",
+        fix="" if vault_ok else "运行 `daily-pilot vault init` 初始化第二大脑目录。",
+    ))
+
+    # 3. Live collect tick + bundle pack
+    tick = run_collect_tick()
+    pc_ok = bool(tick.get("sources", {}).get("pc", {}).get("ok", False))
+    checks.append(_check(
+        "collect_tick",
+        pc_ok,
+        "后台采集心跳实测成功（已写入今日电脑活动样本）" if pc_ok else "采集心跳实测失败",
+        fix="" if pc_ok else "请检查数据目录写权限后重跑 `daily-pilot collect --tick`。",
+    ))
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    pack = pack_day_bundle(today)
+    pack_ok = bool(pack.get("ok") and Path(pack["bundle_md"]).is_file())
+    checks.append(_check(
+        "record_pack",
+        pack_ok,
+        f"当日素材打包实测成功：{pack.get('bundle_md', '')}" if pack_ok else "素材打包失败",
+    ))
+
+    # 4. Optional check that at least one daily note + HTML timeline has been published & queried
+    daily_files = list((vault / "wiki" / "daily").glob("*.md")) if (vault / "wiki" / "daily").is_dir() else []
+    tl_index = vault / "timeline" / "index.html"
+    if require_published_note:
+        pub_ok = len(daily_files) > 0 and tl_index.is_file()
+        q_ok = bool(query_vault("202").get("ok")) if pub_ok else False
+        checks.append(_check(
+            "publish_and_query",
+            pub_ok and q_ok,
+            f"已完成试运行发布与检索验证（已有 {len(daily_files)} 篇日报 + 本地 HTML 时间线）" if (pub_ok and q_ok) else "尚未跑通一次完整的整理发布与知识库检索",
+            fix="" if (pub_ok and q_ok) else "请让 AI 读一次 `bundle_md` 并执行 `daily-pilot record publish` 生成首篇日报和 HTML 网页，再复测。",
+        ))
+
+    if require_scheduler:
+        sched = scheduler_status()
+        checks.append(_check(
+            "background_scheduler",
+            bool(sched.get("installed")),
+            f"后台单任务采集计划已就绪（{sched.get('platform')}）" if sched.get("installed") else "后台采集计划任务未安装",
+            fix="" if sched.get("installed") else "运行 `daily-pilot collect --install-schedule` 安装。",
+        ))
+
+    return {"module": "record", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+
+def run_verify(
+    module: str = "all",
+    serial: str | None = None,
+    require_wireless: bool = False,
+    require_published_note: bool = False,
+    require_scheduler: bool = False,
+    live_asr: bool = True,
+) -> dict[str, Any]:
+    """Run functional verification gate and emit `ready_to_exit`."""
+    cfg = load_config()
+    modules: list[dict[str, Any]] = []
+
+    if module in ("all", "phone") and (module == "phone" or cfg.get("phone", {}).get("enabled", True)):
+        modules.append(verify_phone(serial=serial, require_wireless=require_wireless))
+    if module in ("all", "wechat") and (module == "wechat" or cfg.get("wechat", {}).get("enabled", False)):
+        modules.append(verify_wechat())
+    if module in ("all", "asr"):
+        modules.append(verify_asr(live_api=live_asr))
+    if module in ("all", "record"):
+        modules.append(verify_record(require_published_note=require_published_note, require_scheduler=require_scheduler))
+
+    blockers: list[dict[str, Any]] = []
+    for mod in modules:
+        for c in mod.get("checks", []):
+            if not c["passed"]:
+                blockers.append({
+                    "module": mod["module"],
+                    "check": c["name"],
+                    "detail": c["detail"],
+                    "fix": c.get("fix", ""),
+                })
+
+    ready = len(blockers) == 0
+    return {
+        "ok": ready,
+        "ready_to_exit": ready,
+        "version": __version__,
+        "module": module,
+        "blockers": blockers,
+        "modules": modules,
+        "verdict": (
+            "全部已启用功能均已通过真可用实测，安装向导可以正式退场！"
+            if ready
+            else f"尚有 {len(blockers)} 项未通过真可用验收，安装向导不可退场，请逐项修复并复测。"
+        ),
+    }

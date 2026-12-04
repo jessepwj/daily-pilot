@@ -16,8 +16,10 @@ description: 手把手引导用户从零安装、配置并体检 Daily Pilot（�
    - 本手册里的命令是主路径，不是死剧本。遇到系统版本差异、手机品牌怪癖、网络代理、缺包或报错时，**先自己读原始报错排查并尝试安全修复，修完再复测**；不要把一长串英文报错甩给用户。
 3. **看到更新提示立刻提醒**：
    - 任何 `daily-pilot` 命令输出出现 `[UPDATE_AVAILABLE]` 或 `update_notice` 时，顺口问用户：「检测到 Daily Pilot 有新版本（含 Skill/脚本/手机 App），要不要我现在帮你运行 `daily-pilot update` 整体一键更新？」
-4. **装完必须真实检查验收**：
-   - 不靠“命令返回 0”就宣称装好；每配完一块，必须实测出结果并告知用户。
+4. **装上 ≠ 能用；不过「真可用通关验收」绝不退场（硬门禁）**：
+   - 仅仅“安装成功 / 文件存在 / 返回 0”绝不算完成！
+   - 每一块装完都必须跑真实功能验收 `daily-pilot verify --module <xxx> --json` 拿到真可用证据（手机必须真测读屏+无害模拟注入+短信权限+App自检；微信必须真解出联系人并读出真实消息；ASR 必须真测 API 连通；个人记录必须真跑通一次采集→打包→整理发布→知识库检索）。
+   - 最终必须跑总闸 `daily-pilot verify --require-published --require-scheduler --json`，**只有亲眼看到 `"ready_to_exit": true` 才能宣布完成并退场**；只要有任意 `blockers`，必须继续自愈修复或发选择题引导用户修完再复测，绝不能半途收尾。
 
 ---
 
@@ -64,12 +66,17 @@ daily-pilot doctor --json
      - `ERR_USB_INSTALL_RESTRICTED`：请用户打开「USB 安装」并盯着手机弹窗点「继续安装」，然后你自动重试。
      - `ERR_INJECT_EVENTS`：请用户打开「USB 调试（安全设置）/ 模拟点击」，然后你自动复测点击。
      - `ERR_NO_DEVICE`：提醒检查是否用了仅充电线、或通知栏把 USB 模式切为「传输文件」。
-4. **真机冒烟验收（必做）**：
-   - 运行 `daily-pilot phone look --json` 确认能读屏+截屏，并测一次无害的 `daily-pilot phone ctl selftest` 确认伴侣 App 绿灯（AI 眼镜默认关闭不会报红）。
+4. **真机功能通关验收（必做，不过关绝不进下一步）**：
+   - 运行 `daily-pilot verify --module phone --json`，必须全部通过：
+     - `screen_read`（真截到屏 + 读出文字）
+     - `input_injection`（真测无害按键注入——专门抓出小米漏开「USB 调试（安全设置）」的暗坑！）
+     - `sms_background_read`（真测后台短信验证码权限）
+     - `companion_selftest`（伴侣 App 自检全绿、无红灯）
+   - 若任意一项为 `false`，按 `fix` 自动修或发一句指引请用户点一下，修完重跑直到全绿。
 5. **可选拔线无线化**（出一道小选择题）：
-   > 手机已经连好了！要不要顺手开「同 Wi-Fi 无线连接」（以后不用插线也能控制）？A. 现在就开（推荐） / B. 先用着数据线
+   > 手机已经完全可用了！要不要顺手开「同 Wi-Fi 无线连接」（以后不用插线也能控制）？A. 现在就开（推荐） / B. 先用着数据线
 
-   选 A 就直接执行 `daily-pilot phone wireless`。
+   选 A 就执行 `daily-pilot phone wireless`，然后请用户**拔掉 USB 线**，重跑 `daily-pilot verify --module phone --require-wireless --json` 确认拔线后真的还能控制！
 
 ---
 
@@ -89,11 +96,11 @@ daily-pilot doctor --json
    daily-pilot wechat setup --json
    ```
    - 密钥会自动用 Windows DPAPI 加密存盘。如果报 `ERR_NEED_ADMIN`，提醒用户在弹窗点「是」或用管理员权限跑这一次即可。
-3. **10 秒闭环验收（必做）**：
+3. **真可用通关验收（必做）**：
    ```bash
-   daily-pilot wechat smoke --json
+   daily-pilot verify --module wechat --json
    ```
-   只读拉取「文件传输助手」最近消息，跑通立刻给用户看结果确认成功！
+   不仅测连接，还会真实内存解密 `contact.db`（验证联系人数量 > 0）和消息库（读出真实聊天记录且无缺密钥分片）。如果近期窗口恰好 0 条消息，请用户往「文件传输助手」随便发一句「测试」，等 3 秒复测亲眼读出「测试」二字才算过关！
 
 ---
 
@@ -113,5 +120,12 @@ daily-pilot doctor --json
      - 如果你当前是 **Codex**：引导/直接建一个每天 22:30（或中午 12:30 + 晚上 22:30）的定时会话任务，提示词为：`按 daily-pilot-record skill 打包并整理今天的个人记录，写入我的 Obsidian 第二大脑知识库。`
      - 如果你当前是 **Claude Code / Antigravity**：用对应的定时/自动化功能设同样的定时提示词。
 
-3. **最终总验收（必做）**：
-   跑一次 `daily-pilot doctor --json` + `daily-pilot collect --tick`，把绿灯结果和「接下来怎么一句大白话用起来」简洁发给用户。
+3. **最终「真可用」通关总验收（拿到 `ready_to_exit: true` 才能退场！）**：
+   - 先用当前收集到的真实数据试跑一遍完整闭环：`daily-pilot collect --tick` → `daily-pilot record pack` → 由你整理出一篇试运行日报 → `daily-pilot record publish` 写入 Obsidian 第二大脑并生成本地 HTML 时间线。
+   - 然后执行最终总闸：
+     ```bash
+     daily-pilot verify --require-published --require-scheduler --json
+     ```
+   - 校验每项模块都已实测可用（若用户明确关闭了录音/微信/手机某项，对应模块自动跳过不阻拦）：
+     - 若 `"ready_to_exit": false`：绝不结束！把 `blockers` 逐条修掉（能自己修的立刻修，需用户点的给极简指令）再重跑总闸。
+     - 只有 `"ready_to_exit": true` 时，才把最终绿灯清单、Obsidian 第二大脑路径、本地 HTML 时间线路径、以及平时一句大白话怎么用发给用户，正式退场！

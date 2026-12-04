@@ -41,6 +41,7 @@ AI 会自动触发 `daily-pilot-setup` Skill：先自动体检，再出 1-2 道�
 
 ```bash
 daily-pilot doctor                  # 全项红黄绿体检
+daily-pilot verify                  # 真可用通关验收（确保每项能力实测跑通，输出 ready_to_exit）
 daily-pilot setup init              # 初始化配置与 Obsidian 第二大脑
 daily-pilot phone setup             # 自动下 ADB + 预编译 APK 并装好授权
 daily-pilot phone look              # 读屏（无障碍树 + 截屏 + 跨平台 OCR）

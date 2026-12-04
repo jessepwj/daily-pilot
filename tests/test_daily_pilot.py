@@ -27,6 +27,7 @@ from daily_pilot.record.publisher import publish_daily_record
 from daily_pilot.record.vault import init_vault, query_vault
 from daily_pilot.skill_sync import SKILL_NAMES, check_skills_status, install_skills
 from daily_pilot.updater import run_full_update
+from daily_pilot.verify import run_verify
 from daily_pilot.version_check import get_update_notice, refresh_cache
 from daily_pilot.wechat.dpapi import load_keys, save_keys
 from daily_pilot.wechat.exporter import parse_wechat_message
@@ -35,6 +36,10 @@ from daily_pilot.wechat.wal import PAGE_SIZE, checksum, committed_frames
 
 @pytest.fixture()
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fake_user_home = tmp_path / "user_home"
+    fake_user_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_user_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_user_home))
     dp_home = tmp_path / "dp_home"
     monkeypatch.setenv("DAILY_PILOT_HOME", str(dp_home))
     monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
@@ -264,3 +269,40 @@ def test_cli_subprocess_smoke(isolated_home: Path) -> None:
         data = json.loads(p.stdout)
         assert data["version"] == __version__
         assert isinstance(data["checks"], list) and len(data["checks"]) >= 6
+
+
+def test_verify_gate_blocks_until_actually_working(isolated_home: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    vault_dir = tmp_path / "vault"
+    apply_answers({
+        "paths.data_dir": str(data_dir),
+        "paths.output_dir": str(vault_dir),
+        "phone.enabled": False,
+        "wechat.enabled": False,
+        "asr.provider": "none",
+    })
+
+    # Before skills/vault/first publish are ready -> MUST block exit!
+    v1 = run_verify(module="record", require_published_note=True, require_scheduler=False)
+    assert v1["ready_to_exit"] is False
+    blocker_names = {b["check"] for b in v1["blockers"]}
+    assert "skills_synced" in blocker_names
+    assert "obsidian_vault" in blocker_names
+    assert "publish_and_query" in blocker_names
+
+    # Now actually install skills, init vault, and publish a real trial daily record
+    install_skills(targets=[str(tmp_path / "skills_root")])
+    init_vault(vault_dir)
+    publish_daily_record({
+        "date": "2026-12-04",
+        "summary": "首次试运行验收记录。",
+        "timeline": [{"time": "14:00", "title": "验收", "detail": "确认第二大脑与时间线可用"}],
+        "todos": ["试用一次手机控制"],
+        "decisions": ["通关验收不过不退场"],
+        "people": [],
+    })
+
+    # Re-run verify gate -> now ready_to_exit must be True!
+    v2 = run_verify(module="all", require_published_note=True, require_scheduler=False, live_asr=False)
+    assert v2["ready_to_exit"] is True
+    assert v2["blockers"] == []

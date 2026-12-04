@@ -38,6 +38,7 @@ from daily_pilot.record.vault import init_vault, query_vault
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
 from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
 from daily_pilot.updater import run_full_update
+from daily_pilot.verify import run_verify
 from daily_pilot.version_check import get_update_notice, refresh_cache
 from daily_pilot.wechat.exporter import pull_wechat, smoke_test_filehelper
 from daily_pilot.wechat.keys import check_wechat_deps, detect_wechat_installations, extract_windows_keys
@@ -70,6 +71,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     # --- doctor ---
     sub.add_parser("doctor", help="全项红黄绿体检（OS/ADB/手机/微信/ASR/知识库/Skill/版本）")
+
+    # --- verify (Functional Acceptance Gate) ---
+    sp_ver = sub.add_parser("verify", help="真可用通关验收（确保每项功能实际跑通，输出 ready_to_exit 门禁）")
+    sp_ver.add_argument("--module", default="all", choices=["all", "phone", "wechat", "asr", "record"])
+    sp_ver.add_argument("--serial", default=None)
+    sp_ver.add_argument("--require-wireless", action="store_true", help="要求验证拔线后的无线连接")
+    sp_ver.add_argument("--require-published", action="store_true", help="要求验证已跑通至少一次整理发布与知识库检索")
+    sp_ver.add_argument("--require-scheduler", action="store_true", help="要求验证后台定时采集已安装")
+    sp_ver.add_argument("--no-live-asr", action="store_true", help="跳过真实 MiniMax API 联网探测")
 
     # --- setup ---
     sp_setup = sub.add_parser("setup", help="初始化与写入配置")
@@ -218,6 +228,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "doctor":
         return _emit(run_doctor(), as_json, skip_update_notice=True)
+
+    if args.cmd == "verify":
+        return _emit(
+            run_verify(
+                module=args.module,
+                serial=args.serial,
+                require_wireless=args.require_wireless,
+                require_published_note=args.require_published,
+                require_scheduler=args.require_scheduler,
+                live_asr=not args.no_live_asr,
+            ),
+            as_json,
+        )
 
     if args.cmd == "setup":
         if args.setup_cmd == "init":
