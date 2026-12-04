@@ -147,7 +147,8 @@ final class Updater {
                 s.fsync(out);
             }
             Intent it = new Intent(c, UpdResult.class).setAction(actionResult(c));
-            PendingIntent pi = PendingIntent.getBroadcast(c, id, it, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);   // 系统要往里塞结果，所以可变
+            int piFlags = (android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0) | PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent pi = PendingIntent.getBroadcast(c, id, it, piFlags);   // 系统要往里塞结果，所以可变
             st.put("state", "installing").put("session", id).put("silent_asked", true);
             writeState(c, st);
             s.commit(pi.getIntentSender());

@@ -17,20 +17,20 @@ from daily_pilot.phone.adb import probe_device_info, resolve_target_serial, run_
 from daily_pilot.phone.brands import get_brand_guide, translate_adb_error
 
 RUNTIME_PERMISSIONS = [
-    "android.permission.RECORD_AUDIO",
-    "android.permission.ACCESS_FINE_LOCATION",
-    "android.permission.ACCESS_COARSE_LOCATION",
-    "android.permission.ACCESS_BACKGROUND_LOCATION",
-    "android.permission.POST_NOTIFICATIONS",
-    "android.permission.READ_PHONE_STATE",
-    "android.permission.READ_CALL_LOG",
-    "android.permission.ACTIVITY_RECOGNITION",
-    "android.permission.WRITE_SECURE_SETTINGS",
+    ("android.permission.RECORD_AUDIO", 23),
+    ("android.permission.ACCESS_FINE_LOCATION", 23),
+    ("android.permission.ACCESS_COARSE_LOCATION", 23),
+    ("android.permission.ACCESS_BACKGROUND_LOCATION", 29),
+    ("android.permission.POST_NOTIFICATIONS", 33),
+    ("android.permission.READ_PHONE_STATE", 23),
+    ("android.permission.READ_CALL_LOG", 23),
+    ("android.permission.ACTIVITY_RECOGNITION", 29),
+    ("android.permission.WRITE_SECURE_SETTINGS", 23),
 ]
 
 # SMS read is OPT-IN ONLY (disabled by default for user privacy)
 OPTIONAL_SMS_PERMISSIONS = [
-    "android.permission.READ_SMS",
+    ("android.permission.READ_SMS", 23),
 ]
 
 APPOPS_ALLOW = [
@@ -122,7 +122,10 @@ def grant_permissions(
     cfg = load_config().get("phone", {})
     pkg = cfg.get("app_package", APP_PACKAGE)
     want_sms = bool(cfg.get("allow_sms_read", False)) if include_sms is None else bool(include_sms)
-    perms_to_grant = list(RUNTIME_PERMISSIONS) + (OPTIONAL_SMS_PERMISSIONS if want_sms else [])
+    sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=dev_serial, timeout=8).stdout.strip()
+    dev_sdk = int(sdk_out) if sdk_out.isdigit() else 34
+    all_candidates = list(RUNTIME_PERMISSIONS) + (OPTIONAL_SMS_PERMISSIONS if want_sms else [])
+    perms_to_grant = [perm for perm, min_api in all_candidates if dev_sdk >= min_api]
 
     granted: list[str] = []
     failed: list[str] = []

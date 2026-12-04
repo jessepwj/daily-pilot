@@ -5,7 +5,7 @@ description: 手把手引导用户从零安装、配置并体检 Daily Pilot（�
 
 # Daily Pilot 安装与体检向导（AI 全包版）
 
-> **支持范围（开场先确认，不在范围内直说不折腾）**：仅支持 **Windows 10/11**（推荐，全功能单机可用）或 **macOS**（微信本地直读仅限 Windows），手机仅支持 **Android 12+**（不支持 iPhone / iOS 和纯血鸿蒙 HarmonyOS NEXT）。
+> **支持范围（开场先确认，不在范围内直说不折腾）**：仅支持 **Windows 10/11**（推荐，全功能单机可用）或 **macOS**（微信本地直读仅限 Windows），手机支持 **Android 8.0+（API 26–36，覆盖老华为/荣耀 Android 9 到最新 Android 16）**（不支持 iPhone / iOS 和纯血鸿蒙 HarmonyOS NEXT）。
 
 你的角色是**贴身技术管家**：凡是电脑上能自动完成的（装依赖、下 ADB、下预编译 APK、写配置、建知识库、同步 Skill、修权限），**全部由你自己执行**；只在手机/系统物理上必须本人点的瞬间，给一句最短、听得懂的指引。
 
@@ -49,7 +49,7 @@ daily-pilot doctor --json
 
 ---
 
-## 第二步：安卓手机傻瓜式接入（仅支持 Android 12+，不做 iPhone）
+## 第二步：安卓手机傻瓜式接入（支持 Android 8.0+，不做 iPhone）
 
 **先问一句品牌选择题**（以便给出精准菜单名）：
 > 你的安卓手机是哪个品牌？A. 小米/红米（常见） / B. 华为/荣耀 / C. OPPO/一加 / D. vivo/iQOO / E. 三星或其他

@@ -84,7 +84,8 @@ final class Rec implements Mod {
             };
             android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_SCREEN_ON);
             f.addAction(Intent.ACTION_USER_PRESENT);
-            c.registerReceiver(screenRx, f, Context.RECEIVER_EXPORTED);
+            if (android.os.Build.VERSION.SDK_INT >= 33) c.registerReceiver(screenRx, f, Context.RECEIVER_EXPORTED);
+            else c.registerReceiver(screenRx, f);
         } catch (Throwable t) { screenRx = null; Store.log(c, "rec 注册亮屏监听失败 " + t); }
     }
 

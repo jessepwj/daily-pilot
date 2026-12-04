@@ -243,8 +243,18 @@ public class CamService extends Service {
     }
 
     private void goForeground() {
-        if (lastNotif == null) lastNotif = buildNotif("眼镜拍照 · 启动中", "正在检查眼镜和规则", "");
-        startForeground(1, lastNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        if (lastNotif == null) lastNotif = buildNotif("Daily Pilot · 运行中", "正在后台守护与同步", "");
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                Cfg cur = Cfg.load(this);
+                int fgsType = (cur != null && cur.glassOn())
+                        ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                startForeground(1, lastNotif, fgsType);
+                return;
+            } catch (Throwable ignored) { }
+        }
+        startForeground(1, lastNotif);
     }
 
     private static String hm(long t) { return new java.text.SimpleDateFormat("HH:mm").format(new java.util.Date(t)); }
@@ -863,7 +873,7 @@ public class CamService extends Service {
         PendingIntent pi = PendingIntent.getBroadcast(this, 1, new Intent(this, Tick.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         try {
-            if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+            if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
         } catch (Exception e) { Store.log(this, "定闹钟失败 " + e); }
     }

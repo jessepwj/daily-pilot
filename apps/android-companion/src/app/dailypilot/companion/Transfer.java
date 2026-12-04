@@ -86,6 +86,7 @@ final class Transfer {
             String pw = new String(rep, 8 + sl, pl, "UTF-8");
             Store.log(ctx, "眼镜热点 " + ssid);
 
+            if (android.os.Build.VERSION.SDK_INT < 29) { r.err = "wifi_specifier_requires_android_10"; return r; }
             WifiNetworkSpecifier spec = new WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(pw).build();
             NetworkRequest req = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)

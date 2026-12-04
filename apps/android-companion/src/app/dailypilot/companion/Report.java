@@ -465,7 +465,9 @@ final class Report {
     static boolean usageGranted(Context c) {
         try {
             AppOpsManager ao = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
-            int mode = ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
+            int mode = android.os.Build.VERSION.SDK_INT >= 29
+                    ? ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
+                    : ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
             if (mode == AppOpsManager.MODE_DEFAULT) return c.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS") == PackageManager.PERMISSION_GRANTED;
             return mode == AppOpsManager.MODE_ALLOWED;
         } catch (Throwable t) { return false; }

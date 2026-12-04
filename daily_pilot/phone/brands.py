@@ -196,6 +196,13 @@ def translate_adb_error(stderr: str, brand_key: str = "generic") -> dict[str, An
             "user_action": "请解锁手机屏幕，在弹出的「允许 USB 调试吗？」窗口勾选「一律允许使用这台计算机进行调试」，然后点「允许」。如没弹窗，拔下数据线重插一次。",
             "raw": stderr.strip(),
         }
+    if "install_failed_older_sdk" in low or "parse" in low:
+        return {
+            "code": "ERR_ANDROID_VERSION_TOO_OLD",
+            "title": "安装包与手机系统版本不兼容（解析软件包失败）",
+            "user_action": "请先运行 `daily-pilot update` 获取最新版全兼容 APK（已支持 Android 8.0 / API 26 及以上），再重试安装。",
+            "raw": stderr.strip(),
+        }
     if any(k in low for k in (
         "install_failed_user_restricted",
         "install_canceled_by_user",

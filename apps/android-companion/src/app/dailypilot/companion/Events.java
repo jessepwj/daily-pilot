@@ -258,7 +258,9 @@ final class Events implements Mod {
     private boolean usageAllowed() {
         try {
             AppOpsManager ao = (AppOpsManager) app.getSystemService(Context.APP_OPS_SERVICE);
-            int mode = ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.getPackageName());
+            int mode = android.os.Build.VERSION.SDK_INT >= 29
+                    ? ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.getPackageName())
+                    : ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.getPackageName());
             if (mode == AppOpsManager.MODE_DEFAULT) {
                 return app.checkSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED;
             }
@@ -361,7 +363,7 @@ final class Events implements Mod {
         }
         long last = sp.getLong("step_ts", 0);
         if (last > 0 && now - last < intervalMs - 30_000) return;
-        if (app.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+        if (android.os.Build.VERSION.SDK_INT >= 29 && app.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
             stepState = "未授权 ACTIVITY_RECOGNITION";
             return;
         }

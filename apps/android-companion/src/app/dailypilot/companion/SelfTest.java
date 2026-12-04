@@ -163,6 +163,9 @@ final class SelfTest {
             String perm = p[0], shortName = perm.substring(perm.lastIndexOf('.') + 1);
             String id = "perm_" + shortName.toLowerCase(java.util.Locale.US);
             if ("glasses".equals(p[2]) && !d.enabled) { r.ok(id, "没有使用眼镜，不需要" + p[1] + "权限"); continue; }
+            if (android.os.Build.VERSION.SDK_INT < 33 && (perm.endsWith("POST_NOTIFICATIONS") || perm.endsWith("NEARBY_WIFI_DEVICES"))) { r.ok(id, "当前安卓版本无需单独授予" + p[1] + "权限"); continue; }
+            if (android.os.Build.VERSION.SDK_INT < 31 && (perm.endsWith("BLUETOOTH_SCAN") || perm.endsWith("BLUETOOTH_CONNECT"))) { r.ok(id, "当前安卓版本无需单独授予" + p[1] + "权限"); continue; }
+            if (android.os.Build.VERSION.SDK_INT < 29 && (perm.endsWith("ACCESS_BACKGROUND_LOCATION") || perm.endsWith("ACTIVITY_RECOGNITION"))) { r.ok(id, "当前安卓版本无需单独授予" + p[1] + "权限"); continue; }
             if (p[0].endsWith("READ_PHONE_STATE") && !d.modOn("calllog")) { r.ok(id, "通话模块已关，不需要电话状态权限"); continue; }
             if ((p[0].endsWith("FINE_LOCATION") || p[0].endsWith("BACKGROUND_LOCATION")) && !d.modOn("loc") && !d.atHomeStop) {
                 r.ok(id, "定位模块和在家停拍都没开，不需要" + p[1] + "权限"); continue;
@@ -188,7 +191,7 @@ final class SelfTest {
         // 精确闹钟
         try {
             AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-            if (am.canScheduleExactAlarms()) r.ok("exact_alarm", "精确闹钟权限已开");
+            if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) r.ok("exact_alarm", "精确闹钟权限已开");
             else r.bad("exact_alarm", "yellow", "app", "没有「精确闹钟」权限：服务会被系统拖到很晚才醒，录音自愈和定时任务会延迟", null,
                     "appops set " + PKG + " SCHEDULE_EXACT_ALARM allow", null);
         } catch (Throwable t) { r.ok("exact_alarm", "精确闹钟查询失败（" + t.getClass().getSimpleName() + "），跳过"); }
@@ -196,7 +199,9 @@ final class SelfTest {
         // 后台运行不受限（HyperOS「无限制」对应的 RUN_ANY_IN_BACKGROUND）
         try {
             AppOpsManager ao = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
-            int mode = ao.unsafeCheckOpNoThrow("android:run_any_in_background", Process.myUid(), PKG);
+            int mode = android.os.Build.VERSION.SDK_INT >= 29
+                    ? ao.unsafeCheckOpNoThrow("android:run_any_in_background", Process.myUid(), PKG)
+                    : ao.checkOpNoThrow("android:run_any_in_background", Process.myUid(), PKG);
             if (mode == AppOpsManager.MODE_ALLOWED) r.ok("bg_run_any", "后台运行不受限");
             else r.bad("bg_run_any", "red", "app", "后台运行被限制了（省电策略不是「无限制」）：服务容易被系统杀掉，录音和定位会断", null,
                     "cmd appops set " + PKG + " RUN_ANY_IN_BACKGROUND allow", null);

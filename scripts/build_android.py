@@ -197,7 +197,7 @@ def build_companion(
         "-o", str(work / "base.apk"),
         "-I", str(android_jar),
         "--manifest", str(manifest_tmp),
-        "--min-sdk-version", "31",
+        "--min-sdk-version", "26",
         "--target-sdk-version", "34",
         str(work / "res.zip"),
     ], env=env)
@@ -212,7 +212,7 @@ def build_companion(
 
     class_files = sorted(str(p) for p in classes_dir.rglob("*.class"))
     run_cmd([
-        d8, "--release", "--min-api", "31",
+        d8, "--release", "--min-api", "26",
         "--lib", str(android_jar),
         "--output", str(work),
         *class_files,
@@ -228,6 +228,9 @@ def build_companion(
     sign_env = dict(env, DP_KS_PASS=ks_pass, DP_KEY_PASS=key_pass)
     run_cmd([
         apksigner, "sign",
+        "--v1-signing-enabled", "true",
+        "--v2-signing-enabled", "true",
+        "--v3-signing-enabled", "true",
         "--ks", str(keystore),
         "--ks-pass", "env:DP_KS_PASS",
         "--key-pass", "env:DP_KEY_PASS",
@@ -235,6 +238,8 @@ def build_companion(
         "--out", str(final_apk),
         str(work / "aligned.apk"),
     ], env=sign_env)
+    # Built-in signature & minSdk verification gate
+    run_cmd([apksigner, "verify", "--min-sdk-version", "26", "--verbose", str(final_apk)], env=env)
     idsig = Path(str(final_apk) + ".idsig")
     idsig.unlink(missing_ok=True)
     return final_apk

@@ -659,7 +659,9 @@ final class Care implements Mod {
 
     private static boolean isUsageGranted(Context c) {
         AppOpsManager ao = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
-        int mode = ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
+        int mode = android.os.Build.VERSION.SDK_INT >= 29
+                ? ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName())
+                : ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.getPackageName());
         if (mode == AppOpsManager.MODE_DEFAULT) return c.checkCallingOrSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED;
         return mode == AppOpsManager.MODE_ALLOWED;
     }

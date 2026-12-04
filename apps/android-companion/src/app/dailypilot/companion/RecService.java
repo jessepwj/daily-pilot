@@ -107,7 +107,9 @@ public class RecService extends Service {
         String why = i == null ? "sticky" : i.getStringExtra("why");
         if (why != null && !why.isEmpty()) startWhy = why.contains("/") ? why.substring(0, why.indexOf('/')) : why;
         try {
-            startForeground(NID, buildNotif("Daily Pilot · 正在启动录音", ""), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            Notification nf = buildNotif("Daily Pilot · 正在启动录音", "");
+            if (android.os.Build.VERSION.SDK_INT >= 30) startForeground(NID, nf, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(NID, nf);
         } catch (Throwable t) {
             String m = String.valueOf(t);
             Store.log(this, "rec startForeground(microphone) 失败 " + m);

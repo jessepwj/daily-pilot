@@ -111,6 +111,9 @@ public class MainActivity extends Activity {
             boolean glass = c0 != null && !c0.optString("mac", "").trim().isEmpty();   // 没配眼镜就不问蓝牙和附近设备（用不到）
             for (String p : PERMS) {
                 if (!glass && (p.equals(Manifest.permission.BLUETOOTH_CONNECT) || p.equals(Manifest.permission.BLUETOOTH_SCAN) || p.equals(Manifest.permission.NEARBY_WIFI_DEVICES))) continue;
+                if (android.os.Build.VERSION.SDK_INT < 33 && (p.equals(Manifest.permission.POST_NOTIFICATIONS) || p.equals(Manifest.permission.NEARBY_WIFI_DEVICES))) continue;
+                if (android.os.Build.VERSION.SDK_INT < 31 && (p.equals(Manifest.permission.BLUETOOTH_CONNECT) || p.equals(Manifest.permission.BLUETOOTH_SCAN))) continue;
+                if (android.os.Build.VERSION.SDK_INT < 29 && p.equals(Manifest.permission.ACTIVITY_RECOGNITION)) continue;
                 if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
             }
             if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
