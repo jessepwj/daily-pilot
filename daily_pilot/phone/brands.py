@@ -83,9 +83,11 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "多任务卡片界面长按 Daily Pilot → 点小锁图标锁定后台",
         ],
         "call_recording": [
-            "普通电话自动录音：打开系统「电话」App → 右上角设置 → 通话录音 → 开启「自动录音」",
-            "微信/应用语音自动录音：打开系统「录音机」App → 右上角设置 → 应用通话录音 → 开启并勾选「微信」等常用 App（小米双声道录音还能自动区分对方/本方）",
+            "普通电话自动录音：打开系统「电话」App（com.android.contacts）→ 右上角设置 → 通话录音 → 开启「自动录音」（所有通话）",
+            "微信/应用语音自动录音：打开系统「录音机」App（com.android.soundrecorder）→ 右上角设置 → 应用通话录音 → 开启并勾选「微信」等常用 App（小米双声道录音可自动区分对方/本方）",
         ],
+        "dialer_pkgs": ["com.android.contacts", "com.android.dialer"],
+        "recorder_pkgs": ["com.android.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/MIUI/sound_recorder/call_rec"),
             ("app_call", "/sdcard/MIUI/sound_recorder/app_rec"),
@@ -111,9 +113,11 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "设置 → 应用和服务 → 应用启动管理 → 找到 Daily Pilot → 关掉「自动管理」，打开允许自启动/后台活动",
         ],
         "call_recording": [
-            "普通电话自动录音：打开系统「电话」App → 右上角更多/设置 → 通话自动录音 → 开启",
-            "微信语音说明：部分华为/荣耀机型在「录音机 → 设置」或通话悬浮窗里支持应用通话录音；若机型不支持微信内录，开扬声器或戴耳机时环境录音可补录本方声音",
+            "普通电话自动录音：打开系统「电话」App（com.android.contacts / com.huawei.contacts）→ 右上角更多/设置 → 通话自动录音 → 开启「所有通话自动录音」",
+            "微信/应用语音自动录音：打开系统「录音机」App（com.android.soundrecorder / com.huawei.soundrecorder / com.hihonor.soundrecorder）→ 设置里检查是否有应用通话录音并开启；若该机型系统确实不支持微信内录，亲自核实后如实告知用户",
         ],
+        "dialer_pkgs": ["com.android.contacts", "com.huawei.contacts", "com.hihonor.contacts", "com.android.dialer"],
+        "recorder_pkgs": ["com.android.soundrecorder", "com.huawei.soundrecorder", "com.hihonor.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/Sounds/CallRecord"),
             ("call2", "/sdcard/Recordings/Call"),
@@ -136,9 +140,11 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "设置 → 应用 → 应用管理 → Daily Pilot → 耗电管理 → 允许完全后台行为、允许自启动",
         ],
         "call_recording": [
-            "普通电话自动录音：打开系统「电话」App → 右上角设置 → 通话录音 → 开启「所有通话自动录音」",
-            "微信/应用通话录音：ColorOS 部分机型可在「设置 → 应用 → 通话设置 / 录音机」开启应用通话录音",
+            "普通电话自动录音：打开系统「电话」App（com.android.contacts / com.oplus.dialer）→ 右上角设置 → 通话录音 → 开启「所有通话自动录音」",
+            "微信/应用通话录音：打开系统「录音机」或「设置 → 应用 → 通话设置 / 录音机」检查并开启应用通话录音（勾选微信）",
         ],
+        "dialer_pkgs": ["com.android.contacts", "com.oplus.dialer", "com.android.dialer"],
+        "recorder_pkgs": ["com.coloros.soundrecorder", "com.oneplus.soundrecorder", "com.android.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/Music/Recordings/Call Recordings"),
             ("call2", "/sdcard/Recordings/Call Recordings"),
@@ -162,9 +168,11 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "设置 → 应用与权限 → 权限管理 → 自启动 → 打开 Daily Pilot；电池 → 后台耗电管理 → 允许后台高耗电",
         ],
         "call_recording": [
-            "普通电话自动录音：设置 → 应用与权限 → 系统应用设置 → 电话 → 通话录音 → 选「所有通话自动录音」",
-            "微信/应用通话录音：OriginOS 可在「设置 → 应用与权限 → 系统应用设置 → 录音机 → 应用通话录音」勾选微信",
+            "普通电话自动录音：打开「设置 → 应用与权限 → 系统应用设置 → 电话 → 通话录音」→ 选「所有通话自动录音」",
+            "微信/应用通话录音：打开「设置 → 应用与权限 → 系统应用设置 → 录音机 → 应用通话录音」（或打开录音机 App 设置）→ 开启并勾选「微信」",
         ],
+        "dialer_pkgs": ["com.android.contacts", "com.android.dialer"],
+        "recorder_pkgs": ["com.android.bbksoundrecorder", "com.vivo.soundrecorder", "com.android.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/Record/Call"),
             ("app_call", "/sdcard/Record/AppCall"),
@@ -184,8 +192,10 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "设置 → 应用程序 → Daily Pilot → 电池 → 选「不受限制」",
         ],
         "call_recording": [
-            "国行三星：打开「电话」App → 右上角设置 → 录制通话 → 开启「自动录制通话」（海外版因地区法规可能无此开关）",
+            "国行三星：打开「电话」App（com.samsung.android.dialer）→ 右上角设置 → 录制通话 → 开启「自动录制通话」（海外版因地区法规可能无此开关，AI 亲自打开核实后告知用户）",
         ],
+        "dialer_pkgs": ["com.samsung.android.dialer", "com.android.dialer"],
+        "recorder_pkgs": ["com.sec.android.app.voicenote", "com.android.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/Recordings/Call"),
             ("call2", "/sdcard/Call"),
@@ -206,8 +216,10 @@ BRAND_GUIDES: dict[str, dict[str, Any]] = {
             "设置 → 应用 → Daily Pilot → 电池 → 选「不受限制 / 不优化」",
         ],
         "call_recording": [
-            "系统通话自动录音：请在手机自带「电话 / 录音机」设置里开启「通话自动录音」和「应用通话录音」（Android 限制第三方 App 通话时抢占麦克风，必须由系统自带通话录音补齐双方声音）。",
+            "系统通话自动录音：AI 直接打开系统「电话」与「录音机」App 设置，依次开启「通话自动录音」与「应用通话录音（微信）」；若该机型系统确无某项开关，核实后如实告知用户。",
         ],
+        "dialer_pkgs": ["com.android.contacts", "com.android.dialer", "com.google.android.dialer"],
+        "recorder_pkgs": ["com.android.soundrecorder"],
         "call_rec_dirs": [
             ("call", "/sdcard/Recordings/Call"),
             ("call2", "/sdcard/Sounds/CallRecord"),

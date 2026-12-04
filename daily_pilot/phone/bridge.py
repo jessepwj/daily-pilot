@@ -573,13 +573,54 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         if sub_touched:
             pulled_folders.append(sub)
 
+    # Also pull system Phone / WeChat call recordings wirelessly if readable!
+    call_downloaded = 0
+    if cfg.get("phone", {}).get("pull_system_call_rec", True):
+        try:
+            cl = _http_json(ep["host"], ep["port"], ep["token"], "/call_rec/list", timeout=12.0)
+            for item in (cl.get("entries") or []):
+                src = str(item.get("src", "")).strip()
+                name = str(item.get("name", "")).strip()
+                size = int(item.get("size", -1) or -1)
+                if not src or not name:
+                    continue
+                local_file = base_dir / "call_rec" / src / name
+                if local_file.is_file() and size >= 0 and local_file.stat().st_size == size:
+                    skipped += 1
+                    continue
+                q = urllib.parse.urlencode({"src": src, "name": name})
+                url = f"http://{ep['host']}:{ep['port']}/call_rec/file?{q}"
+                req = urllib.request.Request(url, headers={"X-DailyPilot-Token": ep["token"]}, method="GET")
+                local_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = local_file.with_suffix(local_file.suffix + ".part")
+                try:
+                    with urllib.request.urlopen(req, timeout=60.0) as resp, tmp.open("wb") as out:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                    tmp.replace(local_file)
+                    call_downloaded += 1
+                except Exception:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
+            if call_downloaded > 0:
+                pulled_folders.append("call_rec")
+        except Exception:
+            pass
+
     return {
         "ok": True,
         "transport": "companion_bridge",
         "serial": ep["address"],
         "dest": str(base_dir),
         "pulled_folders": pulled_folders,
-        "downloaded_files": downloaded,
+        "downloaded_files": downloaded + call_downloaded,
+        "call_rec_downloaded": call_downloaded,
         "unchanged_files": skipped,
         "delete_after_pull": False,
     }

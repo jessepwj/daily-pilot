@@ -299,9 +299,73 @@ final class PcBridge {
                 sendJson(out, 200, listLaunchableApps(ctx, kw == null ? "" : kw));
                 return;
             }
+            case "/call_rec/list": {
+                sendJson(out, 200, listSystemCallRecs());
+                return;
+            }
+            case "/call_rec/file": {
+                String src = q.get("src");
+                String name = q.get("name");
+                File f = resolveSystemCallRecFile(src, name);
+                if (f == null || !f.isFile()) { sendJson(out, 404, err("call rec not found")); return; }
+                sendFile(out, f);
+                return;
+            }
             default:
                 sendJson(out, 404, err("unknown route: " + path));
         }
+    }
+
+    private static final String[][] SYSTEM_CALL_REC_DIRS = {
+            {"call", "/sdcard/MIUI/sound_recorder/call_rec"},
+            {"app_call", "/sdcard/MIUI/sound_recorder/app_rec"},
+            {"call_hw", "/sdcard/Sounds/CallRecord"},
+            {"call_std", "/sdcard/Recordings/Call"},
+            {"call_oppo", "/sdcard/Music/Recordings/Call Recordings"},
+            {"call_oppo2", "/sdcard/Recordings/Call Recordings"},
+            {"app_call_oppo", "/sdcard/Music/Recordings/App Recordings"},
+            {"call_vivo", "/sdcard/Record/Call"},
+            {"app_call_vivo", "/sdcard/Record/AppCall"},
+            {"call_sam", "/sdcard/Call"},
+    };
+
+    private static boolean isAudioFileName(String name) {
+        String low = name.toLowerCase(Locale.US);
+        return low.endsWith(".mp3") || low.endsWith(".m4a") || low.endsWith(".wav")
+                || low.endsWith(".aac") || low.endsWith(".amr") || low.endsWith(".opus") || low.endsWith(".ogg");
+    }
+
+    private static JSONObject listSystemCallRecs() throws Exception {
+        JSONArray arr = new JSONArray();
+        for (String[] pair : SYSTEM_CALL_REC_DIRS) {
+            File d = new File(pair[1]);
+            if (!d.isDirectory()) continue;
+            File[] fs = d.listFiles();
+            if (fs == null) continue;
+            java.util.Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            int count = 0;
+            for (File f : fs) {
+                if (!f.isFile() || !isAudioFileName(f.getName()) || f.length() < 1024) continue;
+                arr.put(new JSONObject().put("src", pair[0]).put("name", f.getName()).put("size", f.length()).put("mtime", f.lastModified()));
+                count++;
+                if (count >= 60 || arr.length() >= 300) break;
+            }
+        }
+        return new JSONObject().put("ok", true).put("entries", arr);
+    }
+
+    private static File resolveSystemCallRecFile(String src, String name) throws Exception {
+        if (src == null || name == null || name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) return null;
+        if (!isAudioFileName(name)) return null;
+        for (String[] pair : SYSTEM_CALL_REC_DIRS) {
+            if (pair[0].equals(src)) {
+                File dir = new File(pair[1]).getCanonicalFile();
+                File f = new File(dir, name).getCanonicalFile();
+                if (f.getParentFile() != null && f.getParentFile().equals(dir) && f.isFile()) return f;
+                return null;
+            }
+        }
+        return null;
     }
 
     private static void handleApkUpload(Context ctx, BufferedInputStream bis, long contentLen, OutputStream out) throws Exception {

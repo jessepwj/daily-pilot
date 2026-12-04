@@ -17,19 +17,21 @@ from daily_pilot.phone.adb import probe_device_info, resolve_target_serial, run_
 from daily_pilot.phone.brands import get_brand_guide, translate_adb_error
 
 RUNTIME_PERMISSIONS = [
-    ("android.permission.RECORD_AUDIO", 23),
-    ("android.permission.ACCESS_FINE_LOCATION", 23),
-    ("android.permission.ACCESS_COARSE_LOCATION", 23),
-    ("android.permission.ACCESS_BACKGROUND_LOCATION", 29),
-    ("android.permission.POST_NOTIFICATIONS", 33),
-    ("android.permission.READ_PHONE_STATE", 23),
-    ("android.permission.ACTIVITY_RECOGNITION", 29),
-    ("android.permission.WRITE_SECURE_SETTINGS", 23),
+    ("android.permission.RECORD_AUDIO", 23, 99),
+    ("android.permission.ACCESS_FINE_LOCATION", 23, 99),
+    ("android.permission.ACCESS_COARSE_LOCATION", 23, 99),
+    ("android.permission.ACCESS_BACKGROUND_LOCATION", 29, 99),
+    ("android.permission.POST_NOTIFICATIONS", 33, 99),
+    ("android.permission.READ_PHONE_STATE", 23, 99),
+    ("android.permission.ACTIVITY_RECOGNITION", 29, 99),
+    ("android.permission.WRITE_SECURE_SETTINGS", 23, 99),
+    ("android.permission.READ_EXTERNAL_STORAGE", 23, 32),
+    ("android.permission.READ_MEDIA_AUDIO", 33, 99),
 ]
 
 # SMS read is OPT-IN ONLY (disabled by default for user privacy)
 OPTIONAL_SMS_PERMISSIONS = [
-    ("android.permission.READ_SMS", 23),
+    ("android.permission.READ_SMS", 23, 99),
 ]
 
 APPOPS_ALLOW = [
@@ -129,7 +131,7 @@ def grant_permissions(
     sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=dev_serial, timeout=8).stdout.strip()
     dev_sdk = int(sdk_out) if sdk_out.isdigit() else 34
     all_candidates = list(RUNTIME_PERMISSIONS) + (OPTIONAL_SMS_PERMISSIONS if want_sms else [])
-    perms_to_grant = [perm for perm, min_api in all_candidates if dev_sdk >= min_api]
+    perms_to_grant = [perm for perm, min_api, max_api in all_candidates if min_api <= dev_sdk <= max_api]
 
     granted: list[str] = []
     failed: list[str] = []
@@ -330,27 +332,50 @@ def pull_call_recordings(serial: str | None = None, data_dir: Path | None = None
 
 
 def call_rec_status(serial: str | None = None) -> dict[str, Any]:
-    """Check whether system Phone/WeChat call recordings exist on phone and return brand guide."""
+    """Check system Phone/WeChat call recordings (ADB or Wireless Bridge) and return AI auto-configure plan."""
+    from daily_pilot.config import load_devices
+
     target = resolve_target_serial(serial)
-    if not target.get("ok"):
-        return target
-    dev_serial = target["serial"]
-    info = probe_device_info(dev_serial)
-    brand_key = info.get("brand_key", "generic")
-    guide = get_brand_guide(brand_key)
-
     found: list[dict[str, Any]] = []
-    for src_name, remote_dir in _candidate_call_rec_dirs(brand_key):
-        chk = run_adb(["shell", "test", "-d", remote_dir, "&&", "echo", "yes"], serial=dev_serial, timeout=8)
-        if "yes" not in chk.stdout:
-            continue
-        ls = run_adb(["shell", "ls", remote_dir], serial=dev_serial, timeout=10)
-        audio_files = [
-            f.strip() for f in ls.stdout.splitlines()
-            if f.strip().lower().endswith((".mp3", ".m4a", ".wav", ".aac", ".amr", ".opus", ".ogg"))
-        ]
-        found.append({"source": src_name, "remote_dir": remote_dir, "audio_count": len(audio_files)})
+    info: dict[str, Any] = {}
+    brand_key = "generic"
 
+    if target.get("ok"):
+        dev_serial = target["serial"]
+        info = probe_device_info(dev_serial)
+        brand_key = info.get("brand_key", "generic")
+        for src_name, remote_dir in _candidate_call_rec_dirs(brand_key):
+            chk = run_adb(["shell", "test", "-d", remote_dir, "&&", "echo", "yes"], serial=dev_serial, timeout=8)
+            if "yes" not in chk.stdout:
+                continue
+            ls = run_adb(["shell", "ls", remote_dir], serial=dev_serial, timeout=10)
+            audio_files = [
+                f.strip() for f in ls.stdout.splitlines()
+                if f.strip().lower().endswith((".mp3", ".m4a", ".wav", ".aac", ".amr", ".opus", ".ogg"))
+            ]
+            found.append({"source": src_name, "remote_dir": remote_dir, "audio_count": len(audio_files)})
+    else:
+        from daily_pilot.phone.bridge import _http_json, resolve_bridge
+
+        ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+        if not ep.get("ok"):
+            return target
+        reg = load_devices()
+        entry = reg.get("devices", {}).get(reg.get("default", ""), {})
+        brand_key = str(entry.get("brand_key", "generic") or "generic")
+        info = entry
+        try:
+            cl = _http_json(ep["host"], ep["port"], ep["token"], "/call_rec/list", timeout=10.0)
+            counts: dict[str, int] = {}
+            for item in (cl.get("entries") or []):
+                s = str(item.get("src", "call"))
+                counts[s] = counts.get(s, 0) + 1
+            for s, c in counts.items():
+                found.append({"source": s, "remote_dir": f"bridge://{s}", "audio_count": c})
+        except Exception:
+            pass
+
+    guide = get_brand_guide(brand_key)
     return {
         "ok": True,
         "device": info,
@@ -359,8 +384,14 @@ def call_rec_status(serial: str | None = None) -> dict[str, Any]:
         "has_recordings": any(d["audio_count"] > 0 for d in found),
         "why_system_recorder": (
             "Android 系统限制第三方 App 在通话/微信语音期间获取对方声音（伴侣 App 会自动暂停并在挂断后续录）。"
-            "开启手机自带「通话自动录音 / 应用通话录音」后，Daily Pilot 会自动拉取并按双声道区分对方与本方。"
+            "开启手机自带「普通电话自动录音 + 微信/应用通话自动录音」后，Daily Pilot（ADB 和免 ADB 无线通道均可）会自动拉取并按双声道区分对方与本方。"
         ),
+        "ai_auto_configure_plan": {
+            "rule": "请由 AI 直接操控手机打开下面对应 App 的设置页替用户开启开关（不要把步骤丢给用户自己翻菜单）；只有亲自核实该机型系统确实没有某项开关时，才如实告知用户。",
+            "dialer_pkgs": guide.get("dialer_pkgs", []),
+            "recorder_pkgs": guide.get("recorder_pkgs", []),
+            "steps": guide.get("call_recording", []),
+        },
         "enable_guide": guide.get("call_recording", []),
     }
 

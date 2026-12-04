@@ -90,7 +90,11 @@ daily-pilot check-update --json
    - B. **已有其他云端兼容套餐**（硅基流动 SenseVoice / OpenAI / Groq）
    - C. **纯本地免费离线**（`<1GB` `faster-whisper small int8`，免 PyTorch）
    - D. **暂不开录音转写**
-   - 选 A/B/C 后自动检查 `ffmpeg` 并跑 `daily-pilot verify --module asr --json` 实测连通；紧接着问 1 句录音隐私默认：**推荐开启全天录音 + 夜间 23:00–07:00 自动停录**（`daily-pilot phone rec on` + `daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false`），以后回家再一键设家位置/Wi-Fi。
+   - 选 A/B/C 后自动检查 `ffmpeg` 并跑 `daily-pilot verify --module asr --json` 实测连通；紧接着问 1 句录音隐私默认：**推荐开启全天录音 + 夜间 23:00–07:00 自动停录 + 同步帮开启「普通电话 & 微信通话自动录音」**（`daily-pilot phone rec on` + `daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false`），以后回家再一键设家位置/Wi-Fi。
+   - **必做：由 AI 亲自操控手机开启「普通电话自动录音 + 微信/应用通话自动录音」（绝不丢给小白自己翻菜单！）**：
+     - 只要用户选了开启录音，先跑 `daily-pilot phone call-rec --json` 拿到该手机品牌的 `ai_auto_configure_plan`；
+     - 然后**直接由你操控手机屏幕**（`daily-pilot phone open 电话` → `look` → `tap` 进「设置 → 通话自动录音」打开所有通话自动录音；再 `daily-pilot phone open 录音机` 或进系统设置检查「应用通话录音」并勾选「微信」）；
+     - 只有当你亲自进到手机对应设置页核实**该机型系统确实没有某项开关**（例如部分老机型不支持微信内录）时，才如实向用户说明「普通电话自动录音已帮你开好，经核实你这部机型系统暂不支持微信语音内录」。开好后 ADB 与免 ADB 无线桥接均会自动拉取系统通话录音并按双声道分出对方/本方！
 2. **后台轻采集 + 每日 2 次自动整理**：
    - 运行 `daily-pilot collect --install-schedule`（每 30 分钟静默采集一次）；
    - 绑定当前 AI 会话原生定时/心跳机制，默认每天 **12:30（半天）+ 22:30（全天）** 按 `daily-pilot-record` 整理并写进第二大脑。

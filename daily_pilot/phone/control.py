@@ -289,6 +289,14 @@ APP_ALIASES: dict[str, str] = {
     "tailscale": "com.tailscale.ipn",
 }
 
+MULTI_APP_ALIASES: dict[str, list[str]] = {
+    "phone": ["com.android.contacts", "com.huawei.contacts", "com.hihonor.contacts", "com.oplus.dialer", "com.samsung.android.dialer", "com.android.dialer", "com.google.android.dialer"],
+    "电话": ["com.android.contacts", "com.huawei.contacts", "com.hihonor.contacts", "com.oplus.dialer", "com.samsung.android.dialer", "com.android.dialer", "com.google.android.dialer"],
+    "dialer": ["com.android.contacts", "com.huawei.contacts", "com.hihonor.contacts", "com.oplus.dialer", "com.samsung.android.dialer", "com.android.dialer"],
+    "recorder": ["com.android.soundrecorder", "com.huawei.soundrecorder", "com.hihonor.soundrecorder", "com.coloros.soundrecorder", "com.oneplus.soundrecorder", "com.android.bbksoundrecorder", "com.vivo.soundrecorder", "com.sec.android.app.voicenote"],
+    "录音机": ["com.android.soundrecorder", "com.huawei.soundrecorder", "com.hihonor.soundrecorder", "com.coloros.soundrecorder", "com.oneplus.soundrecorder", "com.android.bbksoundrecorder", "com.vivo.soundrecorder", "com.sec.android.app.voicenote"],
+}
+
 
 def long_press(x: int, y: int, duration_ms: int = 800, serial: str | None = None) -> dict[str, Any]:
     """Long-press at (x, y) for duration_ms (ADB first, seamless Companion Bridge fallback)."""
@@ -309,33 +317,43 @@ def long_press(x: int, y: int, duration_ms: int = 800, serial: str | None = None
 
 
 def open_app(target_app: str, serial: str | None = None) -> dict[str, Any]:
-    """Launch any Android app (by alias like '微信'/'settings' or package name) or URL over ADB or Bridge."""
+    """Launch any Android app (by alias like '微信'/'电话'/'录音机'/'settings' or package name) or URL over ADB or Bridge."""
     raw = (target_app or "").strip()
     if not raw:
         return {"ok": False, "error": "请指定要打开的应用名、包名或链接"}
     is_url = raw.startswith(("http://", "https://", "weixin://", "alipays://"))
-    pkg = "" if is_url else APP_ALIASES.get(raw.lower(), APP_ALIASES.get(raw, raw))
+    candidates = MULTI_APP_ALIASES.get(raw.lower()) or MULTI_APP_ALIASES.get(raw)
+    if not candidates:
+        candidates = ["" if is_url else APP_ALIASES.get(raw.lower(), APP_ALIASES.get(raw, raw))]
 
     target = resolve_target_serial(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_open_app
 
-        br = bridge_open_app(package=pkg, url=raw if is_url else "")
-        if br.get("ok"):
-            return br
-        return target
+        last_br: dict[str, Any] = {}
+        for pkg in candidates:
+            br = bridge_open_app(package=pkg, url=raw if is_url else "")
+            if br.get("ok"):
+                return br
+            last_br = br
+        return last_br or target
 
     dev_serial = target["serial"]
     if is_url:
         p = run_adb(["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", raw], serial=dev_serial, timeout=10)
         return {"ok": p.returncode == 0, "action": "open_url", "url": raw, "serial": dev_serial, "output": (p.stdout + p.stderr).strip()}
 
-    p = run_adb(["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], serial=dev_serial, timeout=10)
-    ok = p.returncode == 0 and "no activities found" not in (p.stdout + p.stderr).lower()
-    if not ok and pkg == "com.android.settings":
-        p2 = run_adb(["shell", "am", "start", "-a", "android.settings.SETTINGS"], serial=dev_serial, timeout=10)
-        ok = p2.returncode == 0
-    return {"ok": ok, "action": "open_app", "package": pkg, "serial": dev_serial, "output": (p.stdout + p.stderr).strip()}
+    last_out = ""
+    for pkg in candidates:
+        p = run_adb(["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], serial=dev_serial, timeout=10)
+        last_out = (p.stdout + p.stderr).strip()
+        ok = p.returncode == 0 and "no activities found" not in last_out.lower()
+        if not ok and pkg == "com.android.settings":
+            p2 = run_adb(["shell", "am", "start", "-a", "android.settings.SETTINGS"], serial=dev_serial, timeout=10)
+            ok = p2.returncode == 0
+        if ok:
+            return {"ok": True, "action": "open_app", "package": pkg, "serial": dev_serial, "output": last_out}
+    return {"ok": False, "action": "open_app", "package": candidates[0], "serial": dev_serial, "output": last_out}
 
 
 def list_apps(query: str = "", serial: str | None = None) -> dict[str, Any]:
