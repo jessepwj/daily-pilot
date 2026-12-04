@@ -102,8 +102,10 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
 
     grant_res = grant_permissions(serial=dev_serial, brand_key=brand_key)
     from daily_pilot.phone.bridge import pair_bridge_via_adb
+    from daily_pilot.record.retention import sync_phone_cleanup_config
 
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
+    cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
     update_state(installed_apk_version=__version__, pending_phone_apk_update="")
     return {
         "ok": True,
@@ -111,6 +113,7 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
         "apk": apk_res["path"],
         "grants": grant_res,
         "wireless_bridge": bridge_res,
+        "cleanup_sync": cleanup_sync,
         "keep_alive_tips": get_brand_guide(brand_key)["keep_alive"],
     }
 
@@ -270,13 +273,18 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
     if cfg.get("phone", {}).get("pull_system_call_rec", True):
         call_rec_res = pull_call_recordings(serial=dev_serial, data_dir=base_dir)
 
+    from daily_pilot.record.retention import confirm_pulled_phone_files
+
+    confirm_res = confirm_pulled_phone_files(base_dir=base_dir, serial=dev_serial)
+
     return {
         "ok": True,
         "serial": dev_serial,
         "dest": str(base_dir),
         "pulled_folders": pulled,
         "call_recordings": call_rec_res,
-        "delete_after_pull": bool(cfg.get("phone", {}).get("delete_after_pull", False)),
+        "phone_confirm": confirm_res,
+        "delete_after_pull": bool(cfg.get("retention", {}).get("phone_confirm_after_pull", True)),
     }
 
 

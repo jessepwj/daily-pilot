@@ -65,7 +65,7 @@ JSON 格式：
   ]
 }
 ```
-发布后**必须做收尾检查**：确认返回的 `daily_md` 和 `timeline_html` 已生成，把今日精简摘要 + 新增待办发给用户确认；若有不准的地方，按用户反馈直接修正并重新发布。
+发布后**必须做收尾检查**：确认返回的 `daily_md` 和 `timeline_html` 已生成；同时 `publish` 会**自动执行一次电脑端过期原料清理**（详见返回 JSON 中的 `retention` 字段：默认只删 15 天前已转写且已发布日报的原始录音、原始通知、微信导出中间快照、素材包以及 30 天前的电脑活动日志；未转写、未发布日报的日期一律安全留着，Obsidian `wiki/`、时间线网页和 `transcripts/` 文字稿永久保留）。如发现 `retention.kept_back` 里有长期未整理的旧日期或未转写录音，顺手提醒用户一句。把今日精简摘要 + 新增待办发给用户确认；若有不准的地方，按用户反馈直接修正并重新发布。
 
 ### 第 4 步：顺手给 1–2 条「推荐配置优化建议」（让系统越用越好用，由用户决定）
 查看第 1 步 `pack` 返回的 `optimization_hints`（以及你在整理中观察到的真实痛点，如夜间空白录音、有通话没通话录音、未命名常去地点、多人对话分不清谁是本人）：
@@ -85,6 +85,7 @@ JSON 格式：
 | 调整夜间停录 / 设家 / 标地点 | `daily-pilot phone privacy show --json` / `daily-pilot phone privacy set --night 23:00-07:00 --home-here --json` |
 | 查看电话/微信通话录音指引 | `daily-pilot phone call-rec --json` |
 | 查询第二大脑历史记录 | 先看 `wiki/hot.md` 或跑 `daily-pilot vault query "关键词" --json`，核对原文后再回答 |
+| **查看/调整手机与电脑自动清理策略** | `daily-pilot retention status --json`（看占用与预览）；`daily-pilot retention run --dry-run --json`（只预览）；`daily-pilot retention config --audio-days 15 --wechat-days 15 --pc-days 30 --json`（按需改保留天数，`0`=永不删） |
 | 可选叠加完整 `claude-obsidian` | `daily-pilot vault install-claude-obsidian`（同目录零迁移，解锁 `/autoresearch`、`/canvas`、`/wiki-lint`） |
 
 ## 交互、自愈与更新检查约定

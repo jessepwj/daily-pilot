@@ -57,6 +57,12 @@ from daily_pilot.phone.unlock import configure_unlock, ensure_unlocked, sleep_sc
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
 from daily_pilot.record.packer import dismiss_optimization_hint, pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
+from daily_pilot.record.retention import (
+    confirm_pulled_phone_files,
+    retention_status,
+    run_full_retention,
+    sync_phone_cleanup_config,
+)
 from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault, vault_info
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
 from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
@@ -322,6 +328,36 @@ def build_parser() -> argparse.ArgumentParser:
     rec_dis = rec_sub.add_parser("dismiss-hint", help="忽略某条整理后的配置优化建议（以后不再重复提醒）")
     rec_dis.add_argument("hint_id", help="建议 ID，例如 rec_night_privacy / voiceprint_self")
 
+    # --- retention (phone confirm + PC auto-cleanup after organize) ---
+    sp_ret = sub.add_parser("retention", help="手机拉取确认删除与电脑整理后自动清理过期原料（永不删知识库/时间线/文字稿）")
+    ret_sub = sp_ret.add_subparsers(dest="retention_cmd", required=False)
+    ret_st = ret_sub.add_parser("status", help="查看当前保留策略、占用空间、待清理预览及手机 Cleanup 状态")
+    ret_st.add_argument("--no-phone", action="store_true", help="跳过查询手机端 Cleanup 状态")
+    ret_st.add_argument("--serial", default=None)
+    ret_run = ret_sub.add_parser("run", help="立即执行一次安全清理（支持 --dry-run 预览）")
+    ret_run.add_argument("--dry-run", action="store_true", help="只预览会删什么、留什么，不真正删除")
+    ret_run.add_argument("--no-phone", action="store_true", help="只清理电脑端，不向手机发 confirm 回执")
+    ret_run.add_argument("--serial", default=None)
+    ret_cfg = ret_sub.add_parser("config", help="灵活修改任意手机/电脑自动清理与保留天数规则（0=永不删）")
+    ret_cfg.add_argument("--audio-days", type=int, default=None, help="电脑端已转写原始录音保留天数（默认 15，0=不删）")
+    ret_cfg.add_argument("--raw-phone-days", type=int, default=None, help="电脑端手机原始通知/事件/时间轴保留天数（默认 15，0=不删）")
+    ret_cfg.add_argument("--wechat-days", type=int, default=None, help="电脑端微信导出中间快照保留天数（默认 15，0=不删；永不碰微信原库）")
+    ret_cfg.add_argument("--pc-days", type=int, default=None, help="电脑前台活动原始日志保留天数（默认 30，0=不删）")
+    ret_cfg.add_argument("--bundle-days", type=int, default=None, help="每日整理中间素材包保留天数（默认 15，0=不删）")
+    ret_cfg.add_argument("--phone-unconfirmed-days", type=int, default=None, help="手机端未确认文件兜底保留天数（默认 7）")
+    ret_cfg.add_argument("--phone-min-free-gb", type=float, default=None, help="手机剩余空间低于多少 GB 触发紧急清理（默认 20）")
+    ret_cfg.add_argument("--auto-on-publish", choices=["on", "off"], default=None, help="整理发布日报后是否自动清理电脑过期原料")
+    ret_cfg.add_argument("--auto-on-tick", choices=["on", "off"], default=None, help="定时采集是否每天兜底清理一次")
+    ret_cfg.add_argument("--phone-confirm", choices=["on", "off"], default=None, help="拉取手机文件后是否自动发 SHA-256 确认回执")
+    ret_cfg.add_argument("--phone-cleanup", choices=["on", "off"], default=None, help="手机伴侣 App 清理模块是否真删（关闭则仅 dry_run）")
+    ret_cfg.add_argument("--require-published", choices=["on", "off"], default=None, help="仅清理已发布日报日期的原料（默认 on，防误删）")
+    ret_cfg.add_argument("--require-transcribed", choices=["on", "off"], default=None, help="仅清理已有文字稿的录音（默认 on，防误删）")
+    ret_cfg.add_argument("--serial", default=None)
+    ret_cf = ret_sub.add_parser("confirm-phone", help="手动向手机发送已拉取文件的大小+SHA256 确认回执（ADB/无线桥接通用）")
+    ret_cf.add_argument("--serial", default=None)
+    ret_sp = ret_sub.add_parser("sync-phone", help="立即把保留/清理配置同步到手机伴侣 App")
+    ret_sp.add_argument("--serial", default=None)
+
     # --- check-update (fast Ego-style check shortcut) ---
     sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本，不自动更新")
     sp_chk.add_argument("--force", action="store_true", help="忽略 12 小时缓存，立即联网检查")
@@ -585,6 +621,62 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(publish_daily_record(data, vault_dir=args.vault), as_json)
         if args.record_cmd == "dismiss-hint":
             return _emit(dismiss_optimization_hint(args.hint_id), as_json)
+
+    if args.cmd == "retention":
+        rcmd = args.retention_cmd or "status"
+        if rcmd == "status":
+            return _emit(
+                retention_status(
+                    include_phone=not getattr(args, "no_phone", False),
+                    serial=getattr(args, "serial", None),
+                ),
+                as_json,
+            )
+        if rcmd == "run":
+            return _emit(
+                run_full_retention(
+                    dry_run=bool(args.dry_run),
+                    include_phone=not bool(args.no_phone),
+                    serial=args.serial,
+                ),
+                as_json,
+            )
+        if rcmd == "confirm-phone":
+            return _emit(confirm_pulled_phone_files(serial=args.serial), as_json)
+        if rcmd == "sync-phone":
+            return _emit(sync_phone_cleanup_config(serial=args.serial), as_json)
+        if rcmd == "config":
+            updates: dict[str, Any] = {}
+            mapping = [
+                ("audio_days", "retention.audio_keep_days"),
+                ("raw_phone_days", "retention.raw_phone_keep_days"),
+                ("wechat_days", "retention.wechat_raw_keep_days"),
+                ("pc_days", "retention.pc_raw_keep_days"),
+                ("bundle_days", "retention.bundle_keep_days"),
+                ("phone_unconfirmed_days", "retention.phone_unconfirmed_days"),
+                ("phone_min_free_gb", "retention.phone_min_free_gb"),
+            ]
+            for attr, key in mapping:
+                val = getattr(args, attr, None)
+                if val is not None:
+                    updates[key] = val
+            bool_mapping = [
+                ("auto_on_publish", "retention.auto_cleanup_on_publish"),
+                ("auto_on_tick", "retention.auto_cleanup_on_tick"),
+                ("phone_confirm", "retention.phone_confirm_after_pull"),
+                ("phone_cleanup", "retention.phone_cleanup_enabled"),
+                ("require_published", "retention.require_published_before_delete"),
+                ("require_transcribed", "retention.require_transcribed_audio"),
+            ]
+            for attr, key in bool_mapping:
+                val = getattr(args, attr, None)
+                if val is not None:
+                    updates[key] = (val == "on")
+            applied = apply_answers(updates) if updates else {"ok": True, "unchanged": True}
+            phone_sync = sync_phone_cleanup_config(serial=args.serial) if any(
+                k.startswith("retention.phone_") for k in updates
+            ) else {"skipped": True}
+            return _emit({"ok": True, "updated": updates, "config": applied, "phone_sync": phone_sync}, as_json)
 
     if args.cmd == "check-update":
         if args.force:

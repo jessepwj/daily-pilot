@@ -126,6 +126,17 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
 
     append_log(root, f"日报 {day}", f"写入 {len(timeline)} 条时间线、{len(todos)} 条待办、{len(decisions)} 条决定")
 
+    # 6. Automatic PC raw-data cleanup after organizing & publishing (strictly protects wiki/timeline/transcripts & unpublished days)
+    retention_res: dict[str, Any] = {"skipped": True}
+    from daily_pilot.config import load_config
+    from daily_pilot.record.retention import run_pc_retention
+
+    if load_config().get("retention", {}).get("auto_cleanup_on_publish", True):
+        try:
+            retention_res = run_pc_retention(dry_run=False, vault_dir=root)
+        except Exception as exc:
+            retention_res = {"ok": False, "error": str(exc)}
+
     return {
         "ok": True,
         "date": day,
@@ -135,6 +146,7 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         "todos_added": len(todos),
         "decisions_added": len(decisions),
         "people_updated": updated_people,
+        "retention": retention_res,
     }
 
 

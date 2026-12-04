@@ -113,6 +113,15 @@ def run_collect_tick() -> dict[str, Any]:
         except Exception as exc:
             results["sources"]["wechat"] = {"ok": False, "error": str(exc)}
 
+    # 5. Once-daily fallback PC retention cleanup (only deletes expired raw files from already-published days)
+    from daily_pilot.record.retention import run_pc_retention, should_run_tick_retention
+
+    if should_run_tick_retention():
+        try:
+            results["retention"] = run_pc_retention(dry_run=False, data_dir=data_dir)
+        except Exception as exc:
+            results["retention"] = {"ok": False, "error": str(exc)}
+
     update_state(last_tick_at=datetime.now().isoformat())
     return results
 

@@ -233,7 +233,7 @@ final class Defaults {
         add(G_CLEAN, c + "unconfirmed_days", 'i', 7, "没被电脑确认几天后删", "范围 1 到 365。");
         add(G_CLEAN, c + "remind_days", 'j', arr(2, 5, 6), "第几天提醒", "JSON 数组。删之前一天一定会提醒。");
         add(G_CLEAN, c + "min_free_gb", 'd', 20, "剩余空间低于多少 GB 就清理", "第二道，从最旧的删起。");
-        add(G_CLEAN, c + "dirs", 'j', arr("raw", "timeline", "notif", "events", "shots", "glasscam.log.1"), "管辖的目录", "JSON 数组。只会动这些目录里的文件。");
+        add(G_CLEAN, c + "dirs", 'j', arr("raw", "timeline", "notif", "events", "shots", "glasscam.log.1", "rec"), "管辖的目录", "JSON 数组。只会动这些目录里的文件。");
         add(G_CLEAN, c + "scan_interval_min", 'i', 30, "扫描间隔（分钟）", "最少 30。");
         add(G_CLEAN, c + "quiet_start_hour", 'i', 0, "静默开始（几点）", "0 到 23，这段时间不发通知。开始和结束相同 = 不静默（缺省）。");
         add(G_CLEAN, c + "quiet_end_hour", 'i', 0, "静默结束（几点）", "0 到 23。");

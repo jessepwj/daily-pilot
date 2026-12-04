@@ -613,6 +613,10 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         except Exception:
             pass
 
+    from daily_pilot.record.retention import confirm_pulled_phone_files
+
+    confirm_res = confirm_pulled_phone_files(base_dir=base_dir)
+
     return {
         "ok": True,
         "transport": "companion_bridge",
@@ -622,5 +626,6 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         "downloaded_files": downloaded + call_downloaded,
         "call_rec_downloaded": call_downloaded,
         "unchanged_files": skipped,
-        "delete_after_pull": False,
+        "phone_confirm": confirm_res,
+        "delete_after_pull": bool(cfg.get("retention", {}).get("phone_confirm_after_pull", True)),
     }

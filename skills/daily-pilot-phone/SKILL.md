@@ -67,7 +67,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 查看或重新配对免 ADB 伴侣无线桥接（拔线/重启不断连） | `daily-pilot phone bridge status --json`（重配加 `pair`） |
 | 配通出门 5G 跨网远程控制（Tailscale） | `daily-pilot phone remote-setup --json` |
 | 重启后自动扫描恢复无线 ADB | `daily-pilot phone restore-wireless --json` |
-| 安全拉取伴侣录音/通知/定位 + 系统通话录音 | `daily-pilot phone pull --json` |
+| 安全拉取伴侣录音/通知/定位 + 系统通话录音（自动发 SHA-256 确认回执释放手机空间） | `daily-pilot phone pull --json` |
+| 查看/调整手机与电脑自动清理与保留天数 | `daily-pilot retention status --json` / `daily-pilot retention config --phone-unconfirmed-days 7 --audio-days 15 --json` |
 
 ## 实用经验
 

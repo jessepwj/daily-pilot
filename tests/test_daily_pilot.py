@@ -850,3 +850,143 @@ def test_skill_install_includes_universal_global_roots(tmp_path: Path, monkeypat
         assert (Path(r) / "daily-pilot-record" / "SKILL.md").is_file()
         assert (Path(r) / "daily-pilot-setup" / "SKILL.md").is_file()
 
+
+def test_pc_retention_auto_cleanup_on_publish_and_safety_guards(isolated_home: Path, tmp_path: Path) -> None:
+    from datetime import date
+    from daily_pilot.record.retention import retention_status, run_pc_retention
+
+    data_dir = tmp_path / "data"
+    vault_dir = tmp_path / "vault"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(vault_dir)})
+    init_vault(vault_dir, save_to_config=False)
+
+    # Published old day: 2026-11-10 (24 days before 2026-12-04)
+    (vault_dir / "wiki" / "daily" / "2026-11-10.md").write_text("# 2026-11-10\n", encoding="utf-8")
+    # Unpublished old day: 2026-11-05 (NO wiki/daily/2026-11-05.md!)
+
+    # 1. Old audio WITH transcript on published day -> MUST BE DELETED
+    rec_pub = data_dir / "phone" / "rec" / "20261110"
+    rec_pub.mkdir(parents=True)
+    f_audio_del = rec_pub / "rec_20261110_090000.m4a"
+    f_audio_del.write_bytes(b"M4A" * 1024)
+    trans_dir = data_dir / "phone" / "transcripts"
+    trans_dir.mkdir(parents=True)
+    f_transcript = trans_dir / "rec_20261110_090000.json"
+    f_transcript.write_text('{"ok": true, "text": "hello"}', encoding="utf-8")
+
+    # 2. Old audio WITHOUT transcript on published day -> MUST BE KEPT BACK
+    f_audio_notrans = rec_pub / "rec_20261110_100000.m4a"
+    f_audio_notrans.write_bytes(b"M4A" * 1024)
+
+    # 3. Old raw phone log / wechat snapshot / bundle on published day -> MUST BE DELETED
+    (data_dir / "phone" / "notif").mkdir(parents=True)
+    f_notif_del = data_dir / "phone" / "notif" / "20261110.jsonl"
+    f_notif_del.write_text('{"app":"wx"}\n', encoding="utf-8")
+    (data_dir / "wechat").mkdir(parents=True)
+    f_wx_del = data_dir / "wechat" / "2026-11-10.json"
+    f_wx_del.write_text('{"ok":true}', encoding="utf-8")
+    (data_dir / "bundles").mkdir(parents=True)
+    f_bun_del = data_dir / "bundles" / "2026-11-10.md"
+    f_bun_del.write_text("# bundle", encoding="utf-8")
+
+    # 4. Old raw wechat snapshot on UNPUBLISHED day -> MUST BE KEPT BACK
+    f_wx_unpub = data_dir / "wechat" / "2026-11-05.json"
+    f_wx_unpub.write_text('{"ok":true}', encoding="utf-8")
+
+    # 5. Recent audio within 15-day retention window -> MUST BE KEPT
+    rec_recent = data_dir / "phone" / "rec" / "20261201"
+    rec_recent.mkdir(parents=True)
+    f_audio_recent = rec_recent / "rec_20261201_090000.m4a"
+    f_audio_recent.write_bytes(b"M4A" * 512)
+    (trans_dir / "rec_20261201_090000.json").write_text('{"ok": true}', encoding="utf-8")
+
+    # Dry run first must not delete anything
+    dry = run_pc_retention(dry_run=True, data_dir=data_dir, vault_dir=vault_dir, today=date(2026, 12, 4))
+    assert dry["ok"] is True and dry["dry_run"] is True and dry["deleted_files"] == 4
+    assert f_audio_del.exists() and f_wx_del.exists()
+
+    # Publish today's record -> automatically triggers PC retention!
+    pub_res = publish_daily_record({"date": "2026-12-04", "summary": "今日整理完成"}, vault_dir=str(vault_dir))
+    assert pub_res["ok"] is True
+    ret = pub_res["retention"]
+    assert ret["ok"] is True and ret["deleted_files"] >= 4
+    assert not f_audio_del.exists()
+    assert not f_notif_del.exists()
+    assert not f_wx_del.exists()
+    assert not f_bun_del.exists()
+    # Strictly protected items survive!
+    assert f_transcript.exists()
+    assert (vault_dir / "wiki" / "daily" / "2026-11-10.md").exists()
+    assert f_audio_notrans.exists() and "rec_20261110_100000.m4a" in ret["kept_back"]["untranscribed_audio"]
+    assert f_wx_unpub.exists() and "2026-11-05" in ret["kept_back"]["unpublished_days"]
+    assert f_audio_recent.exists()
+
+    st = retention_status(include_phone=False)
+    assert st["ok"] is True and st["policy"]["auto_cleanup_on_publish"] is True
+
+
+def test_phone_confirm_after_pull_sha256_and_skip_active(isolated_home: Path, tmp_path: Path, monkeypatch) -> None:
+    import base64
+    import hashlib
+    import os
+    import time
+    from datetime import date
+    from daily_pilot.phone import companion
+    from daily_pilot.record.retention import confirm_pulled_phone_files
+
+    phone_dir = tmp_path / "phone"
+    old_rec_dir = phone_dir / "rec" / "20261203"
+    old_rec_dir.mkdir(parents=True)
+    f_rec = old_rec_dir / "rec_20261203_120000.m4a"
+    f_rec.write_bytes(b"finished-audio-payload")
+    old_ts = time.time() - 600
+    os.utime(f_rec, (old_ts, old_ts))
+
+    # Active recording modified just now (<180s) -> must skip
+    f_rec_fresh = old_rec_dir / "rec_20261203_120500.m4a"
+    f_rec_fresh.write_bytes(b"active-audio")
+
+    # Past-day JSONL -> confirm; Today's JSONL -> skip!
+    notif_dir = phone_dir / "notif"
+    notif_dir.mkdir(parents=True)
+    f_notif_past = notif_dir / "20261203.jsonl"
+    f_notif_past.write_text('{"k":1}\n', encoding="utf-8")
+    f_notif_today = notif_dir / "20261204.jsonl"
+    f_notif_today.write_text('{"k":2}\n', encoding="utf-8")
+
+    captured: list[tuple[str, str]] = []
+
+    def fake_ctl_call(method, payload=None, raw_arg=None, serial=None, allow_bridge_fallback=True):
+        captured.append((method, raw_arg or ""))
+        return {"ok": True, "data": {"added": 2, "duplicate": 0}}
+
+    monkeypatch.setattr(companion, "ctl_call", fake_ctl_call)
+
+    res1 = confirm_pulled_phone_files(base_dir=phone_dir, today=date(2026, 12, 4))
+    assert res1["ok"] is True and res1["confirmed_new"] == 2 and res1["skipped_active"] == 2
+    assert len(captured) == 1 and captured[0][0] == "confirm" and captured[0][1].startswith("b64:")
+    lines = base64.b64decode(captured[0][1][4:]).decode("utf-8").strip().splitlines()
+    assert len(lines) == 2
+    rec_sha = hashlib.sha256(b"finished-audio-payload").hexdigest()
+    assert any(f"rec/20261203/rec_20261203_120000.m4a\t{len(b'finished-audio-payload')}\t{rec_sha}" == ln for ln in lines)
+    assert any(ln.startswith("notif/20261203.jsonl\t") for ln in lines)
+
+    # Second run must not re-send already-confirmed files
+    res2 = confirm_pulled_phone_files(base_dir=phone_dir, today=date(2026, 12, 4))
+    assert res2["ok"] is True and res2["confirmed_new"] == 0 and res2["already_confirmed"] == 2
+    assert len(captured) == 1
+
+    # Retention CLI commands parse cleanly
+    parser = build_parser()
+    for cmd in (
+        ["retention"],
+        ["retention", "status", "--no-phone"],
+        ["retention", "run", "--dry-run"],
+        ["retention", "config", "--audio-days", "10", "--auto-on-publish", "on", "--phone-cleanup", "on"],
+        ["retention", "confirm-phone"],
+        ["retention", "sync-phone"],
+    ):
+        ns = parser.parse_args(cmd)
+        assert ns.cmd == "retention"
+
+
