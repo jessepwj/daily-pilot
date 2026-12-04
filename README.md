@@ -4,7 +4,7 @@
 
 1. **安卓手机控制**：插上 USB 线由 AI 一步步引导接入、自动下载预编译伴侣 App（无需装 JDK/Android SDK）、支持 14KB 快通道截屏、Windows/macOS 原生 OCR 读屏、点击滑动、后台读短信验证码、同 Wi-Fi 无线连接与重启后免插线恢复。
 2. **Windows PC 微信 4.x 只读记录提取**：单机 Windows 开箱直读（零 SSH、零落盘内存解密、严格 WAL 校验、Windows DPAPI 加密保护密钥，同时保留远程 SSH 模式）。
-3. **轻量化个人记录 + Obsidian 第二大脑**：默认 `ffmpeg + MiniMax API` 轻量语音转写（免装数 GB PyTorch，本地离线模型可选），单任务后台轻采集，由你当前正在用的 AI 助手（及其定时会话）直接整理并沉淀进 Obsidian 知识库（`claude-obsidian` 精简结构）+ 本地 HTML 时间线网页。
+3. **轻量化个人记录 + Obsidian 第二大脑**：ASR 默认推荐 **MiniMax API**（最便宜套餐就行），同时兼容用户手头已有的其他 OpenAI 兼容语音套餐（如硅基流动 SenseVoice / Groq / OpenAI，支持一键实测调用），并自带 **<1GB 纯本地 CPU 备选**（`faster-whisper small int8`，免装 PyTorch）；单任务后台轻采集，由你当前正在用的 AI 助手（及其定时会话）直接整理并沉淀进 Obsidian 知识库（`claude-obsidian` 精简结构）+ 本地 HTML 时间线网页。
 4. **运行即反馈更新 + 一键整体更新**：任意命令执行完自动提示是否有新版（含核心代码、4 个 Skill、依赖、手机 App），运行 `daily-pilot update` 一次性整体同步，失败自动回滚。
 
 ---

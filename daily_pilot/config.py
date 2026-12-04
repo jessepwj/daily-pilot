@@ -13,7 +13,7 @@ from typing import Any
 
 from daily_pilot import APP_PACKAGE, CONFIG_SCHEMA_VERSION, DEFAULT_GITHUB_REPO
 
-SECRET_KEYS = ("MINIMAX_API_KEY",)
+SECRET_KEYS = ("MINIMAX_API_KEY", "ASR_API_KEY", "OPENAI_API_KEY")
 
 
 def home_dir() -> Path:
@@ -93,8 +93,11 @@ def default_config() -> dict[str, Any]:
             "provider": "minimax",
             "base_url": "https://api.minimax.cn/v1",
             "minimax_model": "asr-1.0",
+            "openai_base_url": "https://api.siliconflow.cn/v1",
+            "openai_model": "FunAudioLLM/SenseVoiceSmall",
             "language": "zh",
             "local_model": "small",
+            "local_hf_mirror": "https://hf-mirror.com",
             "silence_db": -35,
             "min_silence_sec": 1.2,
             "max_chunk_sec": 240,

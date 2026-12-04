@@ -361,6 +361,54 @@ def test_minimax_response_and_error_classification() -> None:
     assert classify_minimax_http_error(402, "insufficient balance")["code"] == "ERR_MINIMAX_RATE_LIMIT"
 
 
+def test_openai_compat_asr_live_http_roundtrip(isolated_home: Path, tmp_path: Path) -> None:
+    """Spin up a local HTTP server mimicking SiliconFlow/OpenAI /v1/audio/transcriptions and verify end-to-end call."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from daily_pilot.audio.transcribe import transcribe_audio
+
+    received: dict[str, str] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            received["path"] = self.path
+            received["auth"] = self.headers.get("Authorization", "")
+            received["has_model"] = "FunAudioLLM/SenseVoiceSmall" in body.decode("utf-8", errors="ignore")
+            resp = json.dumps({"text": "测试兼容语音接口成功"}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        apply_answers({
+            "asr.provider": "openai_compat",
+            "asr.openai_base_url": f"http://127.0.0.1:{port}/v1",
+            "asr.openai_model": "FunAudioLLM/SenseVoiceSmall",
+            "secrets": {"ASR_API_KEY": "test_compat_key_999"},
+        })
+        sample = tmp_path / "mini.mp3"
+        sample.write_bytes(b"ID3mock-mp3-payload")
+        res = transcribe_audio(sample)
+        assert res["ok"] is True
+        assert res["text"] == "测试兼容语音接口成功"
+        assert received["path"] == "/v1/audio/transcriptions"
+        assert received["auth"] == "Bearer test_compat_key_999"
+        assert received["has_model"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_packer_reads_companion_yyyymmdd_notif_and_timeline(isolated_home: Path, tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})

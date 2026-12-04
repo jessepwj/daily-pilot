@@ -146,10 +146,35 @@ def run_doctor() -> dict[str, Any]:
     else:
         checks.append(_item("wechat", "green", "微信读取未开启（按需可随时运行 `daily-pilot wechat setup` 开启）"))
 
-    # 6. ASR (Lightweight MiniMax default)
-    asr_provider = cfg.get("asr", {}).get("provider", "minimax")
+    # 6. ASR (MiniMax / OpenAI-compatible / <1GB local faster-whisper / none)
+    asr_cfg = cfg.get("asr", {})
+    asr_provider = str(asr_cfg.get("provider", "minimax")).lower()
     ffmpeg = find_ffmpeg()
-    if asr_provider == "minimax":
+    if asr_provider == "none":
+        checks.append(_item("asr", "green", "语音转写已设为关闭（只整理微信与电脑记录）"))
+    elif asr_provider == "local":
+        try:
+            __import__("faster_whisper")
+            checks.append(_item("asr", "green", f"轻量本地 ASR 已就绪（faster-whisper {asr_cfg.get('local_model', 'small')} int8，免 PyTorch，总资源 <1GB）"))
+        except ImportError:
+            checks.append(_item(
+                "asr",
+                "yellow",
+                "已选纯本地 ASR 但尚未安装 faster-whisper（约 120MB，免 PyTorch）",
+                fix="运行 `pip install -r requirements-local-asr.txt` 或改用 MiniMax / 其他兼容套餐。",
+            ))
+    elif asr_provider == "openai_compat":
+        has_key = bool(sec.get("ASR_API_KEY") or sec.get("OPENAI_API_KEY"))
+        if has_key and ffmpeg:
+            checks.append(_item("asr", "green", f"兼容云端 ASR 已就绪（{asr_cfg.get('openai_model')}）"))
+        else:
+            checks.append(_item(
+                "asr",
+                "yellow",
+                "兼容云端 ASR 缺少 API Key 或 ffmpeg",
+                fix="写入 `ASR_API_KEY` 并确认已安装 ffmpeg，再运行 `daily-pilot verify --module asr` 实测调用。",
+            ))
+    else:
         has_key = bool(sec.get("MINIMAX_API_KEY"))
         if has_key and ffmpeg:
             checks.append(_item("asr", "green", "轻量语音转写已就绪（ffmpeg + MiniMax API）"))
@@ -162,11 +187,9 @@ def run_doctor() -> dict[str, Any]:
             checks.append(_item(
                 "asr",
                 "yellow",
-                f"录音转写缺少：{', '.join(missing)}（不影响手机控制和微信文字读取）",
-                fix="运行 `daily-pilot setup apply --json-data '{\"secrets\":{\"MINIMAX_API_KEY\":\"你的Key\"}}'` 或安装 ffmpeg。",
+                f"录音转写缺少：{', '.join(missing)}（也可切换已有其他云端套餐或 <1GB 纯本地识别）",
+                fix="运行 `daily-pilot setup apply --json-data '{\"secrets\":{\"MINIMAX_API_KEY\":\"你的Key\"}}'` 或切换 `asr.provider`。",
             ))
-    else:
-        checks.append(_item("asr", "green", f"ASR 已配置为本地模式（{cfg.get('asr', {}).get('local_model', 'small')}）"))
 
     # 7. Background single-tick collector
     sched = scheduler_status()

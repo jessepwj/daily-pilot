@@ -16,7 +16,11 @@ from typing import Any
 
 from daily_pilot import __version__
 from daily_pilot.audio.ffmpeg_util import find_ffmpeg
-from daily_pilot.audio.transcribe import transcribe_file_minimax
+from daily_pilot.audio.transcribe import (
+    transcribe_file_local,
+    transcribe_file_minimax,
+    transcribe_file_openai_compat,
+)
 from daily_pilot.config import load_config, load_secrets
 from daily_pilot.phone.adb import resolve_target_serial, run_adb
 from daily_pilot.phone.brands import translate_adb_error
@@ -227,40 +231,76 @@ def verify_wechat(hours: int = 168) -> dict[str, Any]:
 
 
 def verify_asr(live_api: bool = True) -> dict[str, Any]:
-    """Prove lightweight ASR (ffmpeg + MiniMax API or optional local Whisper) is actually usable."""
+    """Prove ASR (MiniMax / any OpenAI-compatible plan / <1GB local CPU faster-whisper) actually works."""
+    import subprocess
+
     cfg = load_config().get("asr", {})
-    provider = cfg.get("provider", "minimax")
+    provider = str(cfg.get("provider") or "minimax").strip().lower()
     if provider == "none":
         return {"module": "asr", "ok": True, "skipped": True, "checks": [_check("asr_disabled", True, "用户选择暂不启用语音转写（跳过）")]}
 
     checks: list[dict[str, Any]] = []
-    if provider == "local":
-        try:
-            __import__("faster_whisper")
-            checks.append(_check("local_whisper", True, "本地 faster-whisper 已就绪"))
-        except ImportError:
-            checks.append(_check("local_whisper", False, "未安装 faster-whisper", fix="运行 `pip install -r requirements-local-asr.txt` 或改用 MiniMax API。"))
-        return {"module": "asr", "ok": all(c["passed"] for c in checks), "checks": checks}
-
     ffmpeg = find_ffmpeg()
     checks.append(_check(
         "ffmpeg",
         bool(ffmpeg),
-        f"ffmpeg 可用：{ffmpeg}" if ffmpeg else "未找到 ffmpeg（长录音静音切段需要）",
+        f"ffmpeg 可用：{ffmpeg}" if ffmpeg else "未找到 ffmpeg（长录音静音切段与探测需要）",
         fix="" if ffmpeg else "Windows 运行 `winget install Gyan.FFmpeg`；macOS 运行 `brew install ffmpeg`。",
     ))
-    api_key = load_secrets().get("MINIMAX_API_KEY", "").strip()
-    checks.append(_check(
-        "minimax_key_present",
-        bool(api_key),
-        "已配置 MINIMAX_API_KEY" if api_key else "未配置 MINIMAX_API_KEY",
-        fix="" if api_key else "把 MiniMax API Key 写入 secrets.env，或把 `asr.provider` 设为 `none`。",
-    ))
+
+    if provider == "local":
+        try:
+            __import__("faster_whisper")
+            checks.append(_check("local_whisper_pkg", True, "轻量本地引擎 faster-whisper 已安装（免 PyTorch，总资源 <1GB）"))
+            if live_api and ffmpeg:
+                with tempfile.TemporaryDirectory(prefix="dp-asr-local-") as td:
+                    sample = Path(td) / "probe.mp3"
+                    p = subprocess.run(
+                        [ffmpeg, "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "0.6", "-b:a", "32k", str(sample)],
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    if p.returncode == 0 and sample.is_file():
+                        r = transcribe_file_local(sample)
+                        checks.append(_check(
+                            "local_asr_probe",
+                            bool(r.get("ok")),
+                            f"纯本地 ASR 实测推理通过（模型：{cfg.get('local_model', 'small')} int8）" if r.get("ok") else f"本地 ASR 试跑失败：{r.get('error') or r.get('title')}",
+                        ))
+        except ImportError:
+            checks.append(_check(
+                "local_whisper_pkg",
+                False,
+                "未安装轻量本地语音识别依赖（faster-whisper）",
+                fix="运行 `pip install -r requirements-local-asr.txt`（约 120MB，免 PyTorch）或改用 MiniMax / 其他云端套餐。",
+            ))
+        return {"module": "asr", "ok": all(c["passed"] for c in checks), "checks": checks}
+
+    sec = load_secrets()
+    if provider == "openai_compat":
+        api_key = (sec.get("ASR_API_KEY") or sec.get("OPENAI_API_KEY") or "").strip()
+        checks.append(_check(
+            "asr_key_present",
+            bool(api_key),
+            f"已配置兼容语音 API（{cfg.get('openai_base_url')} | {cfg.get('openai_model')}）" if api_key else "未配置 ASR_API_KEY / OPENAI_API_KEY",
+            fix="" if api_key else "请填入你已有套餐的 API Key、base_url 和 model。",
+        ))
+        probe_fn = transcribe_file_openai_compat
+        probe_name = "openai_compat_live_probe"
+        probe_label = f"兼容云端 ASR（{cfg.get('openai_model')}）"
+    else:
+        api_key = sec.get("MINIMAX_API_KEY", "").strip()
+        checks.append(_check(
+            "minimax_key_present",
+            bool(api_key),
+            "已配置 MINIMAX_API_KEY" if api_key else "未配置 MINIMAX_API_KEY",
+            fix="" if api_key else "填入 MiniMax API Key，或改用其他兼容套餐（`asr.provider=openai_compat`）或纯本地（`asr.provider=local`）。",
+        ))
+        probe_fn = transcribe_file_minimax
+        probe_name = "minimax_live_probe"
+        probe_label = "MiniMax ASR"
 
     if live_api and api_key and ffmpeg:
-        # Generate a tiny 0.6s silent mp3 via ffmpeg and hit MiniMax API to prove key & quota actually work
-        import subprocess
-
         with tempfile.TemporaryDirectory(prefix="dp-asr-verify-") as td:
             sample = Path(td) / "probe.mp3"
             proc = subprocess.run(
@@ -269,12 +309,12 @@ def verify_asr(live_api: bool = True) -> dict[str, Any]:
                 timeout=15,
             )
             if proc.returncode == 0 and sample.is_file():
-                res = transcribe_file_minimax(sample)
+                res = probe_fn(sample)
                 checks.append(_check(
-                    "minimax_live_probe",
+                    probe_name,
                     bool(res.get("ok")),
-                    "MiniMax ASR 接口实测连通（Key 与额度有效）" if res.get("ok") else f"MiniMax 接口实测失败：{res.get('title') or res.get('error')}",
-                    fix="" if res.get("ok") else res.get("user_action", "请核对 MINIMAX_API_KEY 是否正确及套餐是否有余额。"),
+                    f"{probe_label} 接口实测调用通过（Key 与额度有效）" if res.get("ok") else f"{probe_label} 实测调用失败：{res.get('title') or res.get('error')}",
+                    fix="" if res.get("ok") else res.get("user_action", "请核对 API Key、接口地址和套餐余额。"),
                 ))
 
     return {"module": "asr", "ok": all(c["passed"] for c in checks), "checks": checks}

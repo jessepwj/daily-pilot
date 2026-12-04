@@ -1,3 +1,3 @@
-# Optional heavy local ASR / voice activity detection (only if you do not use MiniMax API)
+# Ultra-light local CPU ASR fallback (<1GB total disk & RAM, ZERO PyTorch required).
+# faster-whisper uses CTranslate2 int8 quantization + built-in Silero ONNX VAD (~120MB packages + ~245MB small-int8 model).
 faster-whisper>=1.0.0
-numpy>=1.26.0

@@ -106,13 +106,17 @@ daily-pilot doctor --json
 
 ## 第四步：轻量化语音转写 + AI 会话定时整理收尾
 
-1. **语音转写（一道极简选择题）**：
-   > 手机录音转文字你想怎么配？
-   > - **A. 用 MiniMax API（推荐，极轻，1 分钟装完，最便宜套餐就够用）**——把 API Key 发我，我自动写进 `secrets.env`
-   > - **B. 纯本地离线转写（需下载约 1-2GB 模型）**
-   > - **C. 先不录语音，只整理微信和电脑记录**
+1. **语音转写（一道极简选择题，三档任选 + 当场实测调用）**：
+   > 手机录音转文字你想用哪种？
+   > - **A. MiniMax 语音转写（推荐，最轻，买最便宜的套餐就能用）**——把 API Key 发我
+   > - **B. 用你手头已有的其他云端语音 API 套餐**（如硅基流动 SenseVoice / OpenAI / Groq / 其他兼容 `/v1/audio/transcriptions` 接口）——把接口地址、模型名和 Key 发我，我当场帮你跑一次调用验通
+   > - **C. 纯本地免费离线转写**（不用买套餐、不装 PyTorch，用 `faster-whisper small int8`，磁盘约 370MB、内存 <1GB，普通 CPU 就能跑）
+   > - **D. 先不开录音转写**（只用手机控制 + 微信 + 电脑记录）
 
-   收到 Key 后自动运行 `daily-pilot setup apply --json-data '{"secrets":{"MINIMAX_API_KEY":"..."}}'`；同时自己检查有没有 `ffmpeg`，没有就帮用户用 `winget install Gyan.FFmpeg`（Windows）或 `brew install ffmpeg`（macOS）装上。
+   - 选 A：自动写入 `MINIMAX_API_KEY`（`asr.provider=minimax`）；
+   - 选 B：自动写入 `ASR_API_KEY`、`asr.provider=openai_compat`、`asr.openai_base_url`、`asr.openai_model`；
+   - 选 C：自动设 `asr.provider=local` 并执行 `pip install -r requirements-local-asr.txt`（默认走国内 `hf-mirror.com` 镜像下载约 245MB int8 模型，稳稳 <1GB）；
+   - 选 A/B/C 后都自己检查 `ffmpeg`（缺则用 `winget` / `brew` 装好），并**立刻执行 `daily-pilot verify --module asr --json` 真打一次接口/模型确认真的能跑通**！
 
 2. **后台轻采集 + AI 定时整理会话（不锁死任何 AI，默认 Codex）**：
    - 自己运行 `daily-pilot collect --install-schedule` 安装唯一 1 个静默后台采集任务（每 30 分钟采一次，Windows 走 `pythonw` 不弹黑窗）。

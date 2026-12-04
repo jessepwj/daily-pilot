@@ -1,8 +1,13 @@
-"""Lightweight ASR: MiniMax /v1/speech_to_text API by default (no PyTorch), optional local faster-whisper."""
+"""Lightweight ASR:
+1. MiniMax /v1/speech_to_text (default recommended, cheapest plan works)
+2. Any OpenAI-compatible /audio/transcriptions API (SiliconFlow SenseVoice, OpenAI, Groq, etc.)
+3. Ultra-light local CPU fallback (<1GB disk & RAM, zero PyTorch: faster-whisper int8 + built-in VAD)
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import urllib.error
 import urllib.request
@@ -89,7 +94,7 @@ def transcribe_file_minimax(audio_path: Path) -> dict[str, Any]:
             "ok": False,
             "code": "ERR_NO_MINIMAX_KEY",
             "title": "未配置 MINIMAX_API_KEY",
-            "user_action": "请填写 MiniMax API Key（最便宜的套餐即可），或把 `asr.provider` 改为 `local` 使用本地模型。",
+            "user_action": "请填写 MiniMax API Key（最便宜的套餐即可），或改用其他兼容套餐（`asr.provider=openai_compat`）或 <1GB 纯本地识别（`asr.provider=local`）。",
         }
 
     base_url = str(cfg.get("base_url") or "https://api.minimax.cn/v1").rstrip("/")
@@ -112,21 +117,68 @@ def transcribe_file_minimax(audio_path: Path) -> dict[str, Any]:
         return {"ok": False, "code": "ERR_MINIMAX_FAILED", "error": str(exc)}
 
 
+def transcribe_file_openai_compat(audio_path: Path) -> dict[str, Any]:
+    """Call any OpenAI-compatible /audio/transcriptions endpoint (SiliconFlow, OpenAI, Groq, etc.)."""
+    cfg = load_config().get("asr", {})
+    secrets = load_secrets()
+    api_key = (secrets.get("ASR_API_KEY") or secrets.get("OPENAI_API_KEY") or "").strip()
+    if not api_key:
+        return {
+            "ok": False,
+            "code": "ERR_NO_ASR_KEY",
+            "title": "未配置通用语音转写 API Key（ASR_API_KEY / OPENAI_API_KEY）",
+            "user_action": "请把你已有套餐的 API Key 写入 `ASR_API_KEY`，并确认 `asr.openai_base_url` 与 `asr.openai_model`。",
+        }
+
+    base_url = str(cfg.get("openai_base_url") or "https://api.siliconflow.cn/v1").rstrip("/")
+    url = base_url if base_url.endswith("/audio/transcriptions") else f"{base_url}/audio/transcriptions"
+    model = str(cfg.get("openai_model") or "FunAudioLLM/SenseVoiceSmall")
+    fields = {"model": model}
+    lang = str(cfg.get("language") or "zh").strip()
+    if lang:
+        fields["language"] = lang
+
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        res = _multipart_post(url, headers, fields, "file", audio_path)
+        text = parse_minimax_response(res)
+        return {"ok": True, "provider": "openai_compat", "endpoint": url, "model": model, "text": text, "raw": res}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")
+        if exc.code == 401:
+            return {
+                "ok": False,
+                "code": "ERR_ASR_AUTH",
+                "title": "语音转写 API Key 鉴权失败（HTTP 401）",
+                "user_action": "请核对 API Key 和接口地址是否匹配。",
+                "raw": body[:300],
+            }
+        return {"ok": False, "code": "ERR_ASR_HTTP", "error": f"HTTP {exc.code}: {body[:300]}"}
+    except Exception as exc:
+        return {"ok": False, "code": "ERR_ASR_FAILED", "error": str(exc)}
+
+
 def transcribe_file_local(audio_path: Path) -> dict[str, Any]:
+    """Ultra-light local CPU ASR (<1GB disk & RAM, zero PyTorch) via faster-whisper int8 + built-in VAD."""
     try:
         from faster_whisper import WhisperModel
     except ImportError:
         return {
             "ok": False,
             "code": "ERR_NO_LOCAL_ASR",
-            "title": "未安装本地语音识别依赖（faster-whisper）",
-            "user_action": "如需纯本地识别，运行 `pip install -r requirements-local-asr.txt`；推荐改为轻量 MiniMax API（免装大模型）。",
+            "title": "未安装轻量本地语音识别依赖（faster-whisper，约 120MB，无需 PyTorch）",
+            "user_action": "运行 `pip install -r requirements-local-asr.txt` 安装；首次运行会自动下载约 245MB 的 int8 模型（总占用 <1GB）。",
         }
-    model_name = load_config().get("asr", {}).get("local_model", "small")
-    model = WhisperModel(model_name, device="auto", compute_type="int8")
-    segs, _ = model.transcribe(str(audio_path), language="zh")
+    cfg = load_config().get("asr", {})
+    mirror = str(cfg.get("local_hf_mirror") or "").strip()
+    if mirror and not os.environ.get("HF_ENDPOINT"):
+        os.environ["HF_ENDPOINT"] = mirror
+
+    model_name = str(cfg.get("local_model") or "small")
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    segs, _ = model.transcribe(str(audio_path), language=str(cfg.get("language") or "zh"), vad_filter=True)
     text = " ".join(s.text.strip() for s in segs if s.text.strip())
-    return {"ok": True, "provider": "local", "text": text}
+    return {"ok": True, "provider": "local", "model": model_name, "text": text}
 
 
 def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
@@ -136,8 +188,16 @@ def transcribe_audio(audio_path: str | Path) -> dict[str, Any]:
         return {"ok": False, "error": f"音频文件不存在：{p}"}
 
     cfg = load_config().get("asr", {})
-    provider = cfg.get("provider", "minimax")
-    fn = transcribe_file_local if provider == "local" else transcribe_file_minimax
+    provider = str(cfg.get("provider") or "minimax").strip().lower()
+    if provider == "none":
+        return {"ok": True, "provider": "none", "file": str(p), "segments": [], "text": ""}
+
+    if provider == "local":
+        fn = transcribe_file_local
+    elif provider == "openai_compat":
+        fn = transcribe_file_openai_compat
+    else:
+        fn = transcribe_file_minimax
 
     # Short files (<2 MB) or missing ffmpeg -> direct transcribe
     if p.stat().st_size < 2 * 1024 * 1024 or not find_ffmpeg():
