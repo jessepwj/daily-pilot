@@ -231,6 +231,12 @@ def resolve_target_serial(explicit: str | None = None) -> dict[str, Any]:
     if ready:
         # Prefer USB over wireless
         ready.sort(key=lambda x: 0 if x["transport"] == "usb" else 1)
+        if len(ready) > 1:
+            # Two phones, or a phone and an emulator: the one this computer was set up with wins, however it is connected.
+            mine = _registered_serials()
+            for d in ready:
+                if d["serial"] in mine:
+                    return {"ok": True, "serial": d["serial"], "transport": d["transport"]}
         return {"ok": True, "serial": ready[0]["serial"], "transport": ready[0]["transport"]}
 
     unauth = [d for d in devs if d["state"] == "unauthorized"]
@@ -246,6 +252,19 @@ def resolve_target_serial(explicit: str | None = None) -> dict[str, Any]:
             return res
 
     return {"ok": False, **translate_adb_error("no devices/emulators found")}
+
+
+def _registered_serials() -> set[str]:
+    """Every adb address the phone this computer was set up with can show up under."""
+    reg = load_devices()
+    devs = reg.get("devices") if isinstance(reg.get("devices"), dict) else {}
+    entry = devs.get(str(reg.get("default", "") or "")) or {}
+    if not isinstance(entry, dict):
+        return set()
+    out = {str(entry.get(k) or "") for k in ("serial", "usb_serial")}
+    out |= {f"{entry[k]}:5555" for k in ("lan_ip", "tailscale_ip") if entry.get(k)}
+    out.discard("")
+    return out
 
 
 def _connect_registered(entry: dict[str, Any]) -> dict[str, Any]:

@@ -30,6 +30,17 @@ A11Y_COMPONENT = f"{APP_PACKAGE}/{APP_PACKAGE}.PilotA11y"
 _BRIDGE_CACHE: dict[str, Any] = {"ts": 0.0, "ep": None}
 
 
+# The phone is on the same network or the same tailnet, so these requests must go straight to it. Left to
+# urllib's defaults, a system proxy (Clash and the like, very common where this is used) or an exported
+# `http_proxy` gets the request instead and answers 502 for an address only this computer can reach.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_direct(req: urllib.request.Request, timeout: float):
+    """`urllib.request.urlopen` for the phone's bridge: never through a proxy."""
+    return _DIRECT.open(req, timeout=timeout)
+
+
 def _default_device_entry() -> tuple[str, dict[str, Any]]:
     reg = load_devices()
     alias = str(reg.get("default", "") or "")
@@ -57,7 +68,7 @@ def _http_json(
     if data is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_direct(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         obj = json.loads(raw)
         return obj if isinstance(obj, dict) else {"ok": True, "data": obj}
@@ -70,7 +81,7 @@ def _http_download(host: str, port: int, token: str, rel_path: str, dest: Path, 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, tmp.open("wb") as out:
+        with open_direct(req, timeout=timeout) as resp, tmp.open("wb") as out:
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
@@ -512,7 +523,7 @@ def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=45.0) as resp:
+        with open_direct(req, timeout=45.0) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             obj = json.loads(raw)
         ok = bool(isinstance(obj, dict) and obj.get("ok"))
@@ -594,7 +605,7 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
                 local_file.parent.mkdir(parents=True, exist_ok=True)
                 tmp = local_file.with_suffix(local_file.suffix + ".part")
                 try:
-                    with urllib.request.urlopen(req, timeout=60.0) as resp, tmp.open("wb") as out:
+                    with open_direct(req, timeout=60.0) as resp, tmp.open("wb") as out:
                         while True:
                             chunk = resp.read(65536)
                             if not chunk:

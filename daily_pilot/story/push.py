@@ -127,8 +127,10 @@ def _bridge_put(ep: dict[str, Any], rel: str, path: Path, timeout: float = 40.0)
         },
         method="POST",
     )
+    from daily_pilot.phone.bridge import open_direct
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_direct(req, timeout=timeout) as resp:   # straight to the phone, never through a proxy
             obj = json.loads(resp.read().decode("utf-8", errors="replace"))
         return bool(isinstance(obj, dict) and obj.get("ok"))
     except Exception:

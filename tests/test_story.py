@@ -688,6 +688,70 @@ def test_cable_push_makes_the_folders_first(isolated_home: Path, tmp_path: Path,
     assert calls[1][2] == "-p" and calls[1][3:] == [f"{root}/story", f"{root}/story/assets/xiaohang/thumbs", f"{root}/story/month"]
 
 
+def test_the_phone_is_reached_directly_not_through_a_proxy(isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a system proxy on (or `http_proxy` exported), urllib hands even the phone's own address to the proxy,
+    which answers 502: every request to the app's bridge goes straight to the phone instead."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from daily_pilot.phone import bridge
+    from daily_pilot.story import push
+
+    seen: list[str] = []
+
+    class Phone(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            seen.append(f"{self.command} {self.path.split('?')[0]} {self.headers.get('X-DailyPilot-Token')}")
+            if self.command == "POST":
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Phone)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, "http://127.0.0.1:9")      # nothing listens there: a proxied request fails
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        assert bridge._http_json("127.0.0.1", port, "t" * 32, "/ping", timeout=5.0) == {"ok": True}
+        page = tmp_path / "2026-12-05.html"
+        page.write_text("x", encoding="utf-8")
+        assert push._bridge_put({"host": "127.0.0.1", "port": port, "token": "t" * 32}, "2026-12-05.html", page, timeout=5.0)
+        assert seen == [f"GET /ping {'t' * 32}", f"POST /story/put {'t' * 32}"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_with_two_devices_connected_the_registered_phone_is_used(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A phone and an emulator (or two phones) on the same computer: the comic goes to the phone this computer
+    was set up with, not to whichever happens to sort first."""
+    from daily_pilot.config import save_devices
+    from daily_pilot.phone import adb as adb_mod
+
+    monkeypatch.setattr(adb_mod, "find_adb", lambda: "adb")
+    monkeypatch.setattr(adb_mod, "cleanup_offline_zombies", lambda: None)
+    both = [{"serial": "emulator-5554", "state": "device", "transport": "usb"},
+            {"serial": "100.64.0.7:5555", "state": "device", "transport": "tailscale"}]
+    monkeypatch.setattr(adb_mod, "list_connected_devices", lambda: [dict(d) for d in both])
+    assert adb_mod.resolve_target_serial(None)["serial"] == "emulator-5554"          # nothing registered: as before, USB first
+    save_devices({"default": "mine", "devices": {"mine": {"serial": "", "usb_serial": "", "lan_ip": "192.168.1.8", "tailscale_ip": "100.64.0.7"}}})
+    assert adb_mod.resolve_target_serial(None)["serial"] == "100.64.0.7:5555"
+    monkeypatch.setattr(adb_mod, "list_connected_devices", lambda: [dict(both[0])])
+    assert adb_mod.resolve_target_serial(None)["serial"] == "emulator-5554"          # the registered phone is away: the one that is there
+    assert adb_mod.resolve_target_serial("emulator-5554")["serial"] == "emulator-5554"   # naming one still wins
+
+
 def test_monthly_lookback_and_people_page_are_drawn_from_the_days(isolated_home: Path, test_pack: str, tmp_path: Path) -> None:
     from daily_pilot.story import month, people, push
     from daily_pilot.story.render import latest_month, load_day, use_taste
