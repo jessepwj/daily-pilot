@@ -200,7 +200,31 @@ def run_doctor() -> dict[str, Any]:
             "scheduler",
             "yellow",
             "后台采集任务尚未安装（AI 定时会话整理前可顺手采集，或安装单任务后台采集）",
-            fix="运行 `daily-pilot collect install-schedule` 一键安装后台轻采集。",
+            fix="运行 `daily-pilot collect --install-schedule` 一键安装后台轻采集。",
+        ))
+
+    # 7b. Is the twice-a-day organizing actually happening?
+    from daily_pilot.record.organize import organize_status
+
+    org = organize_status()
+    how = org["schedule"].get("via") or ""
+    if not org["schedule_registered"]:
+        checks.append(_item(
+            "organize",
+            "yellow",
+            "还没有登记每天怎么定时整理（装好后不登记，整理就只能靠想起来）",
+            fix="按 daily-pilot-setup 技能第四步设好定时后，运行 `daily-pilot record schedule session --via \"<怎么定时的>\"` 或 `daily-pilot record schedule auto --ai-command \"<你的无界面命令>\"`。",
+        ))
+    elif org["level"] == "ok":
+        last = (org["last_published_at"] or "").replace("T", " ")[:16]
+        checks.append(_item("organize", "green", f"每日整理正常（方式：{how}；上次整理 {last or '尚无'}）"))
+    else:
+        pend = f"，{len(org['pending_days'])} 天攒着没整理" if org["pending_days"] else ""
+        checks.append(_item(
+            "organize",
+            "red" if org["level"] == "overdue" else "yellow",
+            f"每日整理落后了（上次整理 {(org['last_published_at'] or '从未').replace('T', ' ')[:16]}{pend}）",
+            fix="现在按 daily-pilot-record 技能补上：`daily-pilot record backfill --days 3` 后逐天整理发布；并检查定时还在不在。",
         ))
 
     # 8. Update status

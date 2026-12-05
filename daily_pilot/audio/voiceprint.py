@@ -98,8 +98,9 @@ def download_model(force: bool = False) -> dict[str, Any]:
     tmp = mp.with_suffix(".onnx.part")
     for url in MODEL_URLS:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": f"daily-pilot/{__version__}"})
-            with urllib.request.urlopen(req, timeout=90) as resp, tmp.open("wb") as out:
+            from daily_pilot.net import open_url
+
+            with open_url(url, timeout=90) as resp, tmp.open("wb") as out:
                 while True:
                     chunk = resp.read(256 * 1024)
                     if not chunk:

@@ -48,7 +48,7 @@ final class Report {
     /** 模块显示名（transfer 是显示用，没有开关）。 */
     static final String[][] LABELS = {
             {"glasses", "眼镜拍照"}, {"care", "看护"}, {"events", "事件"}, {"calllog", "通话"}, {"loc", "定位"},
-            {"cleanup", "清理"}, {"notif", "通知"}, {"alerts", "提醒"}, {"rec", "全天录音"}, {"power", "耗电记录"}, {"transfer", "传输"}};
+            {"cleanup", "清理"}, {"notif", "通知"}, {"alerts", "提醒"}, {"morning", "早上提醒"}, {"rec", "全天录音"}, {"power", "耗电记录"}, {"transfer", "传输"}};
 
     private Report() { }
 

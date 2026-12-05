@@ -42,6 +42,7 @@ def is_stereo(audio_path: str | Path) -> bool:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=15,
         )
         return proc.stdout.strip().startswith("2")

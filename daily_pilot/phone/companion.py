@@ -45,6 +45,32 @@ APPOPS_ALLOW = [
 ]
 
 
+def _version_key(text: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4]) or (0,)
+
+
+def find_bundled_artifact(filename: str, dev_out_dir: str, state_version_key: str) -> tuple[Path, str] | None:
+    """Locate a phone-side file without touching the network.
+
+    Order: a developer's fresh build, then whichever is newer of the copy shipped in `prebuilt/`
+    and the copy a previous `daily-pilot update` downloaded.
+    """
+    for cand in (REPO_ROOT / "dist" / filename, REPO_ROOT / dev_out_dir / filename):
+        if cand.is_file():
+            return cand, "local_build"
+    shipped = REPO_ROOT / "prebuilt" / filename
+    fetched = bin_dir() / filename
+    if shipped.is_file() and fetched.is_file():
+        shipped_ver = (REPO_ROOT / "prebuilt" / "VERSION").read_text(encoding="utf-8").strip() if (REPO_ROOT / "prebuilt" / "VERSION").is_file() else __version__
+        fetched_ver = str(load_state().get(state_version_key) or "")
+        return (fetched, "downloaded") if _version_key(fetched_ver) > _version_key(shipped_ver) else (shipped, "bundled")
+    if shipped.is_file():
+        return shipped, "bundled"
+    if fetched.is_file():
+        return fetched, "downloaded"
+    return None
+
+
 def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
     if apk_path:
         p = Path(apk_path).expanduser()
@@ -52,30 +78,26 @@ def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
             return {"ok": True, "path": str(p), "source": "explicit"}
         return {"ok": False, "error": f"指定的 APK 不存在：{p}"}
 
-    for cand in (
-        bin_dir() / "daily-pilot-companion.apk",
-        REPO_ROOT / "dist" / "daily-pilot-companion.apk",
-        REPO_ROOT / "apps" / "android-companion" / "out" / "daily-pilot-companion.apk",
-    ):
-        if cand.is_file():
-            return {"ok": True, "path": str(cand), "source": "local"}
+    found = find_bundled_artifact("daily-pilot-companion.apk", "apps/android-companion/out", "downloaded_apk_version")
+    if found:
+        return {"ok": True, "path": str(found[0]), "source": found[1]}
 
-    # Auto-download prebuilt APK from GitHub Releases
+    # Last resort (a checkout without `prebuilt/`): fetch the released APK
     cfg = load_config()
     repo = cfg.get("update", {}).get("github_repo", "jessepwj/daily-pilot")
     url = f"https://github.com/{repo}/releases/latest/download/daily-pilot-companion.apk"
     dest = bin_dir() / "daily-pilot-companion.apk"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"daily-pilot/{__version__}"})
-        with urllib.request.urlopen(req, timeout=60) as resp, dest.open("wb") as out:
-            out.write(resp.read())
-        return {"ok": True, "path": str(dest), "source": "github_release"}
+        from daily_pilot.net import download
+
+        got = download(url, dest, timeout=60)
+        return {"ok": True, "path": str(dest), "source": "github_release", "via": got["via"]}
     except Exception as exc:
         return {
             "ok": False,
             "code": "ERR_NO_APK",
-            "error": f"本地没有预编译 APK 且从 GitHub Release 下载失败：{exc}",
-            "hint": "如果是开发者本地测试，可运行 `python scripts/build_android.py` 编译；普通用户请检查网络后重试。",
+            "error": f"本地没有手机 App 安装包，联网下载也失败了：{exc}",
+            "hint": "重新下载一份完整的 Daily Pilot（里面的 prebuilt 文件夹自带安装包），或检查网络后重试。",
         }
 
 
@@ -452,6 +474,20 @@ def _probe_phone_wifi_and_location(serial: str) -> dict[str, Any]:
     return {"ssid": ssid, "lat": lat, "lon": lon}
 
 
+def _remember_places(cfg: dict[str, Any]) -> None:
+    """Keep a copy of the marked places (home, the office...) on the computer, so the day's material can say
+    "到了公司" instead of a pair of numbers. The phone stays the one place they are edited."""
+    try:
+        places = [p for p in (cfg.get("places") or []) if isinstance(p, dict) and p.get("name")]
+        lat, lon = float(cfg.get("home_lat", 0.0) or 0.0), float(cfg.get("home_lon", 0.0) or 0.0)
+        if lat or lon:
+            places = [{"name": "家", "kind": "home", "lat": lat, "lon": lon, "radius": int(cfg.get("home_radius", 300) or 300)}] + places
+        if places != (load_state().get("phone_places") or []):
+            update_state(phone_places=places)
+    except Exception:
+        pass
+
+
 def get_privacy_settings(serial: str | None = None) -> dict[str, Any]:
     """Read recording quiet hours, home location/Wi-Fi, named places, and notification privacy rules."""
     r = ctl_call("get_config", serial=serial)
@@ -460,6 +496,7 @@ def get_privacy_settings(serial: str | None = None) -> dict[str, Any]:
     cfg = (r.get("data") or {}).get("config") or {}
     rec_cfg = cfg.get("mod_rec_cfg") if isinstance(cfg.get("mod_rec_cfg"), dict) else {}
     notif_cfg = cfg.get("mod_notif_cfg") if isinstance(cfg.get("mod_notif_cfg"), dict) else {}
+    _remember_places(cfg)
     return {
         "ok": True,
         "recording_enabled": bool(cfg.get("mod_rec", False)),

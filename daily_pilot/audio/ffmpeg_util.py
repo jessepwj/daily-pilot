@@ -41,6 +41,7 @@ def probe_duration_sec(audio_path: Path) -> float:
         ],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=15,
     )
     try:
@@ -136,7 +137,7 @@ def export_mp3_chunk(audio_path: Path, start_sec: float, end_sec: float, out_pat
         "-ac", "1", "-ar", "16000", "-b:a", "32k",
         str(out_path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg 转码失败：{proc.stderr.strip()}")
     return out_path

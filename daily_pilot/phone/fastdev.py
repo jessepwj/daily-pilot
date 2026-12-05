@@ -48,21 +48,19 @@ def recv_frame(sock: socket.socket) -> bytes:
 
 
 def find_or_download_plfd() -> Path | None:
-    for cand in (
-        bin_dir() / "plfd.jar",
-        REPO_ROOT / "dist" / "plfd.jar",
-        REPO_ROOT / "apps" / "android-plfd" / "out" / "plfd.jar",
-    ):
-        if cand.is_file():
-            return cand
+    from daily_pilot.phone.companion import find_bundled_artifact
+
+    found = find_bundled_artifact("plfd.jar", "apps/android-plfd/out", "downloaded_plfd_version")
+    if found:
+        return found[0]
     cfg = load_config()
     repo = cfg.get("update", {}).get("github_repo", "jessepwj/daily-pilot")
     url = f"https://github.com/{repo}/releases/latest/download/plfd.jar"
     dest = bin_dir() / "plfd.jar"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"daily-pilot/{__version__}"})
-        with urllib.request.urlopen(req, timeout=30) as resp, dest.open("wb") as out:
-            out.write(resp.read())
+        from daily_pilot.net import download
+
+        download(url, dest, timeout=30)
         return dest
     except Exception:
         return None
@@ -94,6 +92,7 @@ def _run_plfd_command(serial: str, command: str, port: int = 27841, idle_sec: in
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
     )
     try:
         run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial, timeout=5)

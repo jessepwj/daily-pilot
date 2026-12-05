@@ -1,2 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources><string name="app_name">Daily Pilot</string></resources>
+<resources>
+    <string name="app_name">Daily Pilot</string>
+    <string name="widget_story_name">今天的连环画</string>
+    <string name="widget_story_desc">把最新一篇连环画放在桌面上：今天最要紧的那一幕、标题，还有几件事等着你。</string>
+</resources>

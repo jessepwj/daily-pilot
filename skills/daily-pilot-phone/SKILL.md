@@ -9,6 +9,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 
 ## 交互与自愈原则
 
+0. **对用户只说人话**：ADB、无障碍、端口、坐标这些词和下面的错误代码都是给你看的。对用户说「我来点」「手机连不上了，我重新连一下」「请把手机解锁一下」这类话；需要他点的东西照屏幕原文说。
 1. **先看再点，点完复核**：不要凭记忆盲点坐标；每次关键动作后用 `daily-pilot phone look` 确认页面真的跳过去了。
 2. **能帮用户点的全部由 AI 亲自点，只跟用户说明一声即可（不把弹窗甩给用户）**：
    - 只要当前手机已通过 ADB 或免 ADB 无线桥接（`PilotA11y`）连上，遇到**安装/无线更新时的同意弹窗**（「继续安装」「安装」「允许」「允许来自此来源」「仍然安装」「更新」「完成」）、**开发者模式子开关与授权弹窗**（「允许」「确定」「一律允许」、仅充电模式下允许 ADB 调试、USB 调试安全设置、无线调试等）以及**系统权限、后台保活、通话/微信自动录音开关**时，**全部先由你主动用 `daily-pilot phone look` + `daily-pilot phone tap` 替用户点掉**，并在回复里简短说明一声「已帮你点同意/确认了 XX」即可，不要让用户手动去通过同意！
@@ -52,7 +53,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 读取伴侣 App 全部或单个配置项 | `daily-pilot phone config get --json` / `daily-pilot phone config get mod_rec_cfg.bitrate_kbps --json` |
 | **修改任意一个或多个伴侣 App 参数** | `daily-pilot phone config set mod_rec_cfg.bitrate_kbps=48 mod_loc_cfg.quality=high --json`（也支持 `--json-data`） |
 | 将任意伴侣 App 参数恢复默认 | `daily-pilot phone config reset mod_rec_cfg.bitrate_kbps --json` |
-| 查看或开关全部 10 个伴侣模块 | `daily-pilot phone module --json` / `daily-pilot phone module loc on --json`（支持 `rec/loc/notif/calllog/events/care/alerts/cleanup/power/glasses`） |
+| 早上提醒没办完的事（默认开，每天 08:30 之后提醒一次；没有就不提醒） | 关：`daily-pilot phone module morning off --json`；改时间：`daily-pilot phone config set mod_morning_cfg.at=07:30 --json`；现在就发一次看看：`daily-pilot phone ctl morning --json`（没发会说明原因） |
+| 查看或开关全部伴侣模块 | `daily-pilot phone module --json` / `daily-pilot phone module loc on --json`（支持 `rec/loc/notif/calllog/events/care/alerts/morning/cleanup/power/glasses`） |
 | 查看/开关/临时暂停全天环境录音 | `daily-pilot phone rec status --json`（支持 `on` / `off` / `start` / `stop` / `pause --minutes 30` / `resume`） |
 | 检查手机自带电话/微信通话录音并看品牌指引 | `daily-pilot phone call-rec --json` |
 | 快捷查看/设置夜间停录、家位置/Wi-Fi 与常去地点 | `daily-pilot phone privacy show --json` / `daily-pilot phone privacy set --night 23:00-07:00 --home-here --json` |

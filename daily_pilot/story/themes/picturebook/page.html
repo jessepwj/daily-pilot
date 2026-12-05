@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>{{title}} · {{date_cn}}的绘本</title>
+  <style>{{{css}}}</style>
+</head>
+<body>
+  <div class="reader">
+    <header class="desk">
+      <div class="imprint">
+        <svg aria-hidden="true" width="30" height="26" viewBox="0 0 32 28" fill="none"><circle cx="16" cy="5" r="3" fill="currentColor"/><path d="M2 8.5c5.8-.8 10.2 1.1 14 5.3 3.8-4.2 8.2-6.1 14-5.3V21c-5.3-.6-9.9.9-14 4-4.1-3.1-8.7-4.6-14-4V8.5Zm14 5.3V25" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span>{{protagonist}}的绘本</span>
+      </div>
+      {{^standalone}}{{#album_href}}<a href="{{album_href}}">全部画册 <span aria-hidden="true">↗</span></a>{{/album_href}}{{/standalone}}
+    </header>
+    {{^standalone}}{{#has_theme_switch}}
+    <nav class="editions" aria-label="切换阅读样式"><span>版式</span><div class="edition-list">{{#themes}}{{#href}}<a href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/href}}{{/themes}}</div></nav>
+    {{/has_theme_switch}}{{/standalone}}
+
+    <main class="volume">
+      {{#panels}}
+      <article class="leaf leaf-{{side}}{{#is_first}} opening{{/is_first}}" aria-label="第 {{n}} 幅">
+        {{#is_first}}<header class="front">
+          <p class="dateline">{{^quiet_day}}<time datetime="{{date}}">{{year}} 年 {{date_cn}}</time>{{/quiet_day}}{{#quiet_day}}独页绘本{{/quiet_day}}<span>{{weekday}}</span></p>
+          <h1>{{{title_html}}}</h1>
+          {{#mood}}<p class="mood">心情手记<span>{{mood}}</span></p>{{/mood}}
+        </header>{{/is_first}}
+        <div class="plate">{{#img}}<img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}">{{/img}}</div>
+        <div class="words">
+          {{^quiet_day}}<p class="folio"><span class="number">图 <i>{{n}}</i></span>{{#time}}<time>{{time}}</time>{{/time}}</p>{{/quiet_day}}
+          <p class="narration">{{caption}}</p>
+          {{#say}}<blockquote><p>“{{say}}”</p>{{#speaker}}<cite>—— {{speaker}}</cite>{{/speaker}}</blockquote>{{/say}}
+        </div>
+      </article>
+      {{/panels}}
+
+      {{#highlight}}<aside class="kept"><p class="small-title">想留住的一幕</p><p>{{highlight}}</p></aside>{{/highlight}}
+
+      <div class="endpapers">
+        {{#has_people}}<section class="annotation"><h2>同页的人</h2><ul class="people">{{#people}}<li><b>{{name}}</b>{{#note}}<span>{{note}}</span>{{/note}}</li>{{/people}}</ul></section>{{/has_people}}
+        {{#has_decisions}}<section class="annotation"><h2>写定的事</h2><ol>{{#decisions}}<li>{{text}}</li>{{/decisions}}</ol></section>{{/has_decisions}}
+        {{#has_todos}}<section class="annotation"><h2>留待下回</h2><ul>{{#todos}}<li>{{text}}</li>{{/todos}}</ul></section>{{/has_todos}}
+        {{#summary}}<details class="synopsis"><summary>读这一日的梗概</summary><p>{{summary}}</p></details>{{/summary}}
+      </div>
+
+      <footer class="colophon"><span class="small-title">合卷{{#quiet_day}} · <time datetime="{{date}}">{{year}} 年 {{date_cn}}</time>{{/quiet_day}}</span><p>{{closing}}</p><span class="end-flower" aria-hidden="true">❦</span></footer>
+    </main>
+    {{^standalone}}<footer class="routes"><nav aria-label="翻阅画册">
+      {{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}
+      {{#album_href}}<a href="{{album_href}}">回到画册</a>{{/album_href}}
+      {{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}
+    </nav>{{#detail_href}}<a class="record" href="{{detail_href}}">查看当天详细记录</a>{{/detail_href}}</footer>{{/standalone}}
+  </div>
+</body>
+</html>

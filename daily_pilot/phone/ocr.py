@@ -106,6 +106,7 @@ if let data = try? JSONSerialization.data(withJSONObject: rows, options: []),
         input=swift_code,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=25,
     )
     if proc.returncode != 0:

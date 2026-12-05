@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot import APP_PACKAGE, CONFIG_SCHEMA_VERSION, DEFAULT_GITHUB_REPO
+from daily_pilot.textio import read_text_any
 
 SECRET_KEYS = ("MINIMAX_API_KEY", "ASR_API_KEY", "OPENAI_API_KEY")
 
@@ -125,18 +126,33 @@ def default_config() -> dict[str, Any]:
             "tick_interval_minutes": 30,
             "daily_slots": ["12:30", "22:30"],
             "first_run_backfill_days": 3,
+            "overdue_desktop_notify": True,
             "collect_pc_presence": True,
             "collect_phone": True,
             "collect_wechat": is_win,
             "obsidian_writeback_hook": "",
+        },
+        "story": {
+            "enabled": True,
+            "theme": "auto",
+            "pack": "xiaohang",
+            "audience": "simple",
+            "taste": "auto",
+            "motion": "auto",
+            "phone_sync": True,
+            "phone_notify": True,
+            "phone_full_days": 60,
+            "share_credit": True,   # the small "where this came from" line on exported pictures and posters
         },
         "retention": {
             "auto_cleanup_on_publish": True,
             "auto_cleanup_on_tick": True,
             "phone_confirm_after_pull": True,
             "phone_cleanup_enabled": True,
-            "phone_unconfirmed_days": 7,
-            "phone_min_free_gb": 20,
+            # The phone keeps what the computer has not collected yet for a month (a long trip with the
+            # computer off must not lose days), and only gives up earlier when it is really about to run full.
+            "phone_unconfirmed_days": 30,
+            "phone_min_free_gb": 5,
             "audio_keep_days": 15,
             "raw_phone_keep_days": 15,
             "wechat_raw_keep_days": 15,
@@ -148,6 +164,8 @@ def default_config() -> dict[str, Any]:
         },
         "update": {
             "github_repo": DEFAULT_GITHUB_REPO,
+            # tried in order when github.com itself does not answer; [] turns mirrors off
+            "github_mirrors": ["https://ghfast.top/"],
             "check_interval_hours": 12,
             "auto_remind": True,
             "channel": "stable",
@@ -170,7 +188,7 @@ def load_config() -> dict[str, Any]:
     p = config_path()
     if p.exists():
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = json.loads(read_text_any(p))  # an AI that edited it through PowerShell left a BOM in front
             if isinstance(raw, dict):
                 cfg = _deep_merge(cfg, raw)
         except Exception:
@@ -195,8 +213,15 @@ def migrate_config() -> dict[str, Any]:
         cfg = default_config()
         save_config(cfg, backup=False)
         return {"migrated": False, "created": True, "schema_version": CONFIG_SCHEMA_VERSION}
-    raw = json.loads(p.read_text(encoding="utf-8"))
+    raw = json.loads(read_text_any(p))
     old_ver = int(raw.get("schema_version", 0))
+    if old_ver < 2:
+        # Schema 1 told the phone to drop uncollected files after 7 days / below 20 GB free. Nobody chose
+        # those numbers; move untouched installs to the safer ones (a month / 5 GB).
+        ret = raw.get("retention")
+        if isinstance(ret, dict) and ret.get("phone_unconfirmed_days") == 7 and ret.get("phone_min_free_gb") == 20:
+            ret.pop("phone_unconfirmed_days", None)
+            ret.pop("phone_min_free_gb", None)
     merged = _deep_merge(default_config(), raw)
     changed = (old_ver != CONFIG_SCHEMA_VERSION) or (merged != raw)
     if changed:

@@ -243,13 +243,16 @@ final class Defaults {
         add(G_ALERTS, "mod_alerts", 'b', true, "提醒", "只提醒要你处理的事：眼镜长时间没连上、空间不足、模块反复出错等。");
         c = "mod_alerts_cfg.";
         add(G_ALERTS, c + "disconnect_min", 'i', 30, "眼镜没连上多久提醒（分钟）", "只算拍照时段内。");
-        add(G_ALERTS, c + "min_free_gb", 'd', 20, "剩余空间低于多少 GB 提醒", "");
+        add(G_ALERTS, c + "min_free_gb", 'd', 3, "剩余空间低于多少 GB 提醒", "");
         add(G_ALERTS, c + "crash_per_hour", 'i', 3, "模块一小时内出错几次提醒", "");
         add(G_ALERTS, c + "red_min", 'i', 30, "严重问题持续多久提醒（分钟）", "");
         add(G_ALERTS, c + "vpn_down_min", 'i', 30, "Tailscale 断多久提醒（分钟）", "");
-        add(G_ALERTS, c + "repeat_hours", 'i', 6, "同一类提醒最短间隔（小时）", "");
+        add(G_ALERTS, c + "repeat_hours", 'i', 24, "同一类提醒最短间隔（小时）", "");
         addPattern(G_ALERTS, c + "quiet_start", "", "静默开始", "格式 HH:MM，例如 23:00。静默时段里不发提醒通知（最严重的除外）；留空 = 不静默。", HHMM_OR_EMPTY);
         addPattern(G_ALERTS, c + "quiet_end", "", "静默结束", "格式 HH:MM，例如 08:00，可以跨午夜。留空 = 不静默。", HHMM_OR_EMPTY);
+
+        add(G_ALERTS, "mod_morning", 'b', true, "早上提醒没办完的事", "还有答应过、没办完的事时，每天早上发一条通知，把最早记下的几件列出来。单子是电脑整理时记的。");
+        addPattern(G_ALERTS, "mod_morning_cfg.at", "08:30", "早上几点提醒", "格式 HH:MM。这个时间之后的三个小时里，手机哪一轮醒来先碰上就发；一天只发一次。", "([01]?\\d|2[0-3]):[0-5]\\d");
 
         // ---------- 耗电记录 power（Power.java）----------
         add(G_POWER, "mod_power", 'b', true, "耗电记录", "每小时记一行：手机掉了多少电（分亮屏、灭屏、充电）和本应用估算用了多少（录音、定位、眼镜、其他）。首页「耗电」卡片能看；电脑端时间轴有 power/hour，原始行在 files/power/。");

@@ -78,12 +78,20 @@ public class MainActivity extends Activity {
     private LinearLayout content, statusPane;
     private TextView subtitle, bPause1, bToday, bResume;
     private TimelineView tl;
-    private static int lastTab = 0;                     // 0 = 时间线（默认、主页面）、1 = 状态；重建 Activity 后保持
-    private static boolean tabInit;                     // 进程里第一次打开：时间线没配地址就先落在状态页（新装的人先看到状态和「去设置里打开」，不是一页「还没配置」）
+    private StoryView story;
+    private MeView me;                                  // 简洁模式的「我的」页（网页画的）
+    /** 底部标签：连环画（首页）、时间线（只有配了电脑时间线地址的人才有）、状态。 */
+    private static final int T_STORY = 0, T_TL = 1, T_STATUS = 2, TABS = 3;
+    private static int lastTab = T_STORY;               // 重建 Activity 后保持
+    private static boolean tabInit;                     // 进程里第一次打开时才按内容挑默认页
     private int tab;
-    private final TextView[] tabLabel = new TextView[2];
-    private final TabIcon[] tabIcon = new TabIcon[2];
-    private final View[] tabBar = new View[2];
+    private boolean simple = true;                      // 简洁模式（缺省）：状态页只留普通人要看的几样；专业模式 = 全部卡片和开关
+    private boolean tlOn;                               // 时间线标签显不显示
+    private final TextView[] tabLabel = new TextView[TABS];
+    private final TabIcon[] tabIcon = new TabIcon[TABS];
+    private final View[] tabBar = new View[TABS];
+    private View tabBarView;                            // 整条底部标签栏；连环画页在放映时收起来，让小片占满整屏
+    private String shellSkin = "";                      // 外壳（标签栏、状态栏）现在穿的是哪套皮肤；口味换了要整页重建才跟得上
     private int badgeColor;                              // 状态标签上的点：0 = 没有，黄 / 红 = 有要留意的
     // 下面这几个只在主线程读写
     private boolean resumed, fetching, again, force, recBusy;
@@ -103,8 +111,15 @@ public class MainActivity extends Activity {
         // 时间线页里有反馈输入框：键盘出来时让页面缩小，输入框不被挡住
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ui = new Ui(this);
+        shellSkin = MeView.skinOf(getApplicationContext());
         ex = Executors.newSingleThreadExecutor();
         act = Executors.newSingleThreadExecutor();
+
+        try {
+            JSONObject cm = ConfigWatch.readConfig(getApplicationContext());
+            simple = cm == null || !"pro".equals(cm.optString("ui_mode", "simple"));
+        } catch (Throwable ignored) { }
+        try { tlOn = Tl.configured(this); } catch (Throwable ignored) { }
 
         try {
             List<String> need = new ArrayList<>();
@@ -121,7 +136,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) { }
         try { startForegroundService(new Intent(this, CamService.class).setAction("ui")); } catch (Throwable ignored) { }
 
-        // 两个页面：时间线（主页面，默认）和状态（原来的首页，带暂停条）；底部是标签栏。
+        // 三个页面：连环画（首页）、时间线（配了电脑地址才有）、状态（带暂停条）；底部是标签栏。
         LinearLayout root = ui.vbox();
         root.setBackgroundColor(ui.bg);
         FrameLayout body = new FrameLayout(this);
@@ -138,18 +153,35 @@ public class MainActivity extends Activity {
         statusPane.addView(buildBottomBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         tl = new TimelineView(this, ui);
+        story = new StoryView(this, ui, !simple);
+        me = new MeView(this, ui, new MeView.Host() {
+            @Override public void pause(int kind) { MainActivity.this.pause(kind); }
+            @Override public void openSettings() { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
+            @Override public void openStory() { applyTab(T_STORY, true); }
+            @Override public void openPage(String rel) { applyTab(T_STORY, true); story.open(rel); }
+            @Override public void setMode(boolean pro) { MainActivity.this.setMode(pro); }
+        });
+        body.addView(story.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(tl.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(statusPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(me.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(buildTabBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        tabBarView = buildTabBar();
+        root.addView(tabBarView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        story.setChrome(new StoryView.Chrome() {
+            @Override public void immersive(boolean on) { syncTabBar(); }
+        });
         setContentView(root);
         ui.bars(ui.bg, ui.surface);
         try {
             String want = getIntent() == null ? null : getIntent().getStringExtra("tab");
-            if ("status".equals(want)) lastTab = 1; else if ("timeline".equals(want)) lastTab = 0;
-            else if (!tabInit && !Tl.configured(this)) lastTab = 1;
+            if ("status".equals(want)) lastTab = T_STATUS;
+            else if ("timeline".equals(want) && tlOn) lastTab = T_TL;
+            else if ("story".equals(want)) lastTab = T_STORY;
+            else if (!tabInit) lastTab = (!StoryView.hasAny(this) && tlOn) ? T_TL : T_STORY;   // 有连环画就先看连环画；还没有、但配了时间线的人先看时间线
             tabInit = true;
         } catch (Throwable ignored) { }
+        if (lastTab == T_TL && !tlOn) lastTab = T_STORY;
         applyTab(lastTab, false);
 
         TextView t = ui.tv("读取中…", 16, ui.sub, Ui.W_REG);
@@ -157,9 +189,10 @@ public class MainActivity extends Activity {
         content.addView(t);
     }
 
-    /** 返回键：在时间线标签里先退回上一个看过的日子；没得退再走系统默认（退到桌面）。 */
+    /** 返回键：在连环画 / 时间线标签里先退回上一页；没得退再走系统默认（退到桌面）。 */
     @Override public void onBackPressed() {
-        if (tab == 0 && tl != null && tl.back()) return;
+        if (tab == T_STORY && story != null && story.back()) return;
+        if (tab == T_TL && tl != null && tl.back()) return;
         super.onBackPressed();
     }
 
@@ -167,7 +200,9 @@ public class MainActivity extends Activity {
         super.onNewIntent(in);
         setIntent(in);
         String want = in == null ? null : in.getStringExtra("tab");
-        if ("status".equals(want)) applyTab(1, true); else if ("timeline".equals(want)) applyTab(0, true);
+        if ("status".equals(want)) applyTab(T_STATUS, true);
+        else if ("timeline".equals(want) && tlOn) applyTab(T_TL, true);
+        else if ("story".equals(want)) applyTab(T_STORY, true);
     }
 
     @Override protected void onResume() {
@@ -175,7 +210,9 @@ public class MainActivity extends Activity {
         resumed = true;
         h.removeCallbacks(loop);
         h.post(loop);
-        if (tab == 0 && tl != null) tl.onShow();
+        if (tab == T_TL && tl != null) tl.onShow();
+        if (tab == T_STORY && story != null) story.onShow();
+        if (tab == T_STATUS && simple && me != null) me.onShow();
     }
 
     @Override protected void onPause() {
@@ -190,6 +227,8 @@ public class MainActivity extends Activity {
         resumed = false;
         h.removeCallbacks(loop);
         if (tl != null) tl.destroy();
+        if (story != null) story.destroy();
+        if (me != null) me.destroy();
         if (ex != null) ex.shutdown();
         if (act != null) act.shutdown();
     }
@@ -225,9 +264,11 @@ public class MainActivity extends Activity {
         head.addView(ui.textButton("设置", ui.accent, new View.OnClickListener() {
             @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
         }));
-        head.addView(ui.textButton("日志", ui.accent, new View.OnClickListener() {
-            @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, LogActivity.class)); }
-        }));
+        if (!simple) {
+            head.addView(ui.textButton("日志", ui.accent, new View.OnClickListener() {
+                @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, LogActivity.class)); }
+            }));
+        }
         return head;
     }
 
@@ -254,22 +295,22 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
-    // ---------- 底部标签栏：时间线 / 状态 ----------
+    // ---------- 底部标签栏：连环画 / 时间线 / 状态 ----------
 
     private View buildTabBar() {
         LinearLayout wrap = ui.vbox();
         wrap.setBackgroundColor(ui.surface);
         wrap.addView(ui.hline());
         LinearLayout bar = ui.hbox();
-        String[] names = {"时间线", "状态"};
-        for (int i = 0; i < 2; i++) {
+        String[] names = {"连环画", "时间线", simple ? "我的" : "状态"};
+        for (int i = 0; i < TABS; i++) {
             final int idx = i;
             LinearLayout t = ui.vbox();
             t.setGravity(Gravity.CENTER_HORIZONTAL);
             t.setPadding(0, ui.dp(8), 0, ui.dp(8));
             t.setClickable(true);
             t.setBackground(ui.press(0, ui.surface2, 0, 0, 0));
-            tabIcon[i] = new TabIcon(this, i);
+            tabIcon[i] = new TabIcon(this, i == T_STORY ? 2 : i == T_TL ? 0 : simple ? 3 : 1);
             t.addView(tabIcon[i], new LinearLayout.LayoutParams(ui.dp(60), ui.dp(32)));
             tabLabel[i] = ui.tv(names[i], 13, ui.sub, Ui.W_MED);
             tabLabel[i].setGravity(Gravity.CENTER);
@@ -279,6 +320,7 @@ public class MainActivity extends Activity {
                 @Override public void onClick(View v) { applyTab(idx, true); }
             });
             tabBar[i] = t;
+            if (i == T_TL && !tlOn) t.setVisibility(View.GONE);   // 没配电脑时间线的人不出这个标签
             bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         wrap.addView(bar);
@@ -289,19 +331,28 @@ public class MainActivity extends Activity {
     private void applyTab(int t, boolean fromUser) {
         tab = t;
         lastTab = t;
-        tl.view().setVisibility(t == 0 ? View.VISIBLE : View.GONE);
-        statusPane.setVisibility(t == 1 ? View.VISIBLE : View.GONE);
-        for (int i = 0; i < 2; i++) {
+        story.view().setVisibility(t == T_STORY ? View.VISIBLE : View.GONE);
+        tl.view().setVisibility(t == T_TL ? View.VISIBLE : View.GONE);
+        statusPane.setVisibility(t == T_STATUS && !simple ? View.VISIBLE : View.GONE);   // 专业模式：原生的详细状态页
+        me.view().setVisibility(t == T_STATUS && simple ? View.VISIBLE : View.GONE);     // 简洁模式：「我的」页
+        if (t == T_STATUS && simple) me.onShow();
+        for (int i = 0; i < TABS; i++) {
             boolean on = i == t;
             tabLabel[i].setTextColor(on ? ui.accent : ui.sub);
             tabLabel[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Ui.medium());
-            tabIcon[i].setState(on, i == 1 ? badgeColor : 0, on ? ui.accent : ui.sub, ui.surface);
+            tabIcon[i].setState(on, i == T_STATUS ? badgeColor : 0, on ? ui.accent : ui.sub, ui.surface);
         }
-        if (t == 0) { if (resumed) tl.onShow(); }
-        else {
-            tl.onHide();
-            if (fromUser) refreshNow();
-        }
+        if (t == T_TL) { if (resumed) tl.onShow(); } else tl.onHide();
+        if (t == T_STORY) story.onShow();
+        if (t == T_STATUS && fromUser) refreshNow();
+        syncTabBar();
+    }
+
+    /** 正在放映（连环画页里打开了放映页）时不显示底部标签栏；按返回或点右上角的关闭就回来。 */
+    private void syncTabBar() {
+        if (tabBarView == null) return;
+        boolean hide = tab == T_STORY && story != null && story.immersive();
+        tabBarView.setVisibility(hide ? View.GONE : View.VISIBLE);
     }
 
     /** 状态标签上的小点：黄 / 红灯时提醒，不用切过去才发现。 */
@@ -310,7 +361,7 @@ public class MainActivity extends Activity {
         int c = err != null || "red".equals(light) ? ui.badFill : "yellow".equals(light) ? ui.warnFill : 0;
         if (c == badgeColor) return;
         badgeColor = c;
-        tabIcon[1].setState(tab == 1, c, tab == 1 ? ui.accent : ui.sub, ui.surface);
+        tabIcon[T_STATUS].setState(tab == T_STATUS, c, tab == T_STATUS ? ui.accent : ui.sub, ui.surface);
     }
 
     /** 标签图标：0 = 时间线（竖轴上三个点带三条横线）、1 = 状态（圆环里一条心跳线）；右上角可带一个提醒点。 */
@@ -358,6 +409,28 @@ public class MainActivity extends Activity {
                     p.setStrokeWidth((on ? 2.4f : 2f) * d);
                     cv.drawLine(ax + 6 * d, ys[i], w - (i == 1 ? 6 : 3) * d, ys[i], p);
                 }
+            } else if (kind == 2) {   // 连环画：一幅小画（画框 + 太阳 + 山）
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
+                cv.drawRoundRect(new RectF(2.5f * d, 4 * d, w - 2.5f * d, h - 4 * d), 3 * d, 3 * d, p);
+                p.setStyle(Paint.Style.FILL);
+                cv.drawCircle(w - 8 * d, 9 * d, 1.8f * d, p);
+                p.setStyle(Paint.Style.STROKE);
+                path.reset();
+                path.moveTo(5.5f * d, h - 7 * d);
+                path.lineTo(10 * d, h - 12.5f * d);
+                path.lineTo(13.5f * d, h - 9 * d);
+                path.lineTo(15.5f * d, h - 11 * d);
+                path.lineTo(18.5f * d, h - 7 * d);
+                cv.drawPath(path, p);
+            } else if (kind == 3) {   // 我的：一个小人（头 + 肩）
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
+                cv.drawCircle(w / 2f, 8.2f * d, 3.9f * d, p);
+                path.reset();
+                path.moveTo(4.6f * d, h - 3.4f * d);
+                path.cubicTo(4.6f * d, h - 9.6f * d, w - 4.6f * d, h - 9.6f * d, w - 4.6f * d, h - 3.4f * d);
+                cv.drawPath(path, p);
             } else {
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
@@ -421,8 +494,13 @@ public class MainActivity extends Activity {
     private void done(JSONObject rep, JSONObject cfg, JSONObject rec, String err) {
         fetching = false;
         if (isFinishing() || isDestroyed()) return;
+        try {
+            // 电脑那边换了口味（比如从可爱换成科幻）：页面内容已经换了，外壳也跟着换，不然会一半深一半浅
+            if (resumed && !(tab == T_STORY && story != null && story.immersive())
+                    && !MeView.skinOf(getApplicationContext()).equals(shellSkin)) { recreate(); return; }
+        } catch (Throwable ignored) { }
         try { updateBadge(rep, err); } catch (Throwable ignored) { }
-        if (tab == 1) {
+        if (tab == T_STATUS) {
             try {
                 render(rep, cfg, rec, err);
             } catch (Throwable t) {
@@ -431,7 +509,7 @@ public class MainActivity extends Activity {
         }
         if (!resumed) return;
         if (again) { again = false; fetch(); }
-        else h.postDelayed(loop, tab == 1 ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
+        else h.postDelayed(loop, tab == T_STATUS ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
     }
 
     /** 做完一个操作后马上刷新一次（正在取数就等它完了再取一次）。 */
@@ -463,6 +541,13 @@ public class MainActivity extends Activity {
         try { buildBanner(rep, err, paused ? until : 0); } catch (Throwable x) { errCard("总状态", x); }
         try { buildRemote(); } catch (Throwable x) { errCard("远程控制", x); }
         try { buildProblems(rep, cfg == null); } catch (Throwable x) { errCard("问题", x); }
+        if (simple) {   // 简洁模式：只留「好不好、在不在录、电脑来没来取」三样，别的收进专业模式
+            try { buildSimpleRec(rec, cfg); } catch (Throwable x) { errCard("录音", x); }
+            try { buildSimpleSync(rep, now); } catch (Throwable x) { errCard("和电脑的连接", x); }
+            try { buildModeSwitch(); } catch (Throwable ignored) { }
+            try { updateBar(paused); } catch (Throwable ignored) { }
+            return;
+        }
         if (cfg == null || !cfg.optString("mac", "").trim().isEmpty()) {   // 没配眼镜地址就不画眼镜卡（读不到配置时照旧画）
             try { buildGlasses(rep, now); } catch (Throwable x) { errCard("眼镜", x); }
         }
@@ -472,7 +557,71 @@ public class MainActivity extends Activity {
         try { buildRecords(rep, now); } catch (Throwable x) { errCard("别的记录", x); }
         try { buildSync(rep, now); } catch (Throwable x) { errCard("同步与积压", x); }
         try { buildModules(rep, cfg); } catch (Throwable x) { errCard("模块", x); }
+        try { buildModeSwitch(); } catch (Throwable ignored) { }
         try { updateBar(paused); } catch (Throwable ignored) { }
+    }
+
+    // ---------- 简洁模式的两张卡片，和「简洁 / 专业」切换 ----------
+
+    private void buildSimpleRec(JSONObject rec, JSONObject cfg) {
+        JSONObject r = rec == null ? new JSONObject() : rec;
+        Boolean en = flag(r, "enabled");
+        if (en == null && cfg != null) en = flag(cfg, "mod_rec");
+        String state = en != null && !en ? "off" : str(r, "state");
+        boolean off = state == null || "off".equals(state);
+        LinearLayout c = section("录音");
+        String txt;
+        int col = ui.text;
+        if (off) txt = "没有打开";
+        else if ("recording".equals(state)) { txt = "正在录"; col = ui.ok; }
+        else { String reason = str(r, "state_reason"); txt = reason != null ? reason : recStateText(state); }
+        kv(c, "现在", txt, col, null);
+        TextView d = ui.tv(off ? "想把说过的话、打过的电话也记进连环画，对电脑上的 AI 助手说一句「打开录音」。"
+                : "不想录的时候，点下面的「暂停 1 小时」或「今天先不记」。", 13, ui.sub, Ui.W_REG);
+        d.setLineSpacing(0, 1.2f);
+        d.setPadding(0, ui.dp(2), 0, ui.dp(12));
+        c.addView(d);
+    }
+
+    private void buildSimpleSync(JSONObject rep, long now) {
+        JSONObject s = obj(rep, "sync");
+        LinearLayout c = section("和电脑的连接");
+        long pull = ms(s.opt("last_pull_ms"));
+        if (pull > 0) {
+            boolean late = now - pull > 24 * 3600_000L;
+            kv(c, "电脑上次来取内容", ago(now - pull), late ? ui.warn : ui.ok,
+                    late ? "超过一天没来取了。打开电脑、和手机连同一个 Wi-Fi 就会自动补上。" : null);
+        } else {
+            kv(c, "电脑上次来取内容", "还没有来过", ui.sub, "装好以后电脑会每半小时自动来取一次。");
+        }
+    }
+
+    /** 状态页最底下的一行：在简洁和专业之间切换。写进 config.json 的 ui_mode，所以电脑端也能替用户设。 */
+    private void buildModeSwitch() {
+        final boolean toPro = simple;
+        TextView b = ui.button(toPro ? "切换到专业模式（看全部细节和开关）" : "切换到简洁模式", Ui.B_GHOST, new View.OnClickListener() {
+            @Override public void onClick(View v) { setMode(toPro); }
+        });
+        b.setTextSize(14);
+        content.addView(b, ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48), 0, 12, 0, 0));
+    }
+
+    private void setMode(final boolean pro) {
+        final Context app = getApplicationContext();
+        try {
+            act.execute(new Runnable() {
+                @Override public void run() {
+                    try { ConfigWatch.patchConfig(app, new JSONObject().put("ui_mode", pro ? "pro" : "simple"), "ui", null); } catch (Throwable ignored) { }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            lastTab = T_STATUS;
+                            recreate();
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) { }
     }
 
     private String signature(JSONObject rep, JSONObject cfg, JSONObject rec, String err, long now) {
@@ -493,7 +642,7 @@ public class MainActivity extends Activity {
     }
 
     /** 暂停到哪个时刻：config 里的 pause_until_ms 最准，读不到再看报告。 */
-    private static long pausedUntil(JSONObject rep, JSONObject cfg) {
+    static long pausedUntil(JSONObject rep, JSONObject cfg) {
         if (cfg != null) return cfg.optLong("pause_until_ms", 0);
         return ms(obj(rep, "glasses").opt("paused_until"));
     }
@@ -1043,6 +1192,7 @@ public class MainActivity extends Activity {
                             if (isFinishing() || isDestroyed()) return;
                             toast(fm);
                             refreshNow();
+                            if (me != null) me.refresh();
                         }
                     });
                 }
@@ -1638,8 +1788,17 @@ public class MainActivity extends Activity {
         Ui(Activity a) {
             act = a;
             density = a.getResources().getDisplayMetrics().density;
-            dark = isDark(a);
-            if (dark) {
+            boolean holo = "holo".equals(MeView.skinOf(a.getApplicationContext()));   // 喜欢科幻风的人：整个外壳跟着用全息深色
+            dark = holo || isDark(a);
+            if (holo) {
+                bg = 0xFF030915; surface = 0xFF071326; surface2 = 0xFF0E2242; line = 0xFF16325C; line2 = 0xFF2C5A8C;
+                text = 0xFFE6F6FF; sub = 0xFF8FB2C8; primary = 0xFF19B8FF; onPrimary = 0xFF031018; accent = 0xFF62E6FF;
+                ok = 0xFF62E6FF; okFill = 0xFF1487C4; okSoft = 0xFF0A2440;
+                warn = 0xFFFFB454; warnFill = 0xFFE8962A; warnSoft = 0xFF33240F;
+                bad = 0xFFFF8A96; badFill = 0xFFD9485A; badSoft = 0xFF3A1622;
+                orange = 0xFFFFB454; orangeSoft = 0xFF33240F; off = 0xFF27405F; thumb = 0xFFE3F2FA;
+                divider = line; track = surface2; orangeFill = orange; okBanner = okFill; badBanner = badFill;
+            } else if (dark) {
                 bg = 0xFF0D1417; surface = 0xFF162126; surface2 = 0xFF1F2D33; line = 0xFF2A3A41; line2 = 0xFF4A5C63;
                 text = 0xFFE8EFF1; sub = 0xFFA7B6BB; primary = 0xFF2A8394; onPrimary = 0xFFFFFFFF; accent = 0xFF7CCBD6;
                 ok = 0xFF5BD18B; okFill = 0xFF2B9A5A; okSoft = 0xFF173326;

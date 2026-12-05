@@ -192,6 +192,7 @@ def build_companion(
         env["PATH"] = str(Path(java_home).expanduser() / "bin") + os.pathsep + env.get("PATH", "")
 
     run_cmd([aapt2, "compile", "--dir", str(app_dir / "res"), "-o", str(work / "res.zip")], env=env)
+    assets_dir = app_dir / "assets"  # the app's own pages (the 「我的」 tab is drawn in HTML)
     run_cmd([
         aapt2, "link",
         "-o", str(work / "base.apk"),
@@ -199,6 +200,7 @@ def build_companion(
         "--manifest", str(manifest_tmp),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
+        *(["-A", str(assets_dir)] if assets_dir.is_dir() else []),
         str(work / "res.zip"),
     ], env=env)
 

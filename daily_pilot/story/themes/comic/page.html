@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>{{date_cn}} · {{title}}</title>
+<style>{{{css}}}</style>
+</head>
+<body class="theme-comic">
+<div class="page">
+
+  <header class="top">
+    <a class="brand"{{#album_href}} href="{{album_href}}"{{/album_href}}>
+      {{#avatar_img}}<img class="brand-avatar" src="{{{avatar_img}}}" alt="">{{/avatar_img}}
+      <span class="brand-text"><b>{{protagonist}}的连环画</b><small>把你的一天画给你看</small></span>
+    </a>
+    {{#album_href}}<a class="top-link" href="{{album_href}}">全部画册</a>{{/album_href}}
+  </header>
+
+  {{#has_theme_switch}}
+  <nav class="themes" aria-label="换个样式">
+    <span class="themes-label">换个样式</span>
+    {{#themes}}<a class="theme-chip{{#active}} is-active{{/active}}" href="{{href}}">{{name}}</a>{{/themes}}
+  </nav>
+  {{/has_theme_switch}}
+
+  <section class="cover">
+    <div class="date-tag">
+      <span class="date-day">{{day_num}}</span>
+      <span class="date-meta"><b>{{month_cn}}</b>{{weekday}}</span>
+    </div>
+    <h1 class="title"><span>{{{title_html}}}</span></h1>
+    {{#mood}}<p class="mood">今天的心情 <b>{{mood}}</b></p>{{/mood}}
+  </section>
+
+  <main class="panels">
+    {{#panels}}
+    <article class="panel panel-{{size}} panel-{{side}}{{#dense_pair}} is-dense-pair{{/dense_pair}}{{#is_last}} is-last{{/is_last}}">
+      {{^quiet_day}}<span class="tag"><i>{{n}}</i>{{#time}}<b>{{time}}</b>{{/time}}</span>{{/quiet_day}}{{#quiet_day}}{{#time}}<span class="tag tag-time"><b>{{time}}</b></span>{{/time}}{{/quiet_day}}
+      <div class="art"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"></div>
+      {{#say}}<div class="bubble">{{#speaker}}<span class="who">{{speaker}}</span>{{/speaker}}{{say}}</div>{{/say}}
+      <p class="caption">{{caption}}</p>
+    </article>
+    {{/panels}}
+  </main>
+
+  {{^quiet_day}}{{#has_stats}}
+  <ul class="stats" aria-label="今天一共">{{#stats}}<li><b>{{value}}</b>{{label}}</li>{{/stats}}</ul>
+  {{/has_stats}}{{/quiet_day}}
+
+  {{#highlight}}
+  <section class="highlight">
+    {{#highlight_img}}<img class="highlight-art" src="{{{highlight_img}}}" alt="">{{/highlight_img}}
+    <div class="highlight-text">
+      <span class="highlight-label">今日高光</span>
+      <p>{{highlight}}</p>
+    </div>
+  </section>
+  {{/highlight}}
+
+  {{#has_done}}
+  <section class="block">
+    <h2><span>今天做完了</span></h2>
+    <ul class="done-list">
+      {{#done}}<li><span class="done-tick" aria-hidden="true">✓</span><p>{{text}}</p></li>{{/done}}
+    </ul>
+  </section>
+  {{/has_done}}
+
+  {{#has_todos}}
+  <section class="block">
+    <h2><span>别忘了这几件事</span></h2>
+    <ul class="notes">
+      {{#todos}}<li class="note {{note_color}} {{tilt}}">{{text}}</li>{{/todos}}
+    </ul>
+  </section>
+  {{/has_todos}}
+
+  {{#has_decisions}}
+  <section class="block">
+    <h2><span>今天定下来的事</span></h2>
+    <ul class="stamps">
+      {{#decisions}}<li><span class="stamp">已定</span><p>{{text}}</p></li>{{/decisions}}
+    </ul>
+  </section>
+  {{/has_decisions}}
+
+  {{#has_people}}
+  <section class="block">
+    <h2><span>今天出场的人</span></h2>
+    <ul class="cast">
+      {{#people}}<li><span class="face" style="background:{{color}}">{{initial}}</span><div class="cast-text"><b>{{name}}</b>{{#note}}<p>{{note}}</p>{{/note}}</div></li>{{/people}}
+    </ul>
+  </section>
+  {{/has_people}}
+
+  <section class="ending">
+    {{#goodnight_img}}<div class="ending-art"><img src="{{{goodnight_img}}}" alt="晚安" style="object-position:{{goodnight_focus}}"></div>{{/goodnight_img}}
+    <p class="ending-text">{{{closing_html}}}</p>
+    {{^quiet_day}}<span class="end-mark">今天就画到这里</span>{{/quiet_day}}
+  </section>
+
+  {{^standalone}}
+  <nav class="pager">
+    {{#prev_href}}<a class="pager-btn" href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}
+    <a class="pager-btn pager-album" href="{{album_href}}">全部画册</a>
+    {{#next_href}}<a class="pager-btn" href="{{next_href}}">{{next_label}} →</a>{{/next_href}}
+  </nav>
+  {{/standalone}}
+
+  <footer class="foot">
+    {{^standalone}}{{#detail_href}}<a href="{{detail_href}}">查看这一天的详细记录</a>{{/detail_href}}{{/standalone}}
+    {{^standalone}}<span>这些内容只保存在你自己的设备上 · Daily Pilot</span>{{/standalone}}
+  </footer>
+
+</div>
+<script>{{{js}}}</script>
+</body>
+</html>

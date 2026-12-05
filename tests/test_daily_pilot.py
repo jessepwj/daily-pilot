@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from daily_pilot import REPO_ROOT, __version__
+from daily_pilot import CONFIG_SCHEMA_VERSION, REPO_ROOT, __version__
 from daily_pilot.audio.transcribe import classify_minimax_http_error, parse_minimax_response
 from daily_pilot.cli import build_parser
 from daily_pilot.config import (
@@ -69,7 +69,7 @@ def test_config_answers_and_secret_masking(isolated_home: Path) -> None:
     assert "1234" not in json.dumps(redacted)
 
     mig = migrate_config()
-    assert mig["schema_version"] == 1
+    assert mig["schema_version"] == CONFIG_SCHEMA_VERSION
 
 
 def test_skill_install_and_drift_detection(isolated_home: Path, tmp_path: Path) -> None:
@@ -272,10 +272,75 @@ def test_cli_subprocess_smoke(isolated_home: Path) -> None:
         [sys.executable, "-m", "daily_pilot", "--json", "doctor"],
         [sys.executable, "-m", "daily_pilot", "doctor", "--json"],
     ):
-        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=20)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=20)
         data = json.loads(p.stdout)
         assert data["version"] == __version__
         assert isinstance(data["checks"], list) and len(data["checks"]) >= 6
+
+
+def test_output_is_utf8_whatever_the_code_page_and_input_files_may_carry_a_bom_or_be_utf16(isolated_home: Path, tmp_path: Path) -> None:
+    """A Chinese Windows pipes GBK while the AI assistant on the other end reads UTF-8, and one emoji in a title used
+    to end the command with UnicodeEncodeError. The day's result may come from PowerShell: UTF-16, or UTF-8 with a BOM."""
+    from daily_pilot.textio import read_text_any
+
+    day = {
+        "date": "2026-12-04",
+        "summary": "和李姐把周五的范围定了。",
+        "story": {"title": "找到了😆", "mood": "超开心😆", "panels": [{"time": "09:30", "scene": "meeting", "caption": "上午和李姐开会。"}]},
+    }
+    text = json.dumps(day, ensure_ascii=False)
+    files = {}
+    for name, enc in (("plain", "utf-8"), ("bom", "utf-8-sig"), ("utf16", "utf-16")):
+        files[name] = tmp_path / f"{name}.json"
+        files[name].write_text(text, encoding=enc)
+        assert json.loads(read_text_any(files[name])) == day
+    notepad = tmp_path / "gbk.txt"
+    notepad.write_bytes("周五只交第一版".encode("gbk"))
+    assert read_text_any(notepad) == "周五只交第一版"
+    for enc in ("utf-16-le", "utf-16-be", "utf-32"):   # no BOM at all, four bytes a character
+        files["plain"].write_bytes(text.encode(enc))
+        assert json.loads(read_text_any(files["plain"])) == day, enc
+    plain_day = {"date": "2026-12-04", "summary": "和李姐把周五的范围定了。", "people": [{"name": "张三"}]}   # GBK has no emoji
+    files["plain"].write_bytes(json.dumps(plain_day, ensure_ascii=False).encode("gbk"))
+    assert json.loads(read_text_any(files["plain"])) == plain_day
+    # one byte lost in the middle of a character: that character is gone, everything else is still read as UTF-8
+    # (an even run of UTF-8 bytes passes as GBK, so "try GBK next" would turn the whole file into garbage)
+    raw = text.encode("utf-8")
+    at = raw.index("定".encode("utf-8"))
+    files["plain"].write_bytes(raw[:at + 2] + raw[at + 3:])
+    hurt = json.loads(read_text_any(files["plain"]))
+    assert hurt["story"] == day["story"] and hurt["summary"].startswith("和李姐把周五的范围") and "\ufffd" in hurt["summary"]
+    files["plain"].write_bytes(text.encode("utf-16")[:-1])   # cut off: comes back with a mark in it, does not raise
+    assert read_text_any(files["plain"]).startswith('{"date": "2026-12-04"')
+    files["plain"].write_text(text, encoding="utf-8")
+
+    # the settings file an AI edited through PowerShell has a BOM in front: it is still the user's settings
+    apply_answers({"user.name": "Alice"})
+    cfg_file = isolated_home / "config.json"
+    cfg_file.write_text(cfg_file.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    assert load_config()["user"]["name"] == "Alice"
+
+    # a day handed over inline, longer than a file name may be: it is JSON, not "a file name too long"
+    from daily_pilot.cli import _load_json_arg
+    from daily_pilot.story.commands import _load_json
+
+    inline = json.dumps({"date": "2026-12-04", "summary": "一" * 400}, ensure_ascii=False)
+    assert _load_json(inline)["date"] == "2026-12-04" and _load_json_arg(inline)["date"] == "2026-12-04"
+
+    env = dict(os.environ, DAILY_PILOT_HOME=str(isolated_home), DAILY_PILOT_NO_BG_UPDATE_CHECK="1", PYTHONIOENCODING="gbk")
+    env.pop("PYTHONUTF8", None)
+    for name in ("bom", "utf16"):
+        cmd = [sys.executable, "-m", "daily_pilot", "--json", "story", "demo", "--input", str(files[name])]
+        p = subprocess.run(cmd, capture_output=True, env=env, timeout=60)
+        assert p.returncode == 0, p.stderr.decode("utf-8", "replace")[-400:]
+        data = json.loads(p.stdout.decode("utf-8"))
+        assert data["ok"] is True and data["title"] == "找到了😆"
+    # a shell that reads output in the system code page can ask for it: the emoji is replaced, the command still ends well
+    for wanted in ("gbk", "locale"):
+        cmd = [sys.executable, "-m", "daily_pilot", "--json", "story", "demo", "--input", str(files["bom"])]
+        p = subprocess.run(cmd, capture_output=True, env=dict(env, DAILY_PILOT_OUTPUT_ENCODING=wanted), timeout=60)
+        assert p.returncode == 0, p.stderr.decode("gbk", "replace")[-400:]
+        assert json.loads(p.stdout.decode("gbk"))["title"] == "找到了?"
 
 
 def test_verify_gate_blocks_until_actually_working(isolated_home: Path, tmp_path: Path) -> None:
@@ -409,26 +474,99 @@ def test_openai_compat_asr_live_http_roundtrip(isolated_home: Path, tmp_path: Pa
         srv.server_close()
 
 
-def test_packer_reads_companion_yyyymmdd_notif_and_timeline(isolated_home: Path, tmp_path: Path) -> None:
+def _ms(hh: int, mm: int, day: tuple[int, int, int] = (2026, 12, 4)) -> int:
+    from datetime import datetime
+
+    return int(datetime(*day, hh, mm).timestamp() * 1000)
+
+
+def _jsonl(rows: list[dict]) -> str:
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+
+def test_packer_reads_what_the_phone_app_really_writes(isolated_home: Path, tmp_path: Path) -> None:
+    """Line formats copied from the app's own code: Notif.java (the `row` object) and Timeline.java (`addAt`)."""
     data_dir = tmp_path / "data"
     apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})
 
     (data_dir / "phone" / "notif").mkdir(parents=True)
-    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(
-        json.dumps({"iso": "2026-12-04T09:15:00+08:00", "app": "微信", "title": "李四", "text": "合同已发邮箱"}, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(_jsonl([
+        {"ts": _ms(9, 15), "ev": "post", "pkg": "com.android.mms", "key": "0|com.android.mms|1|null|10", "app": "短信", "id": 1,
+         "ongoing": False, "title": "李四", "text": "合同已发邮箱", "count": 1},
+        {"ts": _ms(9, 16), "ev": "remove", "pkg": "com.android.mms", "key": "0|com.android.mms|1|null|10", "reason": 1},
+        {"ts": _ms(9, 30), "ev": "post", "pkg": "com.tencent.mm", "key": "0|com.tencent.mm|2|null|10", "private": True, "count": 1},
+        {"ts": _ms(9, 31), "ev": "post", "pkg": "com.tencent.mm", "key": "0|com.tencent.mm|2|null|10", "private": True, "count": 2},
+        {"ts": _ms(9, 40), "ev": "post", "pkg": "com.netease.cloudmusic", "key": "k", "app": "音乐", "id": 3, "ongoing": True, "title": "正在播放", "text": "某首歌"},
+        {"ts": _ms(1, 5), "ev": "post", "pkg": "com.shop", "key": "k1", "app": "某商城", "id": 4, "ongoing": False, "title": "限时优惠", "text": "降价了", "count": 1},
+        {"ts": _ms(2, 5), "ev": "post", "pkg": "com.shop", "key": "k2", "app": "某商城", "id": 5, "ongoing": False, "title": "限时优惠", "text": "降价了", "count": 2},
+    ]), encoding="utf-8")
     (data_dir / "phone" / "timeline").mkdir(parents=True)
-    (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(
-        json.dumps({"iso": "2026-12-04T09:20:00+08:00", "m": "loc", "k": "arrive_office"}, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(_jsonl([
+        {"ts": _ms(7, 12), "source": "screen", "kind": "on", "data": {}},
+        {"ts": _ms(7, 12), "source": "screen", "kind": "unlock", "data": {}},
+        {"ts": _ms(7, 13), "source": "app", "kind": "fg", "data": {"pkg": "com.tencent.mm", "app": "微信"}},
+        {"ts": _ms(7, 33), "source": "app", "kind": "bg", "data": {"pkg": "com.tencent.mm", "app": "微信"}},
+        {"ts": _ms(7, 40), "source": "loc", "kind": "mode", "data": {"mode": "move", "why": "steps"}},
+        {"ts": _ms(8, 52), "source": "steps", "kind": "segment", "data": {"from_ts": _ms(7, 40), "to_ts": _ms(8, 52), "steps": 1200}},
+        {"ts": _ms(8, 48), "source": "loc", "kind": "fix", "data": {"lat": 31.2304, "lon": 121.4737, "acc": 18, "provider": "gps", "mode": "still"}},
+        {"ts": _ms(8, 50), "source": "loc", "kind": "mode", "data": {"mode": "still", "why": "arrived"}},
+        {"ts": _ms(11, 10), "source": "call", "kind": "phone_call", "data": {"start_ts": _ms(11, 2), "end_ts": _ms(11, 10), "dur_s": 480, "dir": "in"}},
+        {"ts": _ms(12, 0), "source": "power", "kind": "hour", "data": {"level": 80}},
+        {"ts": _ms(18, 35), "source": "loc", "kind": "mode", "data": {"mode": "move", "why": "steps"}},
+        {"ts": _ms(23, 18), "source": "screen", "kind": "off", "data": {}},
+    ]), encoding="utf-8")
+
+    (data_dir / "pc").mkdir(parents=True)
+    (data_dir / "pc" / "2026-12-04.jsonl").write_text(_jsonl([
+        {"ts": 1, "time": "09:00:02", "app": "Excel", "title": "预算表.xlsx - Excel", "platform": "Windows"},
+        {"ts": 2, "time": "09:30:02", "app": "Excel", "title": "报销单.xlsx - Excel", "platform": "Windows"},
+        {"ts": 3, "time": "10:00:01", "app": "微信", "title": "微信", "platform": "Windows"},
+    ]), encoding="utf-8")
 
     packed = pack_day_bundle("2026-12-04")
-    assert packed["coverage"]["phone_notifs"] == 1
-    assert packed["coverage"]["phone_timeline"] == 1
+    assert packed["coverage"]["phone_notifs"] == 5           # two posts with words (one came twice) and two private ones
+    assert packed["coverage"]["phone_timeline"] == 12
     md = Path(packed["bundle_md"]).read_text(encoding="utf-8")
-    assert "合同已发邮箱" in md
+    assert "## 手机上的一天" in md and "07:12 第一次点亮" in md and "23:18 最后一次熄屏" in md
+    assert "步数：1200 步" in md and "11:02 打进来的电话，8 分钟" in md and "微信 20 分钟" in md
+    assert "08:48–18:35 上班的地方" in md                      # one fix, then nothing moved until 18:35
+    assert "[09:15] 短信 李四：合同已发邮箱" in md and "微信 2 条" in md
+    assert "同样的来了 2 次" in md and "正在播放" not in md      # repeats are one line, the player's standing notice is left out
+    assert "[] " not in md and "/\n" not in md
+    assert "- 09:00–09:30 Excel：预算表.xlsx、报销单.xlsx" in md and "- 10:00 微信\n" in md
+    bundle = json.loads(Path(packed["bundle_json"]).read_text(encoding="utf-8"))
+    assert bundle["phone_day"]["steps"] == 1200 and bundle["phone_day"]["places"][0]["how"] == "guess"
+
+
+def test_packer_still_reads_older_hand_written_lines(isolated_home: Path, tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})
+    (data_dir / "phone" / "notif").mkdir(parents=True)
+    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(
+        json.dumps({"iso": "2026-12-04T09:15:00", "app": "微信", "title": "李四", "text": "合同已发邮箱"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    (data_dir / "phone" / "timeline").mkdir(parents=True)
+    (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(
+        json.dumps({"iso": "2026-12-04T09:20:00", "m": "office", "k": "arrive"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    packed = pack_day_bundle("2026-12-04")
+    assert packed["coverage"]["phone_notifs"] == 1 and packed["coverage"]["phone_timeline"] == 1
+    md = Path(packed["bundle_md"]).read_text(encoding="utf-8")
+    assert "[09:15] 微信 李四：合同已发邮箱" in md and "[09:20] office/arrive" in md
+
+
+_SKILL_PLACEHOLDERS = {
+    "<品牌>": "xiaomi", "<路径>": "/tmp/demo", "<模式>": "merge", "<音频路径>": "/tmp/demo.m4a", "<音频>": "/tmp/demo.m4a",
+    "<hint_id>": "rec_night_privacy", "<xxx>": "phone", "YYYY-MM-DD": "2026-12-04",
+    "<dir>": "/tmp/demo", "<mode>": "subvault", "<id>": "comic",
+}
+
+
+def _normalize_skill_command(raw: str) -> str:
+    """Turn a command as written for humans in a SKILL.md into something argparse can check."""
+    raw = re.sub(r"\s+#\s.*$", "", raw.strip())  # trailing explanation
+    for k, v in _SKILL_PLACEHOLDERS.items():
+        raw = raw.replace(k, v)
+    raw = re.sub(r"<([^<>|]+)\|[^<>]*>", r"\1", raw)  # <a|b|c> -> a
+    return re.sub(r"<[^<>]+>", "x", raw)  # any other fill-in-the-blank
 
 
 def test_all_skill_cli_commands_are_valid() -> None:
@@ -445,14 +583,7 @@ def test_all_skill_cli_commands_are_valid() -> None:
                 s = line.strip()
                 if not s.startswith("daily-pilot "):
                     continue
-                s = (
-                    s.replace("<品牌>", "xiaomi")
-                    .replace("<路径>", "/tmp/demo")
-                    .replace("<音频路径>", "/tmp/demo.m4a")
-                    .replace("<hint_id>", "rec_night_privacy")
-                    .replace("<xxx>", "phone")
-                    .replace("YYYY-MM-DD", "2026-12-04")
-                )
+                s = _normalize_skill_command(s)
                 tokens = [t for t in shlex.split(s)[1:] if t != "--json"]
                 args = parser.parse_args(tokens)
                 assert args.cmd
@@ -464,15 +595,7 @@ def test_all_skill_cli_commands_are_valid() -> None:
                 raw += " --input /tmp/demo.json"
             if raw == "daily-pilot setup apply":
                 raw += " --json-data '{}'"
-            raw = (
-                raw.replace("<品牌>", "xiaomi")
-                .replace("<路径>", "/tmp/demo")
-                .replace("<模式>", "merge")
-                .replace("<音频路径>", "/tmp/demo.m4a")
-                .replace("<hint_id>", "rec_night_privacy")
-                .replace("<xxx>", "phone")
-                .replace("YYYY-MM-DD", "2026-12-04")
-            )
+            raw = _normalize_skill_command(raw)
             tokens = [t for t in shlex.split(raw)[1:] if t != "--json"]
             args = parser.parse_args(tokens)
             assert args.cmd
@@ -513,6 +636,93 @@ def test_backfill_recent_days_packs_multiple_days(isolated_home: Path, tmp_path:
     for b in res["bundles"]:
         assert Path(b["bundle_md"]).is_file()
         assert Path(b["bundle_json"]).is_file()
+    # a fresh install has nothing from the days before: the result says so instead of inviting three blank pages
+    assert [b["has_material"] for b in res["bundles"][:2]] == [False, False]
+    assert set(res["with_material"]) <= {res["dates"][-1]} and ("不用补" in res["hint"] or res["dates"][-1] in res["hint"])
+
+
+def test_empty_past_day_is_not_drawn_and_first_day_gets_its_panel(isolated_home: Path, tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+
+    from daily_pilot.story.render import WELCOME_CAPTION
+
+    vault = tmp_path / "vault"
+    apply_answers({"paths.data_dir": str(tmp_path / "data"), "paths.output_dir": str(vault)})
+    today = datetime.now().date()
+    yesterday, tomorrow = (today - timedelta(days=1)).isoformat(), (today + timedelta(days=1)).isoformat()
+
+    skipped = publish_daily_record({"date": yesterday}, vault_dir=str(vault))
+    assert skipped["ok"] and skipped["skipped"] and not (vault / "story" / "data" / f"{yesterday}.json").exists()
+    assert not (vault / "wiki" / "daily" / f"{yesterday}.md").exists()
+
+    day = {"date": today.isoformat(), "summary": "下午把 Daily Pilot 装好了，晚上和李姐对了报表。",
+           "story": {"title": "装好的第一天", "panels": [{"time": "00:01", "caption": "和李姐对了报表。"}]}}
+    for _ in range(2):                                               # the noon and the evening run of the same day
+        assert publish_daily_record(day, vault_dir=str(vault))["ok"]
+    story = json.loads((vault / "story" / "data" / f"{today.isoformat()}.json").read_text(encoding="utf-8"))
+    assert [p["caption"] for p in story["panels"]] == ["和李姐对了报表。", WELCOME_CAPTION] and story["first_day"]
+    assert [p["n"] for p in story["panels"]] == [1, 2]
+
+    nxt = {"date": tomorrow, "summary": "第二天。", "story": {"panels": [{"time": "09:00", "caption": "第二天照常上班。"}]}}
+    assert publish_daily_record(nxt, vault_dir=str(vault))["ok"]
+    story2 = json.loads((vault / "story" / "data" / f"{tomorrow}.json").read_text(encoding="utf-8"))
+    assert len(story2["panels"]) == 1 and not story2.get("first_day")
+
+
+def test_first_page_panel_goes_by_the_clock_and_knows_a_late_first_run(isolated_home: Path, tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+
+    from daily_pilot.config import update_state
+    from daily_pilot.story.render import FIRST_PAGE_CAPTION, WELCOME_CAPTION
+
+    apply_answers({"paths.data_dir": str(tmp_path / "data"), "paths.output_dir": str(tmp_path / "vault")})
+    today = datetime.now().date()
+    day = {"date": today.isoformat(), "summary": "x",
+           "story": {"panels": [{"time": "8:05", "caption": "早上出门。"}, {"time": "21:30", "caption": "晚上回家。"}]}}
+
+    def panels(vault: Path, date: str) -> list[str]:
+        return [p["caption"] for p in json.loads((vault / "story" / "data" / f"{date}.json").read_text(encoding="utf-8"))["panels"]]
+
+    # set up today at ten: the panel sits between 8:05 and 21:30 (as plain strings "8:05" sorts after "21:30")
+    update_state(first_seen_at=f"{today.isoformat()}T10:00:00")
+    assert publish_daily_record(day, vault_dir=str(tmp_path / "vault"))["ok"]
+    assert panels(tmp_path / "vault", today.isoformat()) == ["早上出门。", WELCOME_CAPTION, "晚上回家。"]
+
+    # set up last night, first page drawn today: it says "your first page", not "today you set it up"
+    late = tmp_path / "late"
+    update_state(first_seen_at=f"{(today - timedelta(days=1)).isoformat()}T23:50:00")
+    assert publish_daily_record(day, vault_dir=str(late))["ok"]
+    assert panels(late, today.isoformat()) == ["早上出门。", "晚上回家。", FIRST_PAGE_CAPTION]
+    # a day from before the set-up, drawn afterwards from older material, is not where it began
+    old = (today - timedelta(days=3)).isoformat()
+    older = {"date": old, "summary": "x", "story": {"panels": [{"time": "09:00", "caption": "补画的一天。"}]}}
+    assert publish_daily_record(older, vault_dir=str(late))["ok"]
+    assert panels(late, old) == ["补画的一天。"]
+
+
+def test_a_lone_sentence_about_an_empty_past_day_is_not_drawn_and_window_titles_lose_identifiers(isolated_home: Path, tmp_path: Path) -> None:
+    from datetime import datetime, timedelta
+
+    from daily_pilot.record.packer import pc_day_lines, tidy_title
+
+    vault, data = tmp_path / "vault", tmp_path / "data"
+    apply_answers({"paths.data_dir": str(data), "paths.output_dir": str(vault)})
+    past = (datetime.now().date() - timedelta(days=2)).isoformat()
+    (data / "bundles").mkdir(parents=True)
+    cov = {"pc_samples": 0, "phone_transcripts": 0, "phone_notifs": 0, "phone_timeline": 0, "wechat_chats": 0}
+    (data / "bundles" / f"{past}.json").write_text(json.dumps({"date": past, "coverage": cov}), encoding="utf-8")
+    res = publish_daily_record({"date": past, "summary": "这一天没有留下记录。"}, vault_dir=str(vault))
+    assert res["ok"] and res["skipped"] and not (vault / "story" / "data" / f"{past}.json").exists()
+    # the same kind of sentence about a day that did leave something behind is a quiet day of this person: drawn
+    (data / "bundles" / f"{past}.json").write_text(json.dumps({"date": past, "coverage": {**cov, "phone_timeline": 40}}), encoding="utf-8")
+    res = publish_daily_record({"date": past, "summary": "在家歇了一天。"}, vault_dir=str(vault))
+    assert res["ok"] and not res.get("skipped") and (vault / "story" / "data" / f"{past}.json").exists()
+
+    assert tidy_title("收件箱 - li.wang@corp.com") == "收件箱 - （邮箱）"
+    assert tidy_title("订单 20261205883311 详情") == "订单 （一串数字） 详情"
+    assert tidy_title("信用卡 6225 8801 2345 6789 账单") == "信用卡 （一串数字） 账单"
+    assert tidy_title("2026-12-05  周报.docx") == "2026-12-05 周报.docx"          # dates and small numbers stay
+    assert pc_day_lines([{"time": "09:30:00", "app": "Outlook", "title": "收件箱 - li.wang@corp.com - Outlook"}]) == ["09:30 Outlook：收件箱 - （邮箱）"]
 
 
 def test_claude_obsidian_three_layer_and_non_destructive_attach(isolated_home: Path, tmp_path: Path) -> None:
@@ -568,8 +778,10 @@ def test_optimization_hints_and_dismiss(isolated_home: Path, tmp_path: Path) -> 
 
     (data_dir / "phone" / "timeline").mkdir(parents=True)
     (data_dir / "phone" / "timeline" / "20261204.jsonl").write_text(
-        json.dumps({"iso": "2026-12-04T10:00:00+08:00", "m": "call", "k": "voip_call"}) + "\n"
-        + json.dumps({"iso": "2026-12-04T10:05:00+08:00", "m": "loc", "k": "fix"}) + "\n",
+        _jsonl([
+            {"ts": _ms(10, 5), "source": "call", "kind": "voip_call", "data": {"start_ts": _ms(10, 0), "end_ts": _ms(10, 5), "dur_s": 300}},
+            {"ts": _ms(10, 6), "source": "loc", "kind": "fix", "data": {"lat": 31.2304, "lon": 121.4737, "acc": 18}},
+        ]),
         encoding="utf-8",
     )
     (data_dir / "phone" / "transcripts").mkdir(parents=True)
@@ -600,6 +812,7 @@ def test_check_update_script_and_ego_style_notice(isolated_home: Path, tmp_path:
         [sys.executable, str(REPO_ROOT / "scripts" / "check_update.py"), "--force", "--manifest-url", str(manifest)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         timeout=20,
     )

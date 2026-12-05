@@ -272,19 +272,23 @@ def sync_phone_cleanup_config(serial: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     ret = cfg.get("retention", {})
     enabled = bool(ret.get("phone_cleanup_enabled", True))
-    unconf_days = max(1, min(365, int(ret.get("phone_unconfirmed_days", 7))))
-    min_free_gb = max(1.0, float(ret.get("phone_min_free_gb", 20)))
+    unconf_days = max(1, min(365, int(ret.get("phone_unconfirmed_days", 30))))
+    min_free_gb = max(1.0, float(ret.get("phone_min_free_gb", 5)))
+    # Remind after a week without the computer, a week before anything would be dropped, and the day before.
+    remind_days = sorted({d for d in (7, unconf_days - 7, unconf_days - 1) if 1 <= d < unconf_days}) or [max(1, unconf_days - 1)]
 
     payload = {
         "mod_cleanup": True,
         "mod_cleanup_cfg.dry_run": not enabled,
         "mod_cleanup_cfg.unconfirmed_days": unconf_days,
+        "mod_cleanup_cfg.remind_days": remind_days,
+        "mod_cleanup_cfg.pressure_min_age_days": min(7, unconf_days),
         "mod_cleanup_cfg.min_free_gb": min_free_gb,
         "mod_cleanup_cfg.dirs": ["raw", "timeline", "notif", "events", "shots", "glasscam.log.1", "rec"],
     }
     from daily_pilot.phone.companion import ctl_call
 
-    res = ctl_call("set", payload=payload, serial=serial)
+    res = ctl_call("set_config", payload=payload, serial=serial)  # the companion's method is set_config ("set" was never understood)
     return {
         "ok": bool(res.get("ok")),
         "applied": payload if res.get("ok") else {},

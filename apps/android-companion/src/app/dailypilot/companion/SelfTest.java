@@ -283,7 +283,7 @@ final class SelfTest {
 
     // ---- 各模块 health ----
 
-    private static final String[] MOD_NAMES = {"care", "events", "calllog", "loc", "cleanup", "alerts", "rec", "power"};
+    private static final String[] MOD_NAMES = {"care", "events", "calllog", "loc", "cleanup", "alerts", "morning", "rec", "power"};
 
     private static void modules(Report.D d, Res r) {
         long now = d.now;
@@ -481,7 +481,7 @@ final class SelfTest {
     private static final String[] NUM_KEYS = {"ivl_scale", "ivl_fixed_sec", "ivl_work_sec", "ivl_work_move_sec", "ivl_known_sec", "ivl_out_sec", "ivl_out_move_sec", "ivl_out_talk_sec", "ivl_out_both_sec", "ivl_transit_sec", "ivl_unknown_sec", "ivl_unknown_move_sec", "ivl_min_sec", "batt_slow_pct", "batt_slow2_pct", "evt_cooldown_sec", "transfer_sec", "transfer_min", "battery_floor", "home_radius",
             "home_loc_fresh_sec", "wifi_timeout_sec", "transfer_defer_sec", "pause_until_ms", "home_lat", "home_lon", "glass_video_sec", "glass_audio_sec"};
     private static final String[] BOOL_KEYS = {"enabled", "at_home_stop", "force_moving", "transfer_now", "shoot_now", "glass_video", "glass_audio",
-            "mod_care", "mod_events", "mod_calllog", "mod_loc", "mod_cleanup", "mod_notif", "mod_alerts", "mod_rec", "mod_power"};
+            "mod_care", "mod_events", "mod_calllog", "mod_loc", "mod_cleanup", "mod_notif", "mod_alerts", "mod_morning", "mod_rec", "mod_power"};
     private static final String[] STR_KEYS = {"mac", "window_start", "window_end", "glass_cmd"};
 
     private static void config(Report.D d, Res r) {

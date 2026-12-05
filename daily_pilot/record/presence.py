@@ -40,6 +40,7 @@ def sample_foreground() -> dict[str, Any]:
                 ],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=4,
             )
             if p.returncode == 0:

@@ -1,0 +1,10 @@
+{
+  "id": "aurora",
+  "name": "极光",
+  "description": "流动的极光照亮夜色，像翻开一张私人唱片的内页，逐幕重温今天。",
+  "suits": "适合有起伏、有值得回味的片段，或者想把平凡的一天珍藏起来的日子。",
+  "audience": "simple",
+  "order": 46,
+  "pack": "holo",
+  "taste": "scifi"
+}

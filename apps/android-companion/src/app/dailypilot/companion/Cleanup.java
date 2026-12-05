@@ -146,8 +146,8 @@ final class Cleanup implements Mod {
     }
 
     private static void ensureChannel(NotificationManager nm) {
-        NotificationChannel ch = new NotificationChannel(CHANNEL, "眼镜与记录提醒", NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("手机上的记录或照片还没传到电脑、快要被清理时提醒；清理之后也通知一次");
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "很久没和电脑同步时提醒", NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("手机里的记录太久没被电脑取走、快要留不住的时候提醒你开一下电脑");
         nm.createNotificationChannel(ch);
     }
 
@@ -720,12 +720,12 @@ final class Cleanup implements Mod {
             }
             if (pick < 0) return;
             long dueAt = deleteAt(oldest);
+            // 说人话：告诉他开一下电脑就好，以及不开会怎样
             String title = pick >= p.lastTier()
-                    ? "明天将删除手机上 " + unconf.size() + " 个记录文件"
-                    : "手机上 " + unconf.size() + " 个记录文件 " + ageDays + " 天没传到电脑";
-            String text = unconf.size() + " 个文件共 " + size(r.unconfBytes) + " 已 " + ageDays + " 天没被电脑确认，最早是 " + dayIso(oldest.basis)
-                    + "；最早的将在 " + md(dueAt) + " 删除。请让电脑连上手机拉取。"
-                    + (p.dryRun ? "（现在是试运行，不会真删）" : "");
+                    ? "有些记录明天就留不住了，开一下电脑吧"
+                    : "已经 " + ageDays + " 天没和电脑同步了";
+            String text = "手机里有 " + unconf.size() + " 份记录（" + size(r.unconfBytes) + "）还等着电脑来取，最早的是 " + dayIso(oldest.basis)
+                    + " 的。打开电脑、和手机连同一个 Wi-Fi 就会自动取走；一直不取的话，最早的会在 " + md(dueAt) + " 清掉。";
             if (post(NID_REMIND, title, text)) {
                 for (int t : p.tiers) {
                     if (t > pick) break;
@@ -824,10 +824,7 @@ final class Cleanup implements Mod {
                     state.put("dry_sig", sig);
                     env.timeline("would_delete", data);
                     env.log("试运行：会删 " + dels.size() + " 个文件 " + size(bytes) + "（" + why + "），最早 " + dayIso(oldest));
-                    if (now - state.optLong("dry_notified_at", 0) >= DRY_NOTIFY_GAP) {
-                        if (post(NID_WOULD, "【试运行】会删除 " + dels.size() + " 个文件 " + size(bytes),
-                                "最早 " + dayIso(oldest) + "；" + why + "。现在是试运行，没有真删。")) state.put("dry_notified_at", now);
-                    }
+                    // 试运行的清单只进日志和时间轴，不发通知：这是给调试看的，普通人收到「【试运行】会删除…」只会被吓到
                 }
                 return;
             }
@@ -837,7 +834,10 @@ final class Cleanup implements Mod {
             state.put("deleted_bytes_total", state.optLong("deleted_bytes_total", 0) + bytes);
             env.timeline("deleted", data);
             env.log("已删除 " + dels.size() + " 个文件 " + size(bytes) + "（" + why + "），最早 " + dayIso(oldest));
-            post(NID_DELETED, "已删除 " + dels.size() + " 个文件 " + size(bytes), "最早 " + dayIso(oldest) + "；" + why + "。");
+            // 电脑已经取走、照常清掉的不用说；只有「太久没同步、没等到电脑」而清掉的才告诉他一声
+            int lost = dels.size() - (reasons.containsKey("confirmed") ? reasons.get("confirmed") : 0);
+            if (lost > 0) post(NID_DELETED, "有 " + lost + " 份太久没同步的记录被清掉了",
+                    "为了不占满手机，超过期限还没被电脑取走的记录会被清理（最早是 " + dayIso(oldest) + " 的）。平时隔几天开一次电脑就不会丢。");
         }
 
         private static String reasonText(Map<String, Integer> reasons) {

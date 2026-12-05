@@ -44,11 +44,9 @@ def _download_or_copy(url_or_path: str, dest: Path, expected_sha256: str = "") -
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     if url_or_path.startswith(("http://", "https://")):
-        req = urllib.request.Request(
-            url_or_path,
-            headers={"User-Agent": f"daily-pilot/{__version__}"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+        from daily_pilot.net import open_url
+
+        with open_url(url_or_path, timeout=60) as resp, tmp.open("wb") as out:
             shutil.copyfileobj(resp, out)
     else:
         src = Path(url_or_path).expanduser()
@@ -73,6 +71,7 @@ def _run_git(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProc
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=60,
     )
 
@@ -192,7 +191,7 @@ def _sync_python_deps(include_wechat: bool = False) -> dict[str, Any]:
     cmd = [sys.executable, "-m", "pip", "install", "--quiet"]
     for r in reqs:
         cmd.extend(["-r", str(r)])
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=300)
     if proc.returncode != 0:
         return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     update_state(deps_hash=new_hash)

@@ -122,6 +122,25 @@ def run_collect_tick() -> dict[str, Any]:
         except Exception as exc:
             results["retention"] = {"ok": False, "error": str(exc)}
 
+    # 6. Organizing safety net: launch the user's AI when a daily slot is due, or remind once a day when overdue
+    try:
+        from daily_pilot.record.organize import maybe_start_due_organize
+
+        results["organize"] = maybe_start_due_organize()
+    except Exception as exc:
+        results["organize"] = {"started": False, "reason": str(exc)}
+
+    # 7. The comic that could not reach the phone earlier (phone was away / asleep): send it now
+    try:
+        from daily_pilot.record.vault import get_vault_dir
+        from daily_pilot.story.push import push_if_pending
+
+        pushed = push_if_pending(get_vault_dir())
+        if not pushed.get("skipped"):
+            results["story_on_phone"] = pushed
+    except Exception as exc:
+        results["story_on_phone"] = {"ok": False, "error": str(exc)}
+
     update_state(last_tick_at=datetime.now().isoformat())
     return results
 
@@ -162,18 +181,24 @@ def backfill_recent_days(days: int = 3) -> dict[str, Any]:
                 wx_info = {"ok": False, "error": str(exc)}
 
         packed = pack_day_bundle(day)
+        cov = packed.get("coverage", {})
         packed_days.append({
             "date": day,
+            "has_material": any(int(cov.get(k) or 0) > 0 for k in ("phone_transcripts", "wechat_chats", "phone_timeline", "phone_notifs", "pc_samples")),
             "wechat": wx_info,
-            "coverage": packed.get("coverage", {}),
+            "coverage": cov,
             "bundle_md": packed.get("bundle_md", ""),
             "bundle_json": packed.get("bundle_json", ""),
         })
 
+    worth = [d["date"] for d in packed_days if d["has_material"]]
     return {
         "ok": True,
         "days": n,
         "dates": day_list,
+        "with_material": worth,
+        "hint": ("只整理 with_material 里的日子：" + "、".join(worth) + "。别的日子没有素材，不要发布。") if worth
+                else "这几天都没有素材（刚装好很正常），不用补。从今天开始每天会自动整理。",
         "bundles": packed_days,
-        "next_step": "请由当前 AI 助手依次读取每个 bundle_md，提炼每天概览、时间线、待办、决定与人物后，分别调用 `daily-pilot record publish --input ...` 写入 Obsidian 第二大脑并向用户汇报。",
+        "next_step": "请由当前 AI 助手只对 with_material 里的日子，依次读取 bundle_md，提炼每天概览、时间线、待办、决定与人物后，分别调用 `daily-pilot record publish --input ...` 写入 Obsidian 第二大脑并向用户汇报；没有素材的日子跳过。",
     }

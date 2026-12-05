@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0d0a10">
+<title>{{title}} · 神经网络 · {{date_cn}}</title><style>{{{css}}}</style>
+</head>
+<body data-pack="{{pack_id}}">
+<div class="shell">
+  <header class="mast">
+    <div class="signature"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M2 21C8 21 9 17 12 12S17 5 21 4M2 26C12 25 12 16 19 12S25 8 29 3M5 29C13 28 17 22 20 18S25 14 30 13" stroke="currentColor" stroke-width="2.4"/><circle cx="19" cy="12" r="3" fill="currentColor"/></svg><b>神经网络</b><span>DAILY PILOT</span></div>
+    {{^standalone}}{{#has_theme_switch}}<details class="looks"><summary>换样式</summary><nav aria-label="切换样式">{{#themes}}<a href="{{href}}" {{#active}}aria-current="page"{{/active}}>{{name}}</a>{{/themes}}</nav></details>{{/has_theme_switch}}{{/standalone}}
+  </header>
+  <main class="spread">
+    <div class="plate" id="atlas">
+      <div class="dateline"><span>{{date}}　/　{{weekday}}</span>{{#mood}}<span class="mood">{{mood}}</span>{{/mood}}</div>
+      <h1>{{{title_html}}}</h1>
+      <figure class="atlas">
+        <div class="frame-top"><span><i></i> 突触成像</span><span>FIG. 01　/　IN VIVO</span></div>
+        <div class="scope" id="scope" role="group" aria-label="一天的神经网络，选择节点可阅读对应内容">
+          <canvas aria-hidden="true"></canvas>
+          <nav class="targets" aria-label="选择记忆节点">{{#panels}}<a href="#memory-{{n}}" class="target event" data-for="memory-{{n}}"><span>{{n}}</span></a>{{/panels}}</nav>
+        </div>
+        <figcaption><span class="legend"><i></i>记忆{{#has_people}}<i class="diamond"></i>人物{{/has_people}}{{#has_decisions}}<i class="box"></i>输出{{/has_decisions}}{{^has_decisions}}{{#has_todos}}<i class="box"></i>输出{{/has_todos}}{{/has_decisions}}</span><span class="tip">点节点，读记忆 <b>↘</b></span></figcaption>
+      </figure>
+      <div class="atlas-note"><span>NEURAL ATLAS</span><em></em><span class="locator">个人记忆图谱</span></div>
+    </div>
+    <div class="reader">
+      <a class="relay" href="#atlas" aria-label="回看完整神经网络"><svg aria-hidden="true" viewBox="0 0 104 44"></svg><span class="relay-text"></span><b>回看全图 ↑</b></a>
+      <section class="memories" aria-labelledby="memories-title"><header class="section-head"><div class="eyebrow"><i>01</i> MEMORY SEQUENCE</div><h2 id="memories-title">记忆切片<span> / {{panel_count}}</span></h2></header>
+        {{#summary}}<details class="summary"><summary>这一天的概览</summary><p>{{summary}}</p></details>{{/summary}}
+        <div class="stack">{{#panels}}<article id="memory-{{n}}" class="memory record" data-kind="event" data-who="{{who}}" data-time="{{time}}" data-day-pct="{{day_pct}}" tabindex="-1">
+          <header class="memory-head"><h3>{{#time}}<time>{{time}}</time>{{/time}}{{^time}}记忆片段{{/time}}</h3><span>记忆节点 <b class="ordinal">{{n}}</b></span></header>
+          <div class="imprint"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}" decoding="sync"></div>
+          <div class="voice"><p class="caption">{{{caption_html}}}</p>{{#say}}<blockquote>{{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}<p>{{{say_html}}}</p></blockquote>{{/say}}</div>
+        </article>{{/panels}}</div>
+      </section>
+      {{#highlight}}<aside class="flare"><div class="eyebrow"><i>✳</i> 今日高光</div><p>{{{highlight_html}}}</p></aside>{{/highlight}}
+      {{#has_people}}<section class="layer"><header class="section-head"><div class="eyebrow"><i>◇</i> ASSOCIATIONS</div><h2>出场的人<span> / {{people_count}}</span></h2></header><ul class="people">{{#people}}<li class="person record" data-name="{{name}}" tabindex="-1"><b class="avatar" aria-hidden="true">{{initial}}</b><div><h3>{{name}}</h3>{{#note}}<p>{{note}}</p>{{/note}}<div class="relations"></div></div></li>{{/people}}</ul></section>{{/has_people}}
+      <div id="output" tabindex="-1" class="outlet record">
+      {{#has_decisions}}<section class="layer"><header class="section-head"><div class="eyebrow"><i>▣</i> OUTPUT / A</div><h2>定下来的事<span> / {{decision_count}}</span></h2></header><ol class="results decided">{{#decisions}}<li><b>{{n}}</b><span>{{text}}</span></li>{{/decisions}}</ol></section>{{/has_decisions}}
+      {{#has_todos}}<section class="layer"><header class="section-head"><div class="eyebrow"><i>□</i> OUTPUT / B</div><h2>接下来要做<span> / {{todo_count}}</span></h2></header><ul class="results todo">{{#todos}}<li><i aria-hidden="true"></i><span>{{text}}</span></li>{{/todos}}</ul></section>{{/has_todos}}
+      </div>
+      <footer class="closing"><div class="eyebrow"><i>◉</i> 今日结语</div><p>{{{closing_html}}}</p><span>END OF TRACE</span></footer>
+    </div>
+  </main>
+  <footer class="colophon">{{^standalone}}<nav aria-label="画册导航">{{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{#album_href}}<a href="{{album_href}}">全部画册</a>{{/album_href}}{{#detail_href}}<a href="{{detail_href}}">详细记录 ↗</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}</nav>{{/standalone}}<span>DAILY PILOT　/　神经网络</span></footer>
+</div>
+<script>{{{js}}}</script></body></html>

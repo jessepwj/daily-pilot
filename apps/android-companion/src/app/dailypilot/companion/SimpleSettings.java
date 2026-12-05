@@ -140,17 +140,19 @@ final class SimpleSettings {
                     new String[]{"开", "关"}, null,
                     new Object[][]{{"mod_calllog", true, "mod_events", true}, {"mod_calllog", false, "mod_events", false}}, 0, true));
             onOff("alerts", G_OTHER, "出问题时提醒我", "长时间没录音、手机空间不足、模块反复出错时，会发通知提醒你。", "mod_alerts");
+            onOff("morning", G_OTHER, "早上提醒没办完的事", "还有答应过别人、没办完的事时，每天早上八点半左右发一条通知提醒你。没有就不打扰。", "mod_morning");
             onOff("care", G_OTHER, "自动重连 Tailscale", "掉线时自动重连，电脑才能一直连上手机。没用 Tailscale 可以不管它。", "mod_care");
 
             // ---------- 手机空间（15）----------
-            Item cl = new Item("cleanup", G_SPACE, "自动清理已备份的录音",
-                    "开：电脑上已有完整备份的录音，会自动从手机删掉。先不删：只做记录，不真删。手机剩余空间也靠这个。",
+            // 清什么、留多久由电脑端定（装好时电脑会同步过来并打开）；这里只管「真清」还是「先不清」这一个开关
+            Item cl = new Item("cleanup", G_SPACE, "自动清理电脑已存好的内容",
+                    "开：电脑上已经完整存好的录音和记录，过一段时间会自动从手机上清掉，手机不会被占满。先不删：全都留在手机上。",
                     new String[]{"开", "先不删"}, null,
-                    new Object[][]{{"mod_cleanup_cfg.dry_run", false, "mod_cleanup_cfg.dirs", new String[]{"rec"}}, {"mod_cleanup_cfg.dry_run", true}},
-                    1, false);   // 推荐「先不删」；删除开关必须本人明确选，所以「恢复推荐设置」不动它
+                    new Object[][]{{"mod_cleanup_cfg.dry_run", false}, {"mod_cleanup_cfg.dry_run", true}},
+                    0, false);   // 推荐「开」（电脑确认存好才清）；删除开关必须本人明确选，所以「恢复推荐设置」不动它
             cl.confirmIdx = 0;
             cl.confirmTitle = "开启自动清理？";
-            cl.confirmMsg = "只会删除电脑上已经有完整备份（大小和校验都对得上）的录音文件，照片和其他记录不会被删，删了不能恢复。确定开启？";
+            cl.confirmMsg = "只会清掉电脑上已经完整存好（大小和校验都对得上）的内容，电脑上那一份不受影响；手机上清掉的不能恢复。确定开启？";
             cl.confirmYes = "确定开启";
             ITEMS.add(cl);
         }
@@ -492,7 +494,7 @@ final class SimpleSettings {
             @Override public void onClick(View v) { onReset(); }
         });
         box.addView(reset, ui.lp(MATCH, ui.dp(52), 0, 14, 0, 0));
-        TextView note = ui.tv("「家的位置」和「自动清理已备份的录音」不会被改。", 13, ui.sub, Ui.W_REG);
+        TextView note = ui.tv("「家的位置」和「自动清理电脑已存好的内容」不会被改。", 13, ui.sub, Ui.W_REG);
         note.setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(8));
         box.addView(note);
         built = true;
@@ -515,7 +517,7 @@ final class SimpleSettings {
             LinearLayout head = ui.hbox();
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.addView(ui.tv(it.title, 16, ui.text, Ui.W_BOLD), ui.lpw(1f));
-            badge = ui.tv("非推荐", 13, ui.orange, Ui.W_BOLD);
+            badge = ui.tv("推荐选「" + it.labels[it.rec] + "」", 13, ui.sub, Ui.W_REG);   // 只是提示，不是报错：不用橙色、不写「非推荐」
             badge.setVisibility(View.GONE);
             head.addView(badge, ui.lp(WRAP, WRAP, 8, 0, 0, 0));
             card.addView(head);
@@ -688,7 +690,7 @@ final class SimpleSettings {
         if (list.isEmpty()) { toast("已经全是推荐设置了", false); return; }
         StringBuilder sb = new StringBuilder("下面 " + list.size() + " 项会改回推荐：\n");
         for (Model.Item it : list) sb.append("\n• ").append(it.title).append(" → ").append(Model.fullLabel(it, it.rec));
-        sb.append("\n\n「家的位置」和「自动清理已备份的录音」不会被改。");
+        sb.append("\n\n「家的位置」和「自动清理电脑已存好的内容」不会被改。");
         new AlertDialog.Builder(act)
                 .setTitle("恢复推荐设置？")
                 .setMessage(sb.toString())

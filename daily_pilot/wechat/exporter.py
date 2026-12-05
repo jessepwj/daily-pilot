@@ -456,7 +456,7 @@ def pull_wechat(
         ]
         if wcfg.get("remote_key"):
             remote_cmd[1:1] = ["-i", wcfg["remote_key"]]
-        proc = subprocess.run(remote_cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(remote_cmd, capture_output=True, text=True, errors="replace", timeout=60)
         if proc.returncode != 0:
             return {"ok": False, "code": "ERR_WECHAT_REMOTE_SSH", "error": (proc.stderr or proc.stdout).strip()}
         import json as _json

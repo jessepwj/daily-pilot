@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#14162B">
+<title>{{date_cn}} · {{title}}</title>
+{{#town_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{town_font}}}") format("woff2");font-display:swap}</style>{{/town_font}}
+<style>{{{css}}}</style>
+</head>
+<body class="theme-pixel{{#quiet_day}} is-quiet{{/quiet_day}}{{#has_town}} has-town{{/has_town}}">
+<div class="shell">
+
+  {{^standalone}}
+  <nav class="top" aria-label="导航">
+    {{#album_href}}<a class="top-album" href="{{album_href}}">全部日子</a>{{/album_href}}
+    {{#has_theme_switch}}
+    <div class="looks" role="list" aria-label="换个样式">
+      {{#themes}}<a role="listitem" class="look{{#active}} is-on{{/active}}" href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/themes}}
+    </div>
+    {{/has_theme_switch}}
+  </nav>
+  {{/standalone}}
+
+  <header class="head">
+    <p class="kicker"><b>{{date_cn}}</b><span>{{weekday}}</span>{{#mood}}<i>{{mood}}</i>{{/mood}}<em>第 {{issue_no}} 天</em></p>
+    <h1 class="title">{{{title_html}}}</h1>
+  </header>
+
+  {{#has_town}}
+  <section class="stage" id="px-stage" aria-label="像素小镇：这一天去过的地方">
+    <img class="px-still" src="{{{town_day_img}}}" alt="像素小镇的地图" decoding="async">
+    <canvas class="px-canvas" id="px-canvas" aria-hidden="true"></canvas>
+    <div class="px-tags" id="px-tags" aria-hidden="true"></div>
+
+    <div class="px-hud" aria-hidden="true">
+      <span class="px-sky" id="px-sky"></span>
+      <b class="px-clock" id="px-clock">{{first_time}}</b>
+      <span class="px-date">{{date_cn}} {{weekday}}</span>
+    </div>
+    <div class="px-ctrl">
+      <button type="button" class="px-btn" id="px-play" aria-label="暂停或继续">Ⅱ</button>
+      <button type="button" class="px-btn" id="px-speed" aria-label="播放速度">1×</button>
+      <button type="button" class="px-btn" id="px-again" aria-label="从头再看一遍">↺</button>
+    </div>
+
+    <div class="px-banner" id="px-banner" aria-hidden="true"></div>
+
+    <div class="px-card" id="px-card" aria-hidden="true">
+      <small>{{date_cn}} · {{weekday}}</small>
+      <b>{{title}}</b>
+      <span>今天的足迹 · {{panel_count}} 站</span>
+    </div>
+
+    <button type="button" class="px-start" id="px-start" hidden><i></i>播放这一天</button>
+
+    <div class="px-dialog" id="px-dialog" hidden>
+      <canvas class="px-face" id="px-face" width="16" height="14"></canvas>
+      <div class="px-say">
+        <b class="px-who" id="px-who"></b>
+        <p class="px-text" id="px-text"></p>
+      </div>
+      <i class="px-next" aria-hidden="true"></i>
+    </div>
+
+    <div class="px-result" id="px-result" hidden>
+      <div class="px-result-in">
+        <small>今日结算</small>
+        <b>{{title}}</b>
+        {{#highlight}}<p class="px-hl"><i>★</i>{{highlight}}</p>{{/highlight}}
+        {{#has_stats}}<div class="px-stats">{{#stats}}<span><b>{{value}}</b>{{label}}</span>{{/stats}}</div>{{/has_stats}}
+        <div class="px-quests">
+          {{#has_done}}<span class="q-done">完成任务 ×{{done_count}}</span>{{/has_done}}
+          {{#has_todos}}<span class="q-new">任务清单 ×{{todo_count}}</span>{{/has_todos}}
+        </div>
+        <div class="px-result-btns">
+          <button type="button" id="px-replay">再看一遍</button>
+          <a href="#log">看文字记录</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <ol class="px-line" id="px-line" aria-label="今天的每一站">
+    {{#panels}}<li><a href="#p{{n}}" data-n="{{n}}"><i>{{n}}</i>{{#has_time}}<time>{{time}}</time>{{/has_time}}<span>{{place_name}}</span></a></li>{{/panels}}
+  </ol>
+  {{/has_town}}
+
+  {{#summary}}<p class="summary win">{{summary}}</p>{{/summary}}
+
+  <div class="sec" id="log"><b>今天的经过</b><small>{{panel_count}} 站</small></div>
+  <main class="log">
+    {{#panels}}
+    <article class="stop win" id="p{{n}}" data-n="{{n}}">
+      <canvas class="shot" aria-hidden="true"></canvas>
+      <header class="stop-head">
+        <span class="no">{{n}}</span>
+        {{#has_time}}<time>{{time}}</time>{{/has_time}}
+        {{#place_name}}<span class="place">{{place_name}}</span>{{/place_name}}
+        {{^place_name}}<span class="place">{{scene_label}}</span>{{/place_name}}
+      </header>
+      <p class="cap">{{{caption_html}}}</p>
+      {{#say}}
+      <blockquote class="say">
+        <p>「{{{say_html}}}」</p>
+        {{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}
+      </blockquote>
+      {{/say}}
+    </article>
+    {{/panels}}
+  </main>
+
+  {{#highlight}}
+  <section class="win hl" aria-label="今日高光">
+    <h2><i>★</i>今日成就</h2>
+    <p>{{{highlight_html}}}</p>
+  </section>
+  {{/highlight}}
+
+  {{#has_people}}
+  <section class="win" aria-label="今天来往的人">
+    <h2>同行的人<small>{{people_count}}</small></h2>
+    <ul class="party">
+      {{#people}}
+      <li><span class="face" data-name="{{name}}" style="--c:{{color}}"><i>{{initial}}</i></span><div><b>{{name}}</b>{{#note}}<p>{{note}}</p>{{/note}}</div></li>
+      {{/people}}
+    </ul>
+  </section>
+  {{/has_people}}
+
+  {{#has_decisions}}
+  <section class="win" aria-label="今天定下的事">
+    <h2>定下来的事<small>{{decision_count}}</small></h2>
+    <ol class="list decided">{{#decisions}}<li><i></i><p>{{text}}</p></li>{{/decisions}}</ol>
+  </section>
+  {{/has_decisions}}
+
+  {{#has_done}}
+  <section class="win" aria-label="今天做完的事">
+    <h2>完成的任务<small>{{done_count}}</small></h2>
+    <ol class="list done">{{#done}}<li><i></i><p>{{text}}</p></li>{{/done}}</ol>
+  </section>
+  {{/has_done}}
+
+  {{#has_todos}}
+  <section class="win" aria-label="接下来要做的">
+    <h2>任务清单<small>{{todo_count}}</small></h2>
+    <ul class="list todo">{{#todos}}<li{{#carried}} class="is-carried"{{/carried}}><i></i><p>{{text}}</p></li>{{/todos}}</ul>
+  </section>
+  {{/has_todos}}
+
+  <section class="win end">
+    <p class="end-k">这一天，存档完毕</p>
+    <p class="end-t">{{{closing_html}}}</p>
+  </section>
+
+  {{^standalone}}
+  <nav class="pager" aria-label="翻页">
+    {{#prev_href}}<a class="pg prev" href="{{prev_href}}"><small>前一天</small><b>{{prev_label}}</b></a>{{/prev_href}}
+    {{^prev_href}}<span class="pg prev is-off"><small>前一天</small><b>没有更早的了</b></span>{{/prev_href}}
+    {{#next_href}}<a class="pg next" href="{{next_href}}"><small>后一天</small><b>{{next_label}}</b></a>{{/next_href}}
+    {{^next_href}}<span class="pg next is-off"><small>后一天</small><b>这是最新的一篇</b></span>{{/next_href}}
+  </nav>
+  <div class="links">
+    {{#album_href}}<a href="{{album_href}}">翻看全部日子</a>{{/album_href}}
+    {{#detail_href}}<a href="{{detail_href}}">查看这一天的详细记录</a>{{/detail_href}}
+  </div>
+  {{/standalone}}
+
+  <footer class="foot"><span>DAILY PILOT</span><i></i><span>像素小镇</span>{{^standalone}}<i></i><span>只存在你自己的设备上</span>{{/standalone}}</footer>
+</div>
+
+{{#has_town}}<script type="application/json" id="px-data">{{{town_json}}}</script>{{/has_town}}
+<script>{{{js}}}</script>
+</body>
+</html>

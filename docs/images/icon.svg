@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <defs>
+    <radialGradient id="bg" cx="38%" cy="26%" r="95%">
+      <stop offset="0" stop-color="#16408F"/><stop offset=".55" stop-color="#0A1F4D"/><stop offset="1" stop-color="#050D24"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="24" y1="84" x2="84" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFB454"/><stop offset=".45" stop-color="#62E6FF"/><stop offset="1" stop-color="#2A8BFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#bg)"/>
+  <!-- 一天的轨道：留一个缺口，纸飞机从这里飞出去 -->
+  <path d="M71.6,34.6 A25,25 0 1 0 77.2,45.6" fill="none" stroke="url(#ring)" stroke-width="5.2" stroke-linecap="round"/>
+  <!-- 今天这个点 -->
+  <circle cx="33.3" cy="67.4" r="4.6" fill="#FFB454"/>
+  <circle cx="33.3" cy="67.4" r="1.9" fill="#FFF4DF"/>
+  <!-- 纸飞机 -->
+  <path d="M84,24 L40,44.5 L56.5,53 Z" fill="#FFFFFF"/>
+  <path d="M84,24 L56.5,53 L63,69.5 Z" fill="#CFEFFF"/>
+  <path d="M56.5,53 L58.2,62.6 L63.2,58 Z" fill="#8FD8F5"/>
+</svg>

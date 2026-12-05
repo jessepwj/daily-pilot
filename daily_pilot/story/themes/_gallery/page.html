@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>同一天，{{total}} 种画法</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+<main class="page">
+  <nav class="top"><a class="back" href="index.html">全部画册</a><span class="wk">{{date_cn}} · {{weekday}}</span></nav>
+  <header class="head">
+    <p class="kicker"><span>换个画法看看</span></p>
+    <h1>同一天，{{total}} 种画法</h1>
+    <p class="lede">下面都是《{{title}}》这一天。点哪一张，就进去看全篇。看中了哪一种，跟你的 AI 助手说一声「以后都用这个」。</p>
+  </header>
+
+  {{#groups}}
+  <section class="group">
+    <h2><span>{{name}}</span><small>{{note}}</small></h2>
+    <div class="cards">
+      {{#looks}}
+      <a class="card" href="{{href}}">
+        <span class="frame"><iframe src="{{href}}" loading="lazy" tabindex="-1" aria-hidden="true" scrolling="no"></iframe></span>
+        <strong>{{name}}{{#current}}<em>现在用的</em>{{/current}}</strong>
+        <small>{{description}}</small>
+      </a>
+      {{/looks}}
+    </div>
+  </section>
+  {{/groups}}
+
+  <footer class="foot">这些内容只保存在你自己的设备上 · Daily Pilot</footer>
+</main>
+<script>
+/* 每个小屏里是一张真的页面（390×844），按卡片宽度等比缩小。没有脚本时只是不缩放，不影响点进去看。 */
+(function () {
+  var frames = document.querySelectorAll('.frame');
+  function fit() { for (var i = 0; i < frames.length; i++) frames[i].style.setProperty('--k', frames[i].clientWidth / 390); }
+  fit();
+  window.addEventListener('resize', fit);
+  window.addEventListener('load', fit);
+})();
+</script>
+</body>
+</html>

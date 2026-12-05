@@ -1,0 +1,10 @@
+{
+  "id": "journal",
+  "name": "手账",
+  "description": "把一天贴成一本旅行手账：拍立得、和纸胶带、日期印章和手写便笺都留在页边。",
+  "suits": "适合出门旅行、行程零碎、遇见很多人或攒下不少待办的一天；照片和小卡片能把散落的片段收在一起。",
+  "audience": "simple",
+  "order": 20,
+  "taste": "cute",
+  "reveal": "article.memory, section.highlight, section.collection, section.closing-note"
+}

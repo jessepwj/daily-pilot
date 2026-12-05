@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b0c16">
+<title>{{title}} · 极光 · {{date_cn}}</title>
+<style>{{{css}}}</style>
+</head>
+<body>
+<header class="mast wrap">
+  <div class="brand"><svg viewBox="0 0 34 30" width="29" height="27" fill="none" aria-hidden="true"><defs><linearGradient id="mark"><stop stop-color="#88ffce"/><stop offset=".5" stop-color="#e5fbd3"/><stop offset="1" stop-color="#c39aff"/></linearGradient></defs><g stroke="url(#mark)" stroke-width="1.7" stroke-linecap="round"><path d="M2 22C10 21 9 4 18 4s4 17 14 12"/><path d="M2 26C12 24 12 8 19 8s4 17 13 12"/><path d="M4 17C9 14 10 1 17 1"/></g></svg><b>极光</b><span>AURORA</span></div>
+  {{^standalone}}{{#has_theme_switch}}<details class="switch"><summary>切换样式</summary><nav aria-label="切换样式">{{#themes}}<a href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/themes}}</nav></details>{{/has_theme_switch}}{{/standalone}}
+</header>
+<main>
+  <section class="sleeve wrap" aria-labelledby="day-title">
+    <div class="vista" aria-hidden="true">
+      <svg class="landscape" viewBox="0 0 840 440" preserveAspectRatio="xMidYMid slice" focusable="false">
+        <defs>
+          <linearGradient id="sky" x2=".15" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#0c0b1b"/><stop offset=".48" stop-color="#15142f"/><stop offset=".78" stop-color="#30264a"/><stop offset="1" stop-color="#192531"/></linearGradient>
+          <radialGradient id="mint-air"><stop stop-color="#36685c" stop-opacity=".66"/><stop offset="1" stop-color="#2a705f" stop-opacity="0"/></radialGradient>
+          <radialGradient id="violet-air"><stop stop-color="#78498b" stop-opacity=".52"/><stop offset="1" stop-color="#643d80" stop-opacity="0"/></radialGradient>
+          <linearGradient id="ray-hue"><stop stop-color="#5fd6c2"/><stop offset=".34" stop-color="#a2ffbb"/><stop offset=".55" stop-color="#84f0d1"/><stop offset=".78" stop-color="#aca1ff"/><stop offset="1" stop-color="#e39bbf"/></linearGradient>
+          <linearGradient id="thin-air" x1="0" x2="0" y1="0" y2="1"><stop stop-opacity="0"/><stop offset=".59" stop-color="white" stop-opacity=".35"/><stop offset="1" stop-color="white" stop-opacity=".84"/></linearGradient>
+          <mask id="soft-silk"><path fill="url(#thin-air)" d="M-60 4Q125 65 258 3T504 16Q690 90 914 -15L914 100C770 144 695 194 567 146S429 89 368 135S282 276 177 249S59 173 -60 226Z"/></mask>
+          <linearGradient id="ridge" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#27283e"/><stop offset="1" stop-color="#141524"/></linearGradient>
+          <linearGradient id="lake" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#474354"/><stop offset=".23" stop-color="#242536"/><stop offset="1" stop-color="#11131f"/></linearGradient>
+          <linearGradient id="water-light" gradientUnits="userSpaceOnUse" x1="100" x2="680"><stop stop-color="#99d5ba" stop-opacity="0"/><stop offset=".38" stop-color="#b9e3c8"/><stop offset=".68" stop-color="#bc9fc7"/><stop offset="1" stop-color="#c3d0ff" stop-opacity="0"/></linearGradient>
+          <radialGradient id="afterglow"><stop stop-color="#d6afab" stop-opacity=".46"/><stop offset=".45" stop-color="#ab8395" stop-opacity=".26"/><stop offset="1" stop-color="#9f7991" stop-opacity="0"/></radialGradient>
+          <radialGradient id="glacier"><stop stop-color="#8ac4b0" stop-opacity=".27"/><stop offset="1" stop-color="#7b9fb4" stop-opacity="0"/></radialGradient>
+        </defs>
+        <path fill="url(#sky)" d="M0 0h840v440H0z"/><ellipse cx="240" cy="235" rx="355" ry="170" fill="url(#mint-air)"/><ellipse cx="630" cy="173" rx="360" ry="216" fill="url(#violet-air)"/>
+        <g class="pinpricks" fill="#e9e4f3"><circle cx="254" cy="80" r="1.2"/><circle cx="482" cy="32" r="1"/><circle cx="391" cy="77" r=".8"/><circle cx="612" cy="182" r="1.2"/><circle cx="710" cy="58" r=".8"/><circle cx="107" cy="88" r=".9"/><circle cx="416" cy="187" r=".8"/><circle cx="573" cy="92" r=".7"/><circle cx="315" cy="260" r="1"/><circle cx="784" cy="259" r="1.2"/><circle cx="225" cy="43" r=".8"/></g>
+        <g class="base-silk"><path fill="url(#ray-hue)" mask="url(#soft-silk)" d="M0 0h840v315H0z"/><path fill="none" stroke="url(#ray-hue)" stroke-opacity=".43" stroke-width="2.6" d="M-60 226C59 173 72 222 177 249S307 181 368 135S439 98 567 146S770 144 914 100"/></g>
+      </svg>
+      <div class="silks"><canvas class="curtain far" aria-hidden="true"></canvas><canvas class="curtain near" aria-hidden="true"></canvas></div>
+      <svg class="shore" viewBox="0 0 840 440" preserveAspectRatio="xMidYMid slice" focusable="false">
+        <ellipse cx="510" cy="315" rx="345" ry="76" fill="url(#afterglow)"/>
+        <path fill="#36364b" d="M0 300l30-10 20 7 30-14 34-5 22-10 46 17 23 14 53 17 30-7 21 9 35-7 27-13 37 8 38-17 28 6 33-15 24 6 31-21 27-4 21-21 17 4 26-20 12 7 30-13 27 12 13-5 37 6 30-18 27 6v119H0z"/>
+        <path fill="#9792aa" opacity=".22" d="M49 299l30-14 35-6 22-11-9 13-13 3-6 4-16 1-24 11z M310 319l34-9 27-13-8 9-12 3-7 5z M447 290l26 5 32-16-11 10-20 8-20 4z M559 265l30-6 21-21-13 20-9 3-4 6-13-2-18 9z M610 240l17 3 26-20-8 11-16 12-6-1-9 5z M665 230l30-13 22 10-23-6-8 6-6-1-21 11z"/>
+        <path fill="url(#ridge)" d="M0 274l36 5 37 21 42 7 32 17 46 7 29 13 41 5 46-3 58 7 34-3 62-10 45 3 34-12 24-2 36-10 39-3 21-13 30-5 24-11 18-14 21-2 31-22 24-3 30-17 20-3v124H0z"/>
+        <path fill="url(#lake)" d="M0 352q144-7 287 1t285-2 268-5v94H0z"/>
+        <ellipse cx="310" cy="369" rx="180" ry="15" fill="url(#glacier)"/><ellipse cx="563" cy="363" rx="132" ry="10" fill="url(#afterglow)" opacity=".55"/>
+        <g fill="none" stroke="url(#water-light)" stroke-width=".9" opacity=".5"><path d="M210 355h55m8 0h119m12 1h81m5 0h33 M161 358h81m5 .5h69m14 0h56m8-1h64 M258 361h129m6 0h37m14 1h63m17-1h62 M180 365h32m18 0h69m7 1h43m14 0h74 M232 370h39m8 0h76m24-1h18 M280 375h21m7-1h42m84 1h49 M204 379h13m6 0h40m48 1h19 M305 384h42m8 0h31 M245 390h15m16 0h12m106 2h36 M339 398h54m11-1h24"/></g>
+        <path fill="#141521" d="M0 321q66 5 107 20l83 15 56 5-99 4-147-2z M840 309l-46 16-39 8-33 15-41 6-34 9 105-4 88-4z"/>
+        <path fill="#0c0e18" d="M0 374l45 3 62 13 40 3 35 7 53 3 49 8 60 6 53 12 63 11H0z"/>
+      </svg>
+      <span class="plate">AURORA BOREALIS</span><span class="print-no">图版 / {{issue_no}}</span>
+    </div>
+    <div class="liner">
+      <p class="dateline"><span class="swatch"></span><time datetime="{{date}}">{{year}} · {{month_num}} · {{day_num}}</time><span>{{weekday}}</span></p>
+      <h1 id="day-title">{{{title_html}}}</h1>
+      <div class="undertitle"><span>私人光谱 <i>/</i> 第 {{issue_no}} 篇</span>{{#mood}}<span class="mood">今日心情 · {{mood}}</span>{{/mood}}</div>
+    </div>
+  </section>
+  <div class="content wrap">
+    <div class="track-heading"><h2>今日片段</h2><span class="rule"></span>{{#first_time}}<span class="range">{{first_time}}{{#time_span}} — {{last_time}}{{/time_span}}</span>{{/first_time}}</div>
+    <div class="tracks">
+      {{#panels}}<article class="track">
+        {{#img}}<div class="image-frame"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"></div>{{/img}}
+        <div class="track-copy"><div class="track-index"><span class="track-no">{{n}}</span>{{#time}}<time>{{time}}</time>{{/time}}</div>
+          <p class="caption">{{{caption_html}}}</p>{{#say}}<blockquote>{{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}<p>{{{say_html}}}</p></blockquote>{{/say}}
+        </div>
+      </article>{{/panels}}
+    </div>
+    {{#highlight}}<aside class="light-note"><div class="overline"><span class="swatch"></span>今日留光</div><p>{{{highlight_html}}}</p></aside>{{/highlight}}
+    {{#has_stats}}<ul class="numbers" aria-label="今天一共">{{#stats}}<li><strong>{{value}}</strong><span>{{label}}</span></li>{{/stats}}</ul>{{/has_stats}}
+    {{#summary}}<details class="overview"><summary>当天概览</summary><p>{{summary}}</p></details>{{/summary}}
+    <div class="sidenotes">
+      {{#has_people}}<section class="notes"><h2>一起度过的人</h2><ul class="people">{{#people}}<li><b>{{name}}</b>{{#note}}<span>{{note}}</span>{{/note}}</li>{{/people}}</ul></section>{{/has_people}}
+      {{#has_decisions}}<section class="notes"><h2>今天定下的事</h2><ul class="decisions">{{#decisions}}<li>{{text}}</li>{{/decisions}}</ul></section>{{/has_decisions}}
+      {{#has_todos}}<section class="notes"><h2>留给接下来</h2><ul class="todos">{{#todos}}<li>{{text}}</li>{{/todos}}</ul></section>{{/has_todos}}
+    </div>
+    <section class="coda"><div class="overline"><span class="swatch"></span>余晖</div><p>{{{closing_html}}}</p></section>
+  </div>
+</main>
+<footer class="wrap foot">
+  {{^standalone}}<nav aria-label="画册导航">{{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{#album_href}}<a href="{{album_href}}">全部画册</a>{{/album_href}}{{#detail_href}}<a href="{{detail_href}}">详细记录</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}</nav>{{/standalone}}
+  <small>Daily Pilot <span>/</span> 极光手记</small>
+</footer><script>{{{js}}}</script>
+</body></html>

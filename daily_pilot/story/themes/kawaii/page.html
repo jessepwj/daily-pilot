@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{date_cn}} · {{title}}｜{{protagonist}}电台</title>
+  <style>{{{css}}}</style>
+</head>
+<body>
+<div class="station">
+  <header class="station-head"><div class="wordmark"><svg class="ears" viewBox="0 0 36 34" aria-hidden="true"><path d="M5 14 6 4q1-2 3 0l6 4q4-1 7 0l6-5q2-1 2 2l1 10q2 14-13 15Q2 29 5 14Z" fill="#ffdaae" stroke="#795966" stroke-width="1.6"/><path d="M3 18Q2 5 17 4q15-1 16 14" stroke="#84658e" stroke-width="2.3" fill="none"/><g fill="#c8b6e4" stroke="#705679" stroke-width="1.4"><rect x="1.5" y="15" width="6" height="10" rx="3"/><rect x="28.5" y="15" width="6" height="10" rx="3"/></g><path d="M12 17v2m12-2v2m-9 3q3 3 6 0" fill="none" stroke="#76505b" stroke-width="1.8" stroke-linecap="round"/></svg>{{protagonist}}电台</div>{{^standalone}}{{#album_href}}<a href="{{album_href}}" class="album">画册目录 <span aria-hidden="true">↗</span></a>{{/album_href}}{{/standalone}}</header>
+  {{^standalone}}{{#has_theme_switch}}<nav class="channels" aria-label="切换样式"><span>换个样式</span>{{#themes}}{{#href}}<a href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/href}}{{/themes}}</nav>{{/has_theme_switch}}{{/standalone}}
+
+  <main class="layout">
+    <div class="studio">
+      <header class="broadcast">
+      <div class="receiver">
+        <div class="handle" aria-hidden="true"></div>
+        <div class="radio-label"><span>口袋广播</span><span lang="en">POCKET RADIO</span></div>
+        <div class="lcd">
+          <time datetime="{{date}}">{{date_cn}} <span>·</span> {{weekday}}</time>
+          <h1>{{{title_html}}}</h1>
+          <div class="dial" aria-hidden="true"><i></i></div>
+        </div>
+        <div class="hardware" aria-hidden="true">
+          <span class="grille"></span>
+          <svg class="heart" viewBox="0 0 30 26"><path d="M15 23S2 15 2 8.8C2 1.8 11 .3 15 6.9 19 .3 28 1.8 28 8.8 28 15 15 23 15 23Z"/></svg>
+          <svg class="tuner" viewBox="0 0 56 43"><rect x="2" y="3" width="52" height="36" rx="18" fill="#bbafdb" stroke="#655479" stroke-width="2"/><rect x="2" y="1" width="52" height="35" rx="17" fill="#fff4d7" stroke="#655479" stroke-width="2"/><g fill="#654a64"><circle cx="19" cy="16" r="2"/><circle cx="37" cy="16" r="2"/></g><path d="M25 20q3 4 6 0" fill="none" stroke="#654a64" stroke-width="1.9" stroke-linecap="round"/><g fill="#efa8ae"><ellipse cx="15" cy="21" rx="4" ry="2"/><ellipse cx="41" cy="21" rx="4" ry="2"/></g></svg>
+        </div>
+      </div>
+      {{#mood}}<p class="mood"><span aria-hidden="true">♥</span> 今日心情 · {{mood}}</p>{{/mood}}
+      </header>
+      {{#summary}}<section class="guide"><h2>本期提要</h2><p>{{summary}}</p></section>{{/summary}}
+    </div>
+
+    <div class="transcript">
+      <section class="program" aria-labelledby="onair">
+        <div class="show-head"><div><span class="callsign" lang="en">ON AIR</span><h2 id="onair">今天开播啦</h2></div><span>{{#quiet_day}}安静特辑{{/quiet_day}}{{^quiet_day}}{{panel_count}} 段小剧场{{/quiet_day}}</span></div>
+        <ol class="messages">
+          {{#panels}}
+          <li class="dispatch {{side}}" data-entrance>
+            <div class="cue"><span class="wave" aria-hidden="true"></span><b>第 {{n}} 段</b>{{#time}}<time>{{time}}</time>{{/time}}</div>
+            {{#img}}<div class="snapshot"><img width="300" height="200" src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"><span class="pin" aria-hidden="true">{{#is_first}}★{{/is_first}}{{^is_first}}✦{{/is_first}}</span></div>{{/img}}
+            <p class="narration">{{caption}}</p>
+            {{#say}}<blockquote class="reply">{{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}<p>{{say}}</p></blockquote>{{/say}}
+          </li>
+          {{/panels}}
+        </ol>
+      </section>
+
+      <div class="wrapup">
+      {{#highlight}}
+      <aside class="favorite" data-entrance>
+        <div class="wish" aria-hidden="true"><svg viewBox="0 0 56 55"><path d="m25 4 6 13 14 2-10 10 2 14-13-6-12 7 2-15L3 20l15-3Z" fill="#ffd379" stroke="#8a5b55" stroke-linejoin="round" stroke-width="2"/><path d="m46 4 2 6 6 2-6 2-2 6-2-6-5-2 5-2Z" fill="#cc87a5"/></svg></div>
+        <div><h2>今天的闪光时刻</h2><p>{{highlight}}</p></div>
+      </aside>
+      {{/highlight}}
+
+      {{#has_people}}<section class="extras guests"><h2>今天的嘉宾 <small>{{people_count}} 位</small></h2><ul>{{#people}}<li><span class="badge" aria-hidden="true">{{initial}}</span><div><strong>{{name}}</strong>{{#note}}<p>{{note}}</p>{{/note}}</div></li>{{/people}}</ul></section>{{/has_people}}
+      {{#has_decisions}}<section class="extras promises"><h2>说定啦 <small>{{decision_count}} 件</small></h2><ul>{{#decisions}}<li>{{text}}</li>{{/decisions}}</ul></section>{{/has_decisions}}
+      {{#has_todos}}<section class="extras reminders"><h2>收进备忘袋 <small>{{todo_count}} 件待办</small></h2><ul>{{#todos}}<li>{{text}}</li>{{/todos}}</ul></section>{{/has_todos}}
+
+      <section class="signoff"><div class="signoff-rule" aria-hidden="true">♡</div><h2>{{protagonist}}收麦啦</h2><p>{{closing}}</p></section>
+      </div>
+    </div>
+  </main>
+  <footer>
+    {{^standalone}}<nav class="pager" aria-label="翻阅画册">{{#prev_href}}<a href="{{prev_href}}">← 上一篇</a>{{/prev_href}}{{#detail_href}}<a href="{{detail_href}}">查看详细记录 ↗</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">下一篇 →</a>{{/next_href}}</nav>{{/standalone}}
+    <div class="signature">{{protagonist}}电台 <span>♥</span> Daily Pilot</div>
+  </footer>
+</div>
+<script>{{{js}}}</script>
+</body>
+</html>

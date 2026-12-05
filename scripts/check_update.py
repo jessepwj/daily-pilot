@@ -25,10 +25,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from daily_pilot import __version__
+from daily_pilot.textio import utf8_stdio
 from daily_pilot.version_check import get_update_notice, refresh_cache
 
 
 def main(argv: list[str] | None = None) -> int:
+    utf8_stdio()
     ap = argparse.ArgumentParser(description="检查 Daily Pilot（代码/Skill/依赖/手机 App）是否有新版本")
     ap.add_argument("--force", action="store_true", help="立即联网检查最新版本（忽略 12 小时缓存）")
     ap.add_argument("--json", action="store_true", dest="as_json", help="输出结构化 JSON")

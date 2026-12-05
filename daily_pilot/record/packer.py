@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ def build_optimization_hints(
     transcripts: list[dict[str, Any]],
     phone_timeline: list[str],
     coverage: dict[str, int],
+    named_places: int = 0,
 ) -> list[dict[str, Any]]:
     """Generate concise, evidence-backed config recommendations so Daily Pilot improves with use."""
     st = load_state()
@@ -101,7 +103,7 @@ def build_optimization_hints(
         })
 
     # 5. Named frequent places
-    if "named_places" not in dismissed and has_loc_events:
+    if "named_places" not in dismissed and has_loc_events and not named_places and not st.get("phone_places"):
         hints.append({
             "id": "named_places",
             "title": "标记常去地点（家 / 公司）让时间线更易读",
@@ -112,6 +114,44 @@ def build_optimization_hints(
         })
 
     return hints[:3]
+
+
+_TITLE_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_TITLE_DIGITS = re.compile(r"(?:\d{4}[ -]){2,}\d{2,4}|\d{9,}")  # card-style groups, or 9+ digits in a row; dates stay
+
+
+def tidy_title(title: str) -> str:
+    """A window title as the organizer needs it: what was on screen, without the identifiers that happen to sit
+    in it (an e-mail address in the mail client's title, an account, order or card number in a web page's)."""
+    title = " ".join(str(title or "").split())
+    title = _TITLE_EMAIL.sub("（邮箱）", title)
+    return _TITLE_DIGITS.sub("（一串数字）", title)
+
+
+def pc_day_lines(samples: list[dict[str, Any]], limit: int = 80) -> list[str]:
+    """The computer's day in order: which window was in front, from when to when, and what it was showing.
+    (One sample every tick, half an hour by default: a sketch of the day, not a stopwatch.)"""
+    runs: list[list[Any]] = []          # [first seen, last seen, app, window titles in order]
+    for smp in samples:
+        t = str(smp.get("time") or "")[:5]
+        app = str(smp.get("app") or "").strip()
+        if not t or not app or app == "unknown":
+            continue
+        title = tidy_title(smp.get("title") or "")
+        if title.endswith(app):
+            title = title[: -len(app)].rstrip(" -–—|·")
+        if runs and runs[-1][2] == app:
+            runs[-1][1] = t
+            if title and title not in runs[-1][3]:
+                runs[-1][3].append(title)
+        else:
+            runs.append([t, t, app, [title] if title else []])
+    lines = []
+    for first, last, app, titles in runs:
+        span = first if first == last else f"{first}–{last}"
+        shown = "、".join(x if len(x) <= 50 else x[:49] + "…" for x in titles[:3])
+        lines.append(f"{span} {app}" + (f"：{shown}" + ("等" if len(titles) > 3 else "") if shown else ""))
+    return lines[:limit]
 
 
 def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
@@ -151,53 +191,13 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 except Exception:
                     pass
 
-    day_compact = day.replace("-", "")
-    notifs: list[str] = []
-    for folder in ("notif", "notifs"):
-        notif_dir = data_dir / "phone" / folder
-        if not notif_dir.is_dir():
-            continue
-        for fp in sorted(notif_dir.glob("*")):
-            if day not in fp.name and day_compact not in fp.name:
-                continue
-            for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    if isinstance(obj, dict):
-                        hhmm = str(obj.get("iso", ""))[11:16]
-                        app = obj.get("app") or obj.get("pkg") or ""
-                        title = obj.get("title") or ""
-                        body = obj.get("text") or obj.get("body") or ""
-                        notifs.append(f"[{hhmm}] {app} {title}: {body}".strip()[:240])
-                        continue
-                except Exception:
-                    pass
-                notifs.append(s[:240])
+    # what the phone app wrote: read in its real line format and boiled down to what makes a day (see phoneday.py)
+    from daily_pilot.record import phoneday
 
-    phone_timeline: list[str] = []
-    tl_dir = data_dir / "phone" / "timeline"
-    if tl_dir.is_dir():
-        for fp in sorted(tl_dir.glob("*")):
-            if day not in fp.name and day_compact not in fp.name:
-                continue
-            for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines()[:100]:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    if isinstance(obj, dict):
-                        hhmm = str(obj.get("iso", ""))[11:16]
-                        mod = obj.get("m") or obj.get("mod") or ""
-                        ev = obj.get("k") or obj.get("ev") or ""
-                        phone_timeline.append(f"[{hhmm}] {mod}/{ev}".strip()[:160])
-                        continue
-                except Exception:
-                    pass
-                phone_timeline.append(s[:160])
+    notif = phoneday.notif_digest(data_dir, day)
+    tl = phoneday.timeline_digest(data_dir, day, places=load_state().get("phone_places") or [])
+    notifs: list[str] = notif["lines"]
+    phone_timeline: list[str] = tl["lines"]
 
     # 3. WeChat chats
     wx_chats: list[dict[str, Any]] = []
@@ -219,20 +219,32 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     coverage = {
         "pc_samples": len(pc_samples),
         "phone_transcripts": len(transcripts),
-        "phone_notifs": len(notifs),
-        "phone_timeline": len(phone_timeline),
+        "phone_notifs": notif["total"],
+        "phone_timeline": tl["rows"],
         "wechat_chats": len(wx_chats),
     }
 
-    hints = build_optimization_hints(data_dir, cfg, transcripts, phone_timeline, coverage)
+    hints = build_optimization_hints(data_dir, cfg, transcripts, tl["kinds"], coverage, named_places=tl["named_places"])
+
+    ctx: dict[str, Any] = {}
+    try:
+        from daily_pilot.record import followup
+        from daily_pilot.record.vault import get_vault_dir
+
+        ctx = followup.context(get_vault_dir(), day)
+    except Exception:
+        ctx = {}
 
     bundle = {
         "date": day,
+        "context": ctx,
         "coverage": coverage,
         "pc_top_apps": pc_apps.most_common(12),
+        "pc_day": pc_day_lines(pc_samples),
         "transcripts": transcripts,
-        "phone_notifs": notifs[:50],
-        "phone_timeline": phone_timeline[:60],
+        "phone_day": tl["facts"],
+        "phone_timeline": phone_timeline,
+        "phone_notifs": notifs,
         "wechat_chats": wx_chats,
         "optimization_hints": hints,
     }
@@ -241,29 +253,37 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     json_path.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # Render concise Markdown bundle so any AI (Codex / Claude / Antigravity) can read it directly
-    md_lines = [
-        f"# {day} 个人记录素材包",
-        "",
+    md_lines = [f"# {day} 个人记录素材包", ""]
+    try:
+        md_lines.extend(followup.context_md(ctx))
+    except Exception:
+        pass
+    md_lines += [
         "## 数据覆盖度",
         f"- 电脑采样：{coverage['pc_samples']} 条",
         f"- 手机录音转写：{coverage['phone_transcripts']} 段",
         f"- 手机通知：{coverage['phone_notifs']} 条",
+        f"- 手机时间线：{coverage['phone_timeline']} 条",
         f"- 微信会话：{coverage['wechat_chats']} 个",
         "",
     ]
     if pc_apps:
-        md_lines.append("## 电脑主要活动")
-        for app, cnt in pc_apps.most_common(10):
-            md_lines.append(f"- {app}：{cnt} 次采样")
+        md_lines.append("## 电脑上的一天（隔一阵记一次最前面的窗口，是个大概）")
+        md_lines.extend(f"- {n}" for n in pc_day_lines(pc_samples))
+        md_lines.append("- 出现最多的：" + "、".join(f"{app}（{cnt} 次）" for app, cnt in pc_apps.most_common(6) if app != "unknown"))
         md_lines.append("")
     if transcripts:
         md_lines.append("## 手机录音转写")
         for t in transcripts:
             src_label = {"call": "电话录音", "app_call": "微信/应用通话"}.get(t.get("source_kind", ""), "环境录音")
             md_lines.append(f"### {t['file']}（{src_label}）\n{t['text']}\n")
+    if phone_timeline:
+        md_lines.append("## 手机上的一天")
+        md_lines.extend(n if n.startswith("  ") else f"- {n}" for n in phone_timeline)
+        md_lines.append("")
     if notifs:
-        md_lines.append("## 手机通知摘录")
-        md_lines.extend(f"- {n}" for n in notifs[:40])
+        md_lines.append(f"## 手机通知摘录（今天共 {coverage['phone_notifs']} 条；重复的合并了，常驻的不算）")
+        md_lines.extend(f"- {n}" for n in notifs)
         md_lines.append("")
     if wx_chats:
         md_lines.append("## 微信聊天摘录")
@@ -286,6 +306,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "date": day,
         "coverage": coverage,
         "optimization_hints": hints,
+        "open_todos": len(ctx.get("open_todos") or []),
         "bundle_json": str(json_path),
         "bundle_md": str(md_path),
     }

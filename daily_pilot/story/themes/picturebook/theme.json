@@ -1,0 +1,10 @@
+{
+  "id": "picturebook",
+  "name": "绘本",
+  "description": "一页一幅水彩，旁白排在留白里，像慢慢翻完一本薄薄的书。",
+  "suits": "平静的周末、陪伴家人、独处散步，或只记下一个温柔片刻的日子。",
+  "audience": "simple",
+  "order": 20,
+  "taste": "cute",
+  "reveal": "article.leaf, section.annotation, aside.kept, footer.colophon"
+}

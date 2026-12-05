@@ -1,0 +1,10 @@
+{
+  "id": "minimal",
+  "name": "极简",
+  "description": "像翻开一页日历杂志：大字日期，细线分栏，几幅安静的小画。",
+  "suits": "适合记录不多的安静日子，也适合忙完以后只想快速看完片段、决定和待办的人。",
+  "audience": "simple",
+  "order": 60,
+  "taste": "clean",
+  "reveal": "li.entry, aside.pull, section.register, section.closing"
+}

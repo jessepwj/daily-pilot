@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}"{{#standalone}} data-standalone="1"{{/standalone}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{{date_cn}} · {{title}}</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+{{^standalone}}
+<nav class="bar bar-top">
+  {{#back_href}}<a class="back" href="{{back_href}}">回到这一天</a>{{/back_href}}
+  <span>今日海报</span>
+</nav>
+{{/standalone}}
+<div class="stage" id="stage">
+<main class="poster{{#title_long}} is-long-title{{/title_long}}{{#quote_long}} is-long-quote{{/quote_long}}" id="poster">
+  <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
+
+  <header class="p-top">
+    <div class="p-date"><b>{{month_num}}<i>.</i>{{day_num}}</b><span>{{year}} · {{weekday}}</span></div>
+    {{#mood}}<span class="p-mood">{{mood}}</span>{{/mood}}
+    {{#avatar_img}}<img class="p-avatar" src="{{{avatar_img}}}" alt="">{{/avatar_img}}
+  </header>
+
+  <h1 class="p-title"><span>{{{title_html}}}</span></h1>
+
+  <figure class="p-hero">
+    {{#hero_img}}<img src="{{{hero_img}}}" alt="" style="object-position:{{hero_focus}}">{{/hero_img}}
+    {{#hero_time}}<figcaption>{{hero_time}}</figcaption>{{/hero_time}}
+  </figure>
+
+  {{#quote}}<blockquote class="p-quote"><p>{{{quote_html}}}</p></blockquote>{{/quote}}
+
+  {{#has_moments}}
+  <ul class="p-moments">
+    {{#moments}}<li><img src="{{{img}}}" alt="" style="object-position:{{focus}}">{{#time}}<span>{{time}}</span>{{/time}}</li>{{/moments}}
+  </ul>
+  {{/has_moments}}
+
+  {{#has_stats}}
+  <ul class="p-stats">
+    {{#stats}}<li><b>{{value}}</b><span>{{label}}</span></li>{{/stats}}
+  </ul>
+  {{/has_stats}}
+
+  <footer class="p-foot">
+    <svg viewBox="0 0 48 48" aria-hidden="true"><path class="w1" d="M44 5 6 20.5l13.8 7.1z"/><path class="w2" d="M44 5 19.8 27.6 25 42z"/></svg>
+    <b>Daily Pilot</b><span>每天把你的一天画成连环画{{#share_credit}}<em>{{share_credit}}</em>{{/share_credit}}</span>
+  </footer>
+</main>
+</div>
+{{^standalone}}
+<nav class="bar bar-bottom" id="p-bar">
+  <button class="act primary" id="p-save" hidden>保存到相册</button>
+  <button class="act" id="p-share" hidden>分享</button>
+  <p class="tip" id="p-tip">截个屏就能发出去；也可以对电脑上的 AI 助手说一句「把今天的海报发我」。</p>
+</nav>
+<script>{{{js}}}</script>
+{{/standalone}}
+</body>
+</html>

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>{{date_cn}} · {{title}}</title>
+<style>{{{css}}}</style>
+</head>
+<body class="theme-journal">
+<div class="desk">
+  <div class="notebook">
+    <div class="binding" aria-hidden="true"></div>
+    <div class="page-inner">
+      <header class="top">
+        <div class="brand">
+          {{#avatar_img}}<img class="brand-avatar" src="{{{avatar_img}}}" alt="">{{/avatar_img}}
+          <div class="brand-text"><b>{{protagonist}}的手账</b><small>把今天的小事，一页页收好</small></div>
+        </div>
+        {{^standalone}}{{#album_href}}<a class="top-link" href="{{album_href}}">翻看全部日子</a>{{/album_href}}{{/standalone}}
+      </header>
+
+      {{^standalone}}{{#has_theme_switch}}
+      <nav class="themes" aria-label="换个样式">
+        <span class="themes-label">这页也可以这样看</span>
+        {{#themes}}<a class="theme-chip{{#active}} is-active{{/active}}" href="{{href}}">{{name}}</a>{{/themes}}
+      </nav>
+      {{/has_theme_switch}}{{/standalone}}
+
+      <main>
+        <section class="cover">
+          <div class="date-stamp" aria-label="{{date_cn}} {{weekday}}">
+            <span class="stamp-month">{{month_cn}}</span>
+            <b class="stamp-day">{{day_num}}</b>
+            <span class="stamp-weekday">{{weekday}}</span>
+            <i>{{year}}</i>
+          </div>
+          <div class="cover-copy">
+            <p class="eyebrow">A DAY IN YOUR JOURNAL</p>
+            <h1>{{{title_html}}}</h1>
+            {{#mood}}<p class="mood"><span>今日心情</span><b>{{mood}}</b></p>{{/mood}}
+          </div>
+          <span class="cover-doodle" aria-hidden="true">把日子<br>贴起来</span>
+        </section>
+
+        <section class="memories" aria-labelledby="memories-title">
+          <header class="section-heading">
+            <div><p class="section-kicker">LITTLE MOMENTS, KEPT</p><h2 id="memories-title">今天的拍立得</h2></div>
+            <span class="photo-count">{{panel_count}} 张</span>
+          </header>
+          <div class="memory-grid">
+            {{#panels}}
+            <article class="memory memory-{{size}} side-{{side}} {{tilt}}">
+              <div class="memory-meta"><span>NO. {{n}}</span>{{#time}}<b>{{time}}</b>{{/time}}</div>
+              <figure class="polaroid">
+                <span class="tape" aria-hidden="true"></span>
+                <img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}">
+                <span class="photo-caption">{{scene_label}}</span>
+              </figure>
+              <div class="memory-note">
+                <p class="caption">{{caption}}</p>
+                {{#say}}<p class="dialogue"><span>{{speaker}}</span>{{say}}</p>{{/say}}
+              </div>
+            </article>
+            {{/panels}}
+          </div>
+          {{#summary}}<aside class="day-record"><p class="hand-label">写在照片旁边的一天小结</p><p class="summary">{{summary}}</p></aside>{{/summary}}
+          {{#has_stats}}<ul class="stats stats-below" aria-label="今天的小记">{{#stats}}<li><b>{{value}}</b><span>{{label}}</span></li>{{/stats}}</ul>{{/has_stats}}
+        </section>
+
+        {{#highlight}}
+        <section class="highlight paper-card">
+          <span class="card-tab" aria-hidden="true"></span>
+          {{#highlight_img}}<img class="highlight-art" src="{{{highlight_img}}}" alt="">{{/highlight_img}}
+          <div><p class="hand-label">今天最想记住</p><p class="highlight-text">{{highlight}}</p></div>
+          <span class="highlight-star" aria-hidden="true">✳</span>
+        </section>
+        {{/highlight}}
+
+        {{#has_todos}}
+        <section class="collection todo-section">
+          <header class="section-heading compact-heading">
+            <div><p class="section-kicker">FOR THE NEXT PAGE</p><h2>待办清单</h2></div>
+          </header>
+          <ul class="todo-list">
+            {{#todos}}<li><div class="todo-row"><span class="todo-checkbox" aria-hidden="true"></span><span class="todo-text">{{text}}</span></div></li>{{/todos}}
+          </ul>
+        </section>
+        {{/has_todos}}
+
+        {{#has_decisions}}
+        <section class="collection decision-section">
+          <header class="section-heading compact-heading">
+            <div><p class="section-kicker">NOTED &amp; DECIDED</p><h2>今天定下来的事</h2></div>
+            <span class="tiny-stamp">记下了</span>
+          </header>
+          <ul class="decision-list">{{#decisions}}<li><span class="decision-mark">✳</span><p>{{text}}</p></li>{{/decisions}}</ul>
+        </section>
+        {{/has_decisions}}
+
+        {{#has_people}}
+        <section class="collection people-section">
+          <header class="section-heading compact-heading">
+            <div><p class="section-kicker">PEOPLE ALONG THE WAY</p><h2>今天遇见的人</h2></div>
+          </header>
+          <ul class="people-grid">
+            {{#people}}<li class="person-card"><span class="person-avatar" style="background:{{color}}">{{initial}}</span><span class="person-copy"><b>{{name}}</b>{{#note}}<small>{{note}}</small>{{/note}}</span><span class="person-spark" aria-hidden="true">✳</span></li>{{/people}}
+          </ul>
+        </section>
+        {{/has_people}}
+
+        <section class="closing-note">
+          <span class="closing-washi" aria-hidden="true"></span>
+          <p class="hand-label">写在这一页的最后</p>
+          <p class="closing-text">{{closing}}</p>
+          <span class="closing-mark">收进手账 · {{date_cn}}</span>
+        </section>
+      </main>
+
+      {{^standalone}}
+      <nav class="pager" aria-label="翻页">
+        {{#prev_href}}<a class="pager-btn" href="{{prev_href}}"><span>← 前一天</span><b>{{prev_label}}</b></a>{{/prev_href}}
+        {{^prev_href}}<span class="pager-btn is-off"><span>从这一天开始</span><b>第一篇手账</b></span>{{/prev_href}}
+        <a class="pager-album" href="{{album_href}}" aria-label="全部手账">✳</a>
+        {{#next_href}}<a class="pager-btn pager-next" href="{{next_href}}"><span>后一天 →</span><b>{{next_label}}</b></a>{{/next_href}}
+        {{^next_href}}<span class="pager-btn is-off pager-next"><span>下一页还空着</span><b>明天见</b></span>{{/next_href}}
+      </nav>
+      {{/standalone}}
+
+      <footer class="foot">
+        {{^standalone}}{{#detail_href}}<a href="{{detail_href}}">查看这一天的详细记录</a><span class="foot-dot">·</span>{{/detail_href}}只保存在你自己的设备上 · Daily Pilot{{/standalone}}
+        {{#standalone}}Daily Pilot · 每一天，认真收好{{/standalone}}
+      </footer>
+    </div>
+  </div>
+</div>
+</body>
+</html>

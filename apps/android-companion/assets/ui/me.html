@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="paper">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>我的 · Daily Pilot</title>
+<style>
+/* App 的「我的」页。数据由原生通过 window.DP 给，这里只管画。两套皮肤：paper（清爽，默认）/ holo（全息，喜欢科幻风的人自动用它）。 */
+:root{
+  --bg:#F5F1E8; --card:#FFFFFF; --ink:#27221D; --sub:#8B8277; --line:#ECE5D8;
+  --brand:#1D7F78; --brand2:#35B79C; --accent:#F0892B; --warn:#E39A1F; --bad:#E0614C; --ok:#1FA37C;
+  --shadow:0 10px 30px -18px rgba(60,40,10,.45),0 1px 0 rgba(255,255,255,.7) inset;
+  --radius:22px;
+  --zh:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+  --num:"DIN Alternate","Bahnschrift","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
+}
+[data-skin="holo"]{
+  --bg:#030915; --card:rgba(9,24,48,.72); --ink:#E6F6FF; --sub:#8FB2C8; --line:rgba(98,230,255,.18);
+  --brand:#19B8FF; --brand2:#62E6FF; --accent:#FFB454; --warn:#FFB454; --bad:#FF6B7A; --ok:#62E6FF;
+  --shadow:0 0 0 1px rgba(98,230,255,.2) inset,0 22px 50px -28px rgba(25,184,255,.8);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--zh);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+[data-skin="holo"] body{background:
+  radial-gradient(90% 40% at 50% 0%,rgba(42,107,255,.34),transparent 70%),
+  linear-gradient(rgba(98,230,255,.04) 1px,transparent 1px) 0 0/32px 32px,
+  linear-gradient(90deg,rgba(98,230,255,.04) 1px,transparent 1px) 0 0/32px 32px,#030915}
+p{margin:0}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+.wrap{max-width:520px;margin:0 auto;padding:14px 16px 28px}
+
+.top{display:flex;align-items:center;justify-content:space-between;padding:6px 4px 14px}
+.hello b{display:block;font-size:26px;line-height:1.2;font-weight:800;letter-spacing:.01em}
+.hello span{display:block;margin-top:4px;font-size:13.5px;color:var(--sub)}
+.gear{width:44px;height:44px;border-radius:15px;background:var(--card);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--brand)}
+.gear svg{width:22px;height:22px}
+.gear:active,.row:active,.seg button:active,.go:active{transform:scale(.97)}
+
+/* 总状态 */
+.hero{position:relative;overflow:hidden;border-radius:26px;padding:20px 20px 18px;color:#fff;
+  background:linear-gradient(135deg,#1A7C76 0%,#2BAE93 62%,#63CFA6 100%);box-shadow:0 18px 36px -20px rgba(29,127,120,.9)}
+.hero.is-warn{background:linear-gradient(135deg,#C97A12,#F0A93A 70%,#F7C873);box-shadow:0 18px 36px -20px rgba(201,122,18,.9)}
+.hero.is-bad{background:linear-gradient(135deg,#C24A3A,#E7735C 70%,#F3A08A);box-shadow:0 18px 36px -20px rgba(194,74,58,.9)}
+.hero.is-paused{background:linear-gradient(135deg,#5C6B7A,#8494A3 70%,#A9B6C2);box-shadow:0 18px 36px -20px rgba(70,84,98,.9)}
+[data-skin="holo"] .hero{background:radial-gradient(120% 140% at 12% 0%,rgba(42,107,255,.55),transparent 60%),linear-gradient(160deg,#06204A,#04122B);
+  box-shadow:0 0 0 1px rgba(98,230,255,.38) inset,0 24px 60px -26px rgba(25,184,255,.95)}
+[data-skin="holo"] .hero.is-warn{box-shadow:0 0 0 1px rgba(255,180,84,.6) inset,0 24px 60px -26px rgba(255,180,84,.8)}
+[data-skin="holo"] .hero.is-bad{box-shadow:0 0 0 1px rgba(255,107,122,.7) inset,0 24px 60px -26px rgba(255,107,122,.8)}
+.hero::after{content:"";position:absolute;right:-70px;top:-70px;width:220px;height:220px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.26),transparent)}
+[data-skin="holo"] .hero::after{right:-90px;top:-110px;width:280px;height:280px;background:radial-gradient(closest-side,rgba(98,230,255,.20),rgba(98,230,255,.05) 62%,transparent);box-shadow:0 0 0 1px rgba(98,230,255,.16) inset,0 0 0 34px rgba(98,230,255,.035) inset}
+.hero-row{position:relative;display:flex;align-items:center;gap:16px}
+.pulse{position:relative;flex:none;width:58px;height:58px}
+.pulse i{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(255,255,255,.75);animation:ripple 2.6s ease-out infinite}
+.pulse i:nth-child(2){animation-delay:-1.3s}
+.pulse b{position:absolute;inset:15px;border-radius:50%;background:#fff;box-shadow:0 0 18px rgba(255,255,255,.9)}
+.is-paused .pulse i{animation:none;opacity:.5}
+@keyframes ripple{0%{transform:scale(.45);opacity:.95}100%{transform:scale(1.25);opacity:0}}
+[data-skin="holo"] .pulse i{border-color:var(--brand2);border-style:solid;border-right-color:transparent;border-bottom-color:transparent;animation:spin 3.2s linear infinite;opacity:1;filter:drop-shadow(0 0 6px var(--brand))}
+[data-skin="holo"] .pulse i:nth-child(2){inset:8px;border-width:1px;border-color:transparent;border-left-color:rgba(98,230,255,.9);border-bottom-color:rgba(98,230,255,.35);animation-duration:5s;animation-direction:reverse}
+[data-skin="holo"] .pulse b{inset:20px;background:var(--accent);box-shadow:0 0 18px var(--accent)}
+[data-skin="holo"] .is-warn .pulse b{background:var(--warn)} [data-skin="holo"] .is-bad .pulse b{background:var(--bad);box-shadow:0 0 18px var(--bad)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.hero h1{margin:0;font-size:25px;line-height:1.25;font-weight:800}
+.hero .say{margin-top:3px;font-size:14.5px;opacity:.92}
+.hero .upd{position:relative;margin-top:14px;font-size:12px;opacity:.8;letter-spacing:.04em}
+.hero .fix{position:relative;margin-top:12px;padding:11px 13px;border-radius:14px;background:rgba(0,0,0,.16);font-size:14px;line-height:1.6}
+.hero .fix b{display:block;margin-bottom:2px}
+.hero .resume{position:relative;margin-top:14px;height:46px;width:100%;border-radius:14px;background:#fff;color:#3E4B58;font-weight:700;font-size:15.5px}
+[data-skin="holo"] .hero .resume{background:linear-gradient(180deg,#8EF0FF,#19B8FF);color:#031018}
+
+/* 今天记了什么 */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+.stat{padding:14px 8px 12px;border-radius:18px;background:var(--card);box-shadow:var(--shadow);text-align:center;min-width:0}
+.stat b{display:block;font:600 27px/1.1 var(--num);color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat b small{font:600 12px var(--zh);margin-left:2px;color:var(--sub)}
+.stat span{display:block;margin-top:6px;font-size:12.5px;color:var(--sub)}
+[data-skin="holo"] .stat b{color:#fff;text-shadow:0 0 14px rgba(98,230,255,.8)}
+.stat.is-off b{font:700 17px/1.7 var(--zh);color:var(--sub);text-shadow:none}
+
+.card{margin-top:14px;padding:17px 18px;border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow)}
+.card h2{margin:0 0 4px;font-size:13px;font-weight:700;letter-spacing:.08em;color:var(--sub)}
+.card .big{font-size:18.5px;font-weight:800;line-height:1.45}
+.card .note{margin-top:5px;font-size:14px;line-height:1.65;color:var(--sub)}
+.card .note.is-warn{color:var(--warn)}
+
+/* 最新一篇连环画 */
+.comic{position:relative;overflow:hidden;background:linear-gradient(135deg,#FFF3DA,#FFE1B3);box-shadow:0 14px 30px -20px rgba(240,137,43,.9)}
+[data-skin="holo"] .comic{background:linear-gradient(135deg,rgba(255,180,84,.2),rgba(255,180,84,.05));box-shadow:0 0 0 1px rgba(255,180,84,.45) inset,0 20px 50px -30px rgba(255,180,84,.9)}
+.comic h2{color:#B26A16} [data-skin="holo"] .comic h2{color:var(--accent)}
+.card h2 em.demo{background:#B26A16;color:#fff} [data-skin="holo"] .card h2 em.demo{background:var(--accent);color:#231302}
+.comic .big{color:#4A2E0D;padding-right:54px} [data-skin="holo"] .comic .big{color:#FFF1DC}
+.comic .note{color:#9A6A2E} [data-skin="holo"] .comic .note{color:#E9C99A}
+.comic svg.plane{position:absolute;right:14px;top:14px;width:46px;height:46px}
+.plane .w1{fill:#F0892B} .plane .w2{fill:#F7B25E}
+[data-skin="holo"] .plane .w1{fill:#fff} [data-skin="holo"] .plane .w2{fill:#FFE9C4}
+.go{margin-top:13px;height:46px;padding:0 20px;border-radius:14px;background:var(--accent);color:#fff;font-weight:800;font-size:15.5px;box-shadow:0 10px 20px -12px rgba(240,137,43,1)}
+[data-skin="holo"] .go{color:#231302}
+
+.go.ghost{background:transparent;color:var(--brand);box-shadow:0 0 0 1.5px var(--brand) inset}
+.gos{display:flex;flex-wrap:wrap;gap:0 9px}
+.gos .go{padding:0 16px}
+.comic .go.ghost{color:#B26A16;box-shadow:0 0 0 1.5px #D9A257 inset} [data-skin="holo"] .comic .go.ghost{color:var(--accent);box-shadow:0 0 0 1.5px rgba(255,180,84,.6) inset}
+[data-skin="holo"] .go.ghost{color:var(--brand)}
+
+/* 还没做完的事 */
+.todos{list-style:none;margin:6px 0 0;padding:0}
+.todos li{display:flex;gap:11px;align-items:flex-start;padding:10px 0;font-size:15.5px;font-weight:600;line-height:1.5}
+.todos li + li{border-top:1px solid var(--line)}
+.todos i{flex:none;width:18px;height:18px;margin-top:3px;border-radius:6px;box-shadow:0 0 0 1.8px var(--brand) inset;opacity:.7}
+.todos span{flex:1;min-width:0;overflow-wrap:anywhere}
+.todos small{display:block;margin-top:1px;font-size:12px;font-weight:400;color:var(--sub)}
+.todos small.old{color:var(--warn)}
+.card h2 em{font-style:normal;margin-left:6px;padding:1px 8px;border-radius:999px;background:rgba(29,127,120,.12);color:var(--brand);letter-spacing:0}
+[data-skin="holo"] .card h2 em{background:rgba(98,230,255,.12)}
+
+/* 录音与暂停 */
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:13px}
+.seg button{height:48px;border-radius:14px;background:transparent;box-shadow:0 0 0 1.5px var(--line) inset;font-size:15px;font-weight:700;color:var(--ink)}
+.tag{display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;vertical-align:2px}
+.tag.on{background:rgba(31,163,124,.14);color:var(--ok)} .tag.off{background:rgba(139,130,119,.16);color:var(--sub)}
+.tag.on i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:blink 1.6s ease-in-out infinite}
+@keyframes blink{50%{opacity:.3}}
+
+/* 底部几行 */
+.rows{margin-top:14px;border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;width:100%;padding:16px 18px;text-align:left;font-size:16px;font-weight:600}
+.row + .row{border-top:1px solid var(--line)}
+.row small{display:block;margin-top:1px;font-size:12.5px;font-weight:400;color:var(--sub)}
+.row .ico{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:rgba(29,127,120,.1);color:var(--brand)}
+[data-skin="holo"] .row .ico{background:rgba(98,230,255,.1)}
+.row .ico svg{width:19px;height:19px}
+.row span.t{flex:1;min-width:0}
+.row .chev{flex:none;color:var(--sub);font-size:20px;line-height:1}
+.foot{margin:18px 0 0;text-align:center;font-size:12px;line-height:1.7;color:var(--sub)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap" id="app" aria-live="polite"></div>
+<script>
+(function () {
+  var app = document.getElementById('app');
+  var HAS = typeof window.DP !== 'undefined';
+  /* 在浏览器里单独打开这个文件时用的示例数据（开发预览用；在 App 里走真数据） */
+  var MOCK = { now: Date.now(), version: '1.4.0', ui_mode: 'simple', skin: (location.hash || '').indexOf('holo') >= 0 ? 'holo' : 'paper', pause_until_ms: 0,
+    story: { latest: '2026-12-04', title: '差的那 3200 块，找到了', poster: 'poster/2026-12-04.html', play: 'play/2026-12-04.html', week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '先苦后甜的一周' }, todos_open: 4, todos: [
+      { text: '把核对好的报表发给李姐', day: '2026-12-04', age_days: 0 },
+      { text: '周五前把合同改好发给王总', day: '2026-12-03', age_days: 1 },
+      { text: '给妈妈订周末回家的车票', day: '2026-11-30', age_days: 4 } ] },
+    report: { t: Date.now() - 40000, light: (location.hash || '').indexOf('warn') >= 0 ? 'yellow' : 'green', light_reason: '正常',
+      problems: (location.hash || '').indexOf('warn') >= 0 ? [{ level: 'yellow', text: '系统可能会在后台把 Daily Pilot 关掉（没有加入电池白名单）' }] : [],
+      records: { notif: { today: 37 }, location: { age_s: 260 }, rec: { enabled: true, state: 'recording', today_rec_ms: 7860000 } },
+      sync: { last_pull_ms: Date.now() - 42 * 60000, backlog_files: 3 }, phone: { free_gb: 24.5 } } };
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function two(n) { return n < 10 ? '0' + n : '' + n; }
+  function hm(ms) { var d = new Date(ms); return two(d.getHours()) + ':' + two(d.getMinutes()); }
+  function ago(ms) {
+    var m = Math.round(ms / 60000);
+    if (m < 2) return '刚刚';
+    if (m < 60) return m + ' 分钟前';
+    var h = Math.round(m / 60);
+    if (h < 24) return h + ' 小时前';
+    return Math.round(h / 24) + ' 天前';
+  }
+  function hello(now) {
+    var h = new Date(now).getHours();
+    return h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : h < 23 ? '晚上好' : '夜深了';
+  }
+  function dateLine(now) {
+    var d = new Date(now), w = '日一二三四五六'.charAt(d.getDay());
+    return (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · 星期' + w;
+  }
+  function dayCn(day) { var p = String(day || '').split('-'); return p.length === 3 ? (+p[1]) + ' 月 ' + (+p[2]) + ' 日' : ''; }
+  function recLen(ms) {
+    var m = Math.round((ms || 0) / 60000);
+    if (m < 60) return [m, '分钟'];
+    var h = Math.floor(m / 60), r = m % 60;
+    return [h + (r >= 30 ? '.5' : ''), '小时'];
+  }
+  var ICON = {
+    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.6 7.6 0 0 0 2.6-1.5l2.3.9 2-3.4z"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5M3 17.5l9 5 9-5" opacity=".55"/></svg>',
+    plane: '<svg class="plane" viewBox="0 0 48 48"><path class="w1" d="M44 5 6 20.5l13.8 7.1z"/><path class="w2" d="M44 5 19.8 27.6 25 42z"/></svg>'
+  };
+
+  function render(s) {
+    var now = s.now || Date.now(), rep = s.report || {}, recs = rep.records || {}, sync = rep.sync || {};
+    document.documentElement.setAttribute('data-skin', s.skin === 'holo' ? 'holo' : 'paper');
+    var paused = (s.pause_until_ms || 0) > now;
+    var problems = (rep.problems || []).filter(function (p) { return p && p.text; });
+    var light = rep.light || 'green';
+    var cls = paused ? 'is-paused' : light === 'red' ? 'is-bad' : light === 'yellow' ? 'is-warn' : '';
+    var h1 = paused ? '已暂停到 ' + hm(s.pause_until_ms) : light === 'red' ? '有个问题要处理一下' : light === 'yellow' ? '有件小事要看一眼' : '一切正常';
+    var say = paused ? '这段时间什么都不记，到点自动恢复' : (light === 'green' ? '正在帮你记着今天' : '别的都照常在记');
+    var html = '';
+
+    html += '<div class="top"><div class="hello"><b>' + hello(now) + '</b><span>' + dateLine(now) + '</span></div>' +
+            '<button class="gear" data-act="settings" aria-label="设置">' + ICON.gear + '</button></div>';
+
+    html += '<section class="hero ' + cls + '"><div class="hero-row"><div class="pulse"><i></i><i></i><b></b></div><div><h1>' + esc(h1) + '</h1><p class="say">' + esc(say) + '</p></div></div>';
+    if (!paused && problems.length) {
+      html += '<div class="fix"><b>' + esc(problems[0].text) + '</b>对电脑上的 AI 助手说一句「检查一下 Daily Pilot」，它会帮你修好。</div>';
+    }
+    if (paused) html += '<button class="resume" data-act="resume">现在就恢复</button>';
+    html += '<p class="upd">' + (rep.t ? hm(rep.t) + ' 更新' : '') + '</p></section>';
+
+    /* 今天记了什么 */
+    var notif = recs.notif && recs.notif.today != null ? recs.notif.today : null;
+    var rec = recs.rec || s.rec || {};
+    var recOn = !!rec.enabled && rec.state !== 'off';
+    var loc = recs.location && recs.location.age_s != null ? recs.location.age_s : null;
+    var len = recLen(rec.today_rec_ms);
+    var nums = (s.story || {}).numbers;
+    if (nums && nums.days > 0) {
+      /* 有连环画以后，开头说的是「已经有了什么」：连着记了几天、这周画了多少、替你勾掉了几件事 */
+      html += '<div class="stats">' +
+        '<div class="stat"><b>' + nums.streak + '<small>天</small></b><span>' + (nums.streak > 1 ? '连着记下来' : '已经记下') + '</span></div>' +
+        '<div class="stat"><b>' + nums.week_panels + '<small>个</small></b><span>这周的片段</span></div>' +
+        '<div class="stat"><b>' + nums.done + '<small>件</small></b><span>帮你勾掉的事</span></div>' +
+        '</div>';
+    } else
+    html += '<div class="stats">' +
+      '<div class="stat' + (notif == null ? ' is-off' : '') + '"><b>' + (notif == null ? '没开' : notif + '<small>条</small>') + '</b><span>今天的通知</span></div>' +
+      '<div class="stat' + (recOn ? '' : ' is-off') + '"><b>' + (recOn ? len[0] + '<small>' + len[1] + '</small>' : '没开') + '</b><span>今天的录音</span></div>' +
+      '<div class="stat' + (loc == null ? ' is-off' : '') + '"><b>' + (loc == null ? '还没有' : (loc < 600 ? '<small style="font-size:17px;color:inherit">刚更新</small>' : esc(ago(loc * 1000).replace(' ', '<small>').replace('前', '前</small>')))) + '</b><span>去过的地方</span></div>' +
+      '</div>';
+
+    /* 最新一篇连环画 */
+    var st = s.story || {};
+    html += '<section class="card comic">' + ICON.plane + '<h2>' + (st.demo ? '先看看示例<em class="demo">示例</em>' : '最新一篇连环画') + '</h2>';
+    if (st.latest) {
+      html += '<p class="big">' + (st.title ? '《' + esc(st.title) + '》' : dayCn(st.latest) + '的连环画') + '</p>' +
+              '<p class="note">' + (st.demo ? '这是一周的示例内容。你自己的第一篇整理完，会自动把它换掉。' : dayCn(st.latest) + ' · 每天中午和晚上自动更新') +
+              '</p><div class="gos"><button class="go" data-act="story">去看看</button>' +
+              (st.play ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.play) + '">▶ 放映</button>' : '') +
+              (st.poster ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.poster) + '">存成海报</button>' : '') + '</div>';
+    } else {
+      html += '<p class="big">第一篇还在路上</p><p class="note">电脑上的 AI 助手整理完第一天，画好的连环画就会出现在这里。想现在就看，对它说一句「整理今天」。</p>';
+    }
+    html += '</section>';
+
+    /* 这一周的回顾：每周自动出一页 */
+    var wk = st.week;
+    if (wk && wk.href) {
+      html += '<section class="card week"><h2>这一周的回顾' + (wk.complete ? '<em>新</em>' : '') + '</h2>' +
+              '<p class="big">' + esc(wk.tag || wk.range || '') + '</p>' +
+              '<p class="note">' + (wk.tag && wk.range ? esc(wk.range) + '，' : (wk.complete ? '这一周画完了：' : '这周过到现在：')) + '记了 ' + (wk.days || 0) + ' 天。高光、来往的人、定下的事都在里面。</p>' +
+              '<div class="gos"><button class="go ghost" data-act="page" data-rel="' + esc(wk.href) + '">看这一周</button>' +
+              (wk.play ? '<button class="go ghost" data-act="page" data-rel="' + esc(wk.play) + '">▶ 放映这一周</button>' : '') + '</div></section>';
+    }
+
+    /* 还没做完的事：电脑整理时记下的，做完了它会自己勾掉 */
+    var todos = st.todos || [], open = Math.max(st.todos_open || 0, todos.length);
+    if (todos.length) {
+      html += '<section class="card"><h2>还没做完的事<em>' + open + ' 件</em></h2><ul class="todos">';
+      for (var ti = 0; ti < todos.length && ti < 5; ti++) {
+        var td = todos[ti], age = td.age_days || 0;
+        var when = age <= 0 ? '今天记的' : age === 1 ? '昨天记的' : age + ' 天前记的';
+        html += '<li><i></i><span>' + esc(td.text) + '<small' + (age >= 3 ? ' class="old"' : '') + '>' + when + '</small></span></li>';
+      }
+      html += '</ul><p class="note">' + (open > Math.min(5, todos.length) ? '另外还有 ' + (open - Math.min(5, todos.length)) + ' 件。' : '') +
+              '做完了不用自己勾：电脑上的 AI 助手整理时会从当天的记录里认出来，也可以直接跟它说一声「这件做完了」。</p></section>';
+    }
+
+    /* 录音与暂停 */
+    html += '<section class="card"><h2>录音</h2>';
+    if (!recOn) {
+      html += '<p class="big">没有打开<span class="tag off">关</span></p><p class="note">想把说过的话、打过的电话也画进连环画，对电脑上的 AI 助手说一句「打开录音」。</p>';
+    } else {
+      var recording = rec.state === 'recording';
+      html += '<p class="big">' + (recording ? '正在录' : esc(rec.state_reason || '现在没在录')) + (recording ? '<span class="tag on"><i></i>开</span>' : '') + '</p>' +
+              '<p class="note">不方便录的时候，可以先停一会儿。</p>';
+    }
+    if (recOn && !paused) html += '<div class="seg"><button data-act="pause1">暂停 1 小时</button><button data-act="pauseday">今天先不录</button></div>';
+    html += '</section>';
+
+    /* 和电脑的连接 */
+    html += '<section class="card"><h2>和电脑的连接</h2>';
+    var pull = sync.last_pull_ms || 0;
+    if (pull > 0) {
+      var late = now - pull > 24 * 3600000;
+      html += '<p class="big">电脑 ' + esc(ago(now - pull)) + '来取过内容</p>' +
+              '<p class="note' + (late ? ' is-warn' : '') + '">' + (late ? '有一阵子没来取了。打开电脑、和手机连同一个 Wi-Fi 就会自动补上；这期间手机会先替你存着，最多一个月。' : '电脑每半小时会自动来取一次，不用管它。') + '</p>';
+    } else {
+      html += '<p class="big">电脑还没有来取过</p><p class="note">装好以后，电脑每半小时会自动来取一次。电脑关着的时候，手机先替你存着。</p>';
+    }
+    html += '</section>';
+
+    html += '<div class="rows">' +
+      '<button class="row" data-act="settings"><span class="ico">' + ICON.sliders + '</span><span class="t">设置<small>录音、在家不录、通知这些开关</small></span><span class="chev">›</span></button>' +
+      '<button class="row" data-act="pro"><span class="ico">' + ICON.layers + '</span><span class="t">专业模式<small>看全部细节和每个开关，随时能切回来</small></span><span class="chev">›</span></button>' +
+      '</div>';
+    html += '<p class="foot">Daily Pilot' + (s.version ? ' v' + esc(s.version) : '') + '<br>所有内容只存在你自己的手机和电脑上</p>';
+    app.innerHTML = html;
+  }
+
+  var last = '';
+  function load() {
+    var s = MOCK;
+    if (HAS) { try { s = JSON.parse(window.DP.state()); } catch (e) { return; } }
+    var sig = JSON.stringify([s.pause_until_ms, s.skin, s.story, s.report && [s.report.light, s.report.problems, s.report.records, s.report.sync], Math.floor((s.now || 0) / 60000)]);
+    if (sig === last) return;      /* 没变就不重画，正在点的按钮不会被打断 */
+    last = sig;
+    render(s);
+  }
+  app.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!b || !HAS) return;
+    var a = b.getAttribute('data-act');
+    if (a === 'settings') window.DP.openSettings();
+    else if (a === 'story') window.DP.openStory();
+    else if (a === 'page') window.DP.openPage(b.getAttribute('data-rel') || '');
+    else if (a === 'pro') window.DP.setMode(true);
+    else if (a === 'pause1') window.DP.pause(1);
+    else if (a === 'pauseday') window.DP.pause(2);
+    else if (a === 'resume') window.DP.pause(0);
+    setTimeout(function () { last = ''; load(); }, 700);
+  });
+  window.dpRefresh = function () { last = ''; load(); };
+  load();
+  setInterval(function () { if (!document.hidden) load(); }, 5000);
+})();
+</script>
+</body>
+</html>

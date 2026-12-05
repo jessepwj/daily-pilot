@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>我的连环画册</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="hero">
+    {{#cover_img}}<div class="hero-art"><img src="{{{cover_img}}}" alt=""></div>{{/cover_img}}
+    <div class="hero-card">
+      {{#avatar_img}}<img class="hero-avatar" src="{{{avatar_img}}}" alt="">{{/avatar_img}}
+      <div>
+        <h1>我的连环画册</h1>
+        <p>{{intro}}{{#has_days}}已经画了 <b>{{total_days}}</b> 天。{{/has_days}}</p>
+      </div>
+    </div>
+  </header>
+
+  {{^has_days}}
+  <p class="empty">还没有画好的一天。等第一次整理完成，这里就会出现第一篇。</p>
+  {{/has_days}}
+
+  {{#play_href}}
+  <a class="gal go" href="{{play_href}}"><b>▶ 放映 {{play_label}}</b><span>自己播一遍，一分钟看完</span><i aria-hidden="true">›</i></a>
+  {{/play_href}}
+  {{#gallery_href}}
+  <a class="gal" href="{{gallery_href}}"><b>换个画法看看</b><span>同一天，{{look_count}} 种画法，点进去挑一种</span><i aria-hidden="true">›</i></a>
+  {{/gallery_href}}
+
+  {{#has_weeks}}
+  <section class="month weeks">
+    <h2><span>每周回顾</span></h2>
+    <div class="wks">
+      {{#weeks}}
+      <a class="wkc" href="{{href}}"><small>{{label}} · {{days}} 天</small><strong>{{tag}}</strong><span>{{range}}</span></a>
+      {{/weeks}}
+    </div>
+  </section>
+  {{/has_weeks}}
+
+  {{#months}}
+  <section class="month">
+    <h2><span>{{month}}</span></h2>
+    <div class="days">
+      {{#days}}
+      <a class="day" href="{{href}}">
+        <span class="day-tag"><b>{{day_num}}</b>{{weekday}}</span>
+        <div class="day-art">{{#thumb}}<img src="{{{thumb}}}" alt="" loading="lazy">{{/thumb}}</div>
+        <div class="day-text">
+          <strong>{{title}}</strong>
+          <small>{{panel_count}} 格{{#mood}} · {{mood}}{{/mood}}</small>
+        </div>
+      </a>
+      {{/days}}
+    </div>
+  </section>
+  {{/months}}
+
+  <footer class="foot">这些内容只保存在你自己的设备上 · Daily Pilot</footer>
+</div>
+</body>
+</html>

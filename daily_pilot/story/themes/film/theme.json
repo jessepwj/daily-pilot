@@ -1,0 +1,10 @@
+{
+  "id": "film",
+  "name": "放映厅",
+  "description": "深色银幕、宽幅镜头与片尾字幕，把一天放成一部私人电影。",
+  "suits": "适合晚上回看、情绪起伏明显，或忙累一天后想安静看完的一天。",
+  "audience": "simple",
+  "order": 40,
+  "taste": "clean",
+  "reveal": "article.scene, section.highlight, section.decisions, section.end-card, section.credits, section.next-episode"
+}

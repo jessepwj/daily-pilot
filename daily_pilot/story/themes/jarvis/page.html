@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#02060F">
+<title>{{date_cn}} · {{title}}</title>
+<style>{{{css}}}</style>
+</head>
+<body class="theme-jarvis pack-{{pack_id}}{{#quiet_day}} is-quiet{{/quiet_day}}">
+
+<canvas class="fx" id="fx" aria-hidden="true"></canvas>
+
+{{! 开场：一秒多的启动画面，纯 CSS，自己消失；不执行脚本也不会挡住内容 }}
+<div class="boot" aria-hidden="true">
+  <div class="boot-ring"><i></i><i></i><i></i></div>
+  <p class="boot-text">正在调出 <b>{{date_cn}}</b> 的记录</p>
+  <div class="boot-bar"><i></i></div>
+</div>
+
+<div class="shell">
+
+  {{^standalone}}
+  <nav class="top" aria-label="导航">
+    {{#album_href}}<a class="top-album" href="{{album_href}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v5H4zM13 14h7v5h-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>全部日子</a>{{/album_href}}
+    {{#has_theme_switch}}
+    <div class="looks" role="list" aria-label="换个样式">
+      {{#themes}}<a role="listitem" class="look{{#active}} is-on{{/active}}" href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/themes}}
+    </div>
+    {{/has_theme_switch}}
+  </nav>
+  {{/standalone}}
+
+  <header class="hero">
+    <div class="hud-row">
+      <span class="hud-l"><i class="dot"></i>DAILY BRIEFING</span>
+      <span class="hud-r">LOG <b>{{issue_no}}</b> / {{total_days}}</span>
+    </div>
+
+    <div class="core" aria-hidden="true">
+      <div class="floor"></div>
+      <div class="halo"></div>
+      <svg class="orbit-text" viewBox="0 0 400 400">
+        <defs><path id="jv-orbit" d="M200,200 m-186,0 a186,186 0 1,1 372,0 a186,186 0 1,1 -372,0"/></defs>
+        <text><textPath href="#jv-orbit" startOffset="0">DAILY PILOT · PERSONAL LOG · {{date}} · {{weekday}} · DAILY PILOT · PERSONAL LOG · {{date}} · ALL SYSTEMS NOMINAL ·</textPath></text>
+      </svg>
+      <div class="ring ticks"></div>
+      <div class="ring hours"></div>
+      <div class="ring arc-a"></div>
+      <div class="ring arc-b"></div>
+      <div class="ring dash"></div>
+      <div class="ring span" id="jv-span"></div>
+      <div class="ring sweep"></div>
+      <div class="dial-labels"><span class="h00">00</span><span class="h06">06</span><span class="h12">12</span><span class="h18">18</span></div>
+      <div class="nodes">
+        {{#panels}}{{#has_time}}<a class="node" href="#p{{n}}" style="--pct:{{day_pct}}" data-pct="{{day_pct}}" tabindex="-1"><i></i></a>{{/has_time}}{{/panels}}
+      </div>
+      <div class="core-mid">
+        <span class="core-kicker">{{year}}</span>
+        <span class="core-date">{{month_num}}<i>.</i>{{day_num}}</span>
+        <span class="core-week">{{weekday}}</span>
+      </div>
+    </div>
+
+    <p class="hello"><span class="caret">›</span>已为你调出这一天。{{#time_span}}记录从 <b>{{first_time}}</b> 到 <b>{{last_time}}</b>。{{/time_span}}{{^time_span}}{{#first_time}}这天只记下 <b>{{first_time}}</b> 的一件事。{{/first_time}}{{/time_span}}</p>
+    <h1 class="title">{{{title_html}}}</h1>
+    {{#mood}}<p class="mood"><span>今日状态</span>{{mood}}</p>{{/mood}}
+
+    {{#has_stats}}
+    <div class="stats">
+      {{#stats}}<div class="stat"><b data-count="{{value}}">{{value}}</b><span>{{label}}</span></div>{{/stats}}
+    </div>
+    {{/has_stats}}
+
+    {{#summary}}<p class="summary">{{summary}}</p>{{/summary}}
+  </header>
+
+  {{#highlight}}
+  <section class="hl reveal" aria-label="今日高光">
+    <div class="hl-tag"><i></i>今日高光<small>HIGHLIGHT</small></div>
+    <p>{{{highlight_html}}}</p>
+  </section>
+  {{/highlight}}
+
+  {{#panel_count}}
+  <div class="sec-head reveal"><b>今日影像</b><small>HOLO RECORDS · {{panel_count}}</small><i></i></div>
+  {{/panel_count}}
+
+  <main class="feed">
+    {{#panels}}
+    <article class="panel reveal is-{{side}}" id="p{{n}}">
+      <div class="p-head">
+        <span class="p-no">{{n}}</span>
+        {{#has_time}}<span class="p-time">{{time}}</span>{{/has_time}}
+        <span class="p-tag">{{scene_label}}</span>
+        <span class="p-rec"><i></i>REC</span>
+      </div>
+      <figure class="holo from-{{img_pack}}">
+        <img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}">
+        <span class="scan"></span>
+        <span class="cn tl"></span><span class="cn tr"></span><span class="cn bl"></span><span class="cn br"></span>
+      </figure>
+      <div class="p-body">
+        <p class="cap">{{{caption_html}}}</p>
+        {{#say}}
+        <blockquote class="voice">
+          <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <p>「{{{say_html}}}」</p>
+          {{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}
+        </blockquote>
+        {{/say}}
+      </div>
+    </article>
+    {{/panels}}
+  </main>
+
+  {{#has_people}}
+  <section class="block reveal" aria-label="今天来往的人">
+    <div class="sec-head"><b>今天来往的人</b><small>PEOPLE · {{people_count}}</small><i></i></div>
+    <ul class="people">
+      {{#people}}
+      <li class="person">
+        <span class="face"><i>{{initial}}</i></span>
+        <div><b>{{name}}</b>{{#note}}<p>{{note}}</p>{{/note}}</div>
+      </li>
+      {{/people}}
+    </ul>
+  </section>
+  {{/has_people}}
+
+  {{#has_decisions}}
+  <section class="block reveal" aria-label="今天定下的事">
+    <div class="sec-head"><b>今天定下的事</b><small>DECISIONS · {{decision_count}}</small><i></i></div>
+    <ol class="decisions">
+      {{#decisions}}<li><span class="lock" aria-hidden="true"></span><p>{{text}}</p></li>{{/decisions}}
+    </ol>
+  </section>
+  {{/has_decisions}}
+
+  {{#has_done}}
+  <section class="block reveal" aria-label="今天做完的事">
+    <div class="sec-head"><b>今天做完的事</b><small>DONE · {{done_count}}</small><i></i></div>
+    <ol class="decisions">
+      {{#done}}<li><span class="lock" aria-hidden="true"></span><p>{{text}}</p></li>{{/done}}
+    </ol>
+  </section>
+  {{/has_done}}
+
+  {{#has_todos}}
+  <section class="block reveal" aria-label="接下来要做的">
+    <div class="sec-head"><b>接下来要做的</b><small>TO DO · {{todo_count}}</small><i></i></div>
+    <ul class="todos">
+      {{#todos}}<li{{#carried}} class="is-carried"{{/carried}}><span class="box" aria-hidden="true"></span><p>{{text}}</p></li>{{/todos}}
+    </ul>
+  </section>
+  {{/has_todos}}
+
+  <section class="end reveal">
+    <figure class="holo end-holo from-{{pack_id}}">
+      <img src="{{{goodnight_img}}}" alt="" style="object-position:{{goodnight_focus}}">
+      <span class="scan"></span>
+    </figure>
+    <p class="end-kicker">今日汇报完毕<small>END OF BRIEFING</small></p>
+    <p class="end-text">{{{closing_html}}}</p>
+  </section>
+
+  {{^standalone}}
+  <nav class="pager" aria-label="翻页">
+    {{#prev_href}}<a class="pg prev" href="{{prev_href}}"><small>前一天</small><b>{{prev_label}}</b></a>{{/prev_href}}
+    {{^prev_href}}<span class="pg prev is-off"><small>前一天</small><b>没有更早的了</b></span>{{/prev_href}}
+    {{#next_href}}<a class="pg next" href="{{next_href}}"><small>后一天</small><b>{{next_label}}</b></a>{{/next_href}}
+    {{^next_href}}<span class="pg next is-off"><small>后一天</small><b>这是最新的一篇</b></span>{{/next_href}}
+  </nav>
+  <div class="links">
+    {{#album_href}}<a href="{{album_href}}">翻看全部日子</a>{{/album_href}}
+    {{#detail_href}}<a href="{{detail_href}}">查看这一天的详细记录</a>{{/detail_href}}
+  </div>
+  {{/standalone}}
+
+  <footer class="foot">
+    <span>DAILY PILOT</span><i></i><span>{{pack_name}} · 全息终端</span><i></i><span>只存在你自己的设备上</span>
+  </footer>
+</div>
+
+<script>{{{js}}}</script>
+</body>
+</html>

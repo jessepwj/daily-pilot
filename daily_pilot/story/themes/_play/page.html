@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>{{page_title}}</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage" id="stage" data-skin="{{skin}}">
+    <div class="bars" id="bars"></div>
+    <div class="hud">
+      <span class="hud-l">{{#avatar_img}}<img src="{{{avatar_img}}}" alt="">{{/avatar_img}}<b id="hud-t">{{hud_title}}</b></span>
+      <span class="hud-r"><button type="button" id="b-pause">暂停</button>{{#back_href}}<a href="{{back_href}}" aria-label="关闭">✕</a>{{/back_href}}</span>
+    </div>
+    <div id="cards"></div>
+    <p class="hint">点右边下一张 · 点左边上一张 · 按住不放可以暂停</p>
+    <button type="button" class="tap" id="b-tap" hidden>▶ 播放</button>
+  </div>
+</div>
+<script type="application/json" id="play-data">{{{data_json}}}</script>
+<script>{{{js}}}</script>
+</body>
+</html>

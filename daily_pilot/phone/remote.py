@@ -44,7 +44,7 @@ def check_pc_tailscale() -> dict[str, Any]:
                 "Windows 可运行 `winget install Tailscale.Tailscale`（或官网下载）；macOS 可从官网/App Store 安装 Tailscale。"
             ),
         }
-    p = subprocess.run([cli, "ip", "-4"], capture_output=True, text=True, timeout=8)
+    p = subprocess.run([cli, "ip", "-4"], capture_output=True, text=True, errors="replace", timeout=8)
     ips = [line.strip() for line in p.stdout.splitlines() if re.match(r"^100\.\d+\.\d+\.\d+$", line.strip())]
     if p.returncode == 0 and ips:
         return {"ok": True, "installed": True, "cli": cli, "ip": ips[0]}

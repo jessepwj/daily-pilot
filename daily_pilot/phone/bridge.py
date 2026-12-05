@@ -90,7 +90,7 @@ def _http_download(host: str, port: int, token: str, rel_path: str, dest: Path, 
 def _arp_lan_candidates() -> list[str]:
     """Read local ARP neighbors for fast DHCP IP rediscovery if the phone changed LAN IP."""
     try:
-        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=4)
+        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, errors="replace", timeout=4)
         ips = re.findall(r"\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b", proc.stdout)
         seen: set[str] = set()
         out: list[str] = []

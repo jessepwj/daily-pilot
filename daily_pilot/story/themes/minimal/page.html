@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{date_cn}} · {{title}}｜一日一页</title>
+  <style>{{{css}}}</style>
+</head>
+<body>
+<div class="page">
+  <header class="mast">
+    <div class="imprint"><i aria-hidden="true"></i>一日一页 <small lang="en">Daily Pilot</small></div>
+    {{^standalone}}{{#album_href}}<a class="index-link" href="{{album_href}}">画册目录 <span aria-hidden="true">↗</span></a>{{/album_href}}{{/standalone}}
+  </header>
+  {{^standalone}}{{#has_theme_switch}}
+  <nav class="editions" aria-label="切换样式"><span>样式</span>{{#themes}}{{#href}}<a href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/href}}{{/themes}}</nav>
+  {{/has_theme_switch}}{{/standalone}}
+
+  <main>
+    <header class="lead">
+      <time class="calendar" datetime="{{date}}" aria-label="{{year}}年{{date_cn}} {{weekday}}">
+        <span class="day">{{day_num}}</span>
+        <span class="dateline"><span>{{year}} / {{month_num}}</span><b>{{weekday}}</b></span>
+      </time>
+      <div class="lead-copy">
+        <div class="kicker">日记<span aria-hidden="true"> / </span><span lang="en">DAYBOOK</span>{{#mood}}<span class="mood">心情 · {{mood}}</span>{{/mood}}</div>
+        <h1>{{{title_html}}}</h1>
+        {{#summary}}<p class="intro">{{summary}}</p>{{/summary}}
+      </div>
+    </header>
+
+    <section class="journal" aria-labelledby="scenes">
+      <div class="section-head"><h2 id="scenes">今日片段</h2><span>{{^quiet_day}}共 {{panel_count}} 则{{/quiet_day}}{{#quiet_day}}{{protagonist}}手记{{/quiet_day}}</span></div>
+      <ol class="entries">
+        {{#panels}}
+        <li class="entry">
+          <div class="entry-ref"><span class="ordinal" aria-label="片段 {{n}}">{{n}}</span>{{#time}}<time>{{time}}</time>{{/time}}</div>
+          <div class="entry-text"><p>{{caption}}</p>
+            {{#say}}<blockquote>{{say}}{{#speaker}}<cite>{{speaker}}</cite>{{/speaker}}</blockquote>{{/say}}
+          </div>
+          {{#img}}<img class="plate" width="180" height="120" src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}">{{/img}}
+        </li>
+        {{/panels}}
+      </ol>
+    </section>
+
+    {{#highlight}}<aside class="pull"><h2>今日高光</h2><p>{{highlight}}</p></aside>{{/highlight}}
+
+    {{#has_decisions}}<section class="register"><h2>定下来的事 <small>{{decision_count}}</small></h2><ol class="numbered">{{#decisions}}<li>{{text}}</li>{{/decisions}}</ol></section>{{/has_decisions}}
+    {{#has_todos}}<section class="register"><h2>接下来要做 <small>{{todo_count}}</small></h2><ul class="tasks">{{#todos}}<li>{{text}}</li>{{/todos}}</ul></section>{{/has_todos}}
+    {{#has_people}}<section class="register"><h2>今日遇见 <small>{{people_count}}</small></h2><ul class="people">{{#people}}<li><strong>{{name}}</strong>{{#note}}<span>{{note}}</span>{{/note}}</li>{{/people}}</ul></section>{{/has_people}}
+
+    <section class="closing"><h2>页末</h2><p>{{closing}}</p><div class="colophon">{{protagonist}} 记 <span aria-hidden="true">/</span> {{date}}</div></section>
+  </main>
+  <footer>
+    {{^standalone}}
+    <nav class="pager" aria-label="翻阅画册">{{#prev_href}}<a href="{{prev_href}}">← 上一篇</a>{{/prev_href}}{{#detail_href}}<a href="{{detail_href}}">查看详细记录 ↗</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">下一篇 →</a>{{/next_href}}</nav>
+    {{/standalone}}
+    <div class="endline"><span>一日一页 · Daily Pilot</span><span>{{date}}</span></div>
+  </footer>
+</div>
+</body>
+</html>

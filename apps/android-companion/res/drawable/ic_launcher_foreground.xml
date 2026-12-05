@@ -1,14 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 图标：一圈是「一天」，留个缺口，纸飞机从这里飞出去；琥珀色的点是今天 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round"
-        android:pathData="M24,58 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0"/>
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round"
-        android:pathData="M56,58 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0"/>
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round"
-        android:pathData="M52,54 Q54,50 56,54"/>
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round"
-        android:pathData="M24,52 L17,48 M84,52 L91,48"/>
-    <path android:fillColor="#4ADE80"
-        android:pathData="M54,30 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
+    <group android:scaleX="0.86" android:scaleY="0.86" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M71.6,34.6 A25,25 0 1 0 77.2,45.6" android:strokeWidth="5.2" android:strokeLineCap="round" android:fillColor="#00000000">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="24" android:startY="84" android:endX="84" android:endY="24">
+                    <item android:offset="0" android:color="#FFFFB454"/>
+                    <item android:offset="0.45" android:color="#FF62E6FF"/>
+                    <item android:offset="1" android:color="#FF2A8BFF"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#FFFFB454" android:pathData="M33.3,67.4 m-4.6,0 a4.6,4.6 0 1,0 9.2,0 a4.6,4.6 0 1,0 -9.2,0"/>
+        <path android:fillColor="#FFFFF4DF" android:pathData="M33.3,67.4 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M84,24 L40,44.5 L56.5,53 Z"/>
+        <path android:fillColor="#FFCFEFFF" android:pathData="M84,24 L56.5,53 L63,69.5 Z"/>
+        <path android:fillColor="#FF8FD8F5" android:pathData="M56.5,53 L58.2,62.6 L63.2,58 Z"/>
+    </group>
 </vector>

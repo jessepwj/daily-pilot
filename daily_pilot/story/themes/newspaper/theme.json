@@ -1,0 +1,10 @@
+{
+  "id": "newspaper",
+  "name": "小报",
+  "description": "把今天印成你一个人的头版：大字头条、图文短讯，旁边夹一栏别忘了的事。",
+  "suits": "适合事情多、决定多、人物多的一天，尤其适合想迅速翻看重点和备忘的人。",
+  "audience": "simple",
+  "order": 30,
+  "taste": "clean",
+  "reveal": "figure.front-photo, article.dispatch, aside.desk > *, footer.colophon"
+}

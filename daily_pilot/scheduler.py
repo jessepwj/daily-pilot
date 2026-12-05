@@ -60,7 +60,7 @@ def _install_windows(minutes: int) -> dict[str, Any]:
         "/TR",
         tr,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20)
     return {
         "ok": proc.returncode == 0,
         "platform": "Windows",
@@ -73,7 +73,8 @@ def _install_windows(minutes: int) -> dict[str, Any]:
 
 
 def _install_macos(minutes: int) -> dict[str, Any]:
-    py = str(Path(sys.executable).resolve())
+    # Not `.resolve()`: the venv's own python keeps optional extras (local speech-to-text, voiceprint) importable.
+    py = str(Path(sys.executable).absolute())
     log_dir = home_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     plist_dir = Path.home() / "Library" / "LaunchAgents"
@@ -111,7 +112,7 @@ def _install_macos(minutes: int) -> dict[str, Any]:
     plist_path.write_text(plist_xml, encoding="utf-8")
     uid = os.getuid()
     subprocess.run(["launchctl", "bootout", f"gui/{uid}/{MAC_LABEL}"], capture_output=True)
-    proc = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], capture_output=True, text=True)
+    proc = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], capture_output=True, text=True, errors="replace")
     return {
         "ok": proc.returncode == 0,
         "platform": "Darwin",
@@ -125,7 +126,7 @@ def _install_macos(minutes: int) -> dict[str, Any]:
 def uninstall_scheduler() -> dict[str, Any]:
     system = platform.system()
     if system == "Windows":
-        proc = subprocess.run(["schtasks", "/Delete", "/F", "/TN", WIN_TASK_NAME], capture_output=True, text=True)
+        proc = subprocess.run(["schtasks", "/Delete", "/F", "/TN", WIN_TASK_NAME], capture_output=True, text=True, errors="replace")
         return {"ok": proc.returncode == 0, "platform": "Windows", "stderr": proc.stderr.strip()}
     if system == "Darwin":
         plist_path = Path.home() / "Library" / "LaunchAgents" / f"{MAC_LABEL}.plist"
@@ -140,7 +141,7 @@ def uninstall_scheduler() -> dict[str, Any]:
 def scheduler_status() -> dict[str, Any]:
     system = platform.system()
     if system == "Windows":
-        proc = subprocess.run(["schtasks", "/Query", "/TN", WIN_TASK_NAME], capture_output=True, text=True)
+        proc = subprocess.run(["schtasks", "/Query", "/TN", WIN_TASK_NAME], capture_output=True, text=True, errors="replace")
         return {"installed": proc.returncode == 0, "platform": "Windows", "task_name": WIN_TASK_NAME}
     if system == "Darwin":
         plist_path = Path.home() / "Library" / "LaunchAgents" / f"{MAC_LABEL}.plist"

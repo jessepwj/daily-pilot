@@ -244,7 +244,7 @@ public class CamService extends Service {
     }
 
     private void goForeground() {
-        if (lastNotif == null) lastNotif = buildNotif("Daily Pilot · 运行中", "正在后台守护与同步", "");
+        if (lastNotif == null) lastNotif = buildNotif("Daily Pilot 正在帮你记着今天", "通知和去过的地方都在记", "");
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             try {
                 Cfg cur = Cfg.load(this);
@@ -270,6 +270,9 @@ public class CamService extends Service {
     /** 每轮结束刷新常驻通知：标题行就是「状态 · 眼镜电量 · 连接」，正文第二层写细节；同样的话写进 summary.txt 给界面看。 */
     private void updateStatusNotification(long next) {
         try {
+            Cfg cur = null;
+            try { cur = Cfg.load(this); } catch (Throwable ignored) { }
+            if (cur == null || !cur.glassOn()) { plainStatusNotification(); return; }   // 没接眼镜的普通用户：常驻通知只说人话
             long now = System.currentTimeMillis();
             long lastShot = sp.getLong("lastShot", 0);
             String state, why;
@@ -299,6 +302,31 @@ public class CamService extends Service {
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, lastNotif);
             try (java.io.FileOutputStream w = new java.io.FileOutputStream(new java.io.File(Store.root(this), "summary.txt"))) {
                 w.write((hm(now) + " 更新\n" + title + "\n" + l1 + "\n" + l2 + "\n程序在后台正常运行，不是停了\n").getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * 没接眼镜时的常驻通知（绝大多数用户都是这种）：一句话说清现在在记什么，第二行放最新一篇连环画的名字，点开就是连环画页。
+     * 不出现「眼镜」「拍照」「配置」这些词。
+     */
+    private void plainStatusNotification() {
+        try {
+            long now = System.currentTimeMillis();
+            String l1 = "通知和去过的地方都在记";
+            try {
+                JSONObject rec = Rec.status(this);
+                String st = rec == null ? "off" : rec.optString("state", "off");
+                if ("recording".equals(st)) l1 = "正在录音 · 通知和去过的地方也在记";
+                else if ("night".equals(st)) l1 = "夜里不录音 · 通知和去过的地方照常在记";
+                else if ("starting".equals(st)) l1 = "录音正在启动 · 通知和去过的地方都在记";
+                else if (!"off".equals(st)) l1 = "录音暂停中 · 通知和去过的地方照常在记";
+            } catch (Throwable ignored) { }
+            String l2 = StoryView.latestLine(this);
+            lastNotif = buildNotif("Daily Pilot 正在帮你记着今天", l1, l2);
+            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, lastNotif);
+            try (java.io.FileOutputStream w = new java.io.FileOutputStream(new java.io.File(Store.root(this), "summary.txt"))) {
+                w.write((hm(now) + " 更新\n" + l1 + "\n" + l2 + "\n程序在后台正常运行，不是停了\n").getBytes("UTF-8"));
             }
         } catch (Throwable ignored) { }
     }

@@ -30,7 +30,7 @@ import java.util.concurrent.Executors;
  * 安全边界：
  * 1. 只有配置了长度 >= 16 的 `bridge_token` 时才会启动（默认不开启、不开端口）；
  * 2. 只接受私网 / Tailscale / 本机来源 IP（10/8、172.16/12、192.168/16、100.64/10、127/8），公网来源直接断开；
- * 3. 每个请求强制校验 `X-DailyPilot-Token`（常量时间比较）；
+ * 3. 每个请求强制校验 `X-DailyPilot-Token`（也认旧名 `X-Bridge-Token`），常量时间比较；
  * 4. 文件读取严格限制在伴侣 App 自己的 `files/` 目录内（防路径穿越）。
  */
 final class PcBridge {
@@ -167,6 +167,7 @@ final class PcBridge {
 
             // Constant-time token verification
             String tok = headers.get("x-dailypilot-token");
+            if (tok == null || tok.isEmpty()) tok = headers.get("x-bridge-token");   // 旧版电脑端脚本用的名字
             String expected = activeToken;
             if (tok == null || expected.isEmpty() || !MessageDigest.isEqual(tok.getBytes("UTF-8"), expected.getBytes("UTF-8"))) {
                 sendJson(out, 403, err("unauthorized"));
@@ -190,6 +191,12 @@ final class PcBridge {
             // Binary streaming route for wireless OTA APK self-update (token + private IP already verified above)
             if ("POST".equals(httpMethod) && "/update/upload".equals(path)) {
                 handleApkUpload(ctx, bis, contentLen, out);
+                return;
+            }
+
+            // Binary streaming route: the PC sends one file of the rendered comic (html / picture) into files/story/
+            if ("POST".equals(httpMethod) && "/story/put".equals(path)) {
+                handleStoryPut(ctx, bis, contentLen, q.get("path"), out);
                 return;
             }
 
@@ -238,6 +245,34 @@ final class PcBridge {
                 sendJson(out, 200, res);
                 return;
             }
+            case "/story/list": {
+                // 手机里现在有哪些连环画文件（路径相对 story/），电脑据此只送变了的
+                sendJson(out, 200, storyList(ctx));
+                return;
+            }
+            case "/story/done": {
+                // 一批文件送完：记下最新一天，按需删掉电脑那边已经没有的旧文件，再发一条「画好了」的通知
+                if (!"POST".equals(httpMethod)) { sendJson(out, 405, err("post required")); return; }
+                JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
+                sendJson(out, 200, storyDone(ctx, b));
+                return;
+            }
+            case "/write-meta": {
+                // 旧版电脑端脚本回写「已确认拉取」清单用的接口，只许写这两个固定文件
+                if (!"POST".equals(httpMethod)) { sendJson(out, 405, err("post required")); return; }
+                JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
+                String rel = b.optString("path", "").trim();
+                if (!"confirmed/app_pull.txt".equals(rel) && !"mac_seen.json".equals(rel)) {
+                    sendJson(out, 403, err("meta path not allowed: " + rel));
+                    return;
+                }
+                File f = resolveSafeFile(ctx, rel);
+                if (f == null) { sendJson(out, 400, err("bad path")); return; }
+                byte[] data = b.optString("content", "").getBytes("UTF-8");
+                writeAtomic(f, data);
+                sendJson(out, 200, new JSONObject().put("ok", true).put("path", rel).put("bytes", data.length));
+                return;
+            }
             case "/files": {
                 String rel = q.get("dir");
                 JSONObject res = listFilesRecursive(ctx, rel == null ? "" : rel);
@@ -249,7 +284,9 @@ final class PcBridge {
                 if (rel == null || rel.isEmpty()) { sendJson(out, 400, err("missing path")); return; }
                 File f = resolveSafeFile(ctx, rel);
                 if (f == null || !f.isFile()) { sendJson(out, 404, err("not found")); return; }
-                sendFile(out, f);
+                long offset = 0;   // 断点续传：大文件传到一半断了，电脑从已收到的位置接着要
+                try { if (q.containsKey("offset")) offset = Math.max(0L, Long.parseLong(q.get("offset"))); } catch (Exception ignored) { }
+                sendFile(out, f, offset);
                 return;
             }
             case "/a11y/look": {
@@ -404,6 +441,156 @@ final class PcBridge {
         sendJson(out, 200, res);
     }
 
+    private static void writeAtomic(File f, byte[] data) throws Exception {
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, f.getName() + ".tmp");
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) { fos.write(data); }
+        if (!tmp.renameTo(f)) {
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) { fos.write(data); }
+            tmp.delete();
+        }
+    }
+
+    /** story/ 里允许出现的文件：网页、插画、清单。别的一律不收。 */
+    private static boolean storyNameOk(String rel) {
+        if (rel == null || rel.isEmpty() || rel.length() > 200) return false;
+        String low = rel.toLowerCase(Locale.US);
+        return low.endsWith(".html") || low.endsWith(".webp") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".json") || low.endsWith(".css") || low.endsWith(".js") || low.endsWith(".woff2");
+    }
+
+    private static void handleStoryPut(Context ctx, BufferedInputStream bis, long contentLen, String rel, OutputStream out) throws Exception {
+        long max = 12L * 1024 * 1024;
+        if (contentLen < 0 || contentLen > max) { sendJson(out, 400, err("文件大小不合法：" + contentLen)); return; }
+        File dst = storyNameOk(rel) ? resolveSafeFile(ctx, StoryView.DIR + "/" + rel) : null;
+        if (dst == null) { sendJson(out, 400, err("bad story path: " + rel)); return; }
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, dst.getName() + ".part");
+        long written = 0;
+        byte[] buf = new byte[32768];
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+            while (written < contentLen) {
+                int r = bis.read(buf, 0, (int) Math.min(buf.length, contentLen - written));
+                if (r < 0) break;
+                fos.write(buf, 0, r);
+                written += r;
+            }
+        }
+        if (written != contentLen) {
+            tmp.delete();
+            sendJson(out, 400, err("传输不完整：" + written + "/" + contentLen));
+            return;
+        }
+        if (dst.exists()) dst.delete();
+        if (!tmp.renameTo(dst)) { tmp.delete(); sendJson(out, 500, err("无法保存 " + rel)); return; }
+        sendJson(out, 200, new JSONObject().put("ok", true).put("path", rel).put("bytes", written));
+    }
+
+    private static JSONObject storyDone(Context ctx, JSONObject b) throws Exception {
+        File root = StoryView.dir(ctx);
+        if (!root.exists()) root.mkdirs();
+        int removed = 0;
+        JSONArray remove = b.optJSONArray("remove");   // 电脑那边已经没有的旧文件，点名删掉
+        if (remove != null) {
+            for (int i = 0; i < remove.length() && i < 20000; i++) {
+                String rel = remove.optString(i, "");
+                File f = storyNameOk(rel) ? resolveSafeFile(ctx, StoryView.DIR + "/" + rel) : null;
+                if (f != null && f.isFile() && f.delete()) removed++;
+            }
+        }
+        JSONArray keep = b.optJSONArray("keep");
+        if (keep != null && keep.length() > 0) {
+            java.util.Set<String> want = new java.util.HashSet<>();
+            for (int i = 0; i < keep.length(); i++) want.add(keep.optString(i, ""));
+            want.add("latest.json");
+            removed = pruneStory(root, root.getCanonicalPath(), want, 0);
+        }
+        String day = b.optString("latest", "");
+        String title = b.optString("title", "");
+        JSONObject info = new JSONObject().put("latest", day).put("title", title).put("updated", System.currentTimeMillis())
+                .put("taste", b.optString("taste", ""));   // 这位用户连环画的口味；「我的」页据此选皮肤
+        if (b.optBoolean("demo", false)) info.put("demo", true);   // 这是示例内容，不是用户自己的日子
+        JSONArray todos = b.optJSONArray("todos");       // 还没做完的事（电脑整理时记下的），「我的」页上列出来
+        if (todos != null) {
+            JSONArray keepTodos = new JSONArray();
+            for (int i = 0; i < todos.length() && keepTodos.length() < 12; i++) {
+                JSONObject t = todos.optJSONObject(i);
+                String text = t == null ? "" : t.optString("text", "").trim();
+                if (text.isEmpty()) continue;
+                if (text.length() > 120) text = text.substring(0, 120);
+                keepTodos.put(new JSONObject().put("text", text).put("day", t.optString("day", "")).put("age_days", t.optInt("age_days", 0)));
+            }
+            info.put("todos", keepTodos).put("todos_open", Math.max(keepTodos.length(), b.optInt("todos_open", 0)));
+        }
+        JSONObject week = b.optJSONObject("week");      // 最新一篇「这一周」回顾：{href, range, days, complete, tag}
+        boolean weekDone = false;
+        if (week != null) {
+            String href = week.optString("href", "");
+            if (href.startsWith("week/") && storyNameOk(href) && resolveSafeFile(ctx, StoryView.DIR + "/" + href) != null) {
+                String tag = week.optString("tag", "").trim();       // 一句话的结论：「先苦后甜的一周」
+                if (tag.length() > 24) tag = tag.substring(0, 24);
+                info.put("week", new JSONObject().put("href", href).put("range", week.optString("range", ""))
+                        .put("days", week.optInt("days", 0)).put("complete", week.optBoolean("complete", false)).put("tag", tag));
+                weekDone = week.optBoolean("complete", false);
+            }
+        }
+        // 两张图在 story/ 里的位置：今天最要紧的那一幕（「画好了」的通知里带上）、主角的小头像（早上的提醒用）
+        String hero = b.optString("hero", ""), avatar = b.optString("avatar", "");
+        if (hero.startsWith("assets/") && storyNameOk(hero) && !hero.contains("..")) info.put("hero", hero); else hero = "";
+        if (avatar.startsWith("assets/") && storyNameOk(avatar) && !avatar.contains("..")) info.put("avatar", avatar);
+        JSONObject nums = b.optJSONObject("numbers");   // 「我的」页开头的三个数：连着记了几天、这周几个片段、勾掉了几件事
+        if (nums != null) {
+            info.put("numbers", new JSONObject().put("streak", Math.max(0, nums.optInt("streak", 0))).put("days", Math.max(0, nums.optInt("days", 0)))
+                    .put("week_panels", Math.max(0, nums.optInt("week_panels", 0))).put("done", Math.max(0, nums.optInt("done", 0))));
+        }
+        writeAtomic(new File(root, "latest.json"), info.toString().getBytes("UTF-8"));
+        StoryWidget.refresh(ctx);                        // 桌面上放了小组件的话，马上换成这一篇
+        boolean notified = false;
+        if (b.optBoolean("notify", false) && !day.isEmpty()) {
+            String line = title.isEmpty() ? "点开看看今天都发生了什么" : "《" + title + "》点开看看";
+            if (weekDone) line += "；这一周的回顾也做好了";
+            notified = Notifs.story(ctx, "今天的连环画画好了", line, Notifs.storyPicture(ctx, hero, 1024));
+        }
+        Store.log(ctx, "PcBridge 收到连环画 " + day + (removed > 0 ? "，清掉旧文件 " + removed + " 个" : ""));
+        return new JSONObject().put("ok", true).put("latest", day).put("removed", removed).put("notified", notified);
+    }
+
+    private static JSONObject storyList(Context ctx) throws Exception {
+        File root = StoryView.dir(ctx);
+        JSONArray arr = new JSONArray();
+        if (root.isDirectory()) walkStory(root, root.getCanonicalPath(), arr, 0);
+        return new JSONObject().put("ok", true).put("count", arr.length()).put("entries", arr);
+    }
+
+    private static void walkStory(File dir, String base, JSONArray out, int depth) throws Exception {
+        if (depth > 5 || out.length() >= 20000) return;
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.isDirectory()) { walkStory(f, base, out, depth + 1); continue; }
+            String cp = f.getCanonicalPath();
+            if (!cp.startsWith(base + File.separator)) continue;
+            String rel = cp.substring(base.length() + 1).replace(File.separatorChar, '/');
+            out.put(new JSONObject().put("path", rel).put("size", f.length()).put("mtime", f.lastModified()));
+            if (out.length() >= 20000) return;
+        }
+    }
+
+    private static int pruneStory(File dir, String base, java.util.Set<String> keep, int depth) throws Exception {
+        int n = 0;
+        File[] fs = dir.listFiles();
+        if (fs == null || depth > 4) return 0;
+        for (File f : fs) {
+            if (f.isDirectory()) { n += pruneStory(f, base, keep, depth + 1); continue; }
+            String cp = f.getCanonicalPath();
+            if (!cp.startsWith(base + File.separator)) continue;
+            String rel = cp.substring(base.length() + 1).replace(File.separatorChar, '/');
+            if (!keep.contains(rel) && f.delete()) n++;
+        }
+        return n;
+    }
+
     private static JSONObject openAppOrUrl(Context ctx, String pkg, String url) throws Exception {
         android.content.Intent intent = null;
         if (url != null && !url.isEmpty()) {
@@ -496,8 +683,12 @@ final class PcBridge {
         out.flush();
     }
 
-    private static void sendFile(OutputStream out, File f) throws Exception {
-        long len = f.length();
+    private static void sendFile(OutputStream out, File f) throws Exception { sendFile(out, f, 0); }
+
+    private static void sendFile(OutputStream out, File f, long offset) throws Exception {
+        long total = f.length();
+        if (offset > total) offset = total;
+        long len = total - offset;
         String head = "HTTP/1.1 200 OK\r\n"
                 + "Content-Type: application/octet-stream\r\n"
                 + "Content-Length: " + len + "\r\n"
@@ -505,6 +696,12 @@ final class PcBridge {
         out.write(head.getBytes("US-ASCII"));
         byte[] buf = new byte[32768];
         try (FileInputStream fis = new FileInputStream(f)) {
+            long skip = offset;
+            while (skip > 0) {
+                long k = fis.skip(skip);
+                if (k <= 0) break;
+                skip -= k;
+            }
             int n;
             while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
         }

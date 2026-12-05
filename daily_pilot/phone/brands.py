@@ -247,7 +247,18 @@ def detect_brand_key(manufacturer: str = "", brand: str = "") -> str:
 
 
 def get_brand_guide(brand_key: str) -> dict[str, Any]:
-    return BRAND_GUIDES.get(brand_key, BRAND_GUIDES["generic"])
+    """The guide for one brand, plus `owner_steps`: everything only the owner can do, in order, to be said in one
+    go. The extra switches sit on the same developer-options page as USB debugging and some need the owner's
+    account or a countdown; an AI cannot flip them (it cannot tap or install until they are on)."""
+    guide = dict(BRAND_GUIDES.get(brand_key, BRAND_GUIDES["generic"]))
+    guide["owner_steps"] = [
+        guide["dev_options"],
+        guide["usb_debug"],
+        *[f"同一页里：{x}" for x in guide.get("extra_switches", [])],
+        "用数据线把手机连到电脑；手机弹出「允许 USB 调试吗」时，勾上「一律允许」再点「允许」",
+    ]
+    guide["owner_note"] = "这几步只有手机的主人能做，请一次说全：等装到一半再让他回去开开关，最容易卡住。之后的事都由 AI 来。"
+    return guide
 
 
 def translate_adb_error(stderr: str, brand_key: str = "generic") -> dict[str, Any]:

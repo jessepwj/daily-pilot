@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.dailypilot.companion"
-    android:versionCode="10300"
-    android:versionName="1.3.0">
+    android:versionCode="10400"
+    android:versionName="1.4.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -76,6 +76,14 @@
         </receiver>
 
         <receiver android:name=".Tick" android:exported="true" />
+
+        <!-- 桌面小组件「今天的连环画」：系统的桌面要能给它发更新广播，所以对外可见；它只读自己目录里的内容 -->
+        <receiver android:name=".StoryWidget" android:exported="true" android:label="@string/widget_story_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_story_info" />
+        </receiver>
 
         <service android:name=".RecService"
             android:exported="false"

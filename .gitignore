@@ -16,6 +16,8 @@ apps/android-plfd/out/
 *.keystore
 *.apk
 *.dex
+# ...except the ready-to-install phone files that ship with the repo
+!prebuilt/*.apk
 
 # User runtime state, secrets, logs & personal data
 .env

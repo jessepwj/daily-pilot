@@ -12,6 +12,18 @@ from typing import Any
 from daily_pilot.record.vault import append_log, ensure_index_link, get_vault_dir, init_vault, update_hot_cache
 
 
+def _day_has_material(day: str) -> bool | None:
+    """Whether anything was collected for that day, read from the bundle packed for it (None: no bundle, unknown)."""
+    try:
+        from daily_pilot.config import load_config
+
+        f = Path(load_config()["paths"]["data_dir"]).expanduser() / "bundles" / f"{day}.json"
+        cov = json.loads(f.read_text(encoding="utf-8")).get("coverage") or {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return any(int(cov.get(k) or 0) > 0 for k in ("phone_transcripts", "wechat_chats", "phone_timeline", "phone_notifs", "pc_samples"))
+
+
 def _safe_filename(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "未命名"
 
@@ -27,6 +39,15 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     todos = payload.get("todos") or []
     decisions = payload.get("decisions") or []
     people = payload.get("people") or []
+
+    # A past day with nothing in it is not drawn: it would be a blank page in the album ("今天没有留下多少记录")
+    # for a day the person may not even have been using this yet. Today may be quiet; that is still today.
+    block = payload.get("story") if isinstance(payload.get("story"), dict) else {}
+    body = timeline or todos or decisions or people or block.get("panels") or payload.get("todos_done")
+    if day < datetime.now().strftime("%Y-%m-%d") and not body and (not summary or _day_has_material(day) is False):
+        # (a lone sentence about a day nothing was collected for is filler, however politely it is worded)
+        return {"ok": True, "skipped": True, "date": day,
+                "note": "这一天没有任何内容，没有发布（发布了只会是一张空白页）。只整理有素材的日子。"}
 
     # 1. Write Obsidian daily page `wiki/daily/YYYY-MM-DD.md`
     daily_file = root / "wiki" / "daily" / f"{day}.md"
@@ -74,15 +95,31 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     daily_file.write_text("\n".join(lines), encoding="utf-8")
     ensure_index_link(root, "每日记录", f"- [[daily/{day}|{day}]]")
 
-    # 2. Append todos -> `wiki/todos.md`
+    # 2a. Following up: tick off what today's material shows was done (ids from the pack's 前情提要, or the text)
+    from daily_pilot.record import followup
+
+    closed: list[dict[str, Any]] = []
+    try:
+        closed = followup.close_todos(root, [str(x) for x in (payload.get("todos_done") or [])], day)
+    except Exception:
+        closed = []
+
+    # 2. Append todos -> `wiki/todos.md` (a thing already on the list, in slightly different words, is not written twice)
+    todos_new: list[str] = []
+    todos_already: list[str] = []
     if todos:
         todos_file = root / "wiki" / "todos.md"
         existing = todos_file.read_text(encoding="utf-8") if todos_file.exists() else "# 待办与承诺\n\n"
         added_lines = []
         for td in todos:
             row = f"- [ ] [{day}] {td}"
-            if row not in existing:
-                added_lines.append(row)
+            if row in existing:
+                continue
+            if followup.find_open_same(root, str(td)) or any(followup.same_todo(str(td), t) for t in todos_new):
+                todos_already.append(str(td))
+                continue
+            added_lines.append(row)
+            todos_new.append(str(td))
         if added_lines:
             with todos_file.open("a", encoding="utf-8") as f:
                 f.write("\n".join(added_lines) + "\n")
@@ -124,7 +161,39 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     html_file = _render_html(root, day, summary, timeline, todos, decisions)
     update_hot_cache(root, day, summary, [str(t) for t in todos])
 
+    # 5b. Draw the day as a comic (the page ordinary people actually read). Never let it break the publish.
+    story_res: dict[str, Any] = {"ok": False, "skipped": True}
+    from daily_pilot.config import load_config as _load_cfg
+
+    if _load_cfg().get("story", {}).get("enabled", True):
+        try:
+            from daily_pilot.story.render import publish_story
+
+            still_open = [t for t in followup.open_todos(root, day)
+                          if t["day"] < day and not any(followup.same_todo(t["text"], str(x)) for x in todos)]
+            story_res = publish_story(root, {**payload, "carry_todos": still_open[:3], "done_todos": [c["text"] for c in closed]}, welcome=True)
+        except Exception as exc:
+            story_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    story_push: dict[str, Any] = {"skipped": True}
+    if story_res.get("ok"):
+        _point_timeline_at_story(root, day)
+        if vault_dir is None:  # only the user's real record goes to the phone, never a demo or a test folder
+            try:
+                from daily_pilot.story.push import push_after_publish
+
+                story_push = push_after_publish(root)
+            except Exception as exc:
+                story_push = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
     append_log(root, f"日报 {day}", f"写入 {len(timeline)} 条时间线、{len(todos)} 条待办、{len(decisions)} 条决定")
+
+    if vault_dir is None:  # only the user's real vault counts as "organized today"
+        try:
+            from daily_pilot.record.organize import mark_published
+
+            mark_published(day)
+        except Exception:
+            pass
 
     # 6. Automatic PC raw-data cleanup after organizing & publishing (strictly protects wiki/timeline/transcripts & unpublished days)
     retention_res: dict[str, Any] = {"skipped": True}
@@ -143,7 +212,14 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         "vault_dir": str(root),
         "daily_md": str(daily_file),
         "timeline_html": str(html_file),
-        "todos_added": len(todos),
+        "story_html": story_res.get("story_html", ""),
+        "story_album_html": story_res.get("album_html", ""),
+        "story": story_res,
+        "story_on_phone": story_push,
+        "todos_added": len(todos_new),
+        "todos_already_listed": todos_already,
+        "todos_closed": [c["text"] for c in closed],
+        "todos_open": _open_summary(root, day),
         "decisions_added": len(decisions),
         "people_updated": updated_people,
         "retention": retention_res,
@@ -194,3 +270,44 @@ ul{{padding-left:20px;margin:0}} li{{margin:6px 0}} .t{{display:inline-block;min
     # Update latest index.html redirect/copy
     (tl_dir / "index.html").write_text(doc, encoding="utf-8")
     return day_html
+
+
+def _open_summary(root: Path, day: str) -> dict[str, Any]:
+    """How much is still waiting, for the organizer's three-sentence report to the user."""
+    try:
+        from daily_pilot.record import followup
+
+        items = followup.open_todos(root, day)
+    except Exception:
+        return {"count": 0}
+    oldest = items[0] if items else None
+    return {
+        "count": len(items),
+        "oldest": {"day": oldest["day"], "text": oldest["text"], "age_days": oldest["age_days"]} if oldest else None,
+    }
+
+
+def _point_timeline_at_story(root: Path, day: str) -> None:
+    """The plain page above is only the fallback. When the comic was drawn, `timeline/<day>.html` and
+    `timeline/index.html` (old links, bookmarks, `verify`) forward to the full-detail look and the album."""
+    from daily_pilot.story.render import PRO_THEME
+
+    def forward(target: str, label: str) -> str:
+        t = html.escape(target, quote=True)
+        return (
+            '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta http-equiv="refresh" content="0; url={t}"><title>{html.escape(label)} · Daily Pilot</title>'
+            '<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;display:grid;place-items:center;'
+            'min-height:90vh;margin:0;background:#fbf3e4;color:#3a2a20}a{color:#296d69;font-weight:700;font-size:18px}</style>'
+            f'</head><body><a href="{t}">{html.escape(label)}</a></body></html>\n'
+        )
+
+    tl_dir = root / "timeline"
+    pro_page = root / "story" / PRO_THEME / f"{day}.html"
+    any_page = pro_page if pro_page.is_file() else root / "story" / f"{day}.html"
+    if any_page.is_file():
+        rel = "../" + any_page.relative_to(root).as_posix()
+        (tl_dir / f"{day}.html").write_text(forward(rel, f"打开 {day} 的详细记录"), encoding="utf-8")
+    if (root / "story" / "index.html").is_file():
+        (tl_dir / "index.html").write_text(forward("../story/index.html", "打开全部画册"), encoding="utf-8")

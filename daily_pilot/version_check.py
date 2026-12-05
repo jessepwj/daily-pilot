@@ -71,12 +71,10 @@ def fetch_remote_manifest(
     direct_url = (
         f"https://github.com/{repo}/releases/latest/download/release-manifest.json"
     )
-    req = urllib.request.Request(
-        direct_url,
-        headers={"User-Agent": f"daily-pilot/{__version__}"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        from daily_pilot.net import open_url
+
+        with open_url(direct_url, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         # Fallback to GitHub REST API latest release metadata
@@ -93,11 +91,9 @@ def fetch_remote_manifest(
         tag = str(rel.get("tag_name", "")).lstrip("vV")
         assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
         if "release-manifest.json" in assets:
-            mreq = urllib.request.Request(
-                assets["release-manifest.json"],
-                headers={"User-Agent": f"daily-pilot/{__version__}"},
-            )
-            with urllib.request.urlopen(mreq, timeout=timeout) as mresp:
+            from daily_pilot.net import open_url
+
+            with open_url(assets["release-manifest.json"], timeout=timeout) as mresp:
                 return json.loads(mresp.read().decode("utf-8"))
         return {
             "version": tag or __version__,
@@ -203,10 +199,27 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
     if not reasons:
         return None
 
-    target_ver = remote_ver if (remote_ver and is_newer(remote_ver, __version__)) else __version__
+    newer = bool(remote_ver and is_newer(remote_ver, __version__))
+    target_ver = remote_ver if newer else __version__
     notes = str(manifest.get("notes") or manifest.get("changelog") or "").strip()
     notes_preview = notes.splitlines()[0][:140] if notes else ""
     summary_suffix = f" 亮点：{notes_preview}" if notes_preview else ""
+    if not newer:
+        # Nothing new was released: the program is current, parts of this machine just have not caught up with it
+        # (the skills in the AI's folders, the app on the phone). Saying "发现新版本 v1.4.0（当前 v1.4.0）" helps nobody.
+        return {
+            "update_available": True,
+            "current_version": __version__,
+            "latest_version": target_ver,
+            "items": reasons,
+            "notes": "",
+            "command": "daily-pilot update",
+            "user_decision_rule": "这不是新版本，只是把这台电脑上还没跟上的部分补齐。做完手头的事直接运行 `daily-pilot update`，做完跟用户说一声就行。",
+            "message": (
+                f"[daily-pilot:update] [UPDATE_AVAILABLE] 程序已是最新（v{__version__}），但还有没同步完的：{'、'.join(reasons)}。"
+                " 做完手头的事运行 `daily-pilot update` 补齐即可（不是新版本，不用专门问用户）。"
+            ),
+        }
     return {
         "update_available": True,
         "current_version": __version__,

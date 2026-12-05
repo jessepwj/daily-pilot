@@ -9,7 +9,7 @@ REPO_ROOT = PACKAGE_DIR.parent
 DEFAULT_GITHUB_REPO = "jessepwj/daily-pilot"
 APP_PACKAGE = "app.dailypilot.companion"
 APP_PROVIDER_AUTHORITY = "app.dailypilot.companion.ctl"
-CONFIG_SCHEMA_VERSION = 1
+CONFIG_SCHEMA_VERSION = 2
 
 
 def read_version() -> str:

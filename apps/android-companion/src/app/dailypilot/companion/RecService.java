@@ -44,7 +44,7 @@ import java.util.concurrent.Executors;
 public class RecService extends Service {
     static volatile RecService inst;
     static volatile long loopBeatMs = 0;   // 主循环最近一次转动的时刻，给 Rec.watch 判卡死用
-    private static final int NID = 20;
+    private static final int NID = 40;   // 原来是 20，和「提醒」那一类的编号（20–39）撞了，两条通知会互相盖掉
     private static final String CH = "glasscam_rec";
 
     private volatile boolean quit = false;

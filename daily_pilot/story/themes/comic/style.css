@@ -1,0 +1,266 @@
+:root{
+  --paper:#FBF3E4; --paper2:#F3E4C8; --white:#FFFDF7;
+  --ink:#3A2A20; --ink2:#75604F;
+  --orange:#F28C28; --yellow:#FFD45E; --teal:#3F8F8B; --navy:#2F3E5C; --coral:#E9785E;
+  --orange-ink:#A24B12; --teal-ink:#296D69;
+  --pop:4px 4px 0 var(--ink);
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; color:var(--ink); background-color:var(--paper);
+  background-image:radial-gradient(rgba(58,42,32,.075) 1.2px,transparent 1.4px);
+  background-size:14px 14px;
+  font-family:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Noto Sans SC","Source Han Sans SC",system-ui,-apple-system,sans-serif;
+  line-height:1.6; -webkit-font-smoothing:antialiased;
+}
+a{color:inherit}
+img{max-width:100%}
+.page{max-width:720px; margin:0 auto; padding:14px 14px 44px}
+
+/* ---------- top bar ---------- */
+.top{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px}
+.brand{display:flex; align-items:center; gap:10px; text-decoration:none; min-width:0}
+.brand-avatar{width:44px; height:44px; flex:none; border-radius:50%; border:2.5px solid var(--ink); background:var(--white); object-fit:cover; box-shadow:2px 2px 0 var(--ink)}
+.brand-text{display:flex; flex-direction:column; line-height:1.25; min-width:0}
+.brand-text b{font-size:16px; font-weight:900}
+.brand-text small{font-size:12px; color:var(--ink2)}
+.top-link{flex:none; display:inline-flex; align-items:center; min-height:44px; font-size:13px; font-weight:800; text-decoration:none; padding:0 4px; color:var(--teal-ink); text-underline-offset:4px}
+.top-link::after{content:"→"; margin-left:4px}
+
+/* ---------- theme switch ---------- */
+.themes{display:flex; align-items:center; gap:2px; margin:0 -14px 2px; padding:0 14px; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; border-top:2px dashed rgba(58,42,32,.18); border-bottom:2px dashed rgba(58,42,32,.18)}
+.themes::-webkit-scrollbar{display:none}
+.themes-label{flex:none; font-size:12px; color:var(--ink2); margin-right:6px}
+.theme-chip{flex:none; display:inline-flex; align-items:center; min-height:44px; padding:0 9px; font-size:13.5px; font-weight:700; text-decoration:none; color:var(--ink2)}
+.theme-chip.is-active{color:var(--ink); font-weight:900; background:linear-gradient(transparent 62%,var(--yellow) 62%,var(--yellow) 86%,transparent 86%)}
+:focus-visible{outline:2px solid var(--teal-ink); outline-offset:2px}
+
+/* ---------- cover ---------- */
+.cover{position:relative; margin:10px 0 26px; padding:6px 2px 0}
+.date-tag{display:inline-flex; align-items:center; gap:8px; padding:4px 14px 4px 10px; background:var(--yellow); border:3px solid var(--ink); border-radius:12px; box-shadow:var(--pop); transform:rotate(-2.5deg); margin:2px 0 16px 4px}
+.date-day{font-size:34px; font-weight:900; line-height:1; letter-spacing:-1px; font-family:"Arial Black","Helvetica Neue",Impact,"PingFang SC",sans-serif}
+.date-meta{display:flex; flex-direction:column; font-size:12px; line-height:1.25; font-weight:700}
+.date-meta b{font-size:14px; font-weight:900}
+.title{margin:0 0 12px; font-size:clamp(30px,8.6vw,50px); font-weight:900; line-height:1.28; letter-spacing:.5px; text-wrap:balance}
+.title > span{background:linear-gradient(transparent 60%,var(--yellow) 60%,var(--yellow) 92%,transparent 92%); -webkit-box-decoration-break:clone; box-decoration-break:clone; padding:0 4px}
+.mood{margin:0 0 10px; font-size:14px; color:var(--ink2)}
+.mood b{display:inline-block; margin-left:4px; padding:0 10px; color:#fff; background:var(--teal-ink); border-radius:999px; font-weight:800}
+.stats{list-style:none; margin:26px 0 0; padding:0; display:flex; flex-wrap:wrap; justify-content:center; gap:4px 18px; font-size:13px; color:var(--ink2)}
+.stats li{display:flex; align-items:baseline; gap:4px}
+.stats b{font-size:19px; font-weight:900; color:var(--orange-ink); font-family:"Arial Black","Helvetica Neue",Impact,"PingFang SC",sans-serif}
+
+/* ---------- panels ---------- */
+.panels{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px 12px; align-items:stretch}
+.panel{position:relative; display:flex; flex-direction:column; min-width:0; background:var(--white); border:3px solid var(--ink); border-radius:14px 9px 16px 10px / 10px 15px 9px 14px; box-shadow:var(--pop)}
+.panel-wide{grid-column:1 / -1}
+.art{position:relative; aspect-ratio:3 / 2; overflow:hidden; border-bottom:3px solid var(--ink); border-radius:10px 5px 0 0 / 6px 11px 0 0; background:var(--paper2)}
+.panel-half .art{aspect-ratio:1 / 1}
+.art img{display:block; width:100%; height:100%; object-fit:cover}
+.tag{position:absolute; z-index:3; top:-13px; left:-7px; display:inline-flex; align-items:center; gap:6px; padding:2px 10px 2px 3px; background:var(--yellow); border:2.5px solid var(--ink); border-radius:999px; box-shadow:2px 2px 0 var(--ink); transform:rotate(-3deg); font-size:13px; line-height:1}
+.tag i{display:grid; place-items:center; width:20px; height:20px; border-radius:50%; background:var(--ink); color:var(--yellow); font-style:normal; font-weight:900; font-size:12px}
+.tag b{font-weight:900; letter-spacing:.3px}
+.tag i:only-child{margin-right:-7px}
+.tag-time{padding-left:10px}
+.caption{margin:0; padding:10px 13px 13px; font-size:15.5px; line-height:1.62; text-wrap:pretty}
+.panel-half .caption{font-size:14px; padding:9px 10px 11px; line-height:1.55}
+
+/* speech bubble: straddles the bottom edge of the picture, tail points up at the character */
+.bubble{position:relative; z-index:2; align-self:flex-end; max-width:86%; margin:-20px 12px 0 12px; padding:7px 12px 8px; background:#fff; border:2.5px solid var(--ink); border-radius:16px; font-size:14.5px; font-weight:700; line-height:1.45; box-shadow:2px 3px 0 rgba(58,42,32,.22)}
+.bubble::before,.bubble::after{content:""; position:absolute; right:34px; width:0; height:0; border-style:solid}
+.bubble::before{top:-15px; border-width:0 9px 15px 9px; border-color:transparent transparent var(--ink) transparent; transform:skewX(-18deg)}
+.bubble::after{top:-9.5px; right:36.5px; border-width:0 6.5px 11px 6.5px; border-color:transparent transparent #fff transparent; transform:skewX(-18deg)}
+.panel-right .bubble{align-self:flex-start}
+.panel-right .bubble::before{right:auto; left:34px; transform:skewX(18deg)}
+.panel-right .bubble::after{right:auto; left:36.5px; transform:skewX(18deg)}
+.panel-half .bubble{font-size:14px; line-height:1.5; margin:-16px 8px 0 8px; padding:5px 9px 6px; max-width:94%; box-shadow:none}
+.who{color:var(--teal-ink); font-weight:800; font-size:.92em}
+.who::after{content:"："}
+
+/* ---------- highlight ---------- */
+.highlight{position:relative; overflow:hidden; display:flex; align-items:center; gap:14px; margin:34px 0 0; padding:16px; background:var(--yellow); border:3px solid var(--ink); border-radius:16px; box-shadow:var(--pop)}
+.highlight::before{content:""; position:absolute; left:50%; top:50%; width:200vmax; height:200vmax; transform:translate(-50%,-50%); background:repeating-conic-gradient(from 0deg,rgba(255,255,255,.42) 0 8deg,transparent 8deg 16deg); pointer-events:none}
+.highlight > *{position:relative; z-index:1}
+.highlight-art{flex:none; width:96px; height:96px; border-radius:50%; border:3px solid var(--ink); background:var(--white); object-fit:cover}
+.highlight-label{display:inline-block; padding:1px 12px; margin-bottom:6px; font-size:13px; font-weight:900; color:#fff; background:var(--coral); border:2.5px solid var(--ink); border-radius:999px; transform:rotate(-2deg)}
+.highlight-text p{margin:0; font-size:17px; font-weight:800; line-height:1.5; text-wrap:pretty}
+
+/* ---------- blocks ---------- */
+.block{margin-top:34px}
+.block h2{display:flex; align-items:center; gap:12px; margin:0 0 16px; font-size:18px; font-weight:900}
+.block h2 span{display:inline-block; padding:3px 14px; color:var(--paper); background:var(--ink); border-radius:9px; transform:rotate(-1.5deg)}
+.block h2::after{content:""; flex:1; border-top:3px dashed rgba(58,42,32,.3)}
+
+.notes{list-style:none; margin:0; padding:6px 2px 0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 12px}
+.note{position:relative; padding:16px 12px 13px; font-size:14.5px; line-height:1.55; font-weight:600; border:2px solid rgba(58,42,32,.9); border-radius:3px 3px 16px 3px; box-shadow:3px 4px 0 rgba(58,42,32,.2)}
+.note::before{content:""; position:absolute; top:-8px; left:50%; width:13px; height:13px; margin-left:-7px; border-radius:50%; background:var(--coral); border:2.5px solid var(--ink)}
+.note-yellow{background:#FFE78F} .note-pink{background:#FFCFC6} .note-teal{background:#C4E6DE} .note-green{background:#DBEBBB}
+.tilt-a{transform:rotate(-1.4deg)} .tilt-b{transform:rotate(1.1deg)} .tilt-c{transform:rotate(-.6deg)} .tilt-d{transform:rotate(1.6deg)}
+
+.stamps{list-style:none; margin:0; padding:0; display:grid; gap:10px}
+.stamps li{display:flex; align-items:center; gap:13px; padding:10px 14px 10px 10px; background:var(--white); border:2.5px solid var(--ink); border-radius:13px}
+.stamp{flex:none; display:grid; place-items:center; width:48px; height:48px; border-radius:50%; color:var(--coral); font-size:13px; font-weight:900; letter-spacing:1px; border:2.5px solid var(--coral); box-shadow:inset 0 0 0 2.5px var(--white),inset 0 0 0 4px var(--coral); transform:rotate(-12deg)}
+.stamps p{margin:0; font-size:15px; font-weight:600; line-height:1.55; text-wrap:pretty}
+
+.cast{list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+.cast li{display:flex; align-items:flex-start; gap:10px; min-width:0; padding:10px; background:var(--white); border:2.5px solid var(--ink); border-radius:13px}
+.face{flex:none; display:grid; place-items:center; width:40px; height:40px; border-radius:50%; border:2.5px solid var(--ink); color:#fff; font-size:17px; font-weight:900}
+.cast-text{min-width:0}
+.cast-text b{display:block; font-size:15px; font-weight:900; line-height:1.35}
+.cast-text p{margin:2px 0 0; font-size:13px; color:var(--ink2); line-height:1.5}
+
+/* ---------- ending ---------- */
+.ending{margin-top:38px; text-align:center}
+.ending-art{aspect-ratio:2 / 1; overflow:hidden; border:3px solid var(--ink); border-radius:16px 11px 17px 12px / 12px 16px 11px 15px; box-shadow:var(--pop); background:var(--navy)}
+.ending-art img{display:block; width:100%; height:100%; object-fit:cover}
+.ending-text{display:inline-block; max-width:92%; margin:-18px auto 0; position:relative; z-index:1; padding:9px 18px; background:var(--white); border:2.5px solid var(--ink); border-radius:14px; box-shadow:3px 3px 0 var(--ink); font-size:16px; font-weight:800; line-height:1.55; text-wrap:balance}
+.end-mark{display:block; margin-top:16px; font-size:12.5px; letter-spacing:3px; color:var(--ink2)}
+.end-mark::before,.end-mark::after{content:"✦"; margin:0 10px; color:var(--orange)}
+
+/* ---------- pager & footer ---------- */
+.pager{display:flex; align-items:stretch; justify-content:center; gap:8px; margin-top:30px}
+.pager-btn{flex:1 1 0; max-width:240px; display:grid; place-items:center; min-height:44px; padding:6px 8px; font-size:14px; font-weight:800; text-align:center; text-decoration:none; background:var(--white); border:2.5px solid var(--ink); border-radius:999px; box-shadow:2px 3px 0 var(--ink)}
+.pager-album{background:var(--yellow)}
+.foot{margin-top:18px; font-size:12px; line-height:1.9; color:var(--ink2); text-align:center}
+.foot a{display:flex; align-items:center; justify-content:center; min-height:44px; font-size:14px; font-weight:800; color:var(--teal-ink); text-underline-offset:4px}
+.foot span{display:block}
+
+/* ---------- phones ---------- */
+@media (max-width:520px){
+  /* a pair in which either side has a lot to say stops sharing the row */
+  .panel-half.is-dense-pair{grid-column:1 / -1}
+  .panel-half.is-dense-pair .art{aspect-ratio:3 / 2}
+  .panel-half.is-dense-pair .caption{font-size:15.5px; line-height:1.62; padding:10px 13px 13px}
+  .panel-half.is-dense-pair .bubble{font-size:14.5px; max-width:86%; margin:-20px 12px 0 12px; padding:7px 12px 8px; box-shadow:2px 3px 0 rgba(58,42,32,.22)}
+  /* the title and the first picture are the stars: the date only tells the time */
+  .cover{margin:8px 0 22px}
+  .date-tag{border:0; box-shadow:none; transform:none; background:none; padding:0; margin:0 0 6px; gap:6px; align-items:baseline}
+  .date-day{font-size:24px; letter-spacing:0}
+  .date-meta{flex-direction:row; align-items:baseline; gap:6px; font-size:13px}
+  .date-meta b{font-size:13px}
+  .title{font-size:clamp(28px,7.6vw,33px)}
+  /* people read as a cast list, not as account cards */
+  .cast{grid-template-columns:1fr; gap:0; background:var(--white); border:2.5px solid var(--ink); border-radius:13px; padding:2px 12px}
+  .cast li{align-items:baseline; padding:10px 0; background:none; border:0; border-radius:0; border-bottom:1.5px dashed rgba(58,42,32,.22)}
+  .cast li:last-child{border-bottom:0}
+  .face{width:28px; height:28px; border-width:2px; font-size:14px; align-self:center}
+  .cast-text{display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px}
+  .cast-text p{margin:0; font-size:14px; line-height:1.55}
+}
+
+/* ---------- larger screens ---------- */
+@media (min-width:640px){
+  .page{padding:26px 24px 60px}
+  .panels{gap:28px 20px}
+  .caption{font-size:17px; padding:13px 17px 16px}
+  .panel-half .caption{font-size:15.5px; padding:11px 14px 14px}
+  .bubble{font-size:16px; margin:-24px 18px 0 18px}
+  .panel-half .bubble{font-size:14.5px; margin:-20px 12px 0 12px}
+  .notes{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .highlight-art{width:120px; height:120px}
+  .highlight-text p{font-size:20px}
+}
+/* desktop: an open comic spread instead of an enlarged phone */
+@media (min-width:1050px){
+  .page{max-width:1120px}
+  .cover{display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; column-gap:26px; margin:14px 0 34px}
+  .date-tag{margin:0; grid-row:1 / span 2}
+  .title{margin:0; font-size:clamp(40px,4.2vw,54px)}
+  .mood{margin:10px 0 0; grid-column:2}
+  .panels{grid-template-columns:repeat(4,minmax(0,1fr)); gap:30px 20px}
+  .panel-wide{grid-column:span 2}
+  .panel-half{grid-column:span 1}
+  .panel-half .art{aspect-ratio:auto; flex:1 1 220px; min-height:220px}
+  .panel-half .art img{position:absolute; inset:0}
+  .panel:only-child{grid-column:1 / -1; width:100%; max-width:680px; justify-self:center}
+  /* a last picture left alone on its row sits in the middle rather than being stretched into a banner */
+  .panel-wide.is-last:nth-child(3n+1):not(:only-child){grid-column:2 / span 2}
+  .highlight,.block,.ending,.stats,.pager,.foot{max-width:760px; margin-left:auto; margin-right:auto}
+}
+@media print{
+  body{background:#fff}
+  .themes,.pager,.top-link{display:none}
+  .panel,.highlight,.ending-art{break-inside:avoid}
+}
+
+/* 今天做完了：之前记下的事，今天的素材里看得出已经办了 */
+.done-list{list-style:none; margin:0; padding:4px 2px 0; display:grid; gap:10px}
+.done-list li{display:flex; gap:10px; align-items:flex-start; padding:10px 13px; border:2.5px solid var(--ink); border-radius:14px; background:#fff; box-shadow:3px 3px 0 var(--ink)}
+.done-list p{margin:0; font-size:15.5px; line-height:1.6; text-decoration:line-through; text-decoration-color:rgba(0,0,0,.28)}
+.done-tick{flex:none; width:24px; height:24px; margin-top:1px; border-radius:50%; display:grid; place-items:center; background:var(--teal); color:#fff; font-weight:900; font-size:14px; border:2px solid var(--ink)}
+
+/* ---------- 动效层 ----------
+   只在完整动效档生效：脚本看到 <html data-motion="full"> 才给 <html> 加上 mo，下面的规则才起作用。
+   脚本没跑、calm、off 时页面是静止的最终样子，内容一开始就全部可见。 */
+html.mo .page{animation:mo-page .45s ease both}
+html.mo .brand-avatar{animation:mo-wave 1.2s cubic-bezier(.3,1.5,.5,1) .2s both}
+html.mo .date-tag{animation:mo-drop .6s cubic-bezier(.3,1.5,.5,1) .15s both}
+html.mo .title{animation:mo-up .5s ease .25s both}
+html.mo .title > span{background-repeat:no-repeat;animation:mo-sweep .9s cubic-bezier(.3,.7,.2,1) .55s both}
+html.mo .mood{animation:mo-up .4s ease 1.1s both}
+html.mo .mood b{animation:mo-pop .5s cubic-bezier(.3,1.7,.5,1) 1.35s both}
+
+/* 每一格：滚到才出现，先落框、再蹦时间牌、最后弹出对话气泡 */
+html.mo .panel{transition:opacity .4s ease,transform .6s cubic-bezier(.3,1.35,.5,1)}
+html.mo .panel:not(.in){opacity:0;transform:translateY(28px) scale(.96) rotate(-1.2deg)}
+html.mo .panel .tag{transition:transform .5s cubic-bezier(.3,1.9,.5,1) .28s,opacity .2s .28s}
+html.mo .panel:not(.in) .tag{opacity:0;transform:rotate(-3deg) scale(.3)}
+html.mo .panel .art img{transition:transform 1.8s cubic-bezier(.2,.7,.2,1)}
+html.mo .panel:not(.in) .art img{transform:scale(1.15)}
+html.mo .panel .bubble{transform-origin:82% 0;transition:transform .5s cubic-bezier(.3,2,.5,1) .62s,opacity .2s .62s}
+html.mo .panel-right .bubble{transform-origin:18% 0}
+html.mo .panel:not(.in) .bubble{opacity:0;transform:scale(.25)}
+html.mo .panel .caption{transition:opacity .5s ease .4s}
+html.mo .panel:not(.in) .caption{opacity:0}
+
+/* 数字、今日高光 */
+html.mo .stats{transition:opacity .4s}
+html.mo .stats:not(.in){opacity:0}
+html.mo .highlight{transition:opacity .4s ease,transform .6s cubic-bezier(.3,1.35,.5,1)}
+html.mo .highlight:not(.in){opacity:0;transform:translateY(24px) scale(.97)}
+html.mo .highlight::before{animation:mo-burst 90s linear infinite}
+html.mo .highlight-art{transition:transform .7s cubic-bezier(.3,1.7,.5,1) .25s}
+html.mo .highlight:not(.in) .highlight-art{transform:scale(.3) rotate(-25deg)}
+html.mo .highlight-label{transition:transform .5s cubic-bezier(.3,1.8,.5,1) .45s}
+html.mo .highlight:not(.in) .highlight-label{transform:translateY(-18px) rotate(-12deg) scale(.6)}
+
+/* 做完的事打勾，便签一张张贴上去，「已定」盖章，人物头像蹦出来 */
+html.mo .done-list li{transition:opacity .35s,transform .5s cubic-bezier(.3,1.3,.5,1)}
+html.mo .done-list li:not(.in){opacity:0;transform:translateX(-18px)}
+html.mo .done-tick{transition:transform .45s cubic-bezier(.3,2.2,.5,1) .25s}
+html.mo .done-list li:not(.in) .done-tick{transform:scale(0) rotate(-90deg)}
+html.mo .note{transform-origin:50% 0;transition:opacity .25s,transform .6s cubic-bezier(.3,1.7,.5,1)}
+html.mo .note:not(.in){opacity:0;transform:translateY(-30px) rotate(-11deg)}
+html.mo .stamps li{transition:opacity .35s,transform .45s ease}
+html.mo .stamps li:not(.in){opacity:0;transform:translateY(14px)}
+html.mo .stamp{transition:transform .34s cubic-bezier(.2,.9,.3,1.25) .3s,opacity .15s .3s}
+html.mo .stamps li:not(.in) .stamp{opacity:0;transform:scale(2.8) rotate(-12deg)}
+html.mo .cast li{transition:opacity .35s}
+html.mo .cast li:not(.in){opacity:0}
+html.mo .face{transition:transform .45s cubic-bezier(.3,2,.5,1) .1s}
+html.mo .cast li:not(.in) .face{transform:scale(0)}
+
+/* 结尾：夜空慢慢移，星星闪，晚安那句话弹出来 */
+.ending-art{position:relative}
+html.mo .ending{transition:opacity .5s}
+html.mo .ending:not(.in){opacity:0}
+html.mo .ending-art img{animation:mo-drift 16s ease-in-out infinite alternate}
+html.mo .ending-text{transition:transform .55s cubic-bezier(.3,1.8,.5,1) .35s}
+html.mo .ending:not(.in) .ending-text{transform:scale(.5)}
+.mo-star{position:absolute;color:#FFE9A8;font-size:13px;line-height:1;pointer-events:none;animation:mo-twinkle 2.6s ease-in-out infinite;text-shadow:0 0 8px rgba(255,233,168,.9)}
+
+/* 按下去有回弹（不算动效，任何档位都有） */
+.pager-btn,.theme-chip,.top-link{transition:transform .12s ease,box-shadow .12s ease}
+.pager-btn:active{transform:translate(2px,3px);box-shadow:0 0 0 var(--ink)}
+.theme-chip:active,.top-link:active{transform:scale(.94)}
+
+
+@keyframes mo-page{from{opacity:0}}
+@keyframes mo-up{from{opacity:0;transform:translateY(14px)}}
+@keyframes mo-drop{from{opacity:0;transform:translateY(-24px) rotate(-11deg)}}
+@keyframes mo-pop{from{opacity:0;transform:scale(.4)}}
+@keyframes mo-sweep{from{background-size:0% 100%}to{background-size:100% 100%}}
+@keyframes mo-wave{0%{opacity:0;transform:scale(.3) rotate(-30deg)}55%{opacity:1;transform:scale(1.08) rotate(12deg)}75%{transform:scale(1) rotate(-7deg)}100%{transform:none}}
+@keyframes mo-burst{from{transform:translate(-50%,-50%) rotate(0)}to{transform:translate(-50%,-50%) rotate(360deg)}}
+@keyframes mo-drift{from{transform:scale(1.08) translate(-1.6%,0)}to{transform:scale(1.08) translate(1.6%,-1.2%)}}
+@keyframes mo-twinkle{0%,100%{opacity:.15;transform:scale(.6)}50%{opacity:1;transform:scale(1.15)}}

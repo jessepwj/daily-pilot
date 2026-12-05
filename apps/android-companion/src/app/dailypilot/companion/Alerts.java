@@ -73,7 +73,7 @@ final class Alerts implements Mod {
         try { rep = Report.build(app); }
         catch (Throwable t) { lastErr = "Report: " + t; return; }
         lastErr = "";
-        long repeat = Math.max(1, c.optLong("repeat_hours", 6)) * 3_600_000L;
+        long repeat = Math.max(1, c.optLong("repeat_hours", 24)) * 3_600_000L;   // 同一件事一天最多提醒一次
         try { checkGlasses(rep, c, now, repeat); } catch (Throwable t) { lastErr = "glasses: " + t; }
         try { checkDisk(rep, c, now, repeat); } catch (Throwable t) { lastErr = "disk: " + t; }
         try { checkCrash(rep, c, now, repeat); } catch (Throwable t) { lastErr = "crash: " + t; }
@@ -112,15 +112,15 @@ final class Alerts implements Mod {
     private void checkDisk(JSONObject rep, JSONObject c, long now, long repeat) {
         JSONObject p = rep.optJSONObject("phone");
         if (p == null || p.isNull("free_gb")) return;
-        double min = c.optDouble("min_free_gb", 20);
-        if (Double.isNaN(min) || min <= 0) min = 20;
+        double min = c.optDouble("min_free_gb", 3);   // 真的快满了才提醒（多数人的手机本来就剩不到 20GB）
+        if (Double.isNaN(min) || min <= 0) min = 3;
         double free = p.optDouble("free_gb", 1e9);
         if (free >= min) return;
         JSONObject s = rep.optJSONObject("sync");
         String extra = s != null && !s.isNull("backlog_files") && s.optInt("backlog_files", 0) > 0
-                ? "手机上有 " + s.optInt("backlog_files") + " 个记录文件（" + s.optDouble("backlog_mb", 0) + " MB）还没被电脑确认，让电脑连上手机拉取（app_pull.py）后才能清理。"
-                : "请清理手机空间。";
-        send("disk", ID_DISK, "手机剩余空间只有 " + free + " GB", "低于 " + (int) min + " GB。" + extra, now, repeat);
+                ? "Daily Pilot 有 " + s.optInt("backlog_files") + " 份记录还等着电脑来取，取走以后会自动腾出空间。打开电脑、和手机连同一个 Wi-Fi 就行。"
+                : "空间太少时今天的内容可能记不全。清理一下手机里不用的照片和视频就好。";
+        send("disk", ID_DISK, "手机快没空间了，只剩 " + free + " GB", extra, now, repeat);
     }
 
     private void checkCrash(JSONObject rep, JSONObject c, long now, long repeat) {
@@ -156,7 +156,7 @@ final class Alerts implements Mod {
                 if (!le.isEmpty()) sb.append("：").append(SelfTest.clip(le, 60));
             }
         }
-        if (bad > 0) send("crash", ID_CRASH, "后台模块反复出错", sb + "\n可以让 AI 跑 app.py fix，或看 app.py log。", now, repeat);
+        if (bad > 0) send("crash", ID_CRASH, "Daily Pilot 有点不对劲", sb + "\n对电脑上的 AI 助手说一句「检查一下 Daily Pilot」，它会帮你修好。", now, repeat);
     }
 
     /** 本进程已经跑了多久；取不到按「很久」算。 */
@@ -208,8 +208,8 @@ final class Alerts implements Mod {
             if (sb.length() > 0) sb.append("\n");
             sb.append("· ").append(p.optString("text"));
         }
-        String title = due.size() == 1 ? "Daily Pilot有个严重问题" : "Daily Pilot有 " + due.size() + " 个严重问题";
-        if (sendRaw(ID_RED, title, sb + "\n已持续 " + (limit / MIN) + " 分钟以上。让 AI 跑 app.py fix 可以自动修。", now)) {
+        String title = due.size() == 1 ? "Daily Pilot 需要你看一下" : "Daily Pilot 有 " + due.size() + " 件事需要处理";
+        if (sendRaw(ID_RED, title, sb + "\n对电脑上的 AI 助手说一句「检查一下 Daily Pilot」，它会帮你修好。", now)) {
             for (JSONObject p : due) {
                 try { sent.put("red:" + p.optString("id"), now); } catch (Throwable ignored) { }
             }
@@ -224,7 +224,7 @@ final class Alerts implements Mod {
         long limit = Math.max(5, c.optLong("vpn_down_min", 30)) * 60;
         if (sec < limit) return;
         send("vpn", ID_VPN, "Tailscale 掉线 " + Report.durText(sec),
-                "电脑暂时连不上手机（adb 和拉取记录都会失败）。看护会自动重连，仍不行请在手机上打开 Tailscale。", now, repeat);
+                "出门在外时电脑暂时连不上手机，回到家里的 Wi-Fi 就恢复了，这期间的内容手机先存着。想在外面也连得上，请在手机上打开 Tailscale。", now, repeat);
     }
 
     // =====================================================================

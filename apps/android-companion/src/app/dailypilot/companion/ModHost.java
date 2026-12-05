@@ -15,7 +15,7 @@ final class ModHost {
     /** 眼镜步数传感器最近一次响应时间（CamService 写），供模块判断「是否在动」。 */
     static volatile long lastStepMs = 0;
 
-    private static final Mod[] ALL = { new Care(), new Events(), new CallLog(), new Loc(), new Cleanup(), new Alerts(), new Rec(), new Power() };
+    private static final Mod[] ALL = { new Care(), new Events(), new CallLog(), new Loc(), new Cleanup(), new Alerts(), new Morning(), new Rec(), new Power() };
 
     private static final class St {
         boolean running;
@@ -28,6 +28,7 @@ final class ModHost {
 
     static synchronized void tick(Context ctx, Cfg cfg, long now) {
         try { ConfigWatch.check(ctx); } catch (Throwable t) { Store.log(ctx, "ConfigWatch 异常 " + t); }
+        StoryWidget.refreshIfChanged(ctx);              // 连环画换了（比如用数据线直接推过来的）就把桌面小组件重画一遍
         for (Mod m : ALL) {
             St s = ST.get(m.name());
             if (s == null) { s = new St(); ST.put(m.name(), s); }

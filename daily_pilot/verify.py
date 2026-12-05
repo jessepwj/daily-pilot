@@ -441,6 +441,18 @@ def verify_record(require_published_note: bool = False, require_scheduler: bool 
             f"后台单任务采集计划已就绪（{sched.get('platform')}）" if sched.get("installed") else "后台采集计划任务未安装",
             fix="" if sched.get("installed") else "运行 `daily-pilot collect --install-schedule` 安装。",
         ))
+        from daily_pilot.record.organize import organize_status
+
+        org = organize_status()
+        checks.append(_check(
+            "organize_schedule",
+            bool(org["schedule_registered"]),
+            f"每日整理的定时已登记（{org['schedule'].get('via', '')}）" if org["schedule_registered"] else "还没有登记每天怎么定时整理",
+            fix="" if org["schedule_registered"] else (
+                "先把每天 12:30、22:30 的整理定时设好，再运行 `daily-pilot record schedule session --via \"<怎么定时的>\"`；"
+                "或者让后台按时拉起你自己：`daily-pilot record schedule auto --ai-command \"<你的无界面命令>\"`。"
+            ),
+        ))
 
     return {"module": "record", "ok": all(c["passed"] for c in checks), "checks": checks}
 

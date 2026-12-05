@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 单色版：系统「主题图标」用 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.86" android:scaleY="0.86" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M71.6,34.6 A25,25 0 1 0 77.2,45.6" android:strokeWidth="5.2" android:strokeLineCap="round" android:strokeColor="#FFFFFFFF" android:fillColor="#00000000"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M84,24 L40,44.5 L56.5,53 Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M84,24 L56.5,53 L63,69.5 Z"/>
+    </group>
+</vector>

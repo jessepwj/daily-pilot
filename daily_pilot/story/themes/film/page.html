@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>{{date_cn}} · {{title}} — 放映厅</title>
+<style>{{{css}}}</style>
+</head>
+<body class="theme-film">
+<div class="page" id="top">
+
+  <header class="masthead">
+    <div class="brand">
+      {{#avatar_img}}<img class="brand-avatar" src="{{{avatar_img}}}" alt="">{{/avatar_img}}
+      <div class="brand-copy"><b>{{protagonist}}的放映厅</b><span>DAILY PILOT · PRIVATE SCREENING</span></div>
+    </div>
+    {{^standalone}}{{#album_href}}<a class="collection-link" href="{{album_href}}">全部影片</a>{{/album_href}}{{/standalone}}
+  </header>
+
+  {{^standalone}}{{#has_theme_switch}}
+  <nav class="themes" aria-label="切换呈现样式">
+    <span class="themes-label">换个镜头</span>
+    {{#themes}}<a class="theme-chip{{#active}} is-active{{/active}}" href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/themes}}
+  </nav>
+  {{/has_theme_switch}}{{/standalone}}
+
+  <main>
+    <section class="title-card" aria-labelledby="film-title">
+      <div class="poster">
+        {{#cover_img}}<img class="poster-image" src="{{{cover_img}}}" alt="小航驾驶小飞机，飞进今天的故事">{{/cover_img}}
+        {{^cover_img}}{{#panels}}{{#is_first}}<img class="poster-image" src="{{{img}}}" alt="" style="object-position:{{focus}}">{{/is_first}}{{/panels}}{{/cover_img}}
+        <div class="poster-shade" aria-hidden="true"></div>
+        <div class="poster-topline"><span>DAILY PILOT ORIGINAL</span><span>{{#issue_no}}NO. {{issue_no}}{{/issue_no}}{{^issue_no}}FEATURE PRESENTATION{{/issue_no}}</span></div>
+        <div class="poster-copy">
+          <p class="poster-kicker">一部关于今天的短片</p>
+          <h1 id="film-title">{{{title_html}}}</h1>
+          <div class="title-meta">
+            <span>{{year}} · {{month_num}} · {{day_num}}</span><i aria-hidden="true"></i><span>{{weekday}}</span>
+            {{#mood}}<span class="mood">今日心绪 · {{mood}}</span>{{/mood}}
+          </div>
+        </div>
+        <span class="poster-mark" aria-hidden="true">DP / {{panel_count}}</span>
+      </div>
+
+      {{#summary}}<p class="synopsis"><span>剧情简介</span>{{summary}}</p>{{/summary}}
+      {{#first_time}}
+      <div class="screening-meta">
+        <span><i>开场</i>{{first_time}}</span>
+        {{#time_span}}<span><i>散场</i>{{last_time}}</span>{{/time_span}}
+        {{#has_stats}}<div class="stats">{{#stats}}<span><b>{{value}}</b>{{label}}</span>{{/stats}}</div>{{/has_stats}}
+      </div>
+      {{/first_time}}
+      {{^first_time}}{{#has_stats}}
+      <div class="screening-meta"><div class="stats">{{#stats}}<span><b>{{value}}</b>{{label}}</span>{{/stats}}</div></div>
+      {{/has_stats}}{{/first_time}}
+    </section>
+
+    <section class="feature" aria-labelledby="feature-title">
+      <div class="section-heading"><span class="heading-rule"></span><h2 id="feature-title">今日正片</h2><span class="heading-count">{{panel_count}} 个镜头</span></div>
+      <div class="reel">
+        {{#panels}}
+        <article class="scene" aria-label="第 {{n}} 场">
+          <div class="scene-meta"><span class="scene-number">SCENE {{n}} <i>/</i> {{panel_count}}</span>{{#time}}<time class="timecode">{{time}}</time>{{/time}}</div>
+          <figure class="frame">
+            <div class="frame-image"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"></div>
+            <figcaption class="subtitle"><p>{{caption}}</p></figcaption>
+          </figure>
+          {{#say}}<div class="dialogue"><span class="dialogue-label">台词</span><p><b>{{speaker}}</b><span>{{say}}</span></p></div>{{/say}}
+        </article>
+        {{/panels}}
+      </div>
+    </section>
+
+    {{#highlight}}
+    <section class="highlight" aria-label="今日高光">
+      {{#highlight_img}}<img class="highlight-image" src="{{{highlight_img}}}" alt="">{{/highlight_img}}
+      <div class="highlight-copy"><span>本片高光</span><p>{{highlight}}</p></div>
+    </section>
+    {{/highlight}}
+
+    {{#has_decisions}}
+    <section class="decisions" aria-labelledby="decision-title">
+      <div class="section-heading"><span class="heading-rule"></span><h2 id="decision-title">本集定案</h2><span class="heading-count">{{decision_count}} 项</span></div>
+      <ol class="decision-list">{{#decisions}}<li><span class="decision-n">{{n}}</span><p>{{text}}</p></li>{{/decisions}}</ol>
+    </section>
+    {{/has_decisions}}
+
+    <section class="end-card" aria-labelledby="end-title">
+      <div class="end-heading"><span>THE END</span><h2 id="end-title">片尾时刻</h2></div>
+      {{#goodnight_img}}<div class="end-frame"><img src="{{{goodnight_img}}}" alt="夜色中的小航" style="object-position:{{goodnight_focus}}"></div>{{/goodnight_img}}
+      <p class="closing">{{closing}}</p>
+      <span class="fade-out">灯光渐暗 · 今天到这里</span>
+    </section>
+
+    {{#has_people}}
+    <section class="credits" aria-labelledby="credits-title">
+      <p class="credits-kicker">WITH THANKS TO EVERYONE WHO WAS THERE</p>
+      <h2 id="credits-title">出场人物</h2>
+      <p class="starring">主演 <b>{{protagonist}}</b></p>
+      <ul class="cast">{{#people}}<li>{{#note}}<span class="credit-role">{{note}}</span>{{/note}}<b>{{name}}</b></li>{{/people}}</ul>
+      <span class="credit-tail">本片由生活亲自出演</span>
+    </section>
+    {{/has_people}}
+
+    {{#has_todos}}
+    <section class="next-episode" aria-labelledby="next-title">
+      <div class="teaser-top"><span>AFTER THE CREDITS</span><span>COMING NEXT</span></div>
+      <h2 id="next-title">下集预告</h2>
+      <p class="teaser-intro">下一段故事，还有这些镜头待拍。</p>
+      <ol>{{#todos}}<li><span>{{n}}</span><p>{{text}}</p></li>{{/todos}}</ol>
+      <span class="teaser-count">未完待续 · {{todo_count}} 个待办</span>
+    </section>
+    {{/has_todos}}
+  </main>
+
+  {{^standalone}}
+  <nav class="pager" aria-label="翻看其它日记">
+    {{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{^prev_href}}<span class="pager-off">已经是开场</span>{{/prev_href}}
+    {{#album_href}}<a class="pager-home" href="{{album_href}}">回到片单</a>{{/album_href}}
+    {{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}{{^next_href}}<span class="pager-off">明天继续</span>{{/next_href}}
+  </nav>
+  {{/standalone}}
+
+  <footer class="footer">
+    {{^standalone}}{{#detail_href}}<a href="{{detail_href}}">查看这一天的详细记录</a><span class="footer-dot">·</span>{{/detail_href}}{{/standalone}}
+    {{^standalone}}<span>这些内容只保存在你自己的设备上</span>{{/standalone}}
+    {{#standalone}}<span>一日一片 · 把今天留成故事</span>{{/standalone}}<b>DAILY PILOT</b>
+  </footer>
+</div>
+</body>
+</html>

@@ -48,11 +48,11 @@ import java.util.Set;
  */
 public class Ctl extends ContentProvider {
     /** 模块名（mod_<名>）。眼镜拍照本身的开关是 enabled，别名 glasses。 */
-    static final String[] MODS = {"care", "events", "calllog", "loc", "cleanup", "notif", "alerts", "rec", "power"};
+    static final String[] MODS = {"care", "events", "calllog", "loc", "cleanup", "notif", "alerts", "morning", "rec", "power"};
 
     /** 支持的方法（help / version 返回）。 */
     static final String[] METHODS = {"ping", "status", "report", "health", "selftest", "fix", "version", "files", "restart", "confirm", "sync_time", "read_battery",
-            "pause", "config_reset", "adv_probe", "glass_vol", "glass_speak", "find_glasses", "get_config", "set_config", "module", "shoot_now", "sync_now", "glass", "export_log", "timeline", "rec", "power", "tl_check", "install_update", "update_status", "help"};
+            "pause", "config_reset", "adv_probe", "glass_vol", "glass_speak", "find_glasses", "get_config", "set_config", "module", "shoot_now", "sync_now", "glass", "export_log", "timeline", "rec", "power", "tl_check", "install_update", "update_status", "morning", "help"};
 
     private static final int MAX_JSON = 300_000;   // 回包 JSON 上限（Binder 事务总共约 1MB，base64 后再大 1/3）
 
@@ -145,6 +145,7 @@ public class Ctl extends ContentProvider {
             case "sync_time": return glassSimple(c, "sync_time", "校时");
             case "read_battery": return glassSimple(c, "read_battery", "读电量");
             case "pause": return pause(c, arg, now);
+            case "morning": return Morning.fireNow(c);      // 把「早上的提醒」现在就发一次：演示、排查为什么没提醒
             case "config_reset": return configReset(c, arg);
             case "glass_vol": {
                 String a = arg == null ? "get" : arg.trim();
@@ -227,6 +228,7 @@ public class Ctl extends ContentProvider {
                 case "loc": return new Loc().defaultOn();
                 case "cleanup": return new Cleanup().defaultOn();
                 case "alerts": return new Alerts().defaultOn();
+                case "morning": return new Morning().defaultOn();
                 case "rec": return new Rec().defaultOn();   // 全天录音缺省关
                 case "power": return true;
                 default: return true;   // notif 缺省开

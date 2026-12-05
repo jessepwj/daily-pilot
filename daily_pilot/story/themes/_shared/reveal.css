@@ -1,0 +1,2 @@
+html.rv [data-rv]{opacity:0;translate:0 18px;transition:opacity .7s ease,translate .7s cubic-bezier(.2,.8,.2,1)}
+html.rv [data-rv].in{opacity:1;translate:none}

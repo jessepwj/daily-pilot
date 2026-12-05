@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{title}}｜{{protagonist}}日报 · {{date}}</title>
+  <style>{{{css}}}</style>
+</head>
+<body class="theme-newspaper">
+<div class="sheet">
+  {{^standalone}}{{#has_theme_switch}}
+  <nav class="editions" aria-label="切换阅读样式"><span>换个样式</span><div>{{#themes}}{{#href}}<a href="{{href}}"{{#active}} aria-current="page"{{/active}}>{{name}}</a>{{/href}}{{/themes}}</div></nav>
+  {{/has_theme_switch}}{{/standalone}}
+  <header class="mast">
+    <div class="nameplate">
+      <svg class="crest" aria-hidden="true" viewBox="0 0 66 72" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M4 34C4 17 17 4 33 4s29 13 29 30-13 31-29 34C17 65 4 51 4 34Z"/><path d="M8 34C8 20 19 8 33 8s25 12 25 26-11 27-25 30C19 61 8 48 8 34Z" stroke-width=".9"/>
+        <path d="m17 31 1-13 10 6q6-2 11 0l9-7 1 16q3 12-14 16-16 0-20-10z" fill="var(--paper)"/><path d="m19 29 2-7 5 4m15 0 5-5v8m-29 4 6-2m20 0 7 2"/>
+        <g fill="var(--paper)" stroke-width="2.5"><ellipse cx="26" cy="32" rx="6" ry="5"/><ellipse cx="40" cy="32" rx="6" ry="5"/><path d="M32 32q1-2 2 0"/></g><path d="m30 39 3 2 3-2M12 38l8 1m-7 3 7-1m26-2 8-2m-8 5 8 1"/>
+        <path d="m13 43 20 5 20-5-3 12-17 7-17-7z" fill="var(--paper)"/><path d="M33 48v14m-15-14 10 3m-9 1 9 3m10-4 10-3m-10 7 9-3"/>
+      </svg>
+      <div class="mast-name"><span>{{protagonist}}日报</span><small lang="en">The Daily Pilot</small></div>
+      <b class="seal" aria-label="私印">私<br>印</b>
+      <div class="motto"><b><i>大事小事，</i><i>都是正事。</i></b><span>私人生活编辑部</span></div>
+    </div>
+    <div class="folio"><span>{{#issue_no}}第 <b>{{issue_no}}</b> 期{{/issue_no}}{{^issue_no}}单行本{{/issue_no}}</span><time datetime="{{date}}">{{year}}年{{date_cn}}　{{weekday}}</time><span>头版 <b>A1</b></span></div>
+  </header>
+  <main>
+    <section class="front" aria-labelledby="headline">
+      <div class="lead">
+        <div class="slug"><b>头版头条</b><span>{{#quiet_day}}留白版{{/quiet_day}}{{^quiet_day}}本期图记 · {{panel_count}} 则{{/quiet_day}}</span></div>
+        <h1 id="headline">{{{title_html}}}</h1>
+        {{#summary}}<p class="intro">{{summary}}</p>{{/summary}}
+        <div class="byline"><span>值班主编</span><b>{{protagonist}}</b>{{#mood}}<i></i><span>今日心情</span><b>{{mood}}</b>{{/mood}}</div>
+      </div>
+      {{#panels}}{{#is_first}}<figure class="front-photo">
+        {{#img}}<div class="photo"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"></div>{{/img}}
+        <figcaption><p><b class="fig-no">图记 01</b>{{#time}}<time>{{time}}</time> · {{/time}}{{caption}}</p>{{#say}}<blockquote>{{say}}{{#speaker}}<cite>—— {{speaker}}</cite>{{/speaker}}</blockquote>{{/say}}</figcaption>
+      </figure>{{/is_first}}{{/panels}}
+    </section>
+    <div class="inside" data-count="{{panel_count}}">
+      <section class="news" aria-labelledby="local-news">
+        <div class="news-bar"><h2 id="local-news">日常现场</h2><span class="rubric" lang="en">Daybook</span>{{^standalone}}<nav class="quick" aria-label="直达本期栏目">{{#has_decisions}}<a href="#resolutions">决定</a>{{/has_decisions}}{{#has_people}}<a href="#people">人物</a>{{/has_people}}{{#has_todos}}<a href="#memo">备忘</a>{{/has_todos}}</nav>{{/standalone}}</div>
+        <div class="columns">{{#panels}}{{^is_first}}
+          <article class="dispatch">
+            <header><span>图记 <b class="sequence">{{n}}</b></span>{{#time}}<time>{{time}}</time>{{/time}}</header>
+            {{#img}}<div class="photo"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}"></div>{{/img}}
+            <p>{{caption}}</p>
+            {{#say}}<blockquote>{{say}}{{#speaker}}<cite>—— {{speaker}}</cite>{{/speaker}}</blockquote>{{/say}}
+          </article>
+        {{/is_first}}{{/panels}}</div>
+      </section>
+      <aside class="desk" aria-label="本期专栏">{{#highlight}}<section class="underline"><h2>本期划线</h2><p>{{highlight}}</p></section>{{/highlight}}{{#has_decisions}}<section id="resolutions">
+        <h2 class="section-title"><span>本报决定</span><small>{{decision_count}} 则</small></h2>
+        <ol class="numbered">{{#decisions}}<li>{{text}}</li>{{/decisions}}</ol>
+      </section>{{/has_decisions}}{{#has_people}}<section id="people">
+        <h2 class="section-title"><span>今日人物</span><small>{{people_count}} 位</small></h2>
+        <ul class="who">{{#people}}<li><b>{{name}}</b>{{#note}}<span>{{note}}</span>{{/note}}</li>{{/people}}</ul>
+      </section>{{/has_people}}{{#has_todos}}<section id="memo" class="memo">
+        <h2 class="section-title"><span>备忘栏</span><small>{{todo_count}} 项</small></h2>
+        <ul>{{#todos}}<li>{{text}}</li>{{/todos}}</ul>
+      </section>{{/has_todos}}</aside>
+    </div>
+    <footer class="colophon"><span>截稿语</span><p>{{closing}}</p><small>本期完</small></footer>
+  </main>
+  {{^standalone}}<nav class="archive" aria-label="画册导航">
+    {{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{#album_href}}<a href="{{album_href}}">全部画册</a>{{/album_href}}{{#detail_href}}<a href="{{detail_href}}">详细记录</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}
+  </nav>{{/standalone}}
+</div>
+</body>
+</html>

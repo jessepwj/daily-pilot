@@ -17,6 +17,7 @@ from daily_pilot.audio.transcribe import transcribe_audio
 from daily_pilot.audio.voiceprint import enroll_voiceprint, setup_voiceprint, voiceprint_status
 from daily_pilot.config import apply_answers, migrate_config, show_redacted_config
 from daily_pilot.doctor import run_doctor
+from daily_pilot.textio import read_text_any, utf8_stdio
 from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
 from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
 from daily_pilot.phone.bridge import bridge_ping, pair_bridge_via_adb
@@ -63,9 +64,10 @@ from daily_pilot.record.retention import (
     run_full_retention,
     sync_phone_cleanup_config,
 )
-from daily_pilot.record.vault import init_vault, install_claude_obsidian, query_vault, vault_info
+from daily_pilot.record.vault import detect_vaults, init_vault, install_claude_obsidian, query_vault, vault_info
 from daily_pilot.scheduler import install_scheduler, scheduler_status, uninstall_scheduler
 from daily_pilot.skill_sync import check_skills_status, discover_ai_skill_roots, install_skills
+from daily_pilot.story import commands as story_commands
 from daily_pilot.updater import run_full_update
 from daily_pilot.verify import run_verify
 from daily_pilot.version_check import get_update_notice, refresh_cache
@@ -73,18 +75,31 @@ from daily_pilot.wechat.exporter import pull_wechat, smoke_test_filehelper
 from daily_pilot.wechat.keys import check_wechat_deps, detect_wechat_installations, extract_windows_keys
 
 
-def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = False) -> int:
+def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = False, skip_organize_notice: bool = False) -> int:
     notice = None if skip_update_notice else get_update_notice(allow_bg_refresh=True)
     if notice:
         result = dict(result)
         result["update_notice"] = notice
 
-    if as_json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        if notice:
-            print("\n" + notice["message"])
+    # When organizing has fallen behind, every command says so: the next AI session to touch
+    # Daily Pilot catches up, whichever assistant it is.
+    org_notice = None
+    if not skip_organize_notice:
+        try:
+            from daily_pilot.record.organize import organize_notice
+
+            org_notice = organize_notice()
+        except Exception:
+            org_notice = None
+    if org_notice:
+        result = dict(result)
+        result["organize_notice"] = org_notice
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if not as_json:
+        for n in (notice, org_notice):
+            if n:
+                print("\n" + n["message"])
     return 0 if result.get("ok", True) else 1
 
 
@@ -136,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     v_init = v_sub.add_parser("init", help="初始化或安全接入已有 Obsidian 知识库")
     v_init.add_argument("--dir", default=None, help="知识库目录路径（默认 ~/DailyPilotNotes）")
     v_init.add_argument("--mode", default="auto", choices=["auto", "merge", "subvault", "new"], help="接入方式：auto（自动）/ merge（增量挂载已有库，推荐）/ subvault（建独立子库）/ new（全新建库）")
+    v_sub.add_parser("detect", help="找出这台电脑上已有的 Obsidian 知识库，并给出不用问用户的默认放法")
     v_sub.add_parser("info", help="查看当前生效的 Obsidian 第二大脑路径与统计（供本机所有 AI Agent 共享查询）")
     v_q = v_sub.add_parser("query", help="检索知识库中的日记、待办、决定与人物")
     v_q.add_argument("keyword", help="关键词")
@@ -158,8 +174,8 @@ def build_parser() -> argparse.ArgumentParser:
     ph_grant.add_argument("--serial", default=None)
     ph_grant.add_argument("--brand", default="generic")
     ph_grant.add_argument("--with-sms", action="store_true", help="按需显式授予后台短信读取权限")
-    ph_ctl = ph_sub.add_parser("ctl", help="直调伴侣 App 全部 32 个原生控制方法（ADB 与免 ADB 无线桥接均可用）")
-    ph_ctl.add_argument("method", help="例如 selftest / status / health / fix / restart / export_log / timeline / power / files / set_config / config_reset / module / rec / pause / glass / help")
+    ph_ctl = ph_sub.add_parser("ctl", help="直调伴侣 App 的原生控制方法（ADB 与免 ADB 无线桥接均可用）")
+    ph_ctl.add_argument("method", help="例如 selftest / status / health / fix / restart / export_log / timeline / power / files / set_config / config_reset / module / rec / pause / morning / glass / help")
     ph_ctl.add_argument("--arg", default=None, help="纯字符串参数（例如 rec:on、100、20261204）")
     ph_ctl.add_argument("--json-data", default=None, help="JSON 字符串或文件路径（自动 b64 编码传给 set_config/rec 等）")
     ph_ctl.add_argument("--serial", default=None)
@@ -178,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     pcfg_rst = pcfg_sub.add_parser("reset", help="把一个或多个伴侣 App 配置键恢复为默认值")
     pcfg_rst.add_argument("keys", nargs="+", help="要恢复默认的配置键名")
     pcfg_rst.add_argument("--serial", default=None)
-    ph_mod = ph_sub.add_parser("module", help="查看或开关伴侣 App 全部 10 个模块（rec/loc/notif/calllog/events/care/alerts/cleanup/power/glasses）")
+    ph_mod = ph_sub.add_parser("module", help="查看或开关伴侣 App 的模块（rec/loc/notif/calllog/events/care/alerts/morning/cleanup/power/glasses）")
     ph_mod.add_argument("name", nargs="?", default=None, help="模块名（留空=列出全部模块状态）")
     ph_mod.add_argument("state", nargs="?", default=None, choices=["on", "off"], help="on 或 off")
     ph_mod.add_argument("--serial", default=None)
@@ -327,6 +343,24 @@ def build_parser() -> argparse.ArgumentParser:
     rec_pub.add_argument("--vault", default=None)
     rec_dis = rec_sub.add_parser("dismiss-hint", help="忽略某条整理后的配置优化建议（以后不再重复提醒）")
     rec_dis.add_argument("hint_id", help="建议 ID，例如 rec_night_privacy / voiceprint_self")
+    rec_td = rec_sub.add_parser("todos", help="还没做完的事（带编号、等了几天）；用 --done 把做完的勾掉")
+    rec_td.add_argument("--done", nargs="+", default=None, help="做完了的那几件：编号，或者事项里的几个字")
+    rec_pf = rec_sub.add_parser("prefs", help="这位用户对「怎么整理、怎么画」提过的要求，每次整理前都会看到；--add 记一条")
+    rec_pf.add_argument("--add", default=None, help="记下一条要求，例如「多写孩子的事」「别写工作细节」「叫我老潘」")
+    rec_pf.add_argument("--remove", type=int, default=None, help="删掉第几条（从 1 数）")
+    rec_sch = rec_sub.add_parser("schedule", help="每日整理的定时：查看是否按时、登记定时方式、或让后台按时拉起你的 AI 助手")
+    sch_sub = rec_sch.add_subparsers(dest="schedule_cmd", required=False)
+    sch_sub.add_parser("show", help="查看上次整理时间、有没有落下的日子、定时是怎么设的")
+    sch_ses = sch_sub.add_parser("session", help="登记：已经用 AI 助手自己的定时/心跳设好了每天整理")
+    sch_ses.add_argument("--via", required=True, help="一句话写清怎么定时的，例如「Codex 自动化任务，每天 12:30 和 22:30」")
+    sch_auto = sch_sub.add_parser("auto", help="开启后台自动整理：到点（或电脑醒来后）由后台任务运行你的 AI 助手的无界面命令")
+    sch_auto.add_argument("--ai-command", required=True, help="你自己的无界面运行命令，例如 `codex exec --full-auto --skip-git-repo-check`；整理提示会接在后面，或替换其中的 {prompt}")
+    sch_run = sch_sub.add_parser("run", help="现在就按后台自动整理的方式跑一次（实测用；平时由后台任务调用）")
+    sch_run.add_argument("--force", action="store_true", help="即使现在不到整理时间也跑")
+    sch_sub.add_parser("off", help="取消定时整理的登记")
+
+    # --- story (the daily comic ordinary people read) ---
+    story_commands.register(sub)
 
     # --- retention (phone confirm + PC auto-cleanup after organize) ---
     sp_ret = sub.add_parser("retention", help="手机拉取确认删除与电脑整理后自动清理过期原料（永不删知识库/时间线/文字稿）")
@@ -376,13 +410,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _load_json_arg(raw: str) -> dict[str, Any]:
-    p = Path(raw).expanduser()
-    if p.is_file():
-        return json.loads(p.read_text(encoding="utf-8"))
+    try:
+        p = Path(raw).expanduser()
+        is_file = p.is_file()
+    except (OSError, ValueError, RuntimeError):  # a long inline JSON is "a file name too long" to the system
+        is_file = False
+    if is_file:
+        return json.loads(read_text_any(p))
     return json.loads(raw)
 
 
 def main(argv: list[str] | None = None) -> int:
+    utf8_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     as_json_flag = "--json" in raw_argv
     cleaned_argv = [a for a in raw_argv if a != "--json"]
@@ -442,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(init_vault(args.dir, mode=args.mode), as_json)
         if args.vault_cmd == "info":
             return _emit(vault_info(), as_json)
+        if args.vault_cmd == "detect":
+            return _emit(detect_vaults(), as_json)
         if args.vault_cmd == "query":
             return _emit(query_vault(args.keyword, vault_dir=args.dir), as_json)
         if args.vault_cmd == "install-claude-obsidian":
@@ -619,8 +660,52 @@ def main(argv: list[str] | None = None) -> int:
         if args.record_cmd == "publish":
             data = _load_json_arg(args.input)
             return _emit(publish_daily_record(data, vault_dir=args.vault), as_json)
+        if args.record_cmd in ("todos", "prefs"):
+            from daily_pilot.record import followup
+            from daily_pilot.record.vault import get_vault_dir
+
+            root = get_vault_dir()
+            if args.record_cmd == "todos":
+                closed = followup.close_todos(root, args.done) if args.done else []
+                items = followup.open_todos(root)
+                if closed:  # the phone's "still to do" list follows, quietly
+                    try:
+                        from daily_pilot.story.push import push_after_publish
+
+                        push_after_publish(root, notify=False)
+                    except Exception:
+                        pass
+                return _emit({
+                    "ok": True,
+                    "closed": [c["text"] for c in closed],
+                    "open_count": len(items),
+                    "open": [{k: t[k] for k in ("id", "day", "text", "age_days")} for t in items],
+                    "hint": "用户说哪件做完了：`daily-pilot record todos --done <编号或事项里的几个字>`。对用户只说事情本身，不念编号。",
+                }, as_json)
+            if args.add:
+                return _emit(followup.add_pref(root, args.add), as_json)
+            if args.remove:
+                return _emit(followup.remove_pref(root, args.remove), as_json)
+            return _emit({"ok": True, "preferences": followup.read_prefs(root)}, as_json)
         if args.record_cmd == "dismiss-hint":
             return _emit(dismiss_optimization_hint(args.hint_id), as_json)
+        if args.record_cmd == "schedule":
+            from daily_pilot.record import organize
+
+            scmd = args.schedule_cmd or "show"
+            if scmd == "show":
+                return _emit(organize.organize_status(), as_json, skip_organize_notice=True)
+            if scmd == "session":
+                return _emit(organize.register_session_schedule(args.via), as_json)
+            if scmd == "auto":
+                return _emit(organize.register_auto_schedule(args.ai_command), as_json)
+            if scmd == "run":
+                return _emit(organize.run_auto_organize(force=bool(args.force)), as_json, skip_organize_notice=True)
+            if scmd == "off":
+                return _emit(organize.clear_schedule(), as_json)
+
+    if args.cmd == "story":
+        return _emit(story_commands.handle(args), as_json)
 
     if args.cmd == "retention":
         rcmd = args.retention_cmd or "status"

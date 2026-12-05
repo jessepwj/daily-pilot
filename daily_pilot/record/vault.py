@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -184,6 +185,72 @@ def init_vault(vault_dir: str | Path | None = None, mode: str = "auto", save_to_
     }
 
 
+def _obsidian_registry_files() -> list[Path]:
+    """Where the Obsidian desktop app keeps its list of opened vaults, per platform."""
+    home = Path.home()
+    cands = [
+        home / "Library" / "Application Support" / "obsidian" / "obsidian.json",  # macOS
+        home / ".config" / "obsidian" / "obsidian.json",  # Linux
+        home / ".var" / "app" / "md.obsidian.Obsidian" / "config" / "obsidian" / "obsidian.json",  # Flatpak
+    ]
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cands.insert(0, Path(appdata) / "obsidian" / "obsidian.json")  # Windows
+    return cands
+
+
+def detect_vaults() -> dict[str, Any]:
+    """Find knowledge bases this computer already has, so setup can decide instead of asking.
+
+    Reads Obsidian's own vault list (no scanning of the disk). `recommended` says what setup should do
+    when the user expressed no preference: reuse the configured vault, tuck a `DailyPilot` folder into
+    the single existing vault, or create a fresh one.
+    """
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for reg in _obsidian_registry_files():
+        try:
+            data = json.loads(reg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for item in (data.get("vaults") or {}).values():
+            path = Path(str(item.get("path") or "")).expanduser()
+            key = str(path)
+            if not path.is_dir() or key in seen:
+                continue
+            seen.add(key)
+            notes = sum(1 for _ in zip(range(2000), path.rglob("*.md")))
+            found.append({
+                "path": key,
+                "name": path.name,
+                "notes": notes,
+                "last_opened": int(item.get("ts") or 0),
+                "open": bool(item.get("open")),
+                "has_daily_pilot": (path / "DailyPilot").is_dir() or (path / "wiki" / "daily").is_dir(),
+            })
+    found.sort(key=lambda v: (v["open"], v["last_opened"]), reverse=True)
+
+    configured = str(load_config().get("paths", {}).get("output_dir") or "")
+    configured_ready = bool(configured) and (Path(configured).expanduser() / "wiki").is_dir()
+    if configured_ready:
+        rec = {"action": "keep", "dir": configured, "mode": "", "say": "已经配置过知识库，继续用它。"}
+    elif len(found) == 1:
+        v = found[0]
+        rec = {
+            "action": "init", "dir": v["path"], "mode": "subvault",
+            "say": f"发现你已经有一个知识库「{v['name']}」，每天的记录会放进它里面单独的 DailyPilot 文件夹，原来的笔记一个字都不动。",
+        }
+    elif found:
+        v = found[0]
+        rec = {
+            "action": "init", "dir": v["path"], "mode": "subvault",
+            "say": f"你有 {len(found)} 个知识库，默认放进最近在用的「{v['name']}」里单独的 DailyPilot 文件夹；想换一个告诉我名字。",
+        }
+    else:
+        rec = {"action": "init", "dir": "", "mode": "new", "say": "给你新建一个放记录的文件夹，以后每天的内容都在里面。"}
+    return {"ok": True, "vaults": found, "configured": configured if configured_ready else "", "recommended": rec}
+
+
 def update_hot_cache(vault_root: Path, day: str, summary: str, todos: list[str]) -> None:
     """Refresh wiki/hot.md with latest daily summary and open todos without clobbering existing user hot.md."""
     hot = vault_root / "wiki" / "hot.md"
@@ -321,6 +388,7 @@ def install_claude_obsidian(target_skill_dir: str | None = None) -> dict[str, An
             [git, "clone", "--depth", "1", CLAUDE_OBSIDIAN_REPO, str(clone_dir)],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=120,
         )
         if proc.returncode != 0:
