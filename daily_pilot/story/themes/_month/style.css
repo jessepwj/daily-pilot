@@ -1,0 +1,53 @@
+
+/* ---------- 「这个月」多出来的部分：日历墙、去人物页的链接。颜色和边框全用「这一周」那套变量，四种皮肤自动跟着换 ---------- */
+.cal{display:grid;gap:6px}
+.cal-wd,.cal-row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.cal-wd span{font-size:12px;color:var(--sub);text-align:center}
+.c{position:relative;display:block;aspect-ratio:1 / 1;min-width:0;border-radius:10px;overflow:hidden}
+.c b{position:absolute;left:4px;top:3px;font:800 11.5px/1.35 var(--num);font-variant-numeric:tabular-nums}
+span.c{border:1.5px dashed var(--bc);opacity:.6}
+span.c b{color:var(--sub);font-weight:600}
+.c.is-blank{border:0;opacity:0;visibility:hidden}   /* 月初月末补位的空格：哪套皮肤都不显示（皮肤给 span.c 的边框和透明度压不过 visibility） */
+.c.is-later{opacity:.26}
+a.c{background:var(--card2);border:2px solid var(--bc);transition:transform .12s ease}
+a.c:active{transform:scale(.96)}
+a.c img{display:block;width:100%;height:100%;object-fit:cover}
+a.c b{left:3px;top:3px;padding:0 5px;border-radius:999px;background:var(--card);color:var(--ink)}
+a.c i{position:absolute;right:4px;bottom:4px;width:9px;height:9px;border-radius:50%}
+a.c.m-bright i{background:#FFD45E;box-shadow:0 0 0 1.5px var(--card)}
+a.c.m-hard i{background:#7C93B8;box-shadow:0 0 0 1.5px var(--card)}
+.c.is-today{outline:2.5px solid var(--brand);outline-offset:1.5px}
+[data-skin="paper"] a.c{box-shadow:2px 2px 0 var(--ink)}
+[data-skin="clean"] a.c{border:1px solid var(--line)}
+[data-skin="clean"] span.c{border:1px dashed #D5D1C6}
+[data-skin="holo"] a.c{border:1px solid rgba(98,230,255,.38);background:#010610}
+[data-skin="holo"] a.c b{background:rgba(3,9,21,.82);color:var(--brand)}
+[data-skin="holo"] span.c{border:1px dashed rgba(98,230,255,.3);opacity:.8}
+[data-skin="holo"] .c.is-later,[data-skin="pixel"] .c.is-later{opacity:.42}
+[data-skin="holo"] a.c.m-bright i{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+[data-skin="holo"] a.c.m-hard i{background:#6F8FC9;box-shadow:0 0 8px #6F8FC9}
+[data-skin="pixel"] a.c{border:0;box-shadow:0 0 0 2px #0a0c1c,0 0 0 3px rgba(233,237,255,.55)}
+[data-skin="pixel"] span.c{border:2px dashed rgba(233,237,255,.28)}
+[data-skin="pixel"] a.c b{background:#14162b;color:var(--brand)}
+[data-skin="pixel"] .cal,[data-skin="pixel"] .cal-wd,[data-skin="pixel"] .cal-row{gap:9px}
+.cal-key{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:12px;color:var(--sub)}
+.cal-key span{display:inline-flex;align-items:center;gap:6px}
+.cal-key i{width:9px;height:9px;border-radius:50%}
+.cal-key .m-bright i{background:#FFD45E}
+.cal-key .m-hard i{background:#7C93B8}
+.cal-key .m-none i{width:11px;height:11px;border-radius:3px;border:1.5px dashed var(--sub);opacity:.7}
+[data-skin="holo"] .cal-key .m-bright i{background:var(--accent)}
+[data-skin="holo"] .cal-key .m-hard i{background:#6F8FC9}
+
+/* 高光下面那行日期可以点回那一天；周的那几行没有小图 */
+.hl cite a{color:inherit}
+.dayrow.is-wk{padding:12px 12px 12px 16px}
+.morelink{display:inline-block;padding:6px 14px;border-radius:999px;background:var(--card);border:var(--bw) solid var(--bc);font-weight:700;color:var(--ink)}
+[data-skin="paper"] .morelink{box-shadow:2px 2px 0 var(--ink)}
+[data-skin="pixel"] .morelink{box-shadow:0 0 0 2px #0a0c1c,0 0 0 3px rgba(233,237,255,.35)}
+
+@media (min-width:600px){
+  .cal,.cal-wd,.cal-row{gap:10px}
+  .c b{font-size:13px;left:6px;top:4px}
+  a.c i{width:11px;height:11px;right:6px;bottom:6px}
+}

@@ -101,7 +101,9 @@ def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
         }
 
 
-def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[str, Any]:
+def install_apk(apk_path: str | None = None, serial: str | None = None, chat_preview: bool | None = None) -> dict[str, Any]:
+    """Install the companion app and grant what it needs. `chat_preview=False`: the user said beforehand that
+    chat notices should be counted only, so that is written before the app is allowed to read notifications."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
         return target
@@ -122,6 +124,14 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
         if proc2.returncode != 0 or "success" not in combined2.lower():
             return {"ok": False, "device": info, **translate_adb_error(combined2 or combined, brand_key)}
 
+    chat_res: dict[str, Any] | None = None
+    if chat_preview is not None:     # before the notification access is granted: nothing is kept that was not agreed to
+        chat_res = ctl_call("set_config", payload={"mod_notif_cfg.chat_preview": bool(chat_preview)}, serial=dev_serial)
+        if chat_preview is False and not chat_res.get("ok"):
+            return {"ok": False, "device": info, "code": "ERR_CHAT_PREVIEW_NOT_SET",
+                    "error": "App 装上了，但没能先把「微信消息只记条数」写进去，所以还没有给它读通知的权限。",
+                    "fix": "再运行一次同样的命令；还不行就先不带 --chat-preview 装好，再运行 daily-pilot phone privacy set --chat-preview off。",
+                    "detail": chat_res}
     grant_res = grant_permissions(serial=dev_serial, brand_key=brand_key)
     from daily_pilot.phone.bridge import pair_bridge_via_adb
     from daily_pilot.record.retention import sync_phone_cleanup_config
@@ -129,7 +139,15 @@ def install_apk(apk_path: str | None = None, serial: str | None = None) -> dict[
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
     cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
     update_state(installed_apk_version=__version__, pending_phone_apk_update="")
+    if chat_preview is False:
+        try:   # they said no before it was installed: the organizer is not to suggest it again
+            from daily_pilot.record.packer import dismiss_optimization_hint
+
+            dismiss_optimization_hint("chat_preview_off")
+        except Exception:
+            pass
     return {
+        **({"chat_preview": bool(chat_preview)} if chat_preview is not None else {}),
         "ok": True,
         "device": info,
         "apk": apk_res["path"],
@@ -517,6 +535,8 @@ def get_privacy_settings(serial: str | None = None) -> dict[str, Any]:
         "notif_privacy": {
             "private_pkgs": list(notif_cfg.get("private_pkgs") or []),
             "skip_pkgs": list(notif_cfg.get("skip_pkgs") or []),
+            # WeChat / WeCom notices: True = who wrote and the first line of every new message, False = only how many
+            "chat_preview": notif_cfg.get("chat_preview", True) not in (False, 0, "false", "off", "0", "no"),
         },
         "cleanup_dry_run": bool((cfg.get("mod_cleanup_cfg") or {}).get("dry_run", True)),
     }
@@ -531,6 +551,7 @@ def configure_privacy(
     home_radius: int | None = None,
     add_place: str | None = None,
     skip_notif_pkg: str | None = None,
+    chat_preview: bool | None = None,
 ) -> dict[str, Any]:
     """Update companion app recording schedule, home no-record zone, named places, and notif filters."""
     target = resolve_target_serial(serial)
@@ -624,6 +645,18 @@ def configure_privacy(
                 skips.append(pkg)
         patch["mod_notif_cfg.skip_pkgs"] = skips
         notes.append(f"已屏蔽通知记录包名：{skip_notif_pkg}")
+
+    if chat_preview is not None:
+        patch["mod_notif_cfg.chat_preview"] = bool(chat_preview)
+        notes.append("微信、企业微信每来一条新消息，手机会记下是谁发的和这条消息开头的一行（最多 80 个字）" if chat_preview
+                     else "微信、企业微信的消息改成只记条数，不记是谁、说了什么")
+        if not chat_preview:
+            try:   # a choice made in words: the organizer is not to suggest switching it on again
+                from daily_pilot.record.packer import dismiss_optimization_hint
+
+                dismiss_optimization_hint("chat_preview_off")
+            except Exception:
+                pass
 
     if not patch:
         return {"ok": True, "changed": [], "settings": cur_res, "note": "未传入要修改的参数，返回当前设置"}

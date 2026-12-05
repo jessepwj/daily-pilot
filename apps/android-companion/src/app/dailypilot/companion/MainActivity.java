@@ -108,6 +108,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         setTheme(Ui.isDark(this) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(b);
+        Migrate.run(this);   // 升级后只做一次的调整：设置页要显示调整后的真实状态
         // 时间线页里有反馈输入框：键盘出来时让页面缩小，输入框不被挡住
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ui = new Ui(this);

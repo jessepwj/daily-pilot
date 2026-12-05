@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>这个月 · {{month_label}}</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+<main class="page">
+
+  <nav class="top">
+    <a class="back" href="{{album_href}}">全部画册</a>
+    <span class="wk">{{year}}</span>
+  </nav>
+
+  <header class="head">
+    <p class="kicker"><span>这个月</span></p>
+    <h1>{{month_label}}</h1>
+    <p class="lede">{{lede}}</p>
+    {{#tag}}<p class="verdict"><small>{{#over}}连起来看，这是{{/over}}{{^over}}到现在为止，这是{{/over}}</small><b>{{tag}}</b></p>{{/tag}}
+  </header>
+
+  <section class="tiles{{#tiles_three}} is-three{{/tiles_three}}" aria-label="这个月的数字">
+    {{#tiles}}<div class="tile"><b>{{value}}</b><span>{{label}}</span></div>{{/tiles}}
+  </section>
+
+  <section class="block">
+    <h2><span>这个月的每一天</span></h2>
+    <div class="cal">
+      <div class="cal-wd" aria-hidden="true">{{#wd}}<span>{{d}}</span>{{/wd}}</div>
+      {{#rows}}
+      <div class="cal-row">
+        {{#cells}}{{#blank}}<span class="c is-blank"></span>{{/blank}}{{^blank}}{{#has}}<a class="c is-on{{#today}} is-today{{/today}}{{#is_bright}} m-bright{{/is_bright}}{{#is_hard}} m-hard{{/is_hard}}{{#is_heavy}} m-hard{{/is_heavy}}" href="{{href}}" title="{{title}}">{{#thumb}}<img src="{{{thumb}}}" alt="" loading="lazy">{{/thumb}}<b>{{num}}</b><i></i></a>{{/has}}{{^has}}<span class="c{{#today}} is-today{{/today}}{{#later}} is-later{{/later}}"><b>{{num}}</b></span>{{/has}}{{/blank}}{{/cells}}
+      </div>
+      {{/rows}}
+    </div>
+    <p class="cal-key"><span class="m-bright"><i></i>心情不错的日子</span><span class="m-hard"><i></i>辛苦的日子</span><span class="m-none"><i></i>没记的日子</span></p>
+  </section>
+
+  {{#has_highlights}}
+  <section class="block">
+    <h2><span>这个月的高光</span></h2>
+    <div class="hls">
+      {{#highlights}}<blockquote class="hl"><p>{{text}}</p><cite><a href="{{href}}">{{when}} ›</a></cite></blockquote>{{/highlights}}
+    </div>
+  </section>
+  {{/has_highlights}}
+
+  {{#has_facts}}
+  <section class="block">
+    <h2><span>小发现</span></h2>
+    <ul class="facts">
+      {{#facts}}<li><span>{{k}}</span><b>{{v}}</b></li>{{/facts}}
+    </ul>
+  </section>
+  {{/has_facts}}
+
+  {{#has_weeks}}
+  <section class="block">
+    <h2><span>这个月的几周</span></h2>
+    <ol class="week">
+      {{#weeks}}
+      <li><a class="dayrow is-wk" href="{{href}}">
+        <span class="txt"><small>{{label}} · {{range}}</small><strong>{{tag}}</strong></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a></li>
+      {{/weeks}}
+    </ol>
+  </section>
+  {{/has_weeks}}
+
+  {{#has_people}}
+  <section class="block">
+    <h2><span>这个月来往的人</span></h2>
+    <ul class="people">
+      {{#people}}<li><i style="background:{{color}}">{{initial}}</i><span>{{name}}<small>{{days_text}}</small></span></li>{{/people}}
+    </ul>
+    {{#people_href}}<p class="more"><a class="morelink" href="{{people_href}}">看全部人物 ›</a></p>{{/people_href}}
+  </section>
+  {{/has_people}}
+
+  {{#has_decisions}}
+  <section class="block">
+    <h2><span>定下来的事</span></h2>
+    <ul class="list is-dec">
+      {{#decisions}}<li><i></i><span>{{text}}<small>{{when}}</small></span></li>{{/decisions}}
+    </ul>
+    {{#decisions_more}}<p class="more">另外还有 {{decisions_more}} 件。</p>{{/decisions_more}}
+  </section>
+  {{/has_decisions}}
+
+  {{#has_done}}
+  <section class="block">
+    <h2><span>做完了 {{done_count}} 件</span></h2>
+    <ul class="list is-done">
+      {{#done}}<li><i></i><span>{{text}}</span></li>{{/done}}
+    </ul>
+  </section>
+  {{/has_done}}
+
+  {{#has_open}}
+  <section class="block">
+    <h2><span>还没做完 {{open_count}} 件</span></h2>
+    <ul class="list is-open">
+      {{#open}}<li><i></i><span>{{text}}<small{{#old}} class="old"{{/old}}>{{when}}</small></span></li>{{/open}}
+    </ul>
+    {{#open_more}}<p class="more">另外还有 {{open_more}} 件。</p>{{/open_more}}
+  </section>
+  {{/has_open}}
+
+  <nav class="pager">
+    {{#prev_href}}<a href="{{prev_href}}">‹ {{prev_label}}</a>{{/prev_href}}{{^prev_href}}<span></span>{{/prev_href}}
+    <a class="mid" href="{{album_href}}">全部画册</a>
+    {{#next_href}}<a href="{{next_href}}">{{next_label}} ›</a>{{/next_href}}{{^next_href}}<span></span>{{/next_href}}
+  </nav>
+  <footer class="foot">每月自动生成 · 这些内容只保存在你自己的设备上 · Daily Pilot</footer>
+</main>
+</body>
+</html>

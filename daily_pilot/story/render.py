@@ -775,6 +775,132 @@ def render_weeks(root: Path, pack: Pack, only_days: list[str] | None = None) -> 
     return written
 
 
+def render_people(root: Path, pack: Pack) -> Path | None:
+    """(Re)draw `story/people.html`: everyone who shows up in the drawn days. No people recorded, no page."""
+    from daily_pilot.story import people as pp
+    from daily_pilot.story import week as wk
+
+    out = story_dir(root) / "people.html"
+    days = list_days(root)
+    stories = {d: st for d in days if (st := load_day(root, d))}
+    if not pp.collect(stories):
+        if out.is_file():
+            out.unlink()
+        return None
+    skin = wk.SKINS.get(taste_now(), "paper")
+    own = wk.skin_pack(skin, pack)
+    if own.id != pack.id:
+        sync_assets(root, own)
+    ref_day, open_items = _open_now(root, days)
+    ctx = pp.build_people_context(stories, own, pack, skin, open_todos=open_items, today=ref_day)
+    out.write_text(with_motion(pp.render_people_html(ctx)), encoding="utf-8")
+    return out
+
+
+def render_months(root: Path, pack: Pack, only_days: list[str] | None = None) -> list[str]:
+    """(Re)draw the monthly look-backs under `story/month/`. With `only_days`, just the months those days belong
+    to plus their neighbours and the current month (which carries the live "still to do" list)."""
+    from daily_pilot.story import month as mo
+    from daily_pilot.story import week as wk
+
+    days = list_days(root)
+    months = mo.list_months(days)
+    keys = [m["key"] for m in months]
+    sdir = story_dir(root)
+    out_dir = sdir / "month"
+    if out_dir.is_dir():
+        for stale in out_dir.glob("*.html"):
+            if stale.stem not in keys:  # a month that no longer has enough days loses its page
+                stale.unlink()
+    if not months:
+        return []
+    wanted = set(keys)
+    if only_days is not None:
+        hit = {mo.month_key(d) for d in only_days}
+        wanted = {keys[-1]}
+        for i, k in enumerate(keys):
+            if k in hit:
+                wanted.update(keys[max(0, i - 1): i + 2])
+    skin = wk.SKINS.get(taste_now(), "paper")
+    own = wk.skin_pack(skin, pack)
+    if own.id != pack.id:
+        sync_assets(root, own)
+    ref_day, open_items = _open_now(root, days)
+    all_weeks = wk.list_weeks(days)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for i, m in enumerate(months):
+        if m["key"] not in wanted:
+            continue
+        stories = {d: st for d in m["days"] if (st := load_day(root, d))}
+        weeks: list[dict[str, Any]] = []
+        for w in all_weeks:  # the weeks that have a day in this month and a page of their own
+            monday = wk.week_monday(w["key"])
+            if monday is None or not any(mo.month_key(d) == m["key"] for d in w["days"]) or not (sdir / "week" / f"{w['key']}.html").is_file():
+                continue
+            wk_stories = {d: st for d in w["days"] if (st := stories.get(d) or load_day(root, d))}
+            weeks.append({"href": f"../week/{w['key']}.html", "label": f"第 {int(w['key'].split('-W')[1])} 周",
+                          "range": wk.range_cn(monday), "tag": wk.tag_of(w["key"], wk_stories, days)})
+        ctx = mo.build_month_context(
+            stories, m["key"], own, pack, skin,
+            open_todos=open_items if i == len(months) - 1 else None,
+            weeks=weeks,
+            prev_key=keys[i - 1] if i > 0 else "",
+            next_key=keys[i + 1] if i < len(keys) - 1 else "",
+            today=ref_day,
+            tag=mo.tag_of(m["key"], stories, days),
+            people_href="../people.html" if (sdir / "people.html").is_file() else "",
+        )
+        (out_dir / f"{m['key']}.html").write_text(with_motion(mo.render_month_html(ctx)), encoding="utf-8")
+        written.append(m["key"])
+    return written
+
+
+def latest_month(root: Path, day: str = "") -> dict[str, Any]:
+    """The monthly look-back to point at, for the "it is ready" note. Without `day`: the newest month that has a
+    page. With `day` (the day just published): the month it belongs to, and `complete` says a month has just become
+    whole, which is the moment worth telling the user about. That is when `day` is the last day of its month, or
+    when `day` is the first recorded day after a month that ended without its last day being recorded (then that
+    earlier month is the one returned). Only the newest day of the record can close a month: a day filled in
+    afterwards says nothing new, so each month is announced once, in whatever order the days are drawn."""
+    import calendar
+
+    from daily_pilot.story import month as mo
+
+    days = list_days(root)
+    months = mo.list_months(days)
+    if not months:
+        return {}
+
+    def last_day(key: str) -> str:
+        first = mo.month_first(key)
+        return first.replace(day=calendar.monthrange(first.year, first.month)[1]).isoformat() if first else ""
+
+    pick, complete = months[-1], False
+    key = mo.month_key(day) if day else ""
+    if key:
+        mine = next((x for x in months if x["key"] == key), None)
+        before = [x for x in months if x["key"] < key]
+        newest = bool(days) and day == days[-1]
+        if newest and mine and day == last_day(key):
+            pick, complete = mine, True
+        elif (newest and before and last_day(before[-1]["key"]) not in days
+              and not any(before[-1]["key"] < mo.month_key(d) < key or (mo.month_key(d) == key and d < day) for d in days)):
+            pick, complete = before[-1], True      # nothing was recorded between the end of that month and this day
+        elif mine:
+            pick = mine
+    if not (story_dir(root) / "month" / f"{pick['key']}.html").is_file():
+        return {}
+    first = mo.month_first(pick["key"])
+    return {
+        "href": f"month/{pick['key']}.html",
+        "label": f"{first.year} 年 {first.month} 月" if first else pick["key"],
+        "days": len(pick["days"]),
+        "tag": mo.tag_of(pick["key"], {d: st for d in pick["days"] if (st := load_day(root, d))}, days),
+        "complete": complete,
+    }
+
+
 def _poster_parts(root: Path, pack: Pack) -> tuple[str, Pack]:
     from daily_pilot.story import week as wk
 
@@ -959,7 +1085,8 @@ def render_album(root: Path, pack: Pack) -> Path:
         labels = date_labels(day)
         month_key = f"{labels['year']}年{labels['month_cn']}"
         if not months or months[-1]["month"] != month_key:
-            months.append({"month": month_key, "days": []})
+            recap = sdir / "month" / f"{day[:7]}.html"
+            months.append({"month": month_key, "days": [], "recap_href": f"month/{day[:7]}.html" if recap.is_file() else ""})
         first_scene = story["panels"][0]["scene"] if story.get("panels") else ""
         months[-1]["days"].append({
             "href": f"{day}.html",
@@ -986,8 +1113,15 @@ def render_album(root: Path, pack: Pack) -> Path:
         gallery = None
     # the newest day that can be played: the album's way into play mode
     play_day = next((d for d in sorted(loaded, reverse=True) if (sdir / "play" / f"{d}.html").is_file()), "")
+    people_n = 0
+    if (sdir / "people.html").is_file():
+        from daily_pilot.story import people as pp
+
+        people_n = len(pp.collect(loaded))
     ctx = {
         "skin": skin,
+        "people_href": "people.html" if people_n else "",
+        "people_count": people_n,
         "play_href": f"play/{play_day}.html" if play_day else "",
         "play_label": date_labels(play_day)["date_cn"] if play_day else "",
         "look_count": len(list_themes()),
@@ -1104,15 +1238,25 @@ def publish_story(
         render_plays(root, pack, only)
     except Exception:
         pass
+    for draw in (lambda: render_people(root, pack),                     # everyone in the record,
+                 lambda: render_months(root, pack, only_days=only)):    # then the month (which links to both of the above)
+        try:
+            draw()                                 # each on its own: one failing does not take the other with it
+        except Exception:
+            pass
     album = render_album(root, pack)
     _mark_drawn(root)
     week = latest_week(root)
+    month = latest_month(root, day)
+    people_page = story_dir(root) / "people.html"
     return {
         "ok": True,
         "date": day,
         "story_html": written.get("default", ""),
         "album_html": str(album),
         **({"week_html": str(story_dir(root) / week["href"]), "week_complete": week["complete"]} if week else {}),
+        **({"month_html": str(story_dir(root) / month["href"]), "month_complete": month["complete"]} if month else {}),
+        **({"people_html": str(people_page)} if people_page.is_file() else {}),
         **({"play_html": str(story_dir(root) / "play" / f"{day}.html")} if (story_dir(root) / "play" / f"{day}.html").is_file() else {}),
         "theme": written.get("default_theme", ""),
         "theme_mode": "fixed" if (theme_id or configured_theme() != AUTO) else "auto",
@@ -1139,9 +1283,19 @@ def rebuild_all(root: Path, theme_id: str | None = None, pack_id: str | None = N
     weeks = render_weeks(root, pack)
     render_posters(root, pack)
     render_plays(root, pack)
+    months: list[str] = []
+    try:                                           # the look-backs are extras: a day file they cannot read must not
+        render_people(root, pack)                  # leave the whole vault marked as "not drawn by this version"
+    except Exception:
+        pass
+    try:
+        months = render_months(root, pack)
+    except Exception:
+        pass
     album = render_album(root, pack)
     _mark_drawn(root)
-    return {"ok": True, "days": len(days), "weeks": len(weeks), "theme": theme_id or configured_theme(), "pack": pack.id, "album_html": str(album)}
+    return {"ok": True, "days": len(days), "weeks": len(weeks), "months": len(months), "theme": theme_id or configured_theme(), "pack": pack.id,
+            "album_html": str(album)}
 
 
 def export_day_html(root: Path, day: str, theme_id: str | None = None, pack_id: str | None = None, motion: str | None = None) -> str:

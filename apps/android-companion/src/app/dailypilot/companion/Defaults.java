@@ -216,9 +216,10 @@ final class Defaults {
         add(G_REC, c + "keep_overlay", 'b', false, "调试：一直留着悬浮窗", "启动录音后是否一直留着 1 像素的悬浮窗。平时关。");
 
         // ---------- 通知 notif（Notif.java）----------
-        add(G_NOTIF, "mod_notif", 'b', true, "通知", "记录别的 App 的通知。微信、企业微信只记条数不记内容。");
+        add(G_NOTIF, "mod_notif", 'b', true, "通知", "记录别的 App 的通知。微信、企业微信只记谁发来的和第一行（可以关成只记条数，见「聊天通知记谁和第一行」）。");
         c = "mod_notif_cfg.";
-        add(G_NOTIF, c + "private_pkgs", 'j', arr(), "额外的隐私应用包名", "JSON 数组。微信和企业微信已内置，不用写。");
+        add(G_NOTIF, c + "chat_preview", 'b', true, "聊天通知记谁和第一行", "开着：微信、企业微信来消息时，记下是谁发来的（或哪个群）和消息的第一行，整理一天时才知道谁找过你。关了：只记来了几条。电脑上已经在读微信聊天记录的可以关掉。");
+        add(G_NOTIF, c + "private_pkgs", 'j', arr(), "只记条数的应用包名", "JSON 数组。写在这里的应用只记来了几条通知，不记内容（微信、企业微信写进来就连谁发的也不记）。");
         add(G_NOTIF, c + "skip_pkgs", 'j', arr(), "不记录的应用包名", "JSON 数组。");
         add(G_NOTIF, c + "always_pkgs", 'j', arr(), "每次快照都记的关键应用包名", "JSON 数组。这些应用的常驻通知每次快照都记、重新发出也记（比如车机 App 的「已连接」可当作「在车上」的证据）。缺省为空。");
         add(G_NOTIF, c + "dedup_ms", 'i', 3000, "重复通知合并（毫秒）", "同一条通知这么久内只记一次。");

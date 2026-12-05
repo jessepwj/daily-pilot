@@ -718,6 +718,8 @@ public class Ctl extends ContentProvider {
             if (patch.has(e.getKey()) && patch.isNull(e.getKey())) continue;   // 整个对象已经要删了
             patch.put(e.getKey(), e.getValue().length() == 0 ? JSONObject.NULL : e.getValue());
         }
+        // 整个 mod_notif_cfg 被恢复时，聊天通知记不记内容这一项留着；点名恢复它（mod_notif_cfg.chat_preview）的照常恢复
+        if (reset.contains("mod_notif_cfg")) Migrate.keepChatChoice(cfg, patch);
         List<String> changed = new ArrayList<>();
         JSONObject merged = patch.length() == 0 ? cfg : ConfigWatch.patchConfig(c, patch, "adb", changed);
         if (!changed.isEmpty()) Store.log(c, "Ctl config_reset(adb) 恢复默认 " + reset);

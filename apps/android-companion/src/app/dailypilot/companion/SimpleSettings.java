@@ -55,7 +55,7 @@ final class SimpleSettings {
             final String[] labels;      // 选项文字
             final String[] details;     // 选项下面的小字；null = 选项很短，用横排胶囊
             final Object[][] sets;      // sets[i] = {路径, 值, 路径, 值, …}：选第 i 项就写这些；路径 "a.b" = 对象 a 里的子键 b
-            final int rec;              // 推荐下标
+            final int rec;              // 推荐下标；-1 = 这一项不给推荐（由本人自己选）
             final boolean inReset;      // 「恢复推荐设置」会不会动它
             int confirmIdx = -1;        // 选到这个下标前要先弹确认框
             String confirmTitle, confirmMsg, confirmYes;
@@ -91,9 +91,11 @@ final class SimpleSettings {
             DEF.put("mod_rec_cfg.bitrate_kbps", 32);
             DEF.put("mod_loc", true);
             DEF.put("mod_notif", true);
+            DEF.put("mod_notif_cfg.chat_preview", true);
             DEF.put("mod_calllog", true);
             DEF.put("mod_events", true);
             DEF.put("mod_alerts", true);
+            DEF.put("mod_morning", true);   // 没登记的话，新装的手机上这一项会显示成「自定义」、开和关都不亮
             DEF.put("mod_care", true);
             DEF.put("mod_cleanup_cfg.dry_run", true);
             // mod_cleanup_cfg.dirs 没有固定缺省（代码里是一长串目录）：不登记，读不到就当「不是只有录音」
@@ -135,7 +137,10 @@ final class SimpleSettings {
 
             // ---------- 其他记录（10–14）----------
             onOff("loc", G_OTHER, "记录位置", "定时记下你去过哪里。", "mod_loc");
-            onOff("notif", G_OTHER, "记录通知", "记下手机收到的通知。微信只记条数，不记内容。", "mod_notif");
+            onOff("notif", G_OTHER, "记录通知", "记下手机收到的通知，整理一天时用得上。", "mod_notif");
+            ITEMS.add(new Item("chat_preview", G_OTHER, "微信消息记到哪一步", "选「谁和开头一行」：微信每来一条新消息，记下是谁发的、这条消息开头的一行（最多 80 个字），这样才知道今天谁找过你、大概什么事。选「只记条数」：只知道来了几条。",
+                    new String[]{"谁和开头一行", "只记条数"}, null,
+                    new Object[][]{{"mod_notif_cfg.chat_preview", true}, {"mod_notif_cfg.chat_preview", false}}, -1, false));   // 记不记消息里的话由本人自己选：不标推荐，「恢复推荐设置」也不动它
             ITEMS.add(new Item("events", G_OTHER, "记录通话、亮屏和步数", "记下通话的起止时间（不记号码）、什么时候亮屏用手机、走了多少步。",
                     new String[]{"开", "关"}, null,
                     new Object[][]{{"mod_calllog", true, "mod_events", true}, {"mod_calllog", false, "mod_events", false}}, 0, true));
@@ -494,7 +499,7 @@ final class SimpleSettings {
             @Override public void onClick(View v) { onReset(); }
         });
         box.addView(reset, ui.lp(MATCH, ui.dp(52), 0, 14, 0, 0));
-        TextView note = ui.tv("「家的位置」和「自动清理电脑已存好的内容」不会被改。", 13, ui.sub, Ui.W_REG);
+        TextView note = ui.tv("「家的位置」「微信消息记到哪一步」和「自动清理电脑已存好的内容」不会被改。", 13, ui.sub, Ui.W_REG);
         note.setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(8));
         box.addView(note);
         built = true;
@@ -517,7 +522,7 @@ final class SimpleSettings {
             LinearLayout head = ui.hbox();
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.addView(ui.tv(it.title, 16, ui.text, Ui.W_BOLD), ui.lpw(1f));
-            badge = ui.tv("推荐选「" + it.labels[it.rec] + "」", 13, ui.sub, Ui.W_REG);   // 只是提示，不是报错：不用橙色、不写「非推荐」
+            badge = ui.tv(it.rec < 0 ? "" : "推荐选「" + it.labels[it.rec] + "」", 13, ui.sub, Ui.W_REG);   // 只是提示，不是报错：不用橙色、不写「非推荐」
             badge.setVisibility(View.GONE);
             head.addView(badge, ui.lp(WRAP, WRAP, 8, 0, 0, 0));
             card.addView(head);
@@ -584,7 +589,7 @@ final class SimpleSettings {
         void show(int idx) {
             shown = idx;
             customRow.setVisibility(idx < 0 ? View.VISIBLE : View.GONE);
-            badge.setVisibility(idx != it.rec ? View.VISIBLE : View.GONE);   // 自定义也算和推荐不同
+            badge.setVisibility(it.rec >= 0 && idx != it.rec ? View.VISIBLE : View.GONE);   // 自定义也算和推荐不同
             for (int i = 0; i < it.labels.length; i++) {
                 boolean sel = i == idx;
                 if (pills != null) {
@@ -690,7 +695,7 @@ final class SimpleSettings {
         if (list.isEmpty()) { toast("已经全是推荐设置了", false); return; }
         StringBuilder sb = new StringBuilder("下面 " + list.size() + " 项会改回推荐：\n");
         for (Model.Item it : list) sb.append("\n• ").append(it.title).append(" → ").append(Model.fullLabel(it, it.rec));
-        sb.append("\n\n「家的位置」和「自动清理电脑已存好的内容」不会被改。");
+        sb.append("\n\n「家的位置」「微信消息记到哪一步」和「自动清理电脑已存好的内容」不会被改。");
         new AlertDialog.Builder(act)
                 .setTitle("恢复推荐设置？")
                 .setMessage(sb.toString())

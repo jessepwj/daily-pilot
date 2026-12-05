@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="{{skin}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>这些日子里的人</title>
+{{#skin_font}}<style>@font-face{font-family:"DP Pixel";src:url("{{{skin_font}}}") format("woff2");font-display:swap}</style>{{/skin_font}}
+<style>{{{css}}}</style>
+</head>
+<body>
+<main class="page">
+
+  <nav class="top">
+    <a class="back" href="{{album_href}}">全部画册</a>
+    <span class="wk">{{total}} 位</span>
+  </nav>
+
+  <header class="head">
+    <p class="kicker"><span>人物</span></p>
+    <h1>这些日子里的人</h1>
+    <p class="lede">{{lede}}</p>
+  </header>
+
+  <section class="tiles{{#tiles_three}} is-three{{/tiles_three}}" aria-label="人物的数字">
+    {{#tiles}}<div class="tile"><b>{{value}}</b><span>{{label}}</span></div>{{/tiles}}
+  </section>
+
+  {{#groups}}
+  <section class="block">
+    <h2><span>{{label}}</span></h2>
+    {{#note}}<p class="gnote">{{note}}</p>{{/note}}
+    <ul class="persons">
+      {{#people}}
+      <li class="person">
+        <a class="p-head" href="{{last_href}}">
+          <i style="background:{{color}}">{{initial}}</i>
+          <span class="p-name"><strong>{{name}}</strong><small>{{count_text}} · {{last_text}}</small></span>
+        </a>
+        {{#has_moments}}
+        <ol class="p-moments">
+          {{#moments}}<li><a href="{{href}}"><time>{{when}}</time><span>{{text}}</span></a></li>{{/moments}}
+        </ol>
+        {{/has_moments}}
+        {{#has_open}}
+        <ul class="p-open" aria-label="和这个人有关、还没办完的事">
+          {{#open}}<li><i></i><span>{{text}}<small{{#old}} class="old"{{/old}}>还没办完 · {{when}}</small></span></li>{{/open}}
+        </ul>
+        {{/has_open}}
+      </li>
+      {{/people}}
+    </ul>
+  </section>
+  {{/groups}}
+
+  {{#has_once}}
+  <section class="block">
+    <h2><span>{{once_label}}</span></h2>
+    <ul class="people">
+      {{#once}}<li><a class="chip" href="{{href}}"><i style="background:{{color}}">{{initial}}</i><span>{{name}}<small>{{days_text}}</small></span></a></li>{{/once}}
+    </ul>
+  </section>
+  {{/has_once}}
+
+  <nav class="pager">
+    <span></span>
+    <a class="mid" href="{{album_href}}">全部画册</a>
+    <span></span>
+  </nav>
+  <footer class="foot">每次整理后自动更新 · 这些内容只保存在你自己的设备上 · Daily Pilot</footer>
+</main>
+</body>
+</html>

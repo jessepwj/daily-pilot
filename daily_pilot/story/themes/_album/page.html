@@ -31,6 +31,9 @@
   {{#gallery_href}}
   <a class="gal" href="{{gallery_href}}"><b>换个画法看看</b><span>同一天，{{look_count}} 种画法，点进去挑一种</span><i aria-hidden="true">›</i></a>
   {{/gallery_href}}
+  {{#people_href}}
+  <a class="gal" href="{{people_href}}"><b>这些日子里的人</b><span>{{people_count}} 位，谁来往最多、谁好久不见</span><i aria-hidden="true">›</i></a>
+  {{/people_href}}
 
   {{#has_weeks}}
   <section class="month weeks">
@@ -45,7 +48,7 @@
 
   {{#months}}
   <section class="month">
-    <h2><span>{{month}}</span></h2>
+    <h2><span>{{month}}</span>{{#recap_href}}<a class="recap" href="{{recap_href}}">这个月的回顾 ›</a>{{/recap_href}}</h2>
     <div class="days">
       {{#days}}
       <a class="day" href="{{href}}">

@@ -32,6 +32,7 @@ def build_optimization_hints(
     phone_timeline: list[str],
     coverage: dict[str, int],
     named_places: int = 0,
+    count_only_chats: int = 0,
 ) -> list[dict[str, Any]]:
     """Generate concise, evidence-backed config recommendations so Daily Pilot improves with use."""
     st = load_state()
@@ -54,6 +55,19 @@ def build_optimization_hints(
             "recommended_action": "回家连上家里 Wi-Fi 时，让 AI 执行一键设置（也可先只按时间停录）。",
             "command": "daily-pilot phone privacy set --night 23:00-07:00 --home-here",
             "dismiss_command": "daily-pilot record dismiss-hint rec_night_privacy",
+        })
+
+    # 1b. Who wrote on WeChat: the phone kept only a count (people who had the app before it could keep the sender
+    #     and the first line are left on "count only" until they say otherwise), and no computer records fill the gap
+    if "chat_preview_off" not in dismissed and count_only_chats >= 3 and not coverage.get("wechat_chats"):
+        hints.append({
+            "id": "chat_preview_off",
+            "title": "让手机记下微信消息是谁发的、开头说了什么",
+            "reason": f"今天手机收到 {count_only_chats} 条微信或企业微信消息，按现在的设置只记了条数，整理时不知道是谁找过你。"
+                      "打开以后每条新消息多记两样：是谁发的、这条消息开头的一行（最多 80 个字）。不是完整聊天，随时可以关。",
+            "recommended_action": "用户同意就执行命令；不同意就忽略这一条，以后不再提。",
+            "command": "daily-pilot phone privacy set --chat-preview on",
+            "dismiss_command": "daily-pilot record dismiss-hint chat_preview_off",
         })
 
     # 2. Phone / WeChat system call recording
@@ -216,15 +230,23 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         except Exception:
             pass
 
+    # who wrote, as far as the phone's notifications tell. A conversation whose real WeChat record is in this bundle
+    # is said better there (both sides, every line), so it is left out here. Only that conversation: the computer
+    # may have been asleep half the day, or hold another account, and then the phone is the only one who saw the rest.
+    have = {str(c["chat"]) for c in wx_chats}
+    phone_chats = [c for c in notif.get("chats") or [] if not (c["app"] == "微信" and c["who"] in have)]
+
     coverage = {
         "pc_samples": len(pc_samples),
         "phone_transcripts": len(transcripts),
         "phone_notifs": notif["total"],
+        "phone_chat_people": len(phone_chats),
         "phone_timeline": tl["rows"],
         "wechat_chats": len(wx_chats),
     }
 
-    hints = build_optimization_hints(data_dir, cfg, transcripts, tl["kinds"], coverage, named_places=tl["named_places"])
+    hints = build_optimization_hints(data_dir, cfg, transcripts, tl["kinds"], coverage, named_places=tl["named_places"],
+                                     count_only_chats=0 if notif.get("chats") else int(notif.get("count_only_chats") or 0))
 
     ctx: dict[str, Any] = {}
     try:
@@ -245,6 +267,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "phone_day": tl["facts"],
         "phone_timeline": phone_timeline,
         "phone_notifs": notifs,
+        "phone_chats": phone_chats,
         "wechat_chats": wx_chats,
         "optimization_hints": hints,
     }
@@ -284,6 +307,13 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     if notifs:
         md_lines.append(f"## 手机通知摘录（今天共 {coverage['phone_notifs']} 条；重复的合并了，常驻的不算）")
         md_lines.extend(f"- {n}" for n in notifs)
+        md_lines.append("")
+    if phone_chats:
+        md_lines.append("## 谁发来过消息（手机通知里看到的：只有对方发来的消息、每条只有开头一行，没有你回的话，在聊天窗口里直接看的也不在这里"
+                        + ("；下面「微信聊天摘录」里有的会话不在这里重复" if wx_chats else "") + "）")
+        md_lines.extend(f"- {n}" for n in phoneday.chat_lines(phone_chats))
+        if notif.get("chats_more"):
+            md_lines.append(f"- 另有 {notif['chats_more']} 个人或群也发来过消息，没有列出（这里只列消息最多的 {phoneday.CHAT_LIMIT} 个）")
         md_lines.append("")
     if wx_chats:
         md_lines.append("## 微信聊天摘录")

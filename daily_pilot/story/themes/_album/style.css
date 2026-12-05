@@ -47,7 +47,7 @@ body{
 .gal span{flex:1; min-width:0; font-size:12.5px; color:var(--ink2)}
 .gal i{flex:none; font-style:normal; font-size:22px; line-height:1; color:var(--orange)}
 .gal.go{background:var(--yellow)}                                         /* 放映入口：这一排里最显眼的一个 */
-.gal.go + .gal{margin-top:12px}
+.gal + .gal{margin-top:12px}
 .gal.go i{color:var(--ink)}
 [data-skin="clean"] .gal{border:1px solid #E6E3DC; border-radius:14px}
 [data-skin="clean"] .gal.go{color:#fff; background:#23201C; border-color:#23201C}
@@ -62,6 +62,13 @@ body{
 [data-skin="holo"] .gal{border:1px solid rgba(98,230,255,.4); border-radius:16px; background:rgba(98,230,255,.06)}
 [data-skin="holo"] .gal b{font-weight:700; color:#62E6FF}
 [data-skin="holo"] .gal i{color:#FFB454}
+
+/* 月份标题右边：去这个月的回顾 */
+.month h2::after{order:1}
+.month h2 .recap{order:2; flex:none; padding:2px 12px; font-size:13px; font-weight:800; color:inherit; text-decoration:none; background:var(--yellow); border:2.5px solid var(--ink); border-radius:999px; box-shadow:2px 2px 0 var(--ink)}
+[data-skin="clean"] .month h2 .recap{padding:0; letter-spacing:0; font-weight:700; color:var(--orange); background:none; border:0; box-shadow:none}
+[data-skin="holo"] .month h2 .recap{padding:2px 12px; letter-spacing:.04em; color:#FFB454; background:rgba(255,180,84,.08); border:1px solid rgba(255,180,84,.5); box-shadow:none}
+[data-skin="pixel"] .month h2 .recap{padding:1px 10px; color:#14162b; background:var(--orange); border:0; box-shadow:0 0 0 2px #0a0c1c}
 
 /* 每周回顾 */
 .wks{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 12px}
@@ -150,4 +157,5 @@ body{
 [data-skin="pixel"] .wkc,[data-skin="pixel"] .wkc:nth-child(even){background:#1c2253}
 [data-skin="pixel"] .wkc small{color:var(--teal)}
 [data-skin="pixel"] .gal{margin-top:26px}
+[data-skin="pixel"] .gal + .gal{margin-top:22px}
 [data-skin="pixel"] .empty{border:2px dashed rgba(233,237,255,.35)}

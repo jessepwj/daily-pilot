@@ -59,7 +59,11 @@ daily-pilot story demo --open                                    # 先看示例�
 
 ![每周回顾，三种口味各一版](docs/images/week.webp)
 
-**手机上打开就能看。** 手机 App 里有当天的连环画、这一周的回顾、还没做完的事。画好了会发一条通知，通知里就带着今天最要紧的那一幕；还有没办完的事，第二天早上提醒你一次。还可以把「今天的连环画」放到手机桌面上（长按桌面，选小组件，找到 Daily Pilot）：不用打开 App，一眼就看到今天这篇和还有几件事等着。
+**每个月一面日历墙，还有一页专门讲人。** 月回顾把这个月的每一天摆成一面墙：哪天心情不错、哪天辛苦，一眼看得出，下面是这个月的高光、定下的事、办完的和还开着的事。「这些日子里的人」把记录里出现过的人排成一页：这几天来往最多的是谁、谁好久不见了、答应过谁的事还没办。两页都是自动出的，画册和手机 App 里都有入口。
+
+![月回顾和人物页](docs/images/month.webp)
+
+**手机上打开就能看。** 手机 App 里有当天的连环画、这一周和这个月的回顾、这些日子里的人、还没做完的事。画好了会发一条通知，通知里就带着今天最要紧的那一幕；还有没办完的事，第二天早上提醒你一次。还可以把「今天的连环画」放到手机桌面上（长按桌面，选小组件，找到 Daily Pilot）：不用打开 App，一眼就看到今天这篇和还有几件事等着。
 
 ![手机 App](docs/images/app.webp)
 
@@ -80,7 +84,7 @@ daily-pilot story demo --open                                    # 先看示例�
 - 一台电脑：Windows 10/11 或 macOS。
 - 一部安卓手机：安卓 8.0 以上（小米、华为、荣耀、OPPO、vivo、三星等）。**不支持 iPhone，也不支持纯血鸿蒙（HarmonyOS NEXT）。**
 - 一个能在电脑上执行命令的 AI 助手。
-- 读电脑微信的聊天记录只在 Windows 上可用。
+- 读电脑微信的聊天记录只在 Windows 上可用。没有 Windows 电脑也行：微信每来一条新消息，手机 App 会从通知里记下是谁发来的、这条消息开头的一行（最多 80 个字，只有对方发来的，不是完整聊天），整理时照样知道今天谁找过你。装之前 AI 助手会先告诉你这一点；不想记，装的时候说一声，或者之后在手机 App 的设置里把「微信消息记到哪一步」改成「只记条数」。1.5.0 以前装的，升级后这一项保持原来的只记条数，想打开跟你的 AI 助手说一声。
 
 ## 常见问题
 
@@ -119,6 +123,7 @@ daily-pilot verify                      # 逐项实测，全部通过才算真�
 daily-pilot story demo --open [--taste scifi|pixel] [--push]   # 一周示例，打开就自己播（加 --page 直接看长页）；--push 把示例也送到手机（演示模式）
 daily-pilot story open [--album]        # 打开最新一篇 / 画册
 daily-pilot story open --play [--week]  # 放映：今天（或这一周）自己播成一段竖屏小片
+daily-pilot story open --week | --month | --people   # 这一周的回顾 / 这个月的回顾 / 这些日子里的人
 daily-pilot story themes                # 全部样式
 daily-pilot story theme <id|auto>       # 固定一种样式 / 改回自动
 daily-pilot setup set story.taste=scifi     # 口味：auto / cute 可爱 / clean 清爽 / scifi 科幻 / pixel 像素小镇
@@ -141,7 +146,7 @@ daily-pilot update                      # 更新程序、使用说明和手机 A
 
 - **记录存在哪**：一个 Obsidian 兼容的文件夹（`wiki/daily`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`），兼容 `claude-obsidian`。已经有知识库的话，默认放进它里面单独的 `DailyPilot` 文件夹，不动原有内容。连环画在 `story/` 下，是纯 HTML，可以直接用浏览器打开。
 - **自己做样式**：一套样式就是一个文件夹里的 `page.html` + `style.css` + `theme.json`，放进 `~/.daily-pilot/story_themes/` 就生效。字段和写法见 [docs/story-themes.md](docs/story-themes.md)。
-- **每周回顾和放映**：每发布一天就重画它所在的那一周（`story/week/`）和放映页（`story/play/`），纯计算，不调用 AI。
+- **回顾、人物和放映**：每发布一天就重画它所在的那一周（`story/week/`）、那个月（`story/month/`，一个月里记了三天以上才有）、人物页（`story/people.html`）和放映页（`story/play/`），纯计算，不调用 AI。
 - **换主角和画风**：画面包是一个文件夹的图片加一份清单，放进 `~/.daily-pilot/story_packs/`，`daily-pilot story pack <id>` 切换。
 - **四份使用说明**：`daily-pilot-setup`（安装和修理）、`daily-pilot-record`（每日整理和查询）、`daily-pilot-phone`（操作手机）、`daily-pilot-wechat`（读微信）。`daily-pilot skill install` 会同步到本机各个 AI 助手的目录。
 - **手机端**：伴侣 App 负责通知、位置、录音（默认关）、通话录音拉取，以及拔线后的无线连接；安装包在 `prebuilt/`，源码在 `apps/android-companion/`。

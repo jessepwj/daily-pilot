@@ -6,6 +6,7 @@ Supported syntax (enough for themes, zero dependencies):
     {{{name}}} / {{&name}} raw value (pre-built HTML, CSS, data URIs)
     {{#name}}...{{/name}}  section: repeats for each item of a list, renders once for a truthy
                            value (dicts become the new context), skipped for falsy/empty values
+                           (None, False, the number 0, "", [], {})
     {{^name}}...{{/name}}  inverted section: renders only when the value is falsy/empty
     {{.}}                  the current item itself (lists of plain strings)
     {{! comment }}         ignored
@@ -85,6 +86,8 @@ def _truthy(value: Any) -> bool:
         return False
     if isinstance(value, (str, list, tuple, dict)) and len(value) == 0:
         return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0:
+        return False   # "另外还有 {{n}} 件" must not be printed for n = 0
     return True
 
 

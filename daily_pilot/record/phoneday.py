@@ -4,7 +4,8 @@ The companion app writes two kinds of line files, pulled to `<data_dir>/phone/` 
 
     timeline/YYYYMMDD.jsonl   {"ts": ms, "source": "screen|app|loc|call|steps|...", "kind": "...", "data": {...}}
     notif/YYYYMMDD.jsonl      {"ts": ms, "ev": "post|remove|active", "pkg": "...", "app", "title", "text", ...}
-                              (apps marked private, WeChat by default, only say that something arrived)
+                              (apps marked private only say that something arrived; chat apps, WeChat and WeCom,
+                              add who it came from and the first line: "private": true, "preview": true, "title", "text")
 
 A full day is thousands of lines, most of them housekeeping. The organizer (the user's AI) needs the dozen facts
 that make a day: when the phone woke up, where it went and how long it stayed, the calls, which apps took the
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,6 +27,8 @@ from typing import Any
 
 NOTIF_LIMIT = 60          # notification lines handed to the organizer
 PER_APP = 5               # at most this many lines from one app; the rest become a count
+CHAT_LIMIT = 30           # conversations (one person or one group) handed to the organizer
+CHAT_LINES = 4            # first lines kept from one conversation: the first two and the last two
 STAY_MIN = 10 * 60        # a place counts once the phone stayed this long
 STAY_RADIUS = 220.0       # metres: fixes this close together are the same place
 
@@ -38,6 +42,17 @@ _NOISE_CATS = {"promo", "recommendation", "progress", "service", "sys", "status"
 _MATTERS = ("验证码", "支付", "扣款", "到账", "转账", "退款", "订单", "快递", "取件", "签收", "航班", "列车", "车次",
             "会议", "日程", "提醒", "账单", "余额", "还款", "预约", "挂号", "外卖", "送达", "登机", "检票")
 _NOT_APPS = ("launcher", "systemui", ".home", "miui.home", "securitycenter")
+# chat apps: the phone keeps who a message came from and its first line (the app's "chat preview")
+_CHAT_APPS = {"com.tencent.mm": "微信", "com.tencent.wework": "企业微信"}
+_CHAT_APP_TITLES = {"微信", "wechat", "企业微信", "wecom", "weixin"}
+# "[3条]张三: 在吗" is the third unread line of the same chat (also written 【3条】 or [3 messages])
+_UNREAD_PREFIX = re.compile(r"^(?:\[\s*\d+\s*条\s*\]|【\s*\d+\s*条\s*】|\[\s*\d+\s*(?:new\s+)?messages?\s*\])\s*", re.IGNORECASE)
+# what a chat app shows when "show message details" is off: something arrived, and that is all it says
+# ("你收到了一条消息", "你收到了 3 条新消息", "[微信]您有2条新消息", "You received a message")
+_SAYS_NOTHING = re.compile(
+    r"^(?:(?:\[[^\]]{1,8}\]|【[^】]{1,8}】)\s*)?(?:你|您)?(?:收到|有)了?\s*(?:\d+|[一二两三四五六七八九十]+)?\s*条\s*(?:新)?(?:微信)?消息\s*[。.!！]?\s*$"
+    r"|^you(?:'ve|\s+have)?\s+(?:received|got)\s+(?:a|\d+)\s+(?:new\s+)?messages?\s*[.!]?\s*$", re.IGNORECASE)
+REPOST_SEC = 60     # the same notice with the same words again within this long is the app showing it again, not a new message
 _NOT_APP_NAMES = {"系统桌面", "桌面", "系统界面", "系统用户界面", "锁屏"}
 
 
@@ -121,10 +136,14 @@ def notif_digest(data_dir: Path, day: str, limit: int = NOTIF_LIMIT) -> dict[str
         r, p = _read(data_dir / "phone" / folder, day)
         rows += r
         plain += p
+    # two folders, several files: put the rows in the order things happened (rows without a time come first, in the order read)
+    rows.sort(key=lambda o: o["ts"] if isinstance(o.get("ts"), (int, float)) and not isinstance(o.get("ts"), bool) else 0)
 
     private: Counter[str] = Counter()
     seen: dict[tuple[str, str, str], dict[str, Any]] = {}
+    talks: dict[tuple[str, str], dict[str, Any]] = {}
     total = 0
+    count_only = 0      # chat notices the phone kept only a count of, because its "who and first line" setting is off
     for o in rows:
         if o.get("ev") not in (None, "", "post"):      # a removal or a snapshot of what is already there says nothing new
             continue
@@ -132,8 +151,28 @@ def notif_digest(data_dir: Path, day: str, limit: int = NOTIF_LIMIT) -> dict[str
             continue
         pkg = str(o.get("pkg") or "")
         if o.get("private"):
-            private[_PRIVATE_NAMES.get(pkg, pkg or "某个应用")] += 1
             total += 1
+            who, said = _chat_preview(o) if o.get("preview") else ("", "")
+            if not who and not said:
+                private[_PRIVATE_NAMES.get(pkg, pkg or "某个应用")] += 1
+                if pkg in _CHAT_APPS and not o.get("preview"):
+                    count_only += 1
+                continue
+            app = _CHAT_APPS.get(pkg) or _PRIVATE_NAMES.get(pkg) or "聊天"
+            talk = talks.setdefault((app, who), {"app": app, "who": who or "（没显示是谁）", "n": 0, "first": None, "last": None, "said": [], "raw": None})
+            t = _when(o)
+            # The app showing the same notice again is not a new message: the very same words (unread counter and
+            # all) within a minute. "好的" three times over ten minutes, or "[2条]好的" then "[3条]好的", are messages.
+            raw = _one_line(o.get("text"), 80)
+            again = talk["raw"]
+            talk["raw"] = (t, raw)
+            if again and again[1] == raw and (t is None or again[0] is None or abs((t - again[0]).total_seconds()) <= REPOST_SEC):
+                continue
+            talk["n"] += 1
+            talk["first"] = talk["first"] or t
+            talk["last"] = t or talk["last"]
+            if said:
+                talk["said"].append((t, said))
             continue
         app = _one_line(o.get("app") or _PRIVATE_NAMES.get(pkg) or pkg, 20)
         title = _one_line(o.get("title"), 40)
@@ -176,7 +215,48 @@ def notif_digest(data_dir: Path, day: str, limit: int = NOTIF_LIMIT) -> dict[str
         said = "、".join(f"{app} {n} 条" for app, n in private.most_common(6))
         lines.insert(0, f"只记了数量、没记内容的（按隐私设置）：{said}")
     lines += [p for p in plain[: max(0, limit - len(lines))]]
-    return {"total": total + len(plain), "lines": lines, "private": dict(private)}
+    return {"total": total + len(plain), "lines": lines, "private": dict(private), "chats": _chats(talks),
+            "chats_more": max(0, len(talks) - CHAT_LIMIT), "count_only_chats": count_only}
+
+
+def _chat_preview(o: dict[str, Any]) -> tuple[str, str]:
+    """Who a chat notice came from and its first line; ("", "") when the notice only says that something arrived."""
+    who = _one_line(o.get("title"), 40)
+    said = _UNREAD_PREFIX.sub("", _one_line(o.get("text"), 80))
+    if who.lower() in _CHAT_APP_TITLES:                # the app speaking for itself: "微信：你收到了一条消息"
+        who = ""
+    if _SAYS_NOTHING.match(said) or _SAYS_NOTHING.match(_one_line(o.get("text"), 80)):
+        said = ""
+    for sep in (": ", "：", ":"):                      # "[2条]张三: 你定地方" in a chat with 张三: the name is already known
+        if who and said.startswith(who + sep):
+            said = said[len(who) + len(sep):].strip()
+            break
+    return who, said
+
+
+def _chats(talks: dict[tuple[str, str], dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each person or group that wrote today, in the order they first wrote: how many, from when to when, and
+    a few of the first lines. Only what arrived as a notification: not the replies, not what was read in the app."""
+    kept = sorted(talks.values(), key=lambda c: -c["n"])[:CHAT_LIMIT]
+    kept.sort(key=lambda c: c["first"] or datetime.max)
+    out: list[dict[str, Any]] = []
+    for c in kept:
+        said = [text for _, text in c["said"]]
+        shown = said if len(said) <= CHAT_LINES else said[: CHAT_LINES // 2] + ["…"] + said[-(CHAT_LINES // 2):]
+        span = _hm(c["first"])
+        if c["last"] and c["first"] and _hm(c["last"]) != span:
+            span = f"{span}–{_hm(c['last'])}"
+        out.append({"app": c["app"], "who": c["who"], "count": c["n"], "span": span, "first_lines": shown})
+    return out
+
+
+def chat_lines(chats: list[dict[str, Any]]) -> list[str]:
+    """The same, as lines for the organizer: "[09:12–18:40] 张三（微信，6 条）：周末一起吃饭吗 / … / 那就周六"."""
+    lines = []
+    for c in chats:
+        head = f"[{c['span']}] {c['who']}（{c['app']}，{c['count']} 条）".replace("[] ", "")
+        lines.append(head + ("：" + " / ".join(c["first_lines"]) if c["first_lines"] else ""))
+    return lines
 
 
 # ---------------------------------------------------------------------------------------

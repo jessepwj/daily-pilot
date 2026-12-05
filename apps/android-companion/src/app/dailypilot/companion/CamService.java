@@ -185,6 +185,7 @@ public class CamService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        Migrate.run(this);   // 升级后只做一次的调整（见 Migrate）
         sp = getSharedPreferences("gc", MODE_PRIVATE);
         policy = new ShotPolicy(sp);
         am = (AlarmManager) getSystemService(ALARM_SERVICE);

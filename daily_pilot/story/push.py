@@ -1,7 +1,8 @@
 """Send the drawn comic to the phone, so the app's 连环画 tab can show it with the computer switched off.
 
 What travels: the album, every day's page in the look chosen for that day, every other look for the most
-recent days (older days keep only their main page, the app falls back to it), and the pictures.
+recent days (older days keep only their main page, the app falls back to it), the weekly and monthly
+look-backs, the people page, and the pictures.
 Only files that changed are sent. The wireless bridge is tried first, a USB / wireless-debugging connection second.
 A push that cannot reach the phone is remembered and retried by the half-hourly background tick.
 """
@@ -9,6 +10,7 @@ A push that cannot reach the phone is remembered and retried by the half-hourly 
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import tempfile
 import time
@@ -22,7 +24,7 @@ from daily_pilot.config import load_config, load_state, update_state
 from daily_pilot.story.render import list_days, load_day, story_dir
 
 SEND_SUFFIXES = {".html", ".webp", ".png", ".jpg", ".json", ".css", ".js", ".woff2"}
-SKIP_TOP_DIRS = {"data", "share", "assets", "poster", "week", "play"}  # walked separately below; data/share never leave the computer
+SKIP_TOP_DIRS = {"data", "share", "assets", "poster", "week", "month", "play"}  # walked separately below; data/share never leave the computer
 DEFAULT_FULL_DAYS = 60
 PENDING_KEY = "story_push_pending"
 
@@ -42,7 +44,7 @@ def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS) -> dict[str, Path
     recent = set(days[-max(1, int(full_days)):]) if days else set()
 
     for p in sorted(sdir.iterdir()):
-        if p.is_file() and p.suffix == ".html" and (p.name in ("index.html", "gallery.html") or _is_day_page(p.name)):
+        if p.is_file() and p.suffix == ".html" and (p.name in ("index.html", "gallery.html", "people.html") or _is_day_page(p.name)):
             out[p.name] = p
         elif p.is_dir() and p.name not in SKIP_TOP_DIRS and not p.name.startswith("."):
             for f in sorted(p.glob("????-??-??.html")):
@@ -59,6 +61,11 @@ def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS) -> dict[str, Path
     if weeks.is_dir():
         for f in sorted(weeks.glob("????-W??.html")):  # the weekly look-backs
             out[f"week/{f.name}"] = f
+
+    months = sdir / "month"
+    if months.is_dir():
+        for f in sorted(months.glob("????-??.html")):  # the monthly look-backs
+            out[f"month/{f.name}"] = f
 
     plays = sdir / "play"
     if plays.is_dir():
@@ -307,6 +314,12 @@ def _push_via_adb(files: dict[str, Path], latest: str, title: str, taste: str = 
             shutil.copy2(path, dst)
         info = {**(extra or {}), "latest": latest, "title": title, "taste": taste, "updated": int(time.time() * 1000)}
         (stage / "story" / "latest.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        # Make the folders first, with the shell. Left to `adb push`, a folder it has to create inside the app's data
+        # is made and then refused ("secure_mkdirs failed: Operation not permitted" on Android 11+), which stops the
+        # whole push on a phone whose app has not received a comic yet.
+        folders = sorted({"/".join(("story", *rel.split("/")[:-1])) for rel in files} | {"story"})
+        for i in range(0, len(folders), 40):
+            run_adb(["shell", "mkdir", "-p", *(shlex.quote(f"{remote_root}/{d}") for d in folders[i: i + 40])], serial=serial, timeout=30)
         proc = run_adb(["push", "--sync", str(stage / "story"), remote_root + "/"], serial=serial, timeout=600)
         if proc.returncode != 0:  # older adb without --sync
             proc = run_adb(["push", str(stage / "story"), remote_root + "/"], serial=serial, timeout=600)

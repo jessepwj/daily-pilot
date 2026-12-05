@@ -139,6 +139,15 @@ final class MeView {
                 String rel = "play/" + wk.optString("href", "").substring(5);
                 if (new java.io.File(StoryView.dir(app), rel).isFile()) wk.put("play", rel);
             }
+            // 这个月的回顾、人物页：电脑端画好一起送来的，有才给按钮
+            try {
+                java.io.File sd = StoryView.dir(app);
+                if (new java.io.File(sd, "people.html").isFile()) story.put("people", "people.html");
+                String[] ms = new java.io.File(sd, "month").list();
+                String best = null;
+                if (ms != null) for (String n : ms) if (n.matches("\\d{4}-\\d{2}\\.html") && (best == null || n.compareTo(best) > 0)) best = n;
+                if (best != null) story.put("month", "month/" + best);
+            } catch (Throwable ignored) { }
             o.put("story", story);
             o.put("skin", skinOf(app));
             String ver = rep == null ? "" : rep.optString("version", "");

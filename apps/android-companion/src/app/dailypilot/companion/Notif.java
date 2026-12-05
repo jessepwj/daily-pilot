@@ -30,7 +30,9 @@ import java.util.Set;
  * 另有 ev=active 的「在栏快照」：监听器连上时、之后约每小时（距上次超 55 分钟，在已有的 5 分钟健康心跳或任何通知事件里顺带检查，
  * 不新开唤醒）把通知栏里现存的通知全量写一遍。常驻通知（含配在 always_pkgs 里的关键包，如车机 App 的「已连接」）和关键包每次快照都写；普通通知同 key 同内容 6 小时内只写一次。
  * 组摘要（GROUP_SUMMARY）照记，行里带 group_summary:true（只进 jsonl，不进时间轴）。
- * 隐私：微信、企业微信（含分身）不读 title/text/big，只记 ts/ev/pkg/key/cat/count（以及 user、reason 这类非内容元数据）；快照里它们只写一行 pkg+count。
+ * 隐私：微信、企业微信（含分身）来新消息时只多记两样——谁发来的（title 的第一行）和消息的第一行（text，最多 80 字），行里带 preview:true；
+ * 其余内容（展开的长文本、子标题）不读，移除和快照照旧只记 ts/ev/pkg/key/cat/count。mod_notif_cfg.chat_preview 关掉，或把包名写进 private_pkgs，就连这两样也不记。
+ * 这样只有手机、电脑上没有读微信聊天记录的人，整理一天时也知道谁找过自己。
  * 耗电：不持锁、不开线程；行和时间轴事件先攒着，满 20 行或 2 秒后一次写盘；getActiveNotifications 只在连上时、约每 55 分钟快照和每 30 分钟校准时调用。
  * 日志里只写计数和异常类名，绝不写通知内容。
  */
@@ -47,6 +49,8 @@ public class Notif extends NotificationListenerService {
     /** 每次快照都要写、重新发出（when 变了）也要记的关键包（config 的 mod_notif_cfg.always_pkgs，缺省为空）：比如车机 App 的「已连接」常驻通知可当作「在车上」的证据。 */
     private volatile Set<String> alwaysPkgs = new HashSet<>();
     private static final int TEXT_MAX = 1000;
+    private static final int WHO_MAX = 60;       // 聊天通知里「谁发来的」最多记几个字
+    private static final int PREVIEW_MAX = 80;   // 聊天通知只留消息的第一行，最多这么多字
 
     private final Handler h = new Handler(Looper.getMainLooper());
 
@@ -60,6 +64,8 @@ public class Notif extends NotificationListenerService {
     private int bigMax = 300;
     private Set<String> privPkgs = new HashSet<>();
     private Set<String> skipPkgs = new HashSet<>();
+    private boolean chatPreview = false;             // 微信、企业微信的新消息记「谁」和第一行（mod_notif_cfg.chat_preview，缺省开；关了只记条数）。读到配置之前按关算：读不了配置时宁可少记
+    private Set<String> userPriv = new HashSet<>();  // 用户自己写进 private_pkgs 的包：一律只记条数
 
     {
         privPkgs.add("com.tencent.mm");
@@ -195,6 +201,12 @@ public class Notif extends NotificationListenerService {
 
         String title = null, text = null, sub = null;
         int fh = 0, sh = 0;
+        // 聊天应用的新消息：只多读「谁发来的」和第一行；组摘要、常驻通知（语音通话中之类）不读
+        String who = null, line = null;
+        if (priv && !summary && !og && chatPreview && isChat(pkg) && !userPriv.contains(pkg)) {
+            who = cap(firstLine(csRaw(n.extras, Notification.EXTRA_TITLE)), WHO_MAX);
+            line = cap(firstLine(csRaw(n.extras, Notification.EXTRA_TEXT)), PREVIEW_MAX);
+        }
         if (!priv) {
             Bundle ex = n.extras;
             title = cs(ex, Notification.EXTRA_TITLE, TEXT_MAX);
@@ -227,7 +239,9 @@ public class Notif extends NotificationListenerService {
                 if (w != null && w.fh == fh && mono - w.at < SUMMARY_DEDUP_MS) { skipped++; return; }
             } else {
                 // 普通通知：3 秒内重复只记一次。隐私包没有文本，用 key+通知时间代替。
-                String dk = priv ? key + "#" + n.when : pkg + "#" + (nz(title) + "\u0001" + nz(text)).hashCode();
+                // 记了开头一行的聊天通知把文字也算进去：同一条通知 3 秒内换了内容（连着来了两句）是两条，不能当重复丢掉
+                String dk = priv ? key + "#" + n.when + (line == null ? "" : "#" + (nz(who) + "\u0001" + line).hashCode())
+                        : pkg + "#" + (nz(title) + "\u0001" + nz(text)).hashCode();
                 Long last = recent.get(dk);
                 if (last != null && mono - last < dedupMs) { skipped++; return; }
                 recent.put(dk, mono);
@@ -246,6 +260,11 @@ public class Notif extends NotificationListenerService {
         ps(tl, "cat", n.category);
         if (priv) {
             row.put("private", true);
+            if ((who != null && !who.isEmpty()) || (line != null && !line.isEmpty())) {
+                row.put("preview", true);
+                ps(row, "title", who);
+                ps(row, "text", line);
+            }
         } else {
             row.put("app", app(pkg)).put("id", sbn.getId());
             ps(row, "tag", sbn.getTag());
@@ -419,7 +438,7 @@ public class Notif extends NotificationListenerService {
         cfgLoaded = true;
         try {
             File f = new File(Store.root(this), "config.json");
-            if (!f.exists()) return;
+            if (!f.exists()) { chatPreview = !Migrate.countOnlyForNow(this); userPriv = new HashSet<>(); return; }   // 还没有配置文件：全是缺省值
             byte[] b = new byte[(int) f.length()];
             int got = 0;
             try (FileInputStream in = new FileInputStream(f)) {
@@ -433,6 +452,8 @@ public class Notif extends NotificationListenerService {
             priv.add("com.tencent.mm");
             priv.add("com.tencent.wework");
             addAll(priv, c.optJSONArray("private_pkgs"));
+            Set<String> mine = new HashSet<>();
+            addAll(mine, c.optJSONArray("private_pkgs"));
             Set<String> skip = new HashSet<>();
             addAll(skip, c.optJSONArray("skip_pkgs"));
             Set<String> always = new HashSet<>();
@@ -445,7 +466,22 @@ public class Notif extends NotificationListenerService {
             bigMax = c.optInt("big_max", 300);
             privPkgs = priv;
             skipPkgs = skip;
+            // 没写明时缺省开；例外是老用户刚升级、主进程还没来得及把「只记条数」写进配置的那一小段（见 Migrate）
+            chatPreview = flag(c.opt("chat_preview"), true) && !(!c.has("chat_preview") && Migrate.countOnlyForNow(this));
+            userPriv = mine;
         } catch (Throwable ignored) { }
+    }
+
+    /** 开关值：true/false 之外，0/1 和 "false"/"off"/"0" 这类写法也认；认不出来才用缺省。 */
+    private static boolean flag(Object v, boolean def) {
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).doubleValue() != 0;
+        if (v instanceof String) {
+            String s = ((String) v).trim().toLowerCase();
+            if (s.equals("false") || s.equals("off") || s.equals("0") || s.equals("no")) return false;
+            if (s.equals("true") || s.equals("on") || s.equals("1") || s.equals("yes")) return true;
+        }
+        return def;
     }
 
     private static void addAll(Set<String> s, JSONArray a) {
@@ -645,6 +681,18 @@ public class Notif extends NotificationListenerService {
     }
 
     private static String cs(Bundle ex, String k, int max) { return cap(csRaw(ex, k), max); }
+
+    /** 聊天应用：通知的标题是人名或群名、正文是消息。只对它们做「记谁和第一行」。 */
+    private static boolean isChat(String pkg) { return "com.tencent.mm".equals(pkg) || "com.tencent.wework".equals(pkg); }
+
+    /** 第一行（去掉首尾空白）；没有内容返回 null。 */
+    private static CharSequence firstLine(CharSequence v) {
+        if (v == null) return null;
+        String s = v.toString().trim();
+        int nl = s.indexOf('\n');
+        if (nl >= 0) s = s.substring(0, nl).trim();
+        return s.isEmpty() ? null : s;
+    }
 
     private static String cap(CharSequence v, int max) {
         if (v == null) return null;

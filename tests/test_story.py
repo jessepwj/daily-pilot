@@ -93,6 +93,8 @@ def test_mustache_subset() -> None:
     assert mustache.render("{{#items}}x{{/items}}{{^items}}none{{/items}}", {"items": []}) == "none"
     assert mustache.render("{{#flag}}{{title}}{{/flag}}", {"flag": True, "title": "t"}) == "t"
     assert mustache.render("{{#names}}[{{.}}]{{/names}}", {"names": ["a", "b"]}) == "[a][b]"
+    assert mustache.render("{{#n}}另外还有 {{n}} 件{{/n}}{{^n}}没有了{{/n}}|{{n}}", {"n": 0}) == "没有了|0"   # zero is nothing to say, but still prints as a value
+    assert mustache.render("{{#n}}另外还有 {{n}} 件{{/n}}", {"n": 2}) == "另外还有 2 件"
     with pytest.raises(mustache.TemplateError):
         mustache.render("{{#open}}never closed", {})
     with pytest.raises(mustache.TemplateError):
@@ -658,6 +660,149 @@ def test_weekly_lookback_is_drawn_from_the_days(isolated_home: Path, test_pack: 
         assert rebuild_all(vault)["weeks"] == 2
     assert 'data-skin="holo"' in (vault / "story" / "week" / "2026-W50.html").read_text(encoding="utf-8")
     assert 'data-skin="holo"' in (vault / "story" / "index.html").read_text(encoding="utf-8")
+
+
+def test_cable_push_makes_the_folders_first(isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Android 11+ refuses a folder that `adb push` creates inside the app's data ("secure_mkdirs failed"), which
+    stopped the whole push on a phone whose app had not received a comic yet: the folders are made with the shell first."""
+    from daily_pilot.phone import adb as adb_mod
+    from daily_pilot.story import push
+
+    calls: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+        stdout = stderr = ""
+
+    monkeypatch.setattr(adb_mod, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": "X1"})
+    monkeypatch.setattr(adb_mod, "run_adb", lambda args, serial=None, timeout=0: calls.append(list(args)) or Done())
+    files: dict[str, Path] = {}
+    for rel in ("2026-12-05.html", "month/2026-12.html", "assets/xiaohang/thumbs/desk.webp"):
+        src = tmp_path / rel.replace("/", "_")
+        src.write_text("x", encoding="utf-8")
+        files[rel] = src
+    res = push._push_via_adb(files, "2026-12-05", "标题")
+    assert res["ok"] and res["transport"] == "adb" and res["sent"] == 3
+    assert [c[1] if c[0] == "shell" else c[0] for c in calls] == ["ls", "mkdir", "push"]
+    root = "/sdcard/Android/data/app.dailypilot.companion/files"
+    assert calls[1][2] == "-p" and calls[1][3:] == [f"{root}/story", f"{root}/story/assets/xiaohang/thumbs", f"{root}/story/month"]
+
+
+def test_monthly_lookback_and_people_page_are_drawn_from_the_days(isolated_home: Path, test_pack: str, tmp_path: Path) -> None:
+    from daily_pilot.story import month, people, push
+    from daily_pilot.story.render import latest_month, load_day, use_taste
+
+    assert month.month_key("2025-03-09") == "2025-03" and month.month_key("x") == ""
+    assert month.longest_run(["2025-03-01", "2025-03-02", "2025-03-04", "2025-03-05", "2025-03-06"]) == 3
+    # a long month is shown from its first week to its last, not only its first days
+    assert month.spread(list(range(20)), 6) == [0, 4, 8, 11, 15, 19] and month.spread([1, 2], 6) == [1, 2] and month.spread([1, 2, 3], 1) == [3]
+    # the month's one line: the same gentle rules as the week's
+    assert month.month_tag(["开心"] * 3, 3, 9, 2, 0, 0, first=True) == "刚刚开始记的一个月"
+    assert month.month_tag(["累", "累", "", "", "开心", "开心"], 6, 20, 3, 0, 0) == "先苦后甜的一个月"
+    assert month.month_tag(["哭", "哭", "哭", "累"] + [""] * 18 + ["开心"] * 6, 28, 90, 3, 0, 0) == "不太容易的一个月"   # that much grief is not "sweet in the end"
+    assert month.month_tag(["住院", "", "开心", "开心", "开心", "开心"], 6, 20, 3, 20, 20) == "有起有落的一个月"   # a heavy day: never a boast
+    assert month.month_tag([""] * 31, 31, 100, 3, 0, 0, days_in_month=31, over=True) == "一天都没落下的一个月"
+    assert month.month_tag(["开心"] * 6, 6, 20, 3, 0, 0) == "心情不错的一个月"
+    assert month.month_tag([""] * 6, 6, 20, 3, 0, 0) == "平平稳稳的一个月"
+
+    vault = tmp_path / "vault"
+    init_vault(vault, save_to_config=False)
+
+    def day(date: str, title: str, mood: str = "踏实", **more: object) -> dict:
+        return {"date": date, "summary": "开会。", **more,
+                "story": {"title": title, "mood": mood, "highlight": f"{title}那天最亮的一刻。",
+                          "panels": [{"time": "09:30", "caption": "上午和李姐开会，把交付范围定了下来。"},
+                                     {"time": "21:10", "caption": "晚上回到家，把明天要带的东西放进了包里。"}]}}
+
+    assert publish_daily_record(day("2025-03-03", "周一的会", todos=["把合同发给李姐"], decisions=["周五只交第一版"],
+                                    people=[{"name": "李姐", "note": "确认范围"}, {"name": "我"}]), vault_dir=str(vault))["ok"]
+    res = publish_daily_record(day("2025-03-04", "周二的事", people=[{"name": "李姐"}, "老王"]), vault_dir=str(vault))
+    assert "month_html" not in res["story"]                                    # two days are not a month yet
+    assert Path(res["story"]["people_html"]).name == "people.html"
+    res = publish_daily_record(day("2025-03-05", "周三的事", mood="累"), vault_dir=str(vault))
+    assert Path(res["story"]["month_html"]).parts[-2:] == ("month", "2025-03.html")
+    assert publish_daily_record(day("2025-04-01", "四月的第一天"), vault_dir=str(vault))["ok"]
+
+    page = (vault / "story" / "month" / "2025-03.html").read_text(encoding="utf-8")
+    assert not (vault / "story" / "month" / "2025-04.html").exists()            # one day in April
+    assert "2025 年 3 月" in page and 'data-skin="paper"' in page and "data-motion" in page and "{{" not in page
+    assert page.count('class="c is-on') == 3 and page.count('class="c is-blank"') == 5 + 6   # March 2025 begins on a Saturday
+    assert 'class="c is-on m-bright" href="../2025-03-03.html"' in page and 'class="c is-on m-hard" href="../2025-03-05.html"' in page
+    assert "连着记得最久" in page and "3 天没断" in page and "刚刚开始记的一个月" in page and "连起来看" in page
+    assert "周一的会那天最亮的一刻。" in page and "周五只交第一版" in page and "李姐" in page and "2 天都有来往" in page
+    assert 'href="../people.html"' in page and 'href="../week/2025-W10.html"' in page
+    assert "还没做完 1 件" in page and "把合同发给李姐" in page and "另外还有" not in page
+
+    ppl = (vault / "story" / "people.html").read_text(encoding="utf-8")
+    assert "这些日子里的人" in ppl and "李姐" in ppl and "老王" in ppl and ">我<" not in ppl and "{{" not in ppl   # the user is not one of the people
+    assert "2 天有来往" in ppl and 'href="2025-03-04.html"' in ppl and "把合同发给李姐" in ppl   # the promise that names her sits on her card
+
+    album = (vault / "story" / "index.html").read_text(encoding="utf-8")
+    assert 'href="people.html"' in album and "2 位" in album and 'href="month/2025-03.html"' in album and "month/2025-04.html" not in album
+    plan = push.plan_files(vault)
+    assert "people.html" in plan and "month/2025-03.html" in plan
+    assert latest_month(vault)["href"] == "month/2025-03.html" and latest_month(vault)["days"] == 3
+    args = build_parser().parse_args(["story", "open", "--month"])
+    assert args.month is True and build_parser().parse_args(["story", "open", "--people"]).people is True
+
+    # who is where on the people page depends on the day it is looked at
+    stories = {d: load_day(vault, d) for d in ("2025-03-03", "2025-03-04", "2025-03-05", "2025-04-01")}
+    pack = load_pack(test_pack)
+    ctx = people.build_people_context(stories, pack, pack, today="2025-03-06", open_todos=[{"text": "把合同发给李姐", "age_days": 3}])
+    assert [g["label"] for g in ctx["groups"]] == ["这几天"] and [p["name"] for p in ctx["groups"][0]["people"]] == ["李姐", "老王"]
+    card = ctx["groups"][0]["people"][0]
+    assert card["count_text"] == "2 天有来往" and card["last_text"] == "最近 3月4日 周二（前天）" and card["open"][0]["old"] is True
+    assert card["moments"][0] == {"when": "3月4日", "text": "上午和李姐开会，把交付范围定了下来。", "href": "2025-03-04.html"}   # nothing noted: the moment she is in
+    assert card["moments"][1]["text"] == "确认范围" and ctx["has_once"] is False
+    ctx = people.build_people_context(stories, pack, pack, today="2025-05-20")
+    assert [g["label"] for g in ctx["groups"]] == ["好久不见"] and ctx["once"][0]["name"] == "老王" and ctx["once_label"] == "只出现过一次的"
+    assert people.color_of("李姐") == card["color"]                             # one colour per person, wherever they show up
+    # a name inside a longer one is somebody else
+    assert people.mentions("王总", "下周二见王总") and not people.mentions("王总", "给王总监发修改稿") and people.mentions("王总", "给王总监发稿，再约王总吃饭")
+    assert not people.mentions("李明", "把资料发给李明亮", ["李明", "李明亮"]) and not people.mentions("小周", "小周末一起去爬山")
+    assert people.mentions("小周", "和小周一起去爬山") and not people.mentions("我", "我要去")
+    assert all(people.mentions("王总", s) for s in ("王总经常加班", "给王总工作报告", "和王总监督项目", "王总裁决了")) and people.mentions("李工", "李工程进度怎么样")
+    assert not any(people.mentions("王总", s) for s in ("王总裁来了", "王总经理说", "王总工说")) and not people.mentions("李工", "李工程师说要改")
+    same = {f"2025-03-0{n}": {"people": [{"name": "老陈", "note": "一起吃了午饭"}], "panels": []} for n in (1, 2, 3)}
+    sctx = people.build_people_context(same, pack, pack, today="2025-03-04")
+    card = sctx["groups"][0]["people"][0]
+    assert card["count_text"] == "3 天有来往" and [m["when"] for m in card["moments"]] == ["3月3日"]   # the same words: once, with the latest day
+    assert sctx["tiles"] == [{"value": "1", "label": "位人物"}, {"value": "3", "label": "天的记录"}]   # "all of them lately" is not said twice
+
+    march = {d: st for d, st in stories.items() if d.startswith("2025-03")}
+    mctx = month.build_month_context(march, "2025-03", pack, pack, today="2025-03-06")
+    cells = [c for r in mctx["rows"] for c in r["cells"]]
+    assert [c["num"] for c in cells if c["today"]] == [6] and sum(1 for c in cells if c["later"]) == 25
+    assert mctx["over"] is False and "到现在" in mctx["lede"]
+
+    # A month's look-back becomes whole when its last day is drawn, or, if that day was never recorded, with the
+    # first day recorded after it. That is the moment to tell the user; any other day says nothing.
+    assert res["story"]["month_complete"] is False                              # 5 March
+    assert latest_month(vault, "2025-04-01")["complete"] is True and latest_month(vault, "2025-04-01")["href"] == "month/2025-03.html"
+    res = publish_daily_record(day("2025-04-02", "四月的第二天"), vault_dir=str(vault))
+    assert res["story"]["month_complete"] is False and Path(res["story"]["month_html"]).name == "2025-03.html"   # April has no page yet
+    res = publish_daily_record(day("2025-03-31", "三月的最后一天"), vault_dir=str(vault))   # filled in afterwards
+    assert res["story"]["month_complete"] is False and Path(res["story"]["month_html"]).name == "2025-03.html"   # March was announced with 1 April
+    assert latest_month(vault, "2025-04-01")["complete"] is False               # and is not announced again
+    res = publish_daily_record(day("2025-04-03", "四月的第三天"), vault_dir=str(vault))
+    assert Path(res["story"]["month_html"]).name == "2025-04.html" and res["story"]["month_complete"] is False
+    april = (vault / "story" / "month" / "2025-04.html").read_text(encoding="utf-8")
+    assert "‹ 3 月" in april and "上个月" not in april                           # the neighbour is named: it is not always the month before
+    res = publish_daily_record(day("2025-04-30", "四月的最后一天"), vault_dir=str(vault))
+    assert res["story"]["month_complete"] is True and Path(res["story"]["month_html"]).name == "2025-04.html"   # the newest day is the month's last
+    for extra in ("2025-04-02", "2025-04-03", "2025-04-30"):
+        (vault / "story" / "data" / f"{extra}.json").unlink()
+
+    # the family of looks carries over; a month or a people page with nothing left to show goes away
+    with use_taste("pixel"):
+        assert rebuild_all(vault)["months"] == 1
+    assert 'data-skin="pixel"' in (vault / "story" / "month" / "2025-03.html").read_text(encoding="utf-8")
+    assert 'data-skin="pixel"' in (vault / "story" / "people.html").read_text(encoding="utf-8")
+    for gone in ("2025-03-03", "2025-03-04"):
+        (vault / "story" / "data" / f"{gone}.json").unlink()
+    assert rebuild_all(vault)["months"] == 0
+    assert not (vault / "story" / "month" / "2025-03.html").exists() and not (vault / "story" / "people.html").exists()
+    assert 'href="people.html"' not in (vault / "story" / "index.html").read_text(encoding="utf-8")
 
 
 def test_one_screen_poster_follows_the_taste(isolated_home: Path, test_pack: str, tmp_path: Path) -> None:

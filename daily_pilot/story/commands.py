@@ -54,6 +54,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     op.add_argument("--date", default=None, help="YYYY-MM-DD（默认最新一天）")
     op.add_argument("--album", action="store_true", help="打开画册首页（全部日子）")
     op.add_argument("--week", action="store_true", help="打开最新一篇「这一周」回顾")
+    op.add_argument("--month", action="store_true", help="打开最新一篇「这个月」回顾（日历墙、高光、来往的人）")
+    op.add_argument("--people", action="store_true", help="打开人物页：这些日子里出现过的每个人")
     op.add_argument("--play", action="store_true", help="放映：把这一天（加 --week 则是这一周）自己播成一段竖屏小片")
     op.add_argument("--theme", default=None, help="用指定样式打开")
 
@@ -436,9 +438,10 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     if cmd == "status":
         days = list_days(root)
         pack = load_pack(cfg.get("pack"))
-        from daily_pilot.story.render import latest_week, taste_now
+        from daily_pilot.story.render import latest_month, latest_week, taste_now
 
         week = latest_week(root)
+        month = latest_month(root)
         sdir = story_dir(root)
         return {
             "ok": True,
@@ -454,8 +457,10 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
             "album_html": str(sdir / "index.html"),
             "gallery_html": str(sdir / "gallery.html") if (sdir / "gallery.html").is_file() else "",
             "week_html": str(sdir / week["href"]) if week else "",
+            "month_html": str(sdir / month["href"]) if month else "",
+            "people_html": str(sdir / "people.html") if (sdir / "people.html").is_file() else "",
             "play_html": str(sdir / "play" / f"{days[-1]}.html") if days and (sdir / "play" / f"{days[-1]}.html").is_file() else "",
-            "hint": ("打开最新一篇：`daily-pilot story open`（`--play` 放映，`--week` 这一周，`--album` 画册）；换口味：`daily-pilot setup set story.taste=scifi|pixel|clean|cute`"
+            "hint": ("打开最新一篇：`daily-pilot story open`（`--play` 放映，`--week` 这一周，`--month` 这个月，`--people` 人物，`--album` 画册）；换口味：`daily-pilot setup set story.taste=scifi|pixel|clean|cute`"
                      " 后 `daily-pilot story rebuild`；固定一套样式：`daily-pilot story theme <ID>`；出海报：`daily-pilot story export --format poster`；"
                      "先看演示：`daily-pilot story demo --open`。"),
         }
@@ -537,6 +542,19 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
             target = sdir / week["href"]
             if getattr(args, "play", False):
                 target = sdir / "play" / Path(week["href"]).name
+        elif getattr(args, "month", False):
+            from daily_pilot.story.render import latest_month
+
+            month = latest_month(root)
+            if not month:
+                return {"ok": False, "code": "ERR_NO_MONTH",
+                        "error": "还没有每月回顾：一个月里至少整理过三天才会有。可以先看画册：`daily-pilot story open --album`。"}
+            target = sdir / month["href"]
+        elif getattr(args, "people", False):
+            target = sdir / "people.html"
+            if not target.is_file():
+                return {"ok": False, "code": "ERR_NO_PEOPLE",
+                        "error": "还没有人物页：整理出来的日子里还没有记到人。可以先看画册：`daily-pilot story open --album`。"}
         elif getattr(args, "play", False):
             day = _latest_day(root, args.date)
             target = sdir / "play" / f"{day}.html"

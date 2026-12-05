@@ -170,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     ph_setup = ph_sub.add_parser("setup", help="一键识别手机、下载预编译伴侣 APK、安装并授全套权限")
     ph_setup.add_argument("--apk", default=None)
     ph_setup.add_argument("--serial", default=None)
+    ph_setup.add_argument("--chat-preview", default=None, choices=["on", "off"],
+                          help="微信、企业微信的新消息记到哪一步：不写=记下是谁发的和每条开头一行；off=从装上那一刻起就只记条数")
     ph_grant = ph_sub.add_parser("grant", help="重新授予伴侣 App 权限与白名单（默认不授短信权限）")
     ph_grant.add_argument("--serial", default=None)
     ph_grant.add_argument("--brand", default="generic")
@@ -291,6 +293,8 @@ def build_parser() -> argparse.ArgumentParser:
     priv_set.add_argument("--home-radius", type=int, default=None, help="家的判定半径（米，默认 300）")
     priv_set.add_argument("--add-place", default=None, help="把当前位置/Wi-Fi 添加为常去地点，如 公司:work 或 健身房:known")
     priv_set.add_argument("--skip-notif", default=None, help="屏蔽不记录通知的应用包名（多个用逗号分隔）")
+    priv_set.add_argument("--chat-preview", default=None, choices=["on", "off"],
+                          help="微信、企业微信的新消息：on=每条记下是谁发的和开头一行（最多 80 字）；off=只记条数")
     priv_set.add_argument("--serial", default=None)
 
     # --- wechat ---
@@ -505,7 +509,8 @@ def main(argv: list[str] | None = None) -> int:
             adb_res = ensure_adb(auto_download=True)
             if not adb_res.get("ok"):
                 return _emit(adb_res, as_json)
-            return _emit(install_apk(apk_path=args.apk, serial=args.serial), as_json)
+            return _emit(install_apk(apk_path=args.apk, serial=args.serial,
+                                     chat_preview=None if args.chat_preview is None else args.chat_preview == "on"), as_json)
         if args.phone_cmd == "grant":
             return _emit(grant_permissions(serial=args.serial, brand_key=args.brand, include_sms=True if args.with_sms else None), as_json)
         if args.phone_cmd == "ctl":
@@ -617,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                         home_radius=args.home_radius,
                         add_place=args.add_place,
                         skip_notif_pkg=args.skip_notif,
+                        chat_preview=None if args.chat_preview is None else args.chat_preview == "on",
                     ),
                     as_json,
                 )

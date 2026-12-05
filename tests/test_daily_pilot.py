@@ -29,6 +29,7 @@ from daily_pilot.config import (
 )
 from daily_pilot.phone.brands import detect_brand_key, translate_adb_error
 from daily_pilot.phone.fastdev import recv_frame, send_frame
+from daily_pilot.record import phoneday
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.publisher import publish_daily_record
 from daily_pilot.record.vault import init_vault, query_vault
@@ -482,6 +483,81 @@ def _ms(hh: int, mm: int, day: tuple[int, int, int] = (2026, 12, 4)) -> int:
 
 def _jsonl(rows: list[dict]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+
+def test_chat_notices_say_who_wrote_and_step_aside_for_the_real_chat_records(isolated_home: Path, tmp_path: Path) -> None:
+    """Notif.java, chat apps: a new message is a private row that also carries who it came from and its first line."""
+    data_dir = tmp_path / "data"
+    apply_answers({"paths.data_dir": str(data_dir), "paths.output_dir": str(tmp_path / "vault")})
+
+    def chat(h: int, m: int, title: str, text: str, pkg: str = "com.tencent.mm") -> dict:
+        return {"ts": _ms(h, m), "ev": "post", "pkg": pkg, "key": f"0|{pkg}|{title}", "cat": "msg",
+                "private": True, "preview": True, "title": title, "text": text, "count": 1}
+
+    (data_dir / "phone" / "notif").mkdir(parents=True)
+    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(_jsonl([
+        chat(9, 12, "张三", "周末一起吃饭吗"),
+        chat(9, 13, "张三", "[2条]张三: 你定地方"),
+        chat(9, 13, "张三", "[2条]张三: 你定地方"),                       # the same notice shown again
+        chat(10, 0, "项目群", "李四: 明天十点开会"),
+        chat(11, 0, "张三", "[3条]张三: 川菜行吗"),
+        chat(12, 0, "张三", "[4条]张三: 那就周六"),
+        chat(18, 40, "张三", "[5条]张三: 到时候见"),
+        chat(13, 0, "微信", "你收到了一条消息"),                           # message details switched off in WeChat
+        {"ts": _ms(14, 0), "ev": "post", "pkg": "com.tencent.mm", "key": "k9", "private": True, "count": 9},   # an older app, or the preview switched off
+        chat(15, 0, "王经理", "报价单发你了", pkg="com.tencent.wework"),
+        {"ts": _ms(15, 1), "ev": "remove", "pkg": "com.tencent.mm", "key": "0|com.tencent.mm|张三", "private": True, "reason": 1},
+        chat(20, 9, "李四", "[2条]好的"),                                  # written out of order: rows are read by their time
+        chat(20, 0, "李四", "好的"),
+        chat(20, 5, "李四", "好的"),                                       # the same word again five minutes later is a message
+        chat(13, 30, "微信", "[微信]你收到了 2 条新消息"),                  # says nothing, in another wording
+    ]), encoding="utf-8")
+
+    packed = pack_day_bundle("2026-12-04")
+    md = Path(packed["bundle_md"]).read_text(encoding="utf-8")
+    assert "## 谁发来过消息" in md
+    assert "- [09:12–18:40] 张三（微信，5 条）：周末一起吃饭吗 / 你定地方 / … / 那就周六 / 到时候见" in md
+    assert "- [10:00] 项目群（微信，1 条）：李四: 明天十点开会" in md
+    assert "- [15:00] 王经理（企业微信，1 条）：报价单发你了" in md
+    assert "- [20:00–20:09] 李四（微信，3 条）：好的 / 好的 / 好的" in md       # three messages, not one shown three times
+    assert "只记了数量、没记内容的（按隐私设置）：微信 3 条" in md and "你收到了" not in md
+    assert packed["coverage"]["phone_chat_people"] == 4 and packed["coverage"]["phone_notifs"] == 14
+    bundle = json.loads(Path(packed["bundle_json"]).read_text(encoding="utf-8"))
+    assert [c["who"] for c in bundle["phone_chats"]] == ["张三", "项目群", "王经理", "李四"]
+    assert bundle["phone_chats"][0]["count"] == 5 and bundle["phone_chats"][0]["span"] == "09:12–18:40"
+    assert not any(h["id"] == "chat_preview_off" for h in packed["optimization_hints"])     # the phone already says who wrote
+
+    # more people wrote than are listed: the bundle says so instead of dropping them silently
+    limit, phoneday.CHAT_LIMIT = phoneday.CHAT_LIMIT, 3
+    try:
+        md = Path(pack_day_bundle("2026-12-04")["bundle_md"]).read_text(encoding="utf-8")
+    finally:
+        phoneday.CHAT_LIMIT = limit
+    assert "另有 1 个人或群也发来过消息" in md and "王经理（企业微信，1 条）" not in md   # the three who wrote most are listed
+
+    # The day's real WeChat record of one conversation is there: it tells that one better, so that one steps aside.
+    # Only that one: the group and the others are not in the computer's record, and the phone is all there is on them.
+    (data_dir / "wechat").mkdir(parents=True)
+    (data_dir / "wechat" / "2026-12-04.json").write_text(json.dumps({"chats": [{"display_name": "张三", "is_group": False, "messages": [
+        {"time": "2026-12-04 09:12:00", "text": "周末一起吃饭吗"}, {"time": "2026-12-04 09:20:00", "text": "[我] 好，你定地方"}]}]}, ensure_ascii=False), encoding="utf-8")
+    packed = pack_day_bundle("2026-12-04")
+    md = Path(packed["bundle_md"]).read_text(encoding="utf-8")
+    assert "## 微信聊天摘录" in md and "张三（微信，5 条）" not in md and "下面「微信聊天摘录」里有的会话不在这里重复" in md
+    assert "项目群（微信，1 条）" in md and "李四（微信，3 条）" in md and "王经理（企业微信，1 条）" in md
+    assert packed["coverage"]["phone_chat_people"] == 3
+
+    # A phone that keeps only the count (someone who had the app before it could keep who wrote): with no computer
+    # records to fill the gap, the organizer is given one suggestion to put to the user, and a way to drop it for good.
+    (data_dir / "wechat" / "2026-12-04.json").unlink()
+    (data_dir / "phone" / "notif" / "20261204.jsonl").write_text(_jsonl([
+        {"ts": _ms(9, n), "ev": "post", "pkg": "com.tencent.mm", "key": f"k{n}", "private": True, "count": n} for n in (1, 2, 3)
+    ]), encoding="utf-8")
+    packed = pack_day_bundle("2026-12-04")
+    hint = next(h for h in packed["optimization_hints"] if h["id"] == "chat_preview_off")
+    assert hint["command"] == "daily-pilot phone privacy set --chat-preview on" and "3 条微信或企业微信消息" in hint["reason"]
+    assert build_parser().parse_args(["phone", "privacy", "set", "--chat-preview", "off"]).chat_preview == "off"
+    assert build_parser().parse_args(["phone", "setup", "--chat-preview", "off"]).chat_preview == "off"   # said before installing: count only from the start
+    assert build_parser().parse_args(["phone", "setup"]).chat_preview is None
 
 
 def test_packer_reads_what_the_phone_app_really_writes(isolated_home: Path, tmp_path: Path) -> None:

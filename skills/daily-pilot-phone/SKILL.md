@@ -58,6 +58,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 查看/开关/临时暂停全天环境录音 | `daily-pilot phone rec status --json`（支持 `on` / `off` / `start` / `stop` / `pause --minutes 30` / `resume`） |
 | 检查手机自带电话/微信通话录音并看品牌指引 | `daily-pilot phone call-rec --json` |
 | 快捷查看/设置夜间停录、家位置/Wi-Fi 与常去地点 | `daily-pilot phone privacy show --json` / `daily-pilot phone privacy set --night 23:00-07:00 --home-here --json` |
+| 微信、企业微信来消息时记到哪一步（用户说「别记我微信里说了什么」「微信只记条数就行」，或者反过来想知道今天谁找过他） | `daily-pilot phone privacy set --chat-preview off --json`（只记条数）/ `--chat-preview on`（每条新消息记下是谁发的和开头一行，最多 80 个字，不是完整聊天）；当前是哪一种看 `privacy show` 结果里的 `notif_privacy.chat_preview` |
 | 修改任意电脑端配置项（不用手改 JSON） | `daily-pilot setup set record.tick_interval_minutes=15 --json` |
 
 ### 三、直调底层 32 个方法、排障日志与连接维护

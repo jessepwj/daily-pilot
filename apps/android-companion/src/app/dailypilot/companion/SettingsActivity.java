@@ -878,7 +878,7 @@ public class SettingsActivity extends Activity {
             if (n++ >= 14) { sb.append("…\n"); break; }
             sb.append(k).append('\n');
         }
-        sb.append("\n包括模块开关、家里的 Wi-Fi 和位置等。没归类的键不动。没保存的修改也会丢。");
+        sb.append("\n包括模块开关、家里的 Wi-Fi 和位置等。没归类的键不动。没保存的修改也会丢。「聊天通知记谁和第一行」保持你现在选的，不会被改。");
         new AlertDialog.Builder(this)
                 .setTitle("全部恢复默认？")
                 .setMessage(sb.toString())
@@ -906,6 +906,7 @@ public class SettingsActivity extends Activity {
                         String k = it.next();
                         if (Defaults.find(k) != null || cfgParents.contains(k)) patch.put(k, JSONObject.NULL);
                     }
+                    Migrate.keepChatChoice(fresh, patch);   // 聊天通知记不记内容是本人选的：整批恢复不动它
                     if (patch.length() > 0) ConfigWatch.patchConfig(SettingsActivity.this, patch, "ui", changed);
                     Store.log(SettingsActivity.this, "设置页(ui)全部恢复默认 " + changed);
                 } catch (Throwable t) {

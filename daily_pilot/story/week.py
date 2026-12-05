@@ -135,6 +135,7 @@ def build_week_context(
 ) -> dict[str, Any]:
     """`stories`: the recorded days of this week (date -> story data). `open_todos`: only for the current week.
     `tag`: the week's one-line verdict (`tag_of`); worked out from these days alone when it is not given."""
+    from daily_pilot.story.people import color_of  # the same person wears the same colour on every look-back
     from daily_pilot.story.play import week_tag_for
     from daily_pilot.story.render import _img  # shared picture lookup (late import: render imports this module)
 
@@ -196,7 +197,7 @@ def build_week_context(
             if not isinstance(p, dict) or not p.get("name"):
                 continue
             rec = people.setdefault(str(p["name"]), {"name": str(p["name"]), "initial": p.get("initial", str(p["name"])[:1]),
-                                                     "color": p.get("color", "#F28C28"), "days": 0})
+                                                     "color": color_of(str(p["name"])), "days": 0})
             rec["days"] += 1
 
     n_days = sum(1 for s in slots if s["has"])

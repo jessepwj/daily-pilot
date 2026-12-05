@@ -142,8 +142,8 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   var app = document.getElementById('app');
   var HAS = typeof window.DP !== 'undefined';
   /* 在浏览器里单独打开这个文件时用的示例数据（开发预览用；在 App 里走真数据） */
-  var MOCK = { now: Date.now(), version: '1.4.0', ui_mode: 'simple', skin: (location.hash || '').indexOf('holo') >= 0 ? 'holo' : 'paper', pause_until_ms: 0,
-    story: { latest: '2026-12-04', title: '差的那 3200 块，找到了', poster: 'poster/2026-12-04.html', play: 'play/2026-12-04.html', week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '先苦后甜的一周' }, todos_open: 4, todos: [
+  var MOCK = { now: Date.now(), version: '1.5.0', ui_mode: 'simple', skin: (location.hash || '').indexOf('holo') >= 0 ? 'holo' : 'paper', pause_until_ms: 0,
+    story: { latest: '2026-12-04', title: '差的那 3200 块，找到了', poster: 'poster/2026-12-04.html', play: 'play/2026-12-04.html', month: 'month/2026-12.html', people: 'people.html', week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '先苦后甜的一周' }, todos_open: 4, todos: [
       { text: '把核对好的报表发给李姐', day: '2026-12-04', age_days: 0 },
       { text: '周五前把合同改好发给王总', day: '2026-12-03', age_days: 1 },
       { text: '给妈妈订周末回家的车票', day: '2026-11-30', age_days: 4 } ] },
@@ -249,6 +249,19 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
               '<p class="note">' + (wk.tag && wk.range ? esc(wk.range) + '，' : (wk.complete ? '这一周画完了：' : '这周过到现在：')) + '记了 ' + (wk.days || 0) + ' 天。高光、来往的人、定下的事都在里面。</p>' +
               '<div class="gos"><button class="go ghost" data-act="page" data-rel="' + esc(wk.href) + '">看这一周</button>' +
               (wk.play ? '<button class="go ghost" data-act="page" data-rel="' + esc(wk.play) + '">▶ 放映这一周</button>' : '') + '</div></section>';
+    }
+
+    /* 再往回看：月回顾、这些日子里的人（电脑端画好一起送来的，有才出现）。
+       月回顾送来的是最新的一篇：这个月才记了一两天时它还是上个月的，按钮上就写那个月份 */
+    function monthName(rel) {
+      var m = /(\d{4})-(\d{2})\.html$/.exec(rel || ''), now = new Date();
+      if (!m || (+m[1] === now.getFullYear() && +m[2] === now.getMonth() + 1)) return '这个月的回顾';
+      return (+m[2]) + ' 月的回顾';
+    }
+    if (st.month || st.people) {
+      html += '<section class="card"><h2>再往回看</h2><div class="gos">' +
+              (st.month ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.month) + '">' + monthName(st.month) + '</button>' : '') +
+              (st.people ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.people) + '">这些日子里的人</button>' : '') + '</div></section>';
     }
 
     /* 还没做完的事：电脑整理时记下的，做完了它会自己勾掉 */
