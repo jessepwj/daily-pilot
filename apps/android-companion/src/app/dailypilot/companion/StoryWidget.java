@@ -24,7 +24,7 @@ import java.io.File;
  * 桌面小组件「今天的连环画」：左边是最新一篇里最要紧的那一幕，右边是标题、连着记了几天、还有几件事等着。点一下进连环画页。
  *
  * 内容全部来自电脑送来的 story/latest.json 和 story/assets 里的图，小组件自己不联网。
- * 什么时候重画：电脑刚送完连环画（PcBridge）；服务每轮醒来发现 latest.json 变了（数据线直接推文件时没有别的信号）；
+ * 什么时候重画：电脑刚送完连环画（PcBridge）；服务每轮醒来发现 latest.json 或待办单（todos.json、点击记录）变了（数据线直接推文件时没有别的信号）；
  * 系统每半小时兜底叫一次（updatePeriodMillis）。颜色跟着整个 App 的皮肤走（浅色纸面 / 全息深色）。
  */
 public final class StoryWidget extends AppWidgetProvider {
@@ -63,7 +63,7 @@ public final class StoryWidget extends AppWidgetProvider {
 
     private static long stamp(Context c) {
         File f = new File(StoryView.dir(c), "latest.json");
-        return f.isFile() ? f.lastModified() : 0;
+        return (f.isFile() ? f.lastModified() : 0) * 31 + Todos.stamp(c);     // 连环画换了、待办单换了、用户点了一下，都要重画
     }
 
     private static int id(Context c, String name, String type) {
@@ -98,6 +98,8 @@ public final class StoryWidget extends AppWidgetProvider {
             rv.setTextViewText(title, t.isEmpty() ? "新的一篇连环画画好了" : t);
             JSONArray todos = info.optJSONArray("todos");
             int open = Math.max(info.optInt("todos_open", 0), todos == null ? 0 : todos.length());
+            int mine = Todos.openCount(c);       // 新版电脑端送了完整的待办单：只数还要自己做的，加上手机上点过、电脑还没应用的
+            if (mine >= 0) open = mine;
             int done = nums == null ? 0 : nums.optInt("done", 0);
             // 「都办完了」只在真的勾掉过事的时候说：从没记过待办（或待办记在别处）时，这句话是假的
             rv.setTextViewText(todo, open > 0 ? "还有 " + open + " 件事等着" : done > 0 ? "答应的事都办完了" : "点开看看这一天");
