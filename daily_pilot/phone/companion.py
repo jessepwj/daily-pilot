@@ -27,6 +27,9 @@ RUNTIME_PERMISSIONS = [
     ("android.permission.WRITE_SECURE_SETTINGS", 23, 99),
     ("android.permission.READ_EXTERNAL_STORAGE", 23, 32),
     ("android.permission.READ_MEDIA_AUDIO", 33, 99),
+    ("android.permission.BLUETOOTH_SCAN", 31, 99),          # the glasses: finding them, talking to them,
+    ("android.permission.BLUETOOTH_CONNECT", 31, 99),       # and joining their hotspot to fetch photos
+    ("android.permission.NEARBY_WIFI_DEVICES", 33, 99),
 ]
 
 # SMS read is OPT-IN ONLY (disabled by default for user privacy)
@@ -213,6 +216,33 @@ def grant_permissions(
         "granted_count": len(granted),
         "failed": failed,
     }
+
+
+def lost_permissions(serial: str, pkg: str | None = None) -> list[str]:
+    """Runtime permissions the app should have but does not, for the phone's main user. Some phones (HyperOS)
+    take them all back after a restart: recording then stops without a word until someone grants them again."""
+    pkg = pkg or load_config().get("phone", {}).get("app_package", APP_PACKAGE)
+    out = run_adb(["shell", "dumpsys", "package", pkg], serial=serial, timeout=15).stdout or ""
+    m = re.search(r"(?ms)^\s*User 0:.*?(?=^\s*User \d+:|\Z)", out)     # not a second space (Xiaomi's XSpace, user 999)
+    block = m.group(0) if m else ""
+    ours = {perm for perm, _, _ in RUNTIME_PERMISSIONS}
+    return sorted({p for p in re.findall(r"(android\.permission\.[A-Z_]+): granted=false", block) if p in ours})
+
+
+def heal_permissions(serial: str | None = None) -> dict[str, Any]:
+    """Grant again whatever the phone took back (checked on every pull; nothing happens when all is in place)."""
+    target = resolve_target_serial(serial)
+    if not target.get("ok"):
+        return {"ok": False, "skipped": "no adb"}
+    dev_serial = target["serial"]
+    lost = lost_permissions(dev_serial)
+    if not lost:
+        return {"ok": True, "lost": []}
+    brand_key = probe_device_info(dev_serial).get("brand_key", "generic")
+    res = grant_permissions(serial=dev_serial, brand_key=brand_key)
+    still = lost_permissions(dev_serial)
+    return {"ok": not still, "lost": lost, "granted_again": [p for p in lost if p not in still], "still_missing": still,
+            "grant": {k: res.get(k) for k in ("granted_count", "failed")}}
 
 
 def ctl_call(

@@ -53,6 +53,31 @@ def _default_device_entry() -> tuple[str, dict[str, Any]]:
     return "", {}
 
 
+def _adb_forward(port: int, fresh: bool = False) -> int:
+    """A local port forwarded by adb to the bridge on the phone this computer is set up with (0 when adb has no
+    phone). An existing forward is reused, so repeated calls do not pile up ports; `fresh` drops it and makes a
+    new one (a forward left from before the phone's network changed can stop passing anything)."""
+    try:
+        from daily_pilot.phone.adb import resolve_target_serial, run_adb
+
+        t = resolve_target_serial()
+        if not t.get("ok") or not t.get("serial"):
+            return 0
+        serial = str(t["serial"])
+        listed = run_adb(["forward", "--list"], timeout=5)
+        for line in (listed.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == serial and parts[2] == f"tcp:{port}" and parts[1].startswith("tcp:"):
+                if not fresh:
+                    return int(parts[1][4:])
+                run_adb(["forward", "--remove", parts[1]], serial=serial, timeout=5)
+        made = run_adb(["forward", "tcp:0", f"tcp:{port}"], serial=serial, timeout=8)
+        out = (made.stdout or "").strip()
+        return int(out) if out.isdigit() else 0
+    except Exception:
+        return 0
+
+
 def _http_json(
     host: str,
     port: int,
@@ -156,6 +181,33 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
                     "kind": kind,
                     "transport": "companion_bridge",
                     "address": f"bridge://{host}:{port}",
+                    "ping": ping,
+                }
+                _BRIDGE_CACHE["ts"] = time.time()
+                _BRIDGE_CACHE["ep"] = ep
+                return ep
+        except Exception:
+            continue
+
+    # The phone answers adb but not the bridge's own address: for example the app is excluded from a VPN such as
+    # Tailscale (app split tunneling, needed for the glasses' hotspot), so connections over the VPN never reach it.
+    # adb itself is a system service the exclusion does not touch: reach the bridge through an adb port forward.
+    for fresh in (False, True):
+        fwd = _adb_forward(port, fresh=fresh)
+        if not fwd:
+            break
+        try:
+            ping = _http_json("127.0.0.1", fwd, token, "/ping", timeout=max(timeout, 3.0))
+            if ping.get("ok"):
+                ep = {
+                    "ok": True,
+                    "alias": alias,
+                    "host": "127.0.0.1",
+                    "port": fwd,
+                    "token": token,
+                    "kind": "adb_forward",
+                    "transport": "companion_bridge",
+                    "address": f"bridge://127.0.0.1:{fwd}",
                     "ping": ping,
                 }
                 _BRIDGE_CACHE["ts"] = time.time()

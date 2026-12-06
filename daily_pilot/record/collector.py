@@ -43,6 +43,16 @@ def run_collect_tick() -> dict[str, Any]:
             results["sources"]["phone"] = p_res
         except Exception as exc:
             results["sources"]["phone"] = {"ok": False, "error": str(exc)}
+        # Some phones take the app's permissions back after a restart, and recording stops without a word:
+        # whenever adb can reach the phone, check and grant again
+        try:
+            from daily_pilot.phone.companion import heal_permissions
+
+            heal = heal_permissions()
+            if heal.get("lost") or not heal.get("ok", True) and heal.get("skipped") is None:
+                results["sources"]["phone_permissions"] = heal
+        except Exception as exc:
+            results["sources"]["phone_permissions"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     # 2b. To-dos: apply what was ticked on the phone, put away what looked done and nobody answered, tell the phone
     try:
