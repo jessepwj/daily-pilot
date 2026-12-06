@@ -30,6 +30,7 @@ final class MeView {
         void openStory();
         void openPage(String rel);
         void setMode(boolean pro);
+        void setSkin(String skin);
     }
 
     private static final String PAGE = "file:///android_asset/ui/me.html";
@@ -58,6 +59,7 @@ final class MeView {
                 WebSettings s = web.getSettings();
                 s.setJavaScriptEnabled(true);
                 s.setBlockNetworkLoads(true);
+                s.setAllowFileAccess(true);
                 s.setAllowContentAccess(false);
                 s.setSupportZoom(false);
                 s.setTextZoom(100);
@@ -93,24 +95,28 @@ final class MeView {
     }
 
     /**
-     * 整个 App 用哪套皮肤：paper（清爽浅色）或 holo（全息深色）。
-     * 配置里的 ui_skin 写了就听它的；否则跟着连环画的口味走，喜欢科幻或像素小镇的人整个 App 都是深色的。
+     * 整个 App 用哪套皮肤：swiss（瑞士精工·主默认）、aurora（液态极光）或 pop（波普画报）。
+     * 兼容旧配置值：paper -> swiss，holo -> aurora。
      */
     static String skinOf(Context app) {
         try {
             JSONObject cfg = ConfigWatch.readConfig(app);
             String skin = cfg == null ? "auto" : cfg.optString("ui_skin", "auto");
-            if ("paper".equals(skin) || "holo".equals(skin)) return skin;
+            if ("swiss".equals(skin) || "aurora".equals(skin) || "pop".equals(skin)) return skin;
+            if ("holo".equals(skin)) return "aurora";
+            if ("paper".equals(skin) || "clean".equals(skin)) return "swiss";
             JSONObject info = StoryView.latestInfo(app);
             String taste = info == null ? "" : info.optString("taste", "");
-            return "scifi".equals(taste) || "pixel".equals(taste) ? "holo" : "paper";  // 科幻和像素小镇都是深色的
+            return "scifi".equals(taste) || "pixel".equals(taste) ? "aurora" : "swiss";
         } catch (Throwable t) {
-            return "paper";
+            return "swiss";
         }
     }
 
     /** 页面要用的全部数据，一次给齐。全是读小文件和系统状态，不联网。 */
     private static String stateJson(Context app) {
+        // 电脑已经应用过的待办点击：打开页面时顺手从点击记录里拿掉（只用数据线、又没开录音的手机，别处等不到这个时机）
+        try { Todos.cleanupIfChanged(app); } catch (Throwable ignored) { }
         JSONObject o = new JSONObject();
         try {
             long now = System.currentTimeMillis();
@@ -135,6 +141,13 @@ final class MeView {
             if (info != null && info.optJSONObject("week") != null) story.put("week", info.optJSONObject("week"));
             if (info != null && info.optJSONObject("numbers") != null) story.put("numbers", info.optJSONObject("numbers"));
             if (info != null && info.optBoolean("demo", false)) story.put("demo", true);
+            if (info != null) {
+                String heroRel = info.optString("hero", "").trim();
+                if (!heroRel.isEmpty() && !heroRel.contains("..")) {
+                    java.io.File hf = new java.io.File(StoryView.dir(app), heroRel);
+                    if (hf.isFile()) story.put("hero", Uri.fromFile(hf).toString());
+                }
+            }
             if (day != null && new java.io.File(new java.io.File(StoryView.dir(app), "poster"), day + ".html").isFile()) story.put("poster", "poster/" + day + ".html");
             // 放映：这一天、这一周各有一页会自己播的小片（电脑端画好一起送来的），有才给按钮
             if (day != null && new java.io.File(new java.io.File(StoryView.dir(app), "play"), day + ".html").isFile()) story.put("play", "play/" + day + ".html");
@@ -212,6 +225,10 @@ final class MeView {
             org.json.JSONArray arr = new org.json.JSONArray();
             for (String m : marks) arr.put(m);
             return "{\"ok\":true,\"marks\":" + arr + "}";
+        }
+
+        @JavascriptInterface public void setSkin(final String skin) {
+            act.runOnUiThread(new Runnable() { @Override public void run() { host.setSkin(skin); } });
         }
     }
 }

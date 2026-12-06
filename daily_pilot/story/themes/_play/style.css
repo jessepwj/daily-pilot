@@ -17,19 +17,33 @@ p,h1,h2,h3,ul,figure{margin:0;padding:0} ul{list-style:none}
   --line:3px solid var(--ink);--line2:2.5px solid var(--ink);--pop:4px 4px 0 var(--ink);--pop2:3px 3px 0 var(--ink);
   --rc:16px;--rp:999px;--tilt:1;--glow:none;--chip:var(--hi);--chip-ink:var(--ink);
 }
-.stage[data-skin="clean"]{
-  --ink:#1B1B1A;--ink2:#6F6E69;--card:#FFFFFF;--hi:#EFE9DA;--a:#1F5F5B;--b:#C2552D;--c:#C2552D;--bar:rgba(27,27,26,.14);
-  --bg:#F5F4F0;--art:#ECEAE3;--num:"SF Pro Display","Helvetica Neue","PingFang SC",sans-serif;--fw:800;
-  --line:1px solid #E1DED6;--line2:1px solid #E1DED6;--pop:0 1px 2px rgba(20,20,10,.04),0 16px 34px -22px rgba(20,20,10,.3);--pop2:0 1px 2px rgba(20,20,10,.05);
-  --rc:14px;--tilt:0;--chip:#FFFFFF;
+.stage[data-skin="clean"],.stage[data-skin="swiss"]{
+  --ink:#0F1115;--ink2:#5E6470;--card:#FFFFFF;--hi:#F3F4F6;--a:#1D4ED8;--b:#EA580C;--c:#EA580C;--bar:rgba(15,17,21,.12);
+  --bg:#FAFAFA;--art:#F3F4F6;--num:"SF Pro Display","Helvetica Neue","PingFang SC",sans-serif;--fw:800;
+  --line:1px solid #E6E8EE;--line2:1px solid #E6E8EE;--pop:0 2px 8px rgba(15,17,21,.06);--pop2:0 1px 2px rgba(15,17,21,.05);
+  --rc:12px;--tilt:0;--chip:#FFFFFF;--chip-ink:#1D4ED8;
 }
-.stage[data-skin="holo"]{
-  --ink:#E6F6FF;--ink2:#8FB2C8;--card:rgba(9,24,48,.78);--hi:#FFB454;--a:#62E6FF;--b:#FF6B7A;--c:#FFB454;--on-a:#031018;--bar:rgba(98,230,255,.22);
-  --bg:radial-gradient(90% 38% at 50% 0%,rgba(42,107,255,.38),transparent 70%),linear-gradient(rgba(98,230,255,.045) 1px,transparent 1px) 0 0/32px 32px,linear-gradient(90deg,rgba(98,230,255,.045) 1px,transparent 1px) 0 0/32px 32px,#030915;
-  --art:#010610;--num:"DIN Alternate","Bahnschrift","Roboto Condensed","Arial Narrow",system-ui,sans-serif;--fw:700;
-  --line:1px solid rgba(98,230,255,.45);--line2:1px solid rgba(98,230,255,.32);--pop:0 18px 40px -26px rgba(25,184,255,.9);--pop2:0 0 14px -2px rgba(25,184,255,.5);
-  --rc:18px;--tilt:0;--glow:0 0 22px rgba(98,230,255,.55);--chip:rgba(98,230,255,.1);--chip-ink:var(--a);
+.stage[data-skin="holo"],.stage[data-skin="aurora"]{
+  --ink:#FFFFFF;--ink2:rgba(235,241,255,.76);--card:rgba(255,255,255,.10);--hi:#64E8FF;--a:#FF7EB6;--b:#64E8FF;--c:#64E8FF;--on-a:#1A0816;--bar:rgba(255,255,255,.22);
+  --bg:radial-gradient(110% 48% at 15% -5%,rgba(255,107,157,.48),transparent 58%),radial-gradient(95% 44% at 92% 8%,rgba(86,204,242,.42),transparent 56%),linear-gradient(180deg,#160F33 0%,#0D0B1E 52%,#090814 100%);
+  --art:#090814;--num:"SF Pro Display","DIN Alternate","Helvetica Neue",sans-serif;--fw:800;
+  --line:1px solid rgba(255,255,255,.20);--line2:1px solid rgba(255,255,255,.18);--pop:0 1px 0 rgba(255,255,255,.22) inset,0 18px 40px -20px rgba(8,4,26,.9);--pop2:0 0 14px -2px rgba(100,232,255,.4);
+  --rc:22px;--tilt:0;--glow:0 0 22px rgba(100,232,255,.45);--chip:rgba(255,126,182,.18);--chip-ink:#FF7EB6;
 }
+.stage[data-skin="pop"]{
+  --ink:#111111;--ink2:#4A4A4A;--card:#FFFFFF;--hi:#E5FF52;--a:#2447F9;--b:#FF4D29;--c:#FF4D29;--on-a:#FFFFFF;--bar:rgba(17,17,17,.16);
+  --bg:#FAF7F0;--art:#F0ECE1;--num:"Arial Black","SF Pro Display","PingFang SC",sans-serif;--fw:900;
+  --line:2px solid #141414;--line2:2px solid #141414;--pop:0 4px 0 #141414;--pop2:0 3px 0 #141414;
+  --rc:20px;--tilt:0;--chip:#E5FF52;--chip-ink:#111111;
+}
+/* 电影级景深封面底图（所有皮肤柔和融入，告别大片空白） */
+.cv-bg{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+.cv-bg img{width:100%;height:100%;object-fit:cover;opacity:.22;filter:blur(10px) saturate(1.18);transform:scale(1.12)}
+.is-on .cv-bg img{animation:kb 6s ease-out both}
+.cv-bg::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 0%,var(--bg) 82%)}
+[data-skin="holo"] .cv-bg img,[data-skin="aurora"] .cv-bg img{opacity:.32;filter:blur(6px) saturate(1.25)}
+[data-skin="holo"] .cv-bg::after,[data-skin="aurora"] .cv-bg::after{background:linear-gradient(180deg,rgba(15,11,33,.25) 0%,rgba(15,11,33,.72) 55%,#090814 100%)}
+.c-cover>*:not(.cv-bg){position:relative;z-index:1}
 .stage[data-skin="pixel"]{
   --zh:"DP Pixel","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
   --ink:#f2f4ff;--ink2:#aab1d8;--card:#27306c;--hi:#ffd866;--a:#5ee6d0;--b:#ff8fab;--c:#ffd866;--on-a:#14162b;--bar:rgba(233,237,255,.24);

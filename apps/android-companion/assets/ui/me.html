@@ -1,163 +1,154 @@
 <!doctype html>
-<html lang="zh-CN" data-skin="paper">
+<html lang="zh-CN" data-skin="swiss">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>我的 · Daily Pilot</title>
 <style>
-/* App 的「我的」页。数据由原生通过 window.DP 给，这里只管画。两套皮肤：paper（清爽，默认）/ holo（全息，喜欢科幻风的人自动用它）。 */
-:root{
-  --bg:#F5F1E8; --card:#FFFFFF; --ink:#27221D; --sub:#8B8277; --line:#ECE5D8;
-  --brand:#1D7F78; --brand2:#35B79C; --accent:#F0892B; --warn:#E39A1F; --bad:#E0614C; --ok:#1FA37C;
-  --shadow:0 10px 30px -18px rgba(60,40,10,.45),0 1px 0 rgba(255,255,255,.7) inset;
-  --radius:22px;
-  --zh:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
-  --num:"DIN Alternate","Bahnschrift","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
+/* App 的「我的」页：三套成熟整体皮肤 swiss（瑞士精工·默认）/ aurora（液态极光）/ pop（波普画报）。 */
+:root,html[data-skin="swiss"]{
+  --bg:#FAFAFA; --bg2:#F3F4F6; --card:#FFFFFF; --ink:#0F1115; --sub:#5E6470; --dim:#9AA0AC; --line:#E6E8EE;
+  --accent:#1D4ED8; --accent-ink:#FFFFFF; --accent-soft:rgba(29,78,216,.08);
+  --hi:#EA580C; --hi-soft:rgba(234,88,12,.10); --ok:#15803D; --ok-soft:rgba(21,128,61,.11); --warn:#EA580C; --bad:#DC2626;
+  --bw:1px; --r:12px; --shadow:0 1px 2px rgba(15,17,21,.04);
+  --cover-bg:linear-gradient(145deg,#1E3A8A 0%,#1D4ED8 54%,#0F172A 100%);
+  --page-fx:none;
+  --zh:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+  color-scheme:light;
 }
-[data-skin="holo"]{
-  --bg:#030915; --card:rgba(9,24,48,.72); --ink:#E6F6FF; --sub:#8FB2C8; --line:rgba(98,230,255,.18);
-  --brand:#19B8FF; --brand2:#62E6FF; --accent:#FFB454; --warn:#FFB454; --bad:#FF6B7A; --ok:#62E6FF;
-  --shadow:0 0 0 1px rgba(98,230,255,.2) inset,0 22px 50px -28px rgba(25,184,255,.8);
+html[data-skin="aurora"]{
+  --bg:#0F0B21; --bg2:rgba(255,255,255,.07); --card:rgba(255,255,255,.09); --ink:#FFFFFF; --sub:rgba(235,241,255,.76); --dim:rgba(210,222,255,.46); --line:rgba(255,255,255,.16);
+  --accent:#FF7EB6; --accent-ink:#1A0816; --accent-soft:rgba(255,126,182,.20);
+  --hi:#64E8FF; --hi-soft:rgba(100,232,255,.18); --ok:#5EF2B6; --ok-soft:rgba(94,242,182,.16); --warn:#FFD166; --bad:#FF758F;
+  --bw:1px; --r:24px; --shadow:0 1px 0 rgba(255,255,255,.22) inset,0 20px 44px -20px rgba(8,4,26,.85);
+  --cover-bg:radial-gradient(circle at 80% 20%,#FFD07B 0%,transparent 45%),linear-gradient(145deg,#FF6B9D 0%,#8B5CF6 52%,#1E3A8A 100%);
+  --page-fx:radial-gradient(110% 48% at 15% -5%,rgba(255,107,157,.48),transparent 58%),radial-gradient(95% 44% at 92% 8%,rgba(86,204,242,.42),transparent 56%),radial-gradient(90% 42% at 50% 46%,rgba(139,92,246,.30),transparent 62%),linear-gradient(180deg,#160F33 0%,#0D0B1E 50%,#090814 100%);
+  color-scheme:dark;
+}
+html[data-skin="pop"]{
+  --bg:#FAF7F0; --bg2:#F0ECE1; --card:#FFFFFF; --ink:#111111; --sub:#525252; --dim:#8C8C8C; --line:#141414;
+  --accent:#2447F9; --accent-ink:#FFFFFF; --accent-soft:#E5FF52;
+  --hi:#FF4D29; --hi-soft:rgba(255,77,41,.13); --ok:#00A86B; --ok-soft:rgba(0,168,107,.13); --warn:#D95D00; --bad:#E11D48;
+  --bw:2px; --r:20px; --shadow:0 4px 0 #141414;
+  --cover-bg:radial-gradient(circle at 78% 24%,#E5FF52 0%,transparent 42%),linear-gradient(145deg,#FF5C35 0%,#FF8E3C 52%,#2447F9 100%);
+  --page-fx:none;
+  color-scheme:light;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--zh);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-[data-skin="holo"] body{background:
-  radial-gradient(90% 40% at 50% 0%,rgba(42,107,255,.34),transparent 70%),
-  linear-gradient(rgba(98,230,255,.04) 1px,transparent 1px) 0 0/32px 32px,
-  linear-gradient(90deg,rgba(98,230,255,.04) 1px,transparent 1px) 0 0/32px 32px,#030915}
+html,body{margin:0;background-color:var(--bg);background-image:var(--page-fx);color:var(--ink);font-family:var(--zh);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased;overflow-x:hidden;min-height:100vh}
 p{margin:0}
 button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
-.wrap{max-width:520px;margin:0 auto;padding:14px 16px 28px}
+.wrap{max-width:520px;margin:0 auto;padding:12px 16px 32px}
 
-.top{display:flex;align-items:center;justify-content:space-between;padding:6px 4px 14px}
-.hello b{display:block;font-size:26px;line-height:1.2;font-weight:800;letter-spacing:.01em}
-.hello span{display:block;margin-top:4px;font-size:13.5px;color:var(--sub)}
-.gear{width:44px;height:44px;border-radius:15px;background:var(--card);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--brand)}
-.gear svg{width:22px;height:22px}
-.gear:active,.row:active,.seg button:active,.go:active{transform:scale(.97)}
+/* 顶部问候 + 呼吸状态行 + 设置钮 */
+.top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:4px 2px 14px}
+.hello b{display:block;font-size:26px;line-height:1.18;font-weight:900;letter-spacing:-.02em}
+.status-line{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:12.5px;color:var(--sub);flex-wrap:wrap}
+.dot{position:relative;width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;color:var(--ok);animation:pulse 2.2s ease-out infinite}
+.dot.is-warn{background:var(--warn);color:var(--warn)}
+.dot.is-bad{background:var(--bad);color:var(--bad)}
+.dot.is-paused{background:var(--dim)}.dot.is-paused::after{animation:none;opacity:0}
+@keyframes pulse{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.1);opacity:0}}
+.gear{flex:none;width:40px;height:40px;border-radius:999px;background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--ink)}
+.gear svg{width:19px;height:19px}
+[data-skin="aurora"] .gear,[data-skin="aurora"] .card,[data-skin="aurora"] .tile,[data-skin="aurora"] .rows{backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+.gear:active,.btn:active,.tile:active,.row:active{transform:scale(.97)}
 
-/* 总状态 */
-.hero{position:relative;overflow:hidden;border-radius:26px;padding:20px 20px 18px;color:#fff;
-  background:linear-gradient(135deg,#1A7C76 0%,#2BAE93 62%,#63CFA6 100%);box-shadow:0 18px 36px -20px rgba(29,127,120,.9)}
-.hero.is-warn{background:linear-gradient(135deg,#C97A12,#F0A93A 70%,#F7C873);box-shadow:0 18px 36px -20px rgba(201,122,18,.9)}
-.hero.is-bad{background:linear-gradient(135deg,#C24A3A,#E7735C 70%,#F3A08A);box-shadow:0 18px 36px -20px rgba(194,74,58,.9)}
-.hero.is-paused{background:linear-gradient(135deg,#5C6B7A,#8494A3 70%,#A9B6C2);box-shadow:0 18px 36px -20px rgba(70,84,98,.9)}
-[data-skin="holo"] .hero{background:radial-gradient(120% 140% at 12% 0%,rgba(42,107,255,.55),transparent 60%),linear-gradient(160deg,#06204A,#04122B);
-  box-shadow:0 0 0 1px rgba(98,230,255,.38) inset,0 24px 60px -26px rgba(25,184,255,.95)}
-[data-skin="holo"] .hero.is-warn{box-shadow:0 0 0 1px rgba(255,180,84,.6) inset,0 24px 60px -26px rgba(255,180,84,.8)}
-[data-skin="holo"] .hero.is-bad{box-shadow:0 0 0 1px rgba(255,107,122,.7) inset,0 24px 60px -26px rgba(255,107,122,.8)}
-.hero::after{content:"";position:absolute;right:-70px;top:-70px;width:220px;height:220px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.26),transparent)}
-[data-skin="holo"] .hero::after{right:-90px;top:-110px;width:280px;height:280px;background:radial-gradient(closest-side,rgba(98,230,255,.20),rgba(98,230,255,.05) 62%,transparent);box-shadow:0 0 0 1px rgba(98,230,255,.16) inset,0 0 0 34px rgba(98,230,255,.035) inset}
-.hero-row{position:relative;display:flex;align-items:center;gap:16px}
-.pulse{position:relative;flex:none;width:58px;height:58px}
-.pulse i{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(255,255,255,.75);animation:ripple 2.6s ease-out infinite}
-.pulse i:nth-child(2){animation-delay:-1.3s}
-.pulse b{position:absolute;inset:15px;border-radius:50%;background:#fff;box-shadow:0 0 18px rgba(255,255,255,.9)}
-.is-paused .pulse i{animation:none;opacity:.5}
-@keyframes ripple{0%{transform:scale(.45);opacity:.95}100%{transform:scale(1.25);opacity:0}}
-[data-skin="holo"] .pulse i{border-color:var(--brand2);border-style:solid;border-right-color:transparent;border-bottom-color:transparent;animation:spin 3.2s linear infinite;opacity:1;filter:drop-shadow(0 0 6px var(--brand))}
-[data-skin="holo"] .pulse i:nth-child(2){inset:8px;border-width:1px;border-color:transparent;border-left-color:rgba(98,230,255,.9);border-bottom-color:rgba(98,230,255,.35);animation-duration:5s;animation-direction:reverse}
-[data-skin="holo"] .pulse b{inset:20px;background:var(--accent);box-shadow:0 0 18px var(--accent)}
-[data-skin="holo"] .is-warn .pulse b{background:var(--warn)} [data-skin="holo"] .is-bad .pulse b{background:var(--bad);box-shadow:0 0 18px var(--bad)}
-@keyframes spin{to{transform:rotate(360deg)}}
-.hero h1{margin:0;font-size:25px;line-height:1.25;font-weight:800}
-.hero .say{margin-top:3px;font-size:14.5px;opacity:.92}
-.hero .upd{position:relative;margin-top:14px;font-size:12px;opacity:.8;letter-spacing:.04em}
-.hero .fix{position:relative;margin-top:12px;padding:11px 13px;border-radius:14px;background:rgba(0,0,0,.16);font-size:14px;line-height:1.6}
-.hero .fix b{display:block;margin-bottom:2px}
-.hero .resume{position:relative;margin-top:14px;height:46px;width:100%;border-radius:14px;background:#fff;color:#3E4B58;font-weight:700;font-size:15.5px}
-[data-skin="holo"] .hero .resume{background:linear-gradient(180deg,#8EF0FF,#19B8FF);color:#031018}
+/* 问题提醒 / 已暂停恢复条（平时不占空间） */
+.alert{margin-bottom:14px;padding:13px 15px;border-radius:var(--r);background:var(--card);border:var(--bw) solid var(--warn);box-shadow:var(--shadow)}
+.alert.is-bad{border-color:var(--bad)}
+.alert.is-paused{border-color:var(--line)}
+.alert b{display:block;font-size:14px;font-weight:800;line-height:1.45}
+.alert p{margin-top:3px;font-size:12.5px;color:var(--sub);line-height:1.55}
+.alert .resume{margin-top:10px;width:100%;height:40px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-size:13.5px;font-weight:800}
 
-/* 今天记了什么 */
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
-.stat{padding:14px 8px 12px;border-radius:18px;background:var(--card);box-shadow:var(--shadow);text-align:center;min-width:0}
-.stat b{display:block;font:600 27px/1.1 var(--num);color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
-.stat b small{font:600 12px var(--zh);margin-left:2px;color:var(--sub)}
-.stat span{display:block;margin-top:6px;font-size:12.5px;color:var(--sub)}
-[data-skin="holo"] .stat b{color:#fff;text-shadow:0 0 14px rgba(98,230,255,.8)}
-.stat.is-off b{font:700 17px/1.7 var(--zh);color:var(--sub);text-shadow:none}
+/* 卡片容器 */
+.card{margin-top:14px;border-radius:var(--r);background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);overflow:hidden}
+.card-p{padding:15px 16px}
+.kicker{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800;color:var(--sub)}
+.badge{padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;background:var(--hi-soft);color:var(--hi)}
 
-.card{margin-top:14px;padding:17px 18px;border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow)}
-.card h2{margin:0 0 4px;font-size:13px;font-weight:700;letter-spacing:.08em;color:var(--sub)}
-.card .big{font-size:18.5px;font-weight:800;line-height:1.45}
-.card .note{margin-top:5px;font-size:14px;line-height:1.65;color:var(--sub)}
-.card .note.is-warn{color:var(--warn)}
+/* 第一视觉焦点：最新一篇连环画封面大卡 */
+.cover-card{margin-top:0}
+.cover-art{position:relative;min-height:178px;padding:14px 16px 15px;display:flex;flex-direction:column;justify-content:space-between;background:var(--cover-bg);color:#fff;overflow:hidden}
+.cover-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+.cover-art::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(8,10,16,.44) 0%,rgba(8,10,16,.14) 42%,rgba(8,10,16,.78) 100%)}
+.cover-top,.cover-btm{position:relative;z-index:2}
+.cover-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.glass-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;color:#fff;background:rgba(10,12,18,.44);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.cover-title{font-size:21px;font-weight:900;line-height:1.3;letter-spacing:-.01em;text-shadow:0 2px 12px rgba(0,0,0,.35)}
+.cover-bar{padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cover-meta{font-size:12.5px;color:var(--sub);min-width:0}
+.cover-meta b{color:var(--ink)}
+.cover-acts{display:flex;align-items:center;gap:8px;flex:none}
+.btn{height:34px;padding:0 13px;border-radius:999px;font-size:12.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+.btn.pri{background:var(--accent);color:var(--accent-ink)}
+.btn.soft{background:var(--bg2);color:var(--ink)}
 
-/* 最新一篇连环画 */
-.comic{position:relative;overflow:hidden;background:linear-gradient(135deg,#FFF3DA,#FFE1B3);box-shadow:0 14px 30px -20px rgba(240,137,43,.9)}
-[data-skin="holo"] .comic{background:linear-gradient(135deg,rgba(255,180,84,.2),rgba(255,180,84,.05));box-shadow:0 0 0 1px rgba(255,180,84,.45) inset,0 20px 50px -30px rgba(255,180,84,.9)}
-.comic h2{color:#B26A16} [data-skin="holo"] .comic h2{color:var(--accent)}
-.card h2 em.demo{background:#B26A16;color:#fff} [data-skin="holo"] .card h2 em.demo{background:var(--accent);color:#231302}
-.comic .big{color:#4A2E0D;padding-right:54px} [data-skin="holo"] .comic .big{color:#FFF1DC}
-.comic .note{color:#9A6A2E} [data-skin="holo"] .comic .note{color:#E9C99A}
-.comic svg.plane{position:absolute;right:14px;top:14px;width:46px;height:46px}
-.plane .w1{fill:#F0892B} .plane .w2{fill:#F7B25E}
-[data-skin="holo"] .plane .w1{fill:#fff} [data-skin="holo"] .plane .w2{fill:#FFE9C4}
-.go{margin-top:13px;height:46px;padding:0 20px;border-radius:14px;background:var(--accent);color:#fff;font-weight:800;font-size:15.5px;box-shadow:0 10px 20px -12px rgba(240,137,43,1)}
-[data-skin="holo"] .go{color:#231302}
+/* 三联回顾快入口（这一周 / 这个月 / 往来的人） */
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.tile{padding:13px 12px;border-radius:var(--r);background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);text-align:left;min-width:0}
+.tile b{display:block;font-size:18px;font-weight:900;line-height:1.15;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tile:nth-child(1) b{color:var(--accent)}
+.tile:nth-child(2) b{color:var(--hi)}
+.tile span{display:block;margin-top:5px;font-size:11.5px;font-weight:700;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-.go.ghost{background:transparent;color:var(--brand);box-shadow:0 0 0 1.5px var(--brand) inset}
-.gos{display:flex;flex-wrap:wrap;gap:0 9px}
-.gos .go{padding:0 16px}
-.comic .go.ghost{color:#B26A16;box-shadow:0 0 0 1.5px #D9A257 inset} [data-skin="holo"] .comic .go.ghost{color:var(--accent);box-shadow:0 0 0 1.5px rgba(255,180,84,.6) inset}
-[data-skin="holo"] .go.ghost{color:var(--brand)}
-
-/* 还没做完的事 */
-.todos{list-style:none;margin:6px 0 0;padding:0}
-.todos li{display:flex;gap:11px;align-items:flex-start;padding:10px 0;font-size:15.5px;font-weight:600;line-height:1.5}
+/* 还没做完的事（极简清单） */
+.todos{list-style:none;margin:8px 0 0;padding:0}
+.todos li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:9px 0;font-size:13.5px;line-height:1.5}
 .todos li + li{border-top:1px solid var(--line)}
-.todos i{flex:none;width:18px;height:18px;margin-top:3px;border-radius:6px;box-shadow:0 0 0 1.8px var(--brand) inset;opacity:.7}
-.todos span{flex:1;min-width:0;overflow-wrap:anywhere}
-.todos small{display:block;margin-top:1px;font-size:12px;font-weight:400;color:var(--sub)}
-.todos small.old{color:var(--warn)}
-.card h2 em{font-style:normal;margin-left:6px;padding:1px 8px;border-radius:999px;background:rgba(29,127,120,.12);color:var(--brand);letter-spacing:0}
-[data-skin="holo"] .card h2 em{background:rgba(98,230,255,.12)}
+.todos span{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.todos small{flex:none;font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
+.todos small.old{color:var(--hi);font-weight:700}
+.foot-note{margin-top:8px;font-size:11.5px;color:var(--dim);line-height:1.5}
 
-/* 待办区：五节（看着已经办完了 / 还没做完的事 / 在等别人 / 交给 AI 的 / 刚帮你勾掉的）。
-   类名都以 td- 开头，画法集中在下面 JS 里的 renderTodoArea 和它调用的 td* 函数；以后换皮肤只改这一段 CSS 和那几个函数。 */
-.td h2{margin:0 0 2px;font-size:16.5px;font-weight:800;letter-spacing:0;color:var(--ink)}
-.td-lead{margin:3px 0 0;font-size:13.5px;line-height:1.6;color:var(--sub)}
-.td-list{list-style:none;margin:6px 0 0;padding:0}
-.td-item{padding:13px 0 12px}
+/* 待办区：电脑送来的单子，可以在这里点掉；点了立刻生效，电脑下次来取时照着改。
+   类名都以 td- 开头，画法在下面 JS 的 renderTodoArea 和 td* 函数里；颜色只用皮肤变量，三套皮肤自动跟着变。 */
+.td-lead{margin-top:6px;font-size:12.5px;line-height:1.6;color:var(--sub)}
+.td-list{list-style:none;margin:4px 0 0;padding:0}
+.td-item{padding:12px 0 11px}
 .td-item + .td-item{border-top:1px solid var(--line)}
-.td-text{font-size:16px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}
-.td-meta{margin-top:3px;font-size:13px;line-height:1.55;color:var(--sub);overflow-wrap:anywhere}
-.td-meta.is-warn{color:var(--warn);font-weight:600}
-.td-btns{display:flex;gap:8px;margin-top:10px}
-.td-btn{flex:1 1 0;min-width:0;height:44px;padding:0 6px;border-radius:12px;font-size:14.5px;font-weight:700;color:var(--ink);background:transparent;box-shadow:0 0 0 1.5px var(--line) inset;white-space:nowrap}
-.td-btn.is-main{background:var(--brand);color:#fff;box-shadow:none}
-[data-skin="holo"] .td-btn.is-main{background:linear-gradient(180deg,#8EF0FF,#19B8FF);color:#031018}
+[data-skin="pop"] .td-item + .td-item{border-top-style:dashed}
+.td-text{font-size:14.5px;font-weight:700;line-height:1.5;overflow-wrap:anywhere}
+.td-meta{margin-top:2px;font-size:12px;line-height:1.55;color:var(--sub);overflow-wrap:anywhere}
+.td-meta.is-warn{color:var(--hi);font-weight:700}
+.td-btns{display:flex;gap:6px;margin-top:9px}
+.td-btn{flex:1 1 0;min-width:0;height:42px;padding:0 6px;border-radius:999px;font-size:13.5px;font-weight:800;background:var(--bg2);color:var(--ink);white-space:nowrap}
+.td-btn.is-main{background:var(--accent);color:var(--accent-ink)}
+[data-skin="pop"] .td-btn{box-shadow:0 0 0 2px #141414 inset}
 .td-btn:active{transform:scale(.97)}
 .td-all{display:block;width:100%;margin-top:10px}
-.td-more{display:block;width:100%;height:44px;margin-top:4px;border-radius:12px;font-size:14.5px;font-weight:700;color:var(--brand)}
-.td-tag{display:inline-block;margin-right:7px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.7;vertical-align:1px;background:rgba(31,163,124,.14);color:var(--ok)}
-.td-tag.is-drop{background:rgba(139,130,119,.16);color:var(--sub)}
-.td-empty .big{margin-top:2px}
-/* 点完以后的一句反馈，浮在页面底部，带「撤销」 */
-.toast{position:fixed;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));max-width:488px;margin:0 auto;display:none;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-radius:16px;background:var(--ink);color:var(--bg);box-shadow:0 14px 34px -14px rgba(0,0,0,.6);font-size:14.5px;line-height:1.5;z-index:9}
+.td-more{display:block;width:100%;height:42px;margin-top:2px;font-size:13px;font-weight:800;color:var(--accent)}
+[data-skin="aurora"] .td-more{color:var(--hi)}
+.td-tag{display:inline-block;margin-right:6px;padding:0 7px;border-radius:999px;font-size:11px;font-weight:800;line-height:1.75;vertical-align:1px;background:var(--ok-soft);color:var(--ok)}
+.td-tag.is-drop{background:var(--bg2);color:var(--sub)}
+.td-big{margin-top:6px;font-size:15px;font-weight:800}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));max-width:488px;margin:0 auto;display:none;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-radius:var(--r);background:var(--ink);color:var(--bg);box-shadow:0 14px 34px -14px rgba(0,0,0,.6);font-size:13.5px;line-height:1.5;z-index:9}
 .toast.on{display:flex}
 .toast span{flex:1;min-width:0}
-.toast button{flex:none;height:44px;padding:0 16px;border-radius:12px;font-weight:800;background:var(--bg);color:var(--ink)}
+.toast button{flex:none;height:40px;padding:0 15px;border-radius:999px;font-weight:800;background:var(--bg);color:var(--ink)}
 
-/* 录音与暂停 */
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:13px}
-.seg button{height:48px;border-radius:14px;background:transparent;box-shadow:0 0 0 1.5px var(--line) inset;font-size:15px;font-weight:700;color:var(--ink)}
-.tag{display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;vertical-align:2px}
-.tag.on{background:rgba(31,163,124,.14);color:var(--ok)} .tag.off{background:rgba(139,130,119,.16);color:var(--sub)}
-.tag.on i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:blink 1.6s ease-in-out infinite}
-@keyframes blink{50%{opacity:.3}}
+/* 录音一行控制条 */
+.rec-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rec-info b{display:block;font-size:13.5px;font-weight:800}
+.rec-info span{display:block;font-size:11.5px;color:var(--sub);margin-top:1px}
+.rec-btns{display:flex;gap:6px;flex:none}
 
-/* 底部几行 */
-.rows{margin-top:14px;border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
-.row{display:flex;align-items:center;gap:12px;width:100%;padding:16px 18px;text-align:left;font-size:16px;font-weight:600}
+/* 风格切换器（精工 / 极光 / 画报） */
+.skin-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+.skin-opt{padding:9px 6px;border-radius:11px;background:var(--bg2);border:1.5px solid transparent;text-align:center;font-size:12.5px;font-weight:800;color:var(--sub);transition:all .15s}
+.skin-opt small{display:block;font-size:10.5px;font-weight:500;opacity:.72;margin-top:1px}
+.skin-opt.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+[data-skin="pop"] .skin-opt.on{background:#E5FF52;color:#111111;border-color:#141414}
+
+/* 底部入口列表 */
+.rows{margin-top:14px;border-radius:var(--r);background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);overflow:hidden}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:14px 16px;text-align:left;font-size:14.5px;font-weight:700}
 .row + .row{border-top:1px solid var(--line)}
-.row small{display:block;margin-top:1px;font-size:12.5px;font-weight:400;color:var(--sub)}
-.row .ico{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:rgba(29,127,120,.1);color:var(--brand)}
-[data-skin="holo"] .row .ico{background:rgba(98,230,255,.1)}
-.row .ico svg{width:19px;height:19px}
-.row span.t{flex:1;min-width:0}
-.row .chev{flex:none;color:var(--sub);font-size:20px;line-height:1}
-.foot{margin:18px 0 0;text-align:center;font-size:12px;line-height:1.7;color:var(--sub)}
+.row small{display:block;margin-top:1px;font-size:12px;font-weight:400;color:var(--sub)}
+.row .chev{color:var(--dim);font-size:18px;line-height:1}
+.foot{margin:18px 0 0;text-align:center;font-size:11.5px;line-height:1.7;color:var(--dim)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style>
 </head>
@@ -169,7 +160,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   var app = document.getElementById('app');
   var HAS = typeof window.DP !== 'undefined';
   /* 在浏览器里单独打开这个文件时用的示例数据（开发预览用；在 App 里走真数据）。
-     待办单示例：五种情况各有一两条。网址后面加 #legacy 看老电脑端（没有 todos.json）的样子，加 #holo 看深色皮肤，加 #empty 看没有待办的样子；
+     待办单示例：五种情况各有一两条。网址后面加 #legacy 看老电脑端（没有 todos.json）的样子，加 #aurora / #pop 看另外两套皮肤，加 #empty 看没有待办的样子；
      单独打开时点按钮也有用：点击记在页面里，刷新就没了。 */
   function isoDay(off) { var d = new Date(Date.now() + off * 86400000); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()); }
   function mockTodo(hash) {
@@ -197,16 +188,19 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
         { id: '8e7d6c', text: '给小区物业交停车费', state: 'done', how: 'auto', on: isoDay(-1), why: '' },
         { id: '7d6c5b', text: '去看那个展', state: 'dropped', how: 'user', on: isoDay(-2), why: '' } ] };
   }
-  var MOCK = { now: Date.now(), version: '1.5.1', ui_mode: 'simple', skin: (location.hash || '').indexOf('holo') >= 0 ? 'holo' : 'paper', pause_until_ms: 0,
-    story: { latest: '2026-12-04', title: '差的那 3200 块，找到了', poster: 'poster/2026-12-04.html', play: 'play/2026-12-04.html', month: 'month/2026-12.html', people: 'people.html', week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '先苦后甜的一周' }, todos_open: 4, todos: [
-      { text: '把核对好的报表发给李姐', day: '2026-12-04', age_days: 0 },
-      { text: '周五前把合同改好发给王总', day: '2026-12-03', age_days: 1 },
-      { text: '给妈妈订周末回家的车票', day: '2026-11-30', age_days: 4 } ], todo: mockTodo(location.hash || '') },
-    report: { t: Date.now() - 40000, light: (location.hash || '').indexOf('warn') >= 0 ? 'yellow' : 'green', light_reason: '正常',
-      problems: (location.hash || '').indexOf('warn') >= 0 ? [{ level: 'yellow', text: '系统可能会在后台把 Daily Pilot 关掉（没有加入电池白名单）' }] : [],
+  var MOCK = { now: Date.now(), version: '1.6.0', ui_mode: 'simple',
+    skin: (location.hash || '').indexOf('aurora') >= 0 ? 'aurora' : (location.hash || '').indexOf('pop') >= 0 ? 'pop' : 'swiss',
+    pause_until_ms: 0,
+    story: { latest: '2026-12-05', title: '差的那 3200 块，找到了', mood: '踏实', panels: 8,
+      poster: 'poster/2026-12-05.html', play: 'play/2026-12-05.html', month: 'month/2026-12.html', people: 'people.html',
+      week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '事情一件件落地的一周' },
+      numbers: { days: 6, streak: 6, week_panels: 32, done: 5 },
+      todos_open: 3, todos: [
+        { text: '把核对好的第一版报表发给李姐', day: '2026-12-05', age_days: 0 },
+        { text: '给妈妈订周末回家的车票', day: '2026-12-01', age_days: 4 } ], todo: mockTodo(location.hash || '') },
+    report: { t: Date.now() - 40000, light: 'green', light_reason: '正常', problems: [],
       records: { notif: { today: 37 }, location: { age_s: 260 }, rec: { enabled: true, state: 'recording', today_rec_ms: 7860000 } },
-      sync: { last_pull_ms: Date.now() - 42 * 60000, backlog_files: 3 }, phone: { free_gb: 24.5 } } };
-
+      sync: { last_pull_ms: Date.now() - 12 * 60000, backlog_files: 0 } } };
   if ((location.hash || '').indexOf('legacy') >= 0) delete MOCK.story.todo;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -215,32 +209,17 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   function ago(ms) {
     var m = Math.round(ms / 60000);
     if (m < 2) return '刚刚';
-    if (m < 60) return m + ' 分钟前';
+    if (m < 60) return m + '分钟前';
     var h = Math.round(m / 60);
-    if (h < 24) return h + ' 小时前';
-    return Math.round(h / 24) + ' 天前';
+    return h < 24 ? h + '小时前' : Math.round(h / 24) + '天前';
   }
   function hello(now) {
     var h = new Date(now).getHours();
     return h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : h < 23 ? '晚上好' : '夜深了';
   }
-  function dateLine(now) {
-    var d = new Date(now), w = '日一二三四五六'.charAt(d.getDay());
-    return (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · 星期' + w;
-  }
-  function dayCn(day) { var p = String(day || '').split('-'); return p.length === 3 ? (+p[1]) + ' 月 ' + (+p[2]) + ' 日' : ''; }
-  function recLen(ms) {
-    var m = Math.round((ms || 0) / 60000);
-    if (m < 60) return [m, '分钟'];
-    var h = Math.floor(m / 60), r = m % 60;
-    return [h + (r >= 30 ? '.5' : ''), '小时'];
-  }
-  var ICON = {
-    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.6 7.6 0 0 0 2.6-1.5l2.3.9 2-3.4z"/></svg>',
-    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',
-    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5M3 17.5l9 5 9-5" opacity=".55"/></svg>',
-    plane: '<svg class="plane" viewBox="0 0 48 48"><path class="w1" d="M44 5 6 20.5l13.8 7.1z"/><path class="w2" d="M44 5 19.8 27.6 25 42z"/></svg>'
-  };
+  function dayCn(day) { var p = String(day || '').split('-'); return p.length === 3 ? (+p[1]) + '月' + (+p[2]) + '日' : ''; }
+  function normSkin(k) { return k === 'aurora' || k === 'holo' ? 'aurora' : k === 'pop' ? 'pop' : 'swiss'; }
+  var GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.6 7.6 0 0 0 2.6-1.5l2.3.9 2-3.4z"/></svg>';
 
   /* ---------------- 待办区 ----------------
      数据：story.todo = 电脑送来的 todos.json（items 还挂着的事、recent_closed 最近关掉的）加上 marks（手机上点过、电脑还没应用的点击）。
@@ -263,7 +242,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   }
   function notedWord(day, now) {
     var d = daysAgo(day, now);
-    return d === null ? '' : d <= 0 ? '今天记的' : d === 1 ? '昨天记的' : d + ' 天前记的';
+    return d === null ? '' : d <= 0 ? '今天记的' : d === 1 ? '昨天记的' : d + '天前记的';
   }
 
   /* 每件事现在算什么：id → done / drop / wait / open / reopen。规则和 Todos.java 的 effective() 一样，改一边要改另一边：
@@ -325,7 +304,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   /* 一节：标题、件数、一句说明、（pre：列表前的按钮）、列表。列表超过 limit 条时多出的收起，点「再看 N 件」展开 */
   function tdSection(cls, title, count, lead, pre, items, limit, key) {
     var shown = limit && !tdExpand[key] ? items.slice(0, limit) : items;
-    var h = '<section class="card td td-' + cls + '"><h2>' + title + (count ? '<em>' + count + ' 件</em>' : '') + '</h2>' + (lead ? '<p class="td-lead">' + esc(lead) + '</p>' : '');
+    var h = '<section class="card card-p td td-' + cls + '"><div class="kicker"><span>' + title + '</span>' + (count ? '<span class="badge">' + count + ' 件</span>' : '') + '</div>' + (lead ? '<p class="td-lead">' + esc(lead) + '</p>' : '');
     h += (pre || '') + '<ul class="td-list">' + shown.join('') + '</ul>';
     if (limit && items.length > limit) h += '<button class="td-more" data-act="more" data-k="' + key + '">' + (tdExpand[key] ? '收起' : '再看 ' + (items.length - limit) + ' 件') + '</button>';
     return h + '</section>';
@@ -384,12 +363,12 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
         else if (c.how === 'user') how = '你自己标的。';
         else how = '';
         var it = { text: c.text, tag: '<span class="td-tag' + (drop ? ' is-drop' : '') + '">' + (drop ? '不做了' : '办完了') + '</span>' };
-        return tdItem(it, tdMeta((on ? on + ' · ' : '') + how), '<button class="td-btn" data-act="todo" data-do="undo" data-id="' + esc(c.id) + '">撤销</button>');
+        return tdItem(it, tdMeta([on, how].filter(Boolean).join(' · ')), '<button class="td-btn" data-act="todo" data-do="undo" data-id="' + esc(c.id) + '">撤销</button>');
       });
       h += tdSection('closed', '刚帮你勾掉的', v.closed.length, '勾错了可以撤销。', '', rows5, TD_SHOW.closed, 'closed');
     }
     if (!h) {
-      h = '<section class="card td td-empty"><h2>还没做完的事</h2><p class="big">现在没有挂着的事</p><p class="note">' + (lead ? esc(lead) + ' ' : '') +
+      h = '<section class="card card-p td td-empty"><div class="kicker"><span>还没做完的事</span></div><p class="td-big">现在没有挂着的事</p><p class="td-lead">' + (lead ? esc(lead) + ' ' : '') +
           '电脑整理时记下的、你答应过别人的事，会出现在这里。</p></section>';
     }
     return h;
@@ -399,14 +378,13 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   function renderTodoLegacy(st) {
     var todos = st.todos || [], open = Math.max(st.todos_open || 0, todos.length), html = '';
     if (todos.length) {
-      html += '<section class="card"><h2>还没做完的事<em>' + open + ' 件</em></h2><ul class="todos">';
-      for (var ti = 0; ti < todos.length && ti < 5; ti++) {
+      html += '<section class="card card-p"><div class="kicker"><span>还没做完的事</span><span class="badge">' + open + ' 件</span></div><ul class="todos">';
+      for (var ti = 0; ti < todos.length && ti < 4; ti++) {
         var td = todos[ti], age = td.age_days || 0;
-        var when = age <= 0 ? '今天记的' : age === 1 ? '昨天记的' : age + ' 天前记的';
-        html += '<li><i></i><span>' + esc(td.text) + '<small' + (age >= 3 ? ' class="old"' : '') + '>' + when + '</small></span></li>';
+        var when = age <= 0 ? '今天' : age === 1 ? '昨天' : age + '天前';
+        html += '<li><span>' + esc(td.text) + '</span><small' + (age >= 3 ? ' class="old"' : '') + '>' + when + '</small></li>';
       }
-      html += '</ul><p class="note">' + (open > Math.min(5, todos.length) ? '另外还有 ' + (open - Math.min(5, todos.length)) + ' 件。' : '') +
-              '做完了不用自己勾：电脑上的 AI 助手整理时会从当天的记录里认出来，也可以直接跟它说一声「这件做完了」。</p></section>';
+      html += '</ul><p class="foot-note">做完了不用手动勾，电脑整理时会从当天记录里认出来；也可以直接跟电脑上的 AI 助手说一声「这件做完了」。</p></section>';
     }
     return html;
   }
@@ -452,115 +430,79 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
 
   function render(s) {
     var now = s.now || Date.now(), rep = s.report || {}, recs = rep.records || {}, sync = rep.sync || {};
-    document.documentElement.setAttribute('data-skin', s.skin === 'holo' ? 'holo' : 'paper');
+    var skin = normSkin(s.skin);
+    document.documentElement.setAttribute('data-skin', skin);
     var paused = (s.pause_until_ms || 0) > now;
     var problems = (rep.problems || []).filter(function (p) { return p && p.text; });
     var light = rep.light || 'green';
-    var cls = paused ? 'is-paused' : light === 'red' ? 'is-bad' : light === 'yellow' ? 'is-warn' : '';
-    var h1 = paused ? '已暂停到 ' + hm(s.pause_until_ms) : light === 'red' ? '有个问题要处理一下' : light === 'yellow' ? '有件小事要看一眼' : '一切正常';
-    var say = paused ? '这段时间什么都不记，到点自动恢复' : (light === 'green' ? '正在帮你记着今天' : '别的都照常在记');
+    var pull = sync.last_pull_ms || 0;
+    var syncTxt = pull > 0 ? ago(now - pull) + '已同步' : '等待电脑首次同步';
+    var dotCls = paused ? 'is-paused' : light === 'red' ? 'is-bad' : light === 'yellow' ? 'is-warn' : '';
+    var stTxt = paused ? '已暂停到 ' + hm(s.pause_until_ms) : light === 'red' ? '有个问题要看一眼' : light === 'yellow' ? '有件小事要留意' : '正在安静记录 · ' + syncTxt;
+
     var html = '';
+    html += '<div class="top"><div class="hello"><b>' + hello(now) + '</b><div class="status-line"><i class="dot ' + dotCls + '"></i><span>' + esc(stTxt) + '</span></div></div>' +
+            '<button class="gear" data-act="settings" aria-label="设置">' + GEAR + '</button></div>';
 
-    html += '<div class="top"><div class="hello"><b>' + hello(now) + '</b><span>' + dateLine(now) + '</span></div>' +
-            '<button class="gear" data-act="settings" aria-label="设置">' + ICON.gear + '</button></div>';
-
-    html += '<section class="hero ' + cls + '"><div class="hero-row"><div class="pulse"><i></i><i></i><b></b></div><div><h1>' + esc(h1) + '</h1><p class="say">' + esc(say) + '</p></div></div>';
-    if (!paused && problems.length) {
-      html += '<div class="fix"><b>' + esc(problems[0].text) + '</b>对电脑上的 AI 助手说一句「检查一下 Daily Pilot」，它会帮你修好。</div>';
-    }
-    if (paused) html += '<button class="resume" data-act="resume">现在就恢复</button>';
-    html += '<p class="upd">' + (rep.t ? hm(rep.t) + ' 更新' : '') + '</p></section>';
-
-    /* 今天记了什么 */
-    var notif = recs.notif && recs.notif.today != null ? recs.notif.today : null;
-    var rec = recs.rec || s.rec || {};
-    var recOn = !!rec.enabled && rec.state !== 'off';
-    var loc = recs.location && recs.location.age_s != null ? recs.location.age_s : null;
-    var len = recLen(rec.today_rec_ms);
-    var nums = (s.story || {}).numbers;
-    if (nums && nums.days > 0) {
-      /* 有连环画以后，开头说的是「已经有了什么」：连着记了几天、这周画了多少、替你勾掉了几件事 */
-      html += '<div class="stats">' +
-        '<div class="stat"><b>' + nums.streak + '<small>天</small></b><span>' + (nums.streak > 1 ? '连着记下来' : '已经记下') + '</span></div>' +
-        '<div class="stat"><b>' + nums.week_panels + '<small>个</small></b><span>这周的片段</span></div>' +
-        '<div class="stat"><b>' + nums.done + '<small>件</small></b><span>帮你勾掉的事</span></div>' +
-        '</div>';
-    } else
-    html += '<div class="stats">' +
-      '<div class="stat' + (notif == null ? ' is-off' : '') + '"><b>' + (notif == null ? '没开' : notif + '<small>条</small>') + '</b><span>今天的通知</span></div>' +
-      '<div class="stat' + (recOn ? '' : ' is-off') + '"><b>' + (recOn ? len[0] + '<small>' + len[1] + '</small>' : '没开') + '</b><span>今天的录音</span></div>' +
-      '<div class="stat' + (loc == null ? ' is-off' : '') + '"><b>' + (loc == null ? '还没有' : (loc < 600 ? '<small style="font-size:17px;color:inherit">刚更新</small>' : esc(ago(loc * 1000).replace(' ', '<small>').replace('前', '前</small>')))) + '</b><span>去过的地方</span></div>' +
-      '</div>';
-
-    /* 最新一篇连环画 */
-    var st = s.story || {};
-    html += '<section class="card comic">' + ICON.plane + '<h2>' + (st.demo ? '先看看示例<em class="demo">示例</em>' : '最新一篇连环画') + '</h2>';
-    if (st.latest) {
-      html += '<p class="big">' + (st.title ? '《' + esc(st.title) + '》' : dayCn(st.latest) + '的连环画') + '</p>' +
-              '<p class="note">' + (st.demo ? '这是一周的示例内容。你自己的第一篇整理完，会自动把它换掉。' : dayCn(st.latest) + ' · 每天中午和晚上自动更新') +
-              '</p><div class="gos"><button class="go" data-act="story">去看看</button>' +
-              (st.play ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.play) + '">▶ 放映</button>' : '') +
-              (st.poster ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.poster) + '">存成海报</button>' : '') + '</div>';
-    } else {
-      html += '<p class="big">第一篇还在路上</p><p class="note">电脑上的 AI 助手整理完第一天，画好的连环画就会出现在这里。想现在就看，对它说一句「整理今天」。</p>';
-    }
-    html += '</section>';
-
-    /* 这一周的回顾：每周自动出一页 */
-    var wk = st.week;
-    if (wk && wk.href) {
-      html += '<section class="card week"><h2>这一周的回顾' + (wk.complete ? '<em>新</em>' : '') + '</h2>' +
-              '<p class="big">' + esc(wk.tag || wk.range || '') + '</p>' +
-              '<p class="note">' + (wk.tag && wk.range ? esc(wk.range) + '，' : (wk.complete ? '这一周画完了：' : '这周过到现在：')) + '记了 ' + (wk.days || 0) + ' 天。高光、来往的人、定下的事都在里面。</p>' +
-              '<div class="gos"><button class="go ghost" data-act="page" data-rel="' + esc(wk.href) + '">看这一周</button>' +
-              (wk.play ? '<button class="go ghost" data-act="page" data-rel="' + esc(wk.play) + '">▶ 放映这一周</button>' : '') + '</div></section>';
+    if (paused) {
+      html += '<div class="alert is-paused"><b>记录已暂停到 ' + hm(s.pause_until_ms) + '</b><p>这段时间什么都不记，到点会自动恢复。</p><button class="resume" data-act="resume">现在就恢复</button></div>';
+    } else if (problems.length) {
+      html += '<div class="alert ' + (light === 'red' ? 'is-bad' : '') + '"><b>' + esc(problems[0].text) + '</b><p>对电脑上的 AI 助手说一句「检查一下 Daily Pilot」，它会帮你修好。</p></div>';
     }
 
-    /* 再往回看：月回顾、这些日子里的人（电脑端画好一起送来的，有才出现）。
-       月回顾送来的是最新的一篇：这个月才记了一两天时它还是上个月的，按钮上就写那个月份 */
-    function monthName(rel) {
-      var m = /(\d{4})-(\d{2})\.html$/.exec(rel || ''), now = new Date();
-      if (!m || (+m[1] === now.getFullYear() && +m[2] === now.getMonth() + 1)) return '这个月的回顾';
-      return (+m[2]) + ' 月的回顾';
-    }
-    if (st.month || st.people) {
-      html += '<section class="card"><h2>再往回看</h2><div class="gos">' +
-              (st.month ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.month) + '">' + monthName(st.month) + '</button>' : '') +
-              (st.people ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.people) + '">这些日子里的人</button>' : '') + '</div></section>';
-    }
+    /* 主角封面卡：最新一篇连环画 */
+    var st = s.story || {}, nums = st.numbers || {};
+    html += '<section class="card cover-card"><div class="cover-art">' +
+      (st.hero ? '<img src="' + esc(st.hero) + '" alt="">' : '') +
+      '<div class="cover-top"><span class="glass-pill">' + (st.latest ? dayCn(st.latest) + (st.demo ? ' · 示例' : ' · 最新一篇') : 'Daily Pilot') + '</span>' +
+      (st.play ? '<button class="glass-pill" data-act="page" data-rel="' + esc(st.play) + '">▶ 放映</button>' : '') + '</div>' +
+      '<div class="cover-btm"><p class="cover-title">' + (st.latest ? esc(st.title || (dayCn(st.latest) + '的连环画')) : '第一篇还在路上') + '</p></div></div>' +
+      '<div class="cover-bar"><div class="cover-meta">' +
+      (st.latest ? (nums.streak > 0 ? '已连续记录 <b>' + nums.streak + ' 天</b>' : dayCn(st.latest)) + (nums.done > 0 ? ' · 已勾掉 <b>' + nums.done + ' 件</b>' : '') : '对电脑上的 AI 说「整理今天」') +
+      '</div><div class="cover-acts">' +
+      (st.poster ? '<button class="btn soft" data-act="page" data-rel="' + esc(st.poster) + '">海报</button>' : '') +
+      (st.latest ? '<button class="btn pri" data-act="story">去看看</button>' : '') +
+      '</div></div></section>';
 
-    /* 待办：电脑送来的单子，可以在这里点掉；点了立刻生效，电脑下次来取时照着改 */
+    /* 三联回顾入口：这一周 / 这个月 / 往来的人 */
+    var wk = st.week || {};
+    var moMatch = /(\d{4})-(\d{2})\.html$/.exec(st.month || '');
+    var moLabel = moMatch ? (+moMatch[2]) + '月' : '月墙';
+    var tiles = [];
+    if (wk.href) tiles.push('<button class="tile" data-act="page" data-rel="' + esc(wk.href) + '"><b>' + (wk.days || 0) + '天</b><span>这一周回顾</span></button>');
+    else tiles.push('<button class="tile" data-act="story"><b>' + (nums.week_panels || 0) + '格</b><span>本周片段</span></button>');
+    if (st.month) tiles.push('<button class="tile" data-act="page" data-rel="' + esc(st.month) + '"><b>' + moLabel + '</b><span>日历画册墙</span></button>');
+    else tiles.push('<button class="tile" data-act="story"><b>' + (nums.days || 0) + '天</b><span>全部画册</span></button>');
+    if (st.people) tiles.push('<button class="tile" data-act="page" data-rel="' + esc(st.people) + '"><b>人物</b><span>往来的人</span></button>');
+    else tiles.push('<button class="tile" data-act="settings"><b>设置</b><span>隐私与开关</span></button>');
+    html += '<div class="tiles">' + tiles.join('') + '</div>';
+
+    /* 待办：电脑送来的单子，可以在这里点掉 */
     html += renderTodoArea(st, now);
 
-    /* 录音与暂停 */
-    html += '<section class="card"><h2>录音</h2>';
-    if (!recOn) {
-      html += '<p class="big">没有打开<span class="tag off">关</span></p><p class="note">想把说过的话、打过的电话也画进连环画，对电脑上的 AI 助手说一句「打开录音」。</p>';
-    } else {
-      var recording = rec.state === 'recording';
-      html += '<p class="big">' + (recording ? '正在录' : esc(rec.state_reason || '现在没在录')) + (recording ? '<span class="tag on"><i></i>开</span>' : '') + '</p>' +
-              '<p class="note">不方便录的时候，可以先停一会儿。</p>';
-    }
-    if (recOn && !paused) html += '<div class="seg"><button data-act="pause1">暂停 1 小时</button><button data-act="pauseday">今天先不录</button></div>';
-    html += '</section>';
+    /* 录音一行控制条 */
+    var rec = recs.rec || s.rec || {};
+    var recOn = !!rec.enabled && rec.state !== 'off';
+    var recording = recOn && rec.state === 'recording';
+    html += '<section class="card card-p"><div class="rec-row"><div class="rec-info"><b>' +
+      (!recOn ? '全天录音未开启' : recording ? '全天录音进行中' : esc(rec.state_reason || '录音待命中')) +
+      '</b><span>' + (!recOn ? '对电脑上的 AI 说「打开录音」即可开启' : '不方便录时可一键暂停') + '</span></div>' +
+      (recOn && !paused ? '<div class="rec-btns"><button class="btn soft" data-act="pause1">暂停 1h</button><button class="btn soft" data-act="pauseday">今日停</button></div>' : '') +
+      '</div></section>';
 
-    /* 和电脑的连接 */
-    html += '<section class="card"><h2>和电脑的连接</h2>';
-    var pull = sync.last_pull_ms || 0;
-    if (pull > 0) {
-      var late = now - pull > 24 * 3600000;
-      html += '<p class="big">电脑 ' + esc(ago(now - pull)) + '来取过内容</p>' +
-              '<p class="note' + (late ? ' is-warn' : '') + '">' + (late ? '有一阵子没来取了。打开电脑、和手机连同一个 Wi-Fi 就会自动补上；这期间手机会先替你存着，最多一个月。' : '电脑每半小时会自动来取一次，不用管它。') + '</p>';
-    } else {
-      html += '<p class="big">电脑还没有来取过</p><p class="note">装好以后，电脑每半小时会自动来取一次。电脑关着的时候，手机先替你存着。</p>';
-    }
-    html += '</section>';
+    /* 全局外观三套皮肤一键切换 */
+    html += '<section class="card card-p"><div class="kicker"><span>界面风格</span><span>全应用同步</span></div>' +
+      '<div class="skin-seg">' +
+      '<button class="skin-opt' + (skin === 'swiss' ? ' on' : '') + '" data-act="skin" data-pick="swiss">瑞士精工<small>克制默认</small></button>' +
+      '<button class="skin-opt' + (skin === 'aurora' ? ' on' : '') + '" data-act="skin" data-pick="aurora">液态极光<small>流光玻璃</small></button>' +
+      '<button class="skin-opt' + (skin === 'pop' ? ' on' : '') + '" data-act="skin" data-pick="pop">波普画报<small>撞色潮牌</small></button>' +
+      '</div></section>';
 
     html += '<div class="rows">' +
-      '<button class="row" data-act="settings"><span class="ico">' + ICON.sliders + '</span><span class="t">设置<small>录音、在家不录、通知这些开关</small></span><span class="chev">›</span></button>' +
-      '<button class="row" data-act="pro"><span class="ico">' + ICON.layers + '</span><span class="t">专业模式<small>看全部细节和每个开关，随时能切回来</small></span><span class="chev">›</span></button>' +
+      '<button class="row" data-act="settings"><span>设置<small>录音、在家不录、微信与清理开关</small></span><span class="chev">›</span></button>' +
+      '<button class="row" data-act="pro"><span>专业模式<small>查看全部诊断指标与完整开关</small></span><span class="chev">›</span></button>' +
       '</div>';
-    html += '<p class="foot">Daily Pilot' + (s.version ? ' v' + esc(s.version) : '') + '<br>所有内容只存在你自己的手机和电脑上</p>';
+    html += '<p class="foot">Daily Pilot' + (s.version ? ' v' + esc(s.version) : '') + ' · 所有内容只存在你自己的设备</p>';
     app.innerHTML = html;
   }
 
@@ -580,6 +522,12 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
     if (a === 'todo') { todoClick([b.getAttribute('data-id') || ''], b.getAttribute('data-do') || ''); return; }
     if (a === 'todo-all') { todoClick((b.getAttribute('data-ids') || '').split(',').filter(Boolean), b.getAttribute('data-do') || ''); return; }
     if (a === 'more') { var k = b.getAttribute('data-k'); tdExpand[k] = !tdExpand[k]; last = ''; load(); return; }
+    if (a === 'skin') {
+      var sk = b.getAttribute('data-pick') || 'swiss';
+      if (HAS && window.DP.setSkin) window.DP.setSkin(sk);
+      else { MOCK.skin = sk; last = ''; load(); }
+      return;
+    }
     if (!HAS) return;
     if (a === 'settings') window.DP.openSettings();
     else if (a === 'story') window.DP.openStory();

@@ -71,7 +71,9 @@
     var total = 4200;
     DAY.panels.forEach(function (p) { total += 2600 + p.cap.length * 700 + (p.say ? 900 : 0); });
     var took = total < 40000 ? '半分钟' : total < 95000 ? '一分钟' : '两分钟';
+    var coverArt = DAY.highlight_img || (picks[1] && picks[1].img) || (picks[0] && picks[0].img) || '';
     add('c-cover', 4200,
+      (coverArt ? '<div class="cv-bg">' + img(coverArt) + '</div>' : '') +
       '<p class="cv-boot a-in" style="--d:.1">DAILY BRIEFING · 已为你调出这一天</p>' +
       '<div class="cv-date a-drop" style="--d:.15"><b>' + esc(DAY.month) + '.' + esc(DAY.day) + '</b><span><i>' + esc(DAY.weekday) + '</i>' + esc(DAY.year) + '</span></div>' +
       '<h1 class="cv-title a-up' + (titleLong ? ' is-long' : '') + '" style="--d:.4"><span>' + numTitle(DAY.title, pixel ? (titleLong ? 13.5 : 9.2) : (titleLong ? 10 : 8)) + '</span></h1>' +

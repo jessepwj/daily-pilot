@@ -8,7 +8,7 @@
     android:clipToOutline="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="10dp">
+    android:padding="12dp">
 
     <ImageView
         android:id="@+id/w_pic"
@@ -16,7 +16,7 @@
         android:layout_height="match_parent"
         android:adjustViewBounds="true"
         android:contentDescription="今天的连环画"
-        android:maxWidth="140dp"
+        android:maxWidth="136dp"
         android:scaleType="fitCenter"
         android:src="@mipmap/ic_launcher" />
 
@@ -36,7 +36,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="今天的连环画"
-            android:textColor="#9A7B5F"
+            android:textColor="#5E6470"
             android:textSize="11sp" />
 
         <TextView
@@ -48,8 +48,8 @@
             android:lineSpacingExtra="2dp"
             android:maxLines="3"
             android:text="第一篇还在路上"
-            android:textColor="#3A2A20"
-            android:textSize="16sp"
+            android:textColor="#0F1115"
+            android:textSize="15.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -61,11 +61,12 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:paddingStart="10dp"
-            android:paddingTop="3dp"
+            android:paddingTop="3.5dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="3dp"
+            android:paddingBottom="3.5dp"
             android:text="每天中午和晚上自动更新"
-            android:textColor="#A1500F"
-            android:textSize="12sp" />
+            android:textColor="#1D4ED8"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

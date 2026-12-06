@@ -70,14 +70,23 @@ a{color:inherit; text-decoration:none}
 .card-head h2::before{content:""; width:4px; height:15px; border-radius:2px; background:var(--cyan); box-shadow:0 0 10px rgba(92,225,230,.7)}
 .card-head small{font-family:var(--mono); font-size:10px; letter-spacing:2px; color:var(--dim)}
 
-/* ---------- 24h route ---------- */
-.track{position:relative; height:46px; margin:16px 8px 0}
-.track-line{position:absolute; left:0; right:0; top:28px; height:4px; border-radius:2px;
-  background:linear-gradient(90deg,rgba(159,140,255,.25),rgba(92,225,230,.55) 30%,rgba(255,180,84,.6) 55%,rgba(159,140,255,.45) 82%,rgba(159,140,255,.2))}
-.track-line::after{content:""; position:absolute; inset:-7px 0; background:repeating-linear-gradient(90deg,rgba(132,170,255,.28) 0 1px,transparent 1px calc(100%/24))}
-.dot{position:absolute; top:23px; width:14px; height:14px; margin-left:-7px; border-radius:50%; background:var(--bg); border:2.5px solid var(--cyan); box-shadow:0 0 12px rgba(92,225,230,.9)}
-.dot em{position:absolute; left:50%; bottom:17px; transform:translateX(-50%) rotate(-38deg); transform-origin:left bottom; font-family:var(--mono); font-style:normal; font-size:10px; color:var(--sub); white-space:nowrap}
-.scale{display:flex; justify-content:space-between; margin:6px 8px 0; font-family:var(--mono); font-size:10.5px; color:var(--dim)}
+/* ---------- 24h route（昼夜光轨 + 上下自动错层防撞车 + 点击浮卡定位） ---------- */
+.track{position:relative; height:74px; margin:8px 10px 0}
+.track-line{position:absolute; left:0; right:0; top:35px; height:4px; border-radius:99px;
+  background:linear-gradient(90deg,rgba(159,140,255,.25),rgba(92,225,230,.65) 30%,rgba(255,180,84,.78) 56%,rgba(159,140,255,.55) 82%,rgba(159,140,255,.2))}
+.track-line::after{content:""; position:absolute; inset:-6px 0; background:repeating-linear-gradient(90deg,rgba(132,170,255,.24) 0 1px,transparent 1px calc(100%/24))}
+.dot{position:absolute; top:29px; width:16px; height:16px; margin-left:-8px; padding:0; border-radius:50%; background:var(--bg); border:2.5px solid var(--cyan); box-shadow:0 0 12px rgba(92,225,230,.75); cursor:pointer; transition:transform .16s,border-color .16s,box-shadow .16s}
+.dot:hover,.dot.is-on{transform:scale(1.22); border-color:var(--amber); background:var(--amber); box-shadow:0 0 0 5px rgba(255,180,84,.24)}
+.dot em{position:absolute; left:50%; transform:translateX(-50%); padding:1px 6px; border-radius:6px; background:rgba(12,19,34,.92); border:1px solid var(--line2); font-family:var(--mono); font-style:normal; font-size:10px; font-weight:700; color:var(--text); white-space:nowrap; pointer-events:none; bottom:21px}
+.dot.is-dn em{bottom:auto; top:21px}
+.dot.is-on em{background:var(--amber); border-color:var(--amber); color:#04121A}
+.scale{display:flex; justify-content:space-between; margin:4px 10px 0; font-family:var(--mono); font-size:10.5px; color:var(--dim)}
+.route-peek{margin-top:12px; padding:11px 13px; border-radius:12px; border:1px solid var(--line2); background:rgba(7,11,20,.65); display:flex; align-items:center; justify-content:space-between; gap:12px}
+.route-peek[hidden]{display:none}
+.route-peek-body{min-width:0}
+.route-peek-time{font-family:var(--mono); font-size:12px; font-weight:700; color:var(--amber)}
+.route-peek-cap{margin:2px 0 0; font-size:13.5px; line-height:1.55; color:var(--text)}
+.route-peek-go{flex:none; padding:5px 11px; border-radius:999px; background:rgba(92,225,230,.14); border:1px solid rgba(92,225,230,.45); color:var(--cyan); font-size:12px; font-weight:700; white-space:nowrap}
 
 /* ---------- flight log ---------- */
 .log{list-style:none; margin:0; padding:0}
@@ -99,13 +108,15 @@ a{color:inherit; text-decoration:none}
 .hud.tl{left:5px; top:5px; border-width:2px 0 0 2px; border-radius:3px 0 0 0}
 .hud.br{right:5px; bottom:5px; border-width:0 2px 2px 0; border-radius:0 0 3px 0}
 
-/* ---------- raw timeline ---------- */
-.raw{list-style:none; margin:0; padding:0}
-.raw li{display:grid; grid-template-columns:52px minmax(0,1fr); gap:10px; padding:9px 0; border-top:1px dashed var(--line)}
-.raw li:first-child{border-top:0; padding-top:0}
-.raw time{font-family:var(--mono); font-size:12.5px; color:var(--amber); padding-top:2px}
-.raw b{display:block; font-size:14.5px; font-weight:600}
-.raw p{margin:2px 0 0; font-size:13.5px; line-height:1.65; color:var(--sub)}
+/* ---------- raw timeline（精准垂直轨道） ---------- */
+.raw{list-style:none; margin:0; padding:0; position:relative}
+.raw::before{content:""; position:absolute; left:59px; top:10px; bottom:10px; width:1.5px; background:var(--line2)}
+.raw li{position:relative; display:grid; grid-template-columns:50px 18px minmax(0,1fr); gap:8px; padding:9px 0}
+.raw li::before{content:""; grid-column:2; grid-row:1; justify-self:center; margin-top:6px; width:8px; height:8px; border-radius:50%; background:var(--bg); border:2px solid var(--cyan); z-index:1}
+.raw time{grid-column:1; font-family:var(--mono); font-size:12px; font-weight:700; color:var(--amber); text-align:right; padding-top:2px}
+.raw li > div{grid-column:3; min-width:0}
+.raw b{display:block; font-size:14.5px; font-weight:700; line-height:1.4}
+.raw p{margin:3px 0 0; font-size:13px; line-height:1.65; color:var(--sub)}
 
 /* ---------- side cards ---------- */
 .peak{border-color:rgba(255,180,84,.45); background:linear-gradient(135deg,rgba(255,180,84,.16),rgba(18,27,46,.82) 70%)}

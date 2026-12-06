@@ -3,7 +3,6 @@ package app.dailypilot.companion;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -88,10 +87,11 @@ final class TimelineView {
 
         LinearLayout head = ui.hbox();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(ui.dp(18), ui.dp(8), ui.dp(6), ui.dp(2));
+        head.setBackgroundColor(ui.surface);
+        head.setPadding(ui.dp(16), ui.dp(6), ui.dp(6), ui.dp(6));
         LinearLayout titles = ui.vbox();
-        TextView hTitle = ui.tv("时间线", 26, ui.text, Ui.W_BOLD);
-        hSub = ui.tv("读取中…", 13, ui.sub, Ui.W_REG);
+        TextView hTitle = ui.tv("时间线", 19, ui.text, Ui.W_BOLD);
+        hSub = ui.tv("读取中…", 11.5f, ui.sub, Ui.W_REG);
         hSub.setSingleLine(true);
         hSub.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(hTitle);
@@ -100,11 +100,17 @@ final class TimelineView {
         hMode = ui.textButton("总览", ui.accent, new View.OnClickListener() {
             @Override public void onClick(View v) { toggleOverview(); }
         });
+        hMode.setTextSize(13.5f);
+        hMode.setMinHeight(ui.dp(40));
         head.addView(hMode);
-        head.addView(ui.textButton("刷新", ui.accent, new View.OnClickListener() {
+        TextView hRefresh = ui.textButton("刷新", ui.accent, new View.OnClickListener() {
             @Override public void onClick(View v) { refreshing = true; hSub.setText("刷新中…"); fetch(false, false); }
-        }));
+        });
+        hRefresh.setTextSize(13.5f);
+        hRefresh.setMinHeight(ui.dp(40));
+        head.addView(hRefresh);
         root.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(ui.hline());
 
         banner = ui.tv("", 13, ui.warn, Ui.W_REG);
         banner.setBackgroundColor(ui.warnSoft);
@@ -150,8 +156,8 @@ final class TimelineView {
         shownHtml = null;
         shownBase = null;
         WebView w = new WebView(act);
-        // 页面自己的底色（view.py 的 --bg）；深色时交给强制深色
-        w.setBackgroundColor(ui.dark ? ui.bg : 0xFFF4F5FA);
+        // 与当前 App 皮肤底色对齐；view.py 已原生支持 swiss / aurora / pop，不再强制反色
+        w.setBackgroundColor(ui.bg);
         w.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
@@ -164,16 +170,14 @@ final class TimelineView {
         s.setAllowContentAccess(false);
         s.setSupportMultipleWindows(false);
         s.setUserAgentString(s.getUserAgentString() + UA_TAG);   // 页面可以据此认出自己在 App 里
-        if (ui.dark) {
-            try {
-                if (Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(true);
-                else if (Build.VERSION.SDK_INT >= 29) s.setForceDark(WebSettings.FORCE_DARK_ON);
-            } catch (Throwable ignored) { }
-        }
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return handleLink(r.getUrl()); }
 
             @Override public void onPageFinished(WebView v, String url) {
+                try {
+                    String sk = MeView.skinOf(act.getApplicationContext());
+                    v.evaluateJavascript("window.dpSetSkin&&window.dpSetSkin('" + sk + "')", null);
+                } catch (Throwable ignored) { }
                 if (clearPending) { clearPending = false; v.clearHistory(); }
                 if (pendingY > 0) {
                     final int y = pendingY;
