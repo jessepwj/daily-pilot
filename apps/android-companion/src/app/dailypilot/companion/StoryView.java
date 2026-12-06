@@ -261,7 +261,7 @@ final class StoryView {
                 i.setType("image/png");
                 i.putExtra(Intent.EXTRA_STREAM, uri);
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                act.startActivity(Intent.createChooser(i, "把今天的海报发出去"));
+                act.startActivity(Intent.createChooser(i, "把这张海报发出去"));
             } else {
                 Toast.makeText(act, "已经存到相册里了（相册 › DailyPilot）", Toast.LENGTH_LONG).show();
             }

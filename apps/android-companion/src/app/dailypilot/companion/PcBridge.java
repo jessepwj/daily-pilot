@@ -548,12 +548,27 @@ final class PcBridge {
         StoryWidget.refresh(ctx);                        // 桌面上放了小组件的话，马上换成这一篇
         boolean notified = false;
         if (b.optBoolean("notify", false) && !day.isEmpty()) {
-            String line = title.isEmpty() ? "点开看看今天都发生了什么" : "《" + title + "》点开看看";
+            String when = dayWord(day);                  // 今天 / 昨天 / 12月3日：夜里才整理、补画落下的日子时，画的不是今天
+            String line = title.isEmpty() ? "点开看看" + ("今天".equals(when) ? "今天" : "那天") + "都发生了什么" : "《" + title + "》点开看看";
             if (weekDone) line += "；这一周的回顾也做好了";
-            notified = Notifs.story(ctx, "今天的连环画画好了", line, Notifs.storyPicture(ctx, hero, 1024));
+            notified = Notifs.story(ctx, when + "的连环画画好了", line, Notifs.storyPicture(ctx, hero, 1024));
         }
         Store.log(ctx, "PcBridge 收到连环画 " + day + (removed > 0 ? "，清掉旧文件 " + removed + " 个" : ""));
         return new JSONObject().put("ok", true).put("latest", day).put("removed", removed).put("notified", notified);
+    }
+
+    /** 通知里怎么称呼刚画好的那一天：今天、昨天，再早就写「12月3日」。日期看不懂时按今天说。 */
+    static String dayWord(String day) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            if (day.equals(f.format(c.getTime()))) return "今天";
+            c.add(java.util.Calendar.DAY_OF_MONTH, -1);
+            if (day.equals(f.format(c.getTime()))) return "昨天";
+            return Integer.parseInt(day.substring(5, 7)) + "月" + Integer.parseInt(day.substring(8, 10)) + "日";
+        } catch (Throwable t) {
+            return "今天";
+        }
     }
 
     private static JSONObject storyList(Context ctx) throws Exception {

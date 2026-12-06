@@ -95,10 +95,12 @@ public final class StoryWidget extends AppWidgetProvider {
             if (info.optBoolean("demo", false)) k += " · 示例";
             else if (streak >= 2) k += " · 连着记了 " + streak + " 天";
             rv.setTextViewText(kicker, k);
-            rv.setTextViewText(title, t.isEmpty() ? "今天的连环画画好了" : t);
+            rv.setTextViewText(title, t.isEmpty() ? "新的一篇连环画画好了" : t);
             JSONArray todos = info.optJSONArray("todos");
             int open = Math.max(info.optInt("todos_open", 0), todos == null ? 0 : todos.length());
-            rv.setTextViewText(todo, open > 0 ? "还有 " + open + " 件事等着" : "答应的事都办完了");
+            int done = nums == null ? 0 : nums.optInt("done", 0);
+            // 「都办完了」只在真的勾掉过事的时候说：从没记过待办（或待办记在别处）时，这句话是假的
+            rv.setTextViewText(todo, open > 0 ? "还有 " + open + " 件事等着" : done > 0 ? "答应的事都办完了" : "点开看看这一天");
             art = Notifs.storyPicture(c, info.optString("hero", ""), PIC);
             if (art == null) art = Notifs.storyPicture(c, info.optString("avatar", ""), PIC);
         }

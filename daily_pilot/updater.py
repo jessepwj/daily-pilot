@@ -306,13 +306,15 @@ def run_full_update(
             push_info: dict[str, Any] = {"pushed": False}
             if push_phone:
                 try:
-                    from daily_pilot.phone.adb import list_connected_devices
+                    from daily_pilot.phone.adb import _registered_serials, list_connected_devices
                     from daily_pilot.phone.bridge import bridge_push_apk
                     from daily_pilot.phone.companion import install_apk
 
                     devs = [d for d in list_connected_devices() if d.get("state") == "device"]
                     if devs:
-                        push_info = install_apk(apk_path, serial=devs[0]["serial"])
+                        mine = _registered_serials()      # several devices connected: the app goes to the phone this computer was set up with
+                        pick = next((d for d in devs if d["serial"] in mine), devs[0])
+                        push_info = install_apk(apk_path, serial=pick["serial"])
                         pushed = bool(push_info.get("ok"))
                     else:
                         # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
