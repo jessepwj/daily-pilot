@@ -168,6 +168,115 @@ def pc_day_lines(samples: list[dict[str, Any]], limit: int = 80) -> list[str]:
     return lines[:limit]
 
 
+FOLLOW_DAYS = 14          # how far back the follow-up on one to-do goes
+FOLLOW_LINES = 12         # lines per to-do
+FOLLOW_CHARS = 30000      # the whole section
+
+
+def _named(name: str, *places: str) -> bool:
+    """The person a to-do names is the one in this chat / notice ("李姐" in "李姐（公司）", "老李姐")."""
+    name = name.strip()
+    return len(name) >= 2 and any(name in str(p or "") for p in places)
+
+
+def followup_lines(data_dir: Path, items: list[dict[str, Any]], today: str,
+                   per_item: int = FOLLOW_LINES, total_chars: int = FOLLOW_CHARS) -> dict[str, list[str]]:
+    """For each to-do still on the list: what the people it names said since it was written down (at most
+    FOLLOW_DAYS back): their WeChat chats, the notices they sent to the phone, the recordings that mention
+    them. In time order, the latest `per_item` lines. Keyed by the to-do's number."""
+    from datetime import date as _date, timedelta as _td
+
+    from daily_pilot.record import phoneday
+
+    try:
+        end = _date.fromisoformat(today)
+    except ValueError:
+        return {}
+    cache: dict[str, dict[str, Any]] = {}
+
+    def day_data(d: str) -> dict[str, Any]:
+        if d in cache:
+            return cache[d]
+        got: dict[str, Any] = {"wx": [], "chats": [], "notifs": [], "talk": []}
+        try:
+            raw = json.loads((data_dir / "wechat" / f"{d}.json").read_text(encoding="utf-8"))
+            got["wx"] = [c for c in raw.get("chats") or [] if isinstance(c, dict)]
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            nd = phoneday.notif_digest(data_dir, d)
+            got["chats"], got["notifs"] = nd.get("chats") or [], nd.get("lines") or []
+        except Exception:
+            pass
+        tdir = data_dir / "phone" / "transcripts"
+        if tdir.is_dir():
+            for fp in sorted(tdir.glob("*.json")):
+                if d.replace("-", "") not in fp.name and d not in fp.name:
+                    continue
+                try:
+                    t = json.loads(fp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if t.get("text"):
+                    got["talk"].append((str(t.get("file_mtime") or "")[11:16], str(t["text"])))
+        cache[d] = got
+        return got
+
+    out: dict[str, list[str]] = {}
+    used = 0
+    for it in items:
+        names = [n for n in dict.fromkeys(it.get("people") or []) if len(str(n).strip()) >= 2]
+        if not names:
+            continue
+        try:
+            first = max(_date.fromisoformat(str(it.get("day"))), end - _td(days=FOLLOW_DAYS))
+        except ValueError:
+            first = end - _td(days=FOLLOW_DAYS)
+        rows: list[tuple[str, str, str]] = []
+        d = first
+        while d <= end:
+            ds = d.isoformat()
+            dd = day_data(ds)
+            md = ds[5:]
+            for name in names:
+                for c in dd["wx"]:
+                    chat = str(c.get("display_name") or c.get("username") or "")
+                    whole = not c.get("is_group") and _named(name, chat)
+                    for m in c.get("messages") or []:
+                        who = str(m.get("sender") or "")
+                        if not (whole or _named(name, who)):
+                            continue
+                        who = "我" if m.get("from_me") else (who or chat)
+                        where = f"微信「{chat}」" if c.get("is_group") else "微信"
+                        rows.append((ds, str(m.get("time") or "")[11:16], f"{where} {who}：{_short(m.get('text'), 100)}"))
+                for c in dd["chats"]:
+                    if _named(name, c.get("who")):
+                        said = " / ".join(c.get("first_lines") or []) or f"发来 {c.get('count', 0)} 条"
+                        rows.append((ds, str(c.get("span") or "")[:5], f"{c.get('app', '')}通知 {c.get('who')}：{_short(said, 120)}"))
+                for n in dd["notifs"]:
+                    if _named(name, n) and n.startswith("["):
+                        rows.append((ds, n[1:6], "通知 " + _short(n[n.find("]") + 1:], 120)))
+                for hm, text in dd["talk"]:
+                    for sent in re.split(r"(?<=[。！？!?\n])", text):
+                        if _named(name, sent):
+                            rows.append((ds, hm, "录音：" + _short(sent, 100)))
+            d += _td(days=1)
+        lines = [f"{ds[5:]} {hm} {what}".replace("  ", " ") for ds, hm, what in sorted(dict.fromkeys(rows))][-per_item:]
+        if not lines:
+            continue
+        size = sum(len(x) for x in lines)
+        if used + size > total_chars:
+            break
+        used += size
+        out[str(it["id"])] = lines
+    return out
+
+
+def _short(value: Any, limit: int) -> str:
+    s = " ".join(str(value or "").split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
 def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     day = date_str or datetime.now().strftime("%Y-%m-%d")
@@ -256,10 +365,16 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         ctx = followup.context(get_vault_dir(), day)
     except Exception:
         ctx = {}
+    follow: dict[str, list[str]] = {}
+    try:
+        follow = followup_lines(data_dir, ctx.get("open_todos") or [], day)
+    except Exception:
+        follow = {}
 
     bundle = {
         "date": day,
         "context": ctx,
+        "todo_followups": follow,
         "coverage": coverage,
         "pc_top_apps": pc_apps.most_common(12),
         "pc_day": pc_day_lines(pc_samples),
@@ -281,6 +396,13 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.extend(followup.context_md(ctx))
     except Exception:
         pass
+    if follow:
+        texts = {str(t.get("id")): str(t.get("text", "")) for t in ctx.get("open_todos") or []}
+        md_lines.append(f"## 待办的后续（挂着的事里提到的人，从记下那天起最多 {FOLLOW_DAYS} 天的往来，按时间；每件最多 {FOLLOW_LINES} 条）")
+        for tid, rows in follow.items():
+            md_lines.append(f"### [{tid}] {texts.get(tid, '')}")
+            md_lines.extend(f"- {r}" for r in rows)
+        md_lines.append("")
     md_lines += [
         "## 数据覆盖度",
         f"- 电脑采样：{coverage['pc_samples']} 条",

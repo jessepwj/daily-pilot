@@ -144,6 +144,13 @@ def default_config() -> dict[str, Any]:
             "phone_full_days": 60,
             "share_credit": True,   # the small "where this came from" line on exported pictures and posters
         },
+        "todos": {
+            # "looks done" that nobody tapped is put away as done after this many days (0: always wait for a tap);
+            # money and promises to someone always wait for the person
+            "auto_confirm_days": 3,
+            # on the list this long without any news: the organizer asks "还要做吗"
+            "stale_days": 7,
+        },
         "retention": {
             "auto_cleanup_on_publish": True,
             "auto_cleanup_on_tick": True,

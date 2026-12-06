@@ -44,6 +44,12 @@ def run_collect_tick() -> dict[str, Any]:
         except Exception as exc:
             results["sources"]["phone"] = {"ok": False, "error": str(exc)}
 
+    # 2b. To-dos: apply what was ticked on the phone, put away what looked done and nobody answered, tell the phone
+    try:
+        results["todos"] = sync_todos(data_dir, (results["sources"].get("phone") or {}).get("todo_marks", ""))
+    except Exception as exc:
+        results["todos"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
     # 3. Lightweight ASR on any newly pulled audio files (companion nested rec/YYYYMMDD/*.m4a + system call_rec/)
     rec_dir = data_dir / "phone" / "rec"
     call_rec_dir = data_dir / "phone" / "call_rec"
@@ -143,6 +149,33 @@ def run_collect_tick() -> dict[str, Any]:
 
     update_state(last_tick_at=datetime.now().isoformat())
     return results
+
+
+def sync_todos(data_dir: Path, marks_pulled: str = "") -> dict[str, Any]:
+    """One tick of the to-do list: the phone's taps (`phone/todo/marks.jsonl`, just pulled) applied once each,
+    "looks done" put away after `todos.auto_confirm_days`, and a fresh `todos.json` for the phone whenever
+    something changed, the phone still holds taps it has not seen confirmed, or an earlier send did not get through."""
+    from daily_pilot.config import load_state
+    from daily_pilot.record import followup
+    from daily_pilot.record.vault import get_vault_dir
+
+    root = get_vault_dir()
+    if not (root / "wiki" / "todos.md").is_file():
+        return {"ok": True, "skipped": True}
+    marks = followup.read_marks(data_dir / "phone" / "todo" / "marks.jsonl")
+    applied = followup.apply_marks(root, marks) if marks else {"applied": [], "changed": [], "not_found": [], "already_known": 0}
+    auto = followup.auto_confirm(root)
+    out: dict[str, Any] = {"ok": True, "marks": len(marks), "applied": len(applied["applied"]), "changed": applied["changed"],
+                           "not_found": applied["not_found"], "auto_closed": auto}
+    phone_waits = marks_pulled == "pulled" and applied["already_known"] > 0
+    if applied["applied"] or auto or phone_waits or load_state().get("todos_push_pending"):
+        try:
+            from daily_pilot.story.push import push_todos
+
+            out["pushed"] = push_todos(root, allow_adb=True)
+        except Exception as exc:
+            out["pushed"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return out
 
 
 def backfill_recent_days(days: int = 3) -> dict[str, Any]:

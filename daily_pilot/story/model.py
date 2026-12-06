@@ -30,6 +30,17 @@ def clean_text(value: Any) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _own_todo(item: Any) -> str:
+    """A new to-do as the comic tells it: a sentence, or the organizer's {"text", "type", ...}. What waits on
+    someone else or was handed to an AI is not the person's to remember, so it is not on the page."""
+    if isinstance(item, dict):
+        kind = str(item.get("type") or "").replace(" ", "").lower()
+        if kind in ("在等别人", "在等", "等别人", "waiting", "wait", "交给ai", "ai"):
+            return ""
+        return str(item.get("text") or "")
+    return "" if item is None else str(item)
+
+
 def name_initial(name: str) -> str:
     """One character for a round avatar: 小周 -> 周, 李姐 -> 李, Tom -> T."""
     name = name.strip()
@@ -163,7 +174,7 @@ def build_story(payload: dict[str, Any], pack: Pack) -> dict[str, Any]:
             timeline.append(row)
 
     title = clean_text(block.get("title")) or _first_clause(summary) or (f"{labels['date_cn']}的一天" if labels["date_cn"] else "今天的故事")
-    todos = [t for t in (clean_text(x) for x in _as_list(payload.get("todos"))) if t]
+    todos = [t for t in (clean_text(_own_todo(x)) for x in _as_list(payload.get("todos"))) if t]
     decisions = [t for t in (clean_text(x) for x in _as_list(payload.get("decisions"))) if t]
     # Following up (filled in by the publisher): older promises still open, and what got ticked off today.
     carry: list[dict[str, str]] = []

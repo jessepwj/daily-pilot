@@ -24,6 +24,29 @@ def _day_has_material(day: str) -> bool | None:
     return any(int(cov.get(k) or 0) > 0 for k in ("phone_transcripts", "wechat_chats", "phone_timeline", "phone_notifs", "pc_samples"))
 
 
+def _day_bundle(day: str) -> tuple[str, list[str] | None]:
+    """The material packed for that day (where the organizer's quotes are looked up), and the numbers of the
+    to-dos its 前情提要 showed (None: no bundle, so nobody knows what was shown)."""
+    try:
+        from daily_pilot.config import load_config
+
+        base = Path(load_config()["paths"]["data_dir"]).expanduser() / "bundles"
+    except (KeyError, TypeError):
+        return "", None
+    md = ""
+    try:
+        md = (base / f"{day}.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    shown: list[str] | None = None
+    try:
+        ctx = json.loads((base / f"{day}.json").read_text(encoding="utf-8")).get("context") or {}
+        shown = [str(t.get("id")) for t in ctx.get("open_todos") or [] if isinstance(t, dict) and t.get("id")]
+    except (OSError, ValueError, AttributeError):
+        shown = None
+    return md, shown
+
+
 def _safe_filename(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "未命名"
 
@@ -36,14 +59,19 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     day = str(payload.get("date") or datetime.now().strftime("%Y-%m-%d"))
     summary = str(payload.get("summary") or "").strip()
     timeline = payload.get("timeline") or []
-    todos = payload.get("todos") or []
+    from daily_pilot.record import followup
+
+    # a to-do is a sentence (older organizers) or {"text", "type", "who", "due", "money_or_promise"}
+    todo_entries = [e for e in (followup.todo_entry(td) for td in (payload.get("todos") or [])) if e]
+    todos = [e["text"] for e in todo_entries]
+    reviews = payload.get("todos_review") if isinstance(payload.get("todos_review"), list) else []
     decisions = payload.get("decisions") or []
     people = payload.get("people") or []
 
     # A past day with nothing in it is not drawn: it would be a blank page in the album ("今天没有留下多少记录")
     # for a day the person may not even have been using this yet. Today may be quiet; that is still today.
     block = payload.get("story") if isinstance(payload.get("story"), dict) else {}
-    body = timeline or todos or decisions or people or block.get("panels") or payload.get("todos_done")
+    body = timeline or todos or decisions or people or block.get("panels") or payload.get("todos_done") or reviews
     if day < datetime.now().strftime("%Y-%m-%d") and not body and (not summary or _day_has_material(day) is False):
         # (a lone sentence about a day nothing was collected for is filler, however politely it is worded)
         return {"ok": True, "skipped": True, "date": day,
@@ -74,10 +102,11 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
             else:
                 lines.append(f"- {item}")
         lines.append("")
-    if todos:
+    if todo_entries:
         lines.append("## 新增待办与承诺")
-        for td in todos:
-            lines.append(f"- [ ] {td}")
+        for e in todo_entries:
+            kind = {"waiting": "（在等别人）", "ai": "（交给 AI）"}.get(e["state"], "")
+            lines.append(f"- [ ] {e['text']}{kind}")
         lines.append("")
     if decisions:
         lines.append("## 重要决定")
@@ -95,34 +124,33 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     daily_file.write_text("\n".join(lines), encoding="utf-8")
     ensure_index_link(root, "每日记录", f"- [[daily/{day}|{day}]]")
 
-    # 2a. Following up: tick off what today's material shows was done (ids from the pack's 前情提要, or the text)
-    from daily_pilot.record import followup
-
-    closed: list[dict[str, Any]] = []
+    # 2a. Following up. Every item still on the list gets the organizer's verdict: closed on evidence that can be
+    #     found again in the day's material, otherwise "looks done" for the person to confirm with one tap.
+    bundle_md, shown = _day_bundle(day)
+    before = {t["id"]: t for t in followup.pending_todos(root, day)}
+    review: dict[str, Any] = {"closed": [], "maybe": [], "unknown": [], "reviewed": []}
     try:
-        closed = followup.close_todos(root, [str(x) for x in (payload.get("todos_done") or [])], day)
-    except Exception:
-        closed = []
+        review = followup.apply_review(root, reviews, day, bundle_md, legacy_done=payload.get("todos_done") or [])
+    except Exception as exc:
+        review["error"] = f"{type(exc).__name__}: {exc}"
 
-    # 2. Append todos -> `wiki/todos.md` (a thing already on the list, in slightly different words, is not written twice)
-    todos_new: list[str] = []
+    # 2. New to-dos -> `wiki/todos.md` (a thing already on the list, in slightly different words, is not written twice)
+    todos_new: list[dict[str, Any]] = []
     todos_already: list[str] = []
-    if todos:
-        todos_file = root / "wiki" / "todos.md"
-        existing = todos_file.read_text(encoding="utf-8") if todos_file.exists() else "# 待办与承诺\n\n"
-        added_lines = []
-        for td in todos:
-            row = f"- [ ] [{day}] {td}"
-            if row in existing:
-                continue
-            if followup.find_open_same(root, str(td)) or any(followup.same_todo(str(td), t) for t in todos_new):
-                todos_already.append(str(td))
-                continue
-            added_lines.append(row)
-            todos_new.append(str(td))
-        if added_lines:
-            with todos_file.open("a", encoding="utf-8") as f:
-                f.write("\n".join(added_lines) + "\n")
+    if todo_entries:
+        todos_new, todos_already = followup.add_todos(root, todo_entries, day)
+
+    # 2b. "Looks done" nobody tapped for long enough is put away; what was shown to the organizer but got no verdict is named
+    auto_closed: list[dict[str, Any]] = []
+    try:
+        auto_closed = followup.auto_confirm(root)
+    except Exception:
+        auto_closed = []
+    still = {t["id"]: t for t in followup.pending_todos(root, day)}
+    seen = set(review.get("reviewed") or [])
+    # without the day's bundle nobody knows what was shown: everything that was already on the list before this day
+    asked = shown if shown is not None else [i for i, t in before.items() if t["day"] < day]
+    unreviewed = [{"id": i, "text": still[i]["text"]} for i in dict.fromkeys(asked) if i in still and i not in seen]
 
     # 3. Append decisions -> `wiki/decisions.md`
     if decisions:
@@ -169,9 +197,10 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         try:
             from daily_pilot.story.render import publish_story
 
-            still_open = [t for t in followup.open_todos(root, day)
-                          if t["day"] < day and not any(followup.same_todo(t["text"], str(x)) for x in todos)]
-            story_res = publish_story(root, {**payload, "carry_todos": still_open[:3], "done_todos": [c["text"] for c in closed]}, welcome=True)
+            mine_new = [e["text"] for e in todo_entries if e["state"] == "open"]
+            still_open = [t for t in followup.open_todos(root, day)       # only what the person still has to do
+                          if t["day"] < day and not any(followup.same_todo(t["text"], x) for x in mine_new)]
+            story_res = publish_story(root, {**payload, "carry_todos": still_open[:3], "done_todos": followup.done_on(root, day)}, welcome=True)
         except Exception as exc:
             story_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     story_push: dict[str, Any] = {"skipped": True}
@@ -184,6 +213,13 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
                 story_push = push_after_publish(root)
             except Exception as exc:
                 story_push = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if vault_dir is None and story_push.get("skipped") and not story_res.get("ok"):
+        try:  # no comic went out (switched off): the phone's to-do list still follows
+            from daily_pilot.story.push import push_todos_after_change
+
+            push_todos_after_change(root, full=False)
+        except Exception:
+            pass
 
     append_log(root, f"日报 {day}", f"写入 {len(timeline)} 条时间线、{len(todos)} 条待办、{len(decisions)} 条决定")
 
@@ -218,8 +254,14 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         "story_on_phone": story_push,
         "todos_added": len(todos_new),
         "todos_already_listed": todos_already,
-        "todos_closed": [c["text"] for c in closed],
+        "todos_closed": review.get("closed", []) + auto_closed,
+        "todos_maybe": review.get("maybe", []),
+        "todos_unreviewed": unreviewed,
+        **({"todos_review_hint": f"还有 {len(unreviewed)} 件挂着的事没给结论（见 todos_unreviewed）：每一件都在 todos_review 里补一个结论，再发布一次（同一天会覆盖）。"}
+           if unreviewed else {}),
+        **({"todos_review_unknown": review["unknown"]} if review.get("unknown") else {}),
         "todos_open": _open_summary(root, day),
+        "todos_counts": followup.counts(list(still.values())),
         "decisions_added": len(decisions),
         "people_updated": updated_people,
         "retention": retention_res,

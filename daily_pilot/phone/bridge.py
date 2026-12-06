@@ -540,6 +540,35 @@ def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
         return {"ok": False, "pushed": False, "transport": "companion_bridge", "error": str(exc)}
 
 
+TODO_MARKS_REL = "todo/marks.jsonl"   # the to-dos ticked on the phone, one line per tap (the app keeps it until it sees them applied)
+
+
+def _pull_todo_marks(ep: dict[str, Any], base_dir: Path) -> str:
+    """Bring `todo/marks.jsonl` over: "pulled", "absent" (nothing ticked, or an app without the buttons: the old
+    copy here goes too) or "failed" (the copy here stays; applying it again changes nothing)."""
+    q = urllib.parse.urlencode({"path": TODO_MARKS_REL})
+    req = urllib.request.Request(f"http://{ep['host']}:{ep['port']}/file?{q}", headers={"X-DailyPilot-Token": ep["token"]}, method="GET")
+    dest = base_dir / TODO_MARKS_REL
+    try:
+        with open_direct(req, timeout=20.0) as resp:
+            data = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            return "absent"
+        return "failed"
+    except Exception:
+        return "failed"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    return "pulled"
+
+
 def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
     """Incrementally pull timeline/notif/rec/events/health from companion App without ADB."""
     ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
@@ -624,6 +653,8 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         except Exception:
             pass
 
+    todo_marks = _pull_todo_marks(ep, base_dir)
+
     from daily_pilot.record.retention import confirm_pulled_phone_files
 
     confirm_res = confirm_pulled_phone_files(base_dir=base_dir)
@@ -631,6 +662,7 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
     return {
         "ok": True,
         "transport": "companion_bridge",
+        "todo_marks": todo_marks,
         "serial": ep["address"],
         "dest": str(base_dir),
         "pulled_folders": pulled_folders,

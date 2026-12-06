@@ -27,6 +27,8 @@ SEND_SUFFIXES = {".html", ".webp", ".png", ".jpg", ".json", ".css", ".js", ".wof
 SKIP_TOP_DIRS = {"data", "share", "assets", "poster", "week", "month", "play"}  # walked separately below; data/share never leave the computer
 DEFAULT_FULL_DAYS = 60
 PENDING_KEY = "story_push_pending"
+TODOS_PENDING_KEY = "todos_push_pending"
+TODOS_FILE = "todos.json"   # the whole to-do list for the app's「我的」page, next to the comic (story/todos.json)
 
 
 def _is_day_page(name: str) -> bool:
@@ -194,7 +196,9 @@ def _pictures(root: Path) -> dict[str, str]:
 
 
 def _extra(root: Path) -> dict[str, Any]:
-    """What the app's own page shows next to the comic: the things this person still has to do."""
+    """What the app's own page shows next to the comic: the things this person still has to do. (Only what is
+    theirs to do: not what waits on someone else, an AI's errands, or what only looks done. An app that reads
+    `todos.json` shows the whole list from there; this short one is for apps that do not.)"""
     try:
         from daily_pilot.record.followup import display_text, open_todos
 
@@ -266,7 +270,7 @@ def _push_via_bridge(files: dict[str, Path], latest: str, title: str, notify: bo
             "transport": "companion_bridge",
         }
 
-    stale = [rel for rel in remote if rel not in files and rel != "latest.json"]
+    stale = [rel for rel in remote if rel not in files and rel not in ("latest.json", TODOS_FILE)]
     done: dict[str, Any] = {}
     try:
         done = _http_json(
@@ -356,13 +360,22 @@ def push_story(root: Path, notify: bool = True, allow_adb: bool = True, demo: bo
     extra = _extra(root)
     if demo:
         extra = {**extra, "demo": True}
-    res = _push_via_bridge(files, latest, title, notify and bool(cfg.get("phone_notify", True)), taste, extra)
-    if not res.get("ok") and allow_adb and res.get("code") not in ("ERR_STORY_PUSH_PARTIAL",):
-        adb_res = _push_via_adb(files, latest, title, taste, extra)
-        if adb_res.get("ok"):
-            res = adb_res
-        else:
-            res = {**res, "adb": {k: adb_res.get(k) for k in ("error", "code") if adb_res.get(k)}}
+    stage = Path(tempfile.mkdtemp(prefix="dp-todos-"))
+    try:
+        todos_file = _todos_file(root, stage)
+        if todos_file is not None:   # the whole list travels with every push (a demo sends the sample week's list)
+            files = {**files, TODOS_FILE: todos_file}
+        res = _push_via_bridge(files, latest, title, notify and bool(cfg.get("phone_notify", True)), taste, extra)
+        if not res.get("ok") and allow_adb and res.get("code") not in ("ERR_STORY_PUSH_PARTIAL",):
+            adb_res = _push_via_adb(files, latest, title, taste, extra)
+            if adb_res.get("ok"):
+                res = adb_res
+            else:
+                res = {**res, "adb": {k: adb_res.get(k) for k in ("error", "code") if adb_res.get(k)}}
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if res.get("ok") and not demo:
+        update_state(**{TODOS_PENDING_KEY: False})
 
     if demo:  # a sample never counts as "the phone is up to date"
         res["demo"] = True
@@ -396,6 +409,91 @@ def push_after_publish(root: Path, notify: bool = True) -> dict[str, Any]:
     except Exception as exc:
         update_state(**{PENDING_KEY: True})
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------------------------------
+# The to-do list on its own: after the phone's taps were applied, or the list changed some other way
+# ---------------------------------------------------------------------------------------
+def _todos_file(root: Path, folder: Path) -> Path | None:
+    """`todos.json` written into `folder` (see followup.todos_json for what is in it)."""
+    try:
+        from daily_pilot.record.followup import todos_json
+
+        doc = todos_json(root)
+    except Exception:
+        return None
+    f = folder / TODOS_FILE
+    f.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return f
+
+
+def _todos_via_adb(path: Path) -> dict[str, Any]:
+    from daily_pilot.phone.adb import resolve_target_serial, run_adb
+
+    target = resolve_target_serial(None)
+    if not target.get("ok"):
+        return target
+    serial = target["serial"]
+    pkg = load_config().get("phone", {}).get("app_package", APP_PACKAGE)
+    story_root = f"/sdcard/Android/data/{pkg}/files/story"
+    run_adb(["shell", "mkdir", "-p", shlex.quote(story_root)], serial=serial, timeout=20)
+    proc = run_adb(["push", str(path), f"{story_root}/{TODOS_FILE}"], serial=serial, timeout=60)
+    if proc.returncode != 0:
+        return {"ok": False, "error": "通过数据线送待办失败", "raw": (proc.stderr or proc.stdout).strip()[-400:]}
+    return {"ok": True, "transport": "adb", "serial": serial}
+
+
+def push_todos(root: Path, allow_adb: bool = True) -> dict[str, Any]:
+    """Send only `story/todos.json` (bridge first, the cable second). Quiet about phones that were never connected;
+    a push that does not get through is retried by the background tick."""
+    from daily_pilot.config import load_devices
+
+    if not load_config().get("story", {}).get("phone_sync", True):
+        return {"ok": False, "skipped": True, "reason": "story.phone_sync 关着"}
+    devs = load_devices().get("devices", {})
+    if not isinstance(devs, dict) or not devs:
+        return {"ok": False, "skipped": True, "reason": "还没有连接过手机"}
+    stage = Path(tempfile.mkdtemp(prefix="dp-todos-"))
+    try:
+        path = _todos_file(root, stage)
+        if path is None:
+            return {"ok": False, "error": "待办单读不出来"}
+        res: dict[str, Any] = {"ok": False}
+        try:
+            from daily_pilot.phone.bridge import resolve_bridge
+
+            ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+            if ep.get("ok"):
+                if _bridge_put(ep, TODOS_FILE, path) or _bridge_put(ep, TODOS_FILE, path):
+                    res = {"ok": True, "transport": "companion_bridge"}
+                else:
+                    res = {"ok": False, "error": "手机没收下待办（App 可能还是旧版）"}
+            else:
+                res = {"ok": False, "code": ep.get("code", ""), "error": ep.get("error", "连不上手机")}
+        except Exception as exc:
+            res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if not res.get("ok") and allow_adb:
+            try:
+                adb_res = _todos_via_adb(path)
+            except Exception as exc:
+                adb_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            if adb_res.get("ok"):
+                res = adb_res
+        res["rev"] = json.loads(path.read_text(encoding="utf-8")).get("rev", "")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    update_state(**{TODOS_PENDING_KEY: not res.get("ok")})
+    return res
+
+
+def push_todos_after_change(root: Path, full: bool = True) -> dict[str, Any]:
+    """The list changed (command line, publish without a comic): the phone follows, quietly. `full` sends the
+    comic's push as well, so the older app's own short list (latest.json) follows too."""
+    if full:
+        res = push_after_publish(root, notify=False)
+        if res.get("ok") or res.get("skipped"):   # sent with the comic, or there is no phone to send to
+            return res
+    return push_todos(root, allow_adb=False)
 
 
 def push_if_pending(root: Path) -> dict[str, Any]:

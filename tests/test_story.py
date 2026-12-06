@@ -423,6 +423,7 @@ def test_followup_closes_promises_and_carries_the_rest(isolated_home: Path, test
     from daily_pilot.record import followup
 
     vault = tmp_path / "vault"
+    apply_answers({"paths.data_dir": str(tmp_path / "data")})
     init_vault(vault, save_to_config=False)
     day1 = {"date": "2026-12-01", "summary": "和李姐开会。", "todos": ["周五前把第一版报表发给 [[李姐]]", "给妈妈订车票"],
             "story": {"title": "定了交付范围", "panels": [{"time": "09:30", "caption": "上午和李姐开会，定了周五只交第一版。"}], "closing": "明天先做报表。"}}
@@ -434,16 +435,36 @@ def test_followup_closes_promises_and_carries_the_rest(isolated_home: Path, test
     assert ctx["open_todos"][0]["age_days"] == 3 and ctx["recent_days"][0]["title"] == "定了交付范围"
     md = "\n".join(followup.context_md(ctx))
     assert "前情提要" in md and "多写孩子的事" in md and ctx["open_todos"][0]["id"] in md and "已经 3 天" in md
+    assert "todos_review" in md and "每一件" in md
 
-    report_id = ctx["open_todos"][0]["id"]
+    report_id, mom_id = ctx["open_todos"][0]["id"], ctx["open_todos"][1]["id"]
+    # the older field: "done" without a quote from the material only puts it in front of the person
     day4 = {"date": "2026-12-04", "summary": "报表发出去了。", "todos": ["下周二下午 3 点见王总"], "todos_done": [report_id],
             "story": {"title": "报表发了", "panels": [{"time": "10:00", "caption": "上午把第一版报表发给了李姐，她回了个好。"}]}}
     res = publish_daily_record(day4, vault_dir=str(vault))
-    assert res["todos_closed"] == ["周五前把第一版报表发给 [[李姐]]"]
+    assert res["todos_closed"] == [] and [m["id"] for m in res["todos_maybe"]] == [report_id]
+    assert res["todos_unreviewed"] == [{"id": mom_id, "text": "给妈妈订车票"}] and "todos_review_hint" in res
+    assert followup.read_todos(vault)[0]["state"] == "maybe"
+
+    # a verdict with the sentence that shows it: found in the day's material, so it is ticked off
+    bundles = tmp_path / "data" / "bundles"
+    bundles.mkdir(parents=True, exist_ok=True)
+    (bundles / "2026-12-04.md").write_text(
+        "# 2026-12-04 个人记录素材包\n\n## 前情提要（写今天之前先看）\n- 周五前把第一版报表发给李姐\n\n"
+        "## 微信聊天摘录\n### 李姐（私聊，2 条）\n- [10:02] 我：第一版报表发你了\n- [10:05] 李姐：收到了，挺好\n", encoding="utf-8")
+    day4 = {**day4, "todos_done": [], "todos_review": [
+        {"id": report_id, "verdict": "done", "note": "李姐回了收到", "quote": "李姐：收到了，挺好", "source": "微信 李姐 12-04 10:05"},
+        {"id": mom_id, "verdict": "open"}]}
+    res = publish_daily_record(day4, vault_dir=str(vault))
+    assert [(c["text"], c["how"]) for c in res["todos_closed"]] == [("周五前把第一版报表发给 [[李姐]]", "ai")]
+    assert "收到了" in res["todos_closed"][0]["why"] and res["todos_unreviewed"] == [] and res["todos_added"] == 0
     assert res["todos_open"]["count"] == 2 and res["todos_open"]["oldest"]["text"] == "给妈妈订车票"
     todos_md = (vault / "wiki" / "todos.md").read_text(encoding="utf-8")
-    assert "- [x] [2026-12-01] 周五前把第一版报表发给 [[李姐]] ✅ 2026-12-04" in todos_md
+    report_line = next(ln for ln in todos_md.splitlines() if "第一版报表" in ln)
+    assert report_line.startswith("- [x] [2026-12-01] 周五前把第一版报表发给 [[李姐]] ") and f"🆔 {report_id}" in report_line
+    assert report_line.endswith("✅ 2026-12-04")
     assert "- [ ] [2026-12-01] 给妈妈订车票" in todos_md
+    assert "→ 办完了 | ai |" in (vault / "wiki" / "todos-log.md").read_text(encoding="utf-8")
 
     page = (vault / "story" / "comic" / "2026-12-04.html").read_text(encoding="utf-8")
     assert "今天做完了" in page and "周五前把第一版报表发给李姐" in page       # ticked off, shown as done
