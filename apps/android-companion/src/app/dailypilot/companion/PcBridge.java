@@ -484,6 +484,10 @@ final class PcBridge {
         }
         if (dst.exists()) dst.delete();
         if (!tmp.renameTo(dst)) { tmp.delete(); sendJson(out, 500, err("无法保存 " + rel)); return; }
+        if (Todos.FILE.equals(rel)) {                    // 新的待办单到了：清掉电脑已应用的点击，桌面小组件按新件数重画
+            Todos.cleanupIfChanged(ctx);
+            StoryWidget.refresh(ctx);
+        }
         sendJson(out, 200, new JSONObject().put("ok", true).put("path", rel).put("bytes", written));
     }
 
@@ -504,6 +508,7 @@ final class PcBridge {
             java.util.Set<String> want = new java.util.HashSet<>();
             for (int i = 0; i < keep.length(); i++) want.add(keep.optString(i, ""));
             want.add("latest.json");
+            want.add(Todos.FILE);                        // 待办单（todos.json）不属于连环画文件，电脑的清单里没有它也不能删
             removed = pruneStory(root, root.getCanonicalPath(), want, 0);
         }
         String day = b.optString("latest", "");
@@ -511,10 +516,12 @@ final class PcBridge {
         JSONObject info = new JSONObject().put("latest", day).put("title", title).put("updated", System.currentTimeMillis())
                 .put("taste", b.optString("taste", ""));   // 这位用户连环画的口味；「我的」页据此选皮肤
         if (b.optBoolean("demo", false)) info.put("demo", true);   // 这是示例内容，不是用户自己的日子
-        JSONArray todos = b.optJSONArray("todos");       // 还没做完的事（电脑整理时记下的），「我的」页上列出来
+        // 还没做完的事（电脑整理时记下的）。新版电脑端另送完整的 todos.json，「我的」页读那一份；这里是给读不到它时用的老单子，
+        // 不再只留 12 条。但 latest.json 超过 64KB 就读不出来了（StoryView.latestInfo），所以最多留 100 条；总件数在 todos_open 里。
+        JSONArray todos = b.optJSONArray("todos");
         if (todos != null) {
             JSONArray keepTodos = new JSONArray();
-            for (int i = 0; i < todos.length() && keepTodos.length() < 12; i++) {
+            for (int i = 0; i < todos.length() && keepTodos.length() < 100; i++) {
                 JSONObject t = todos.optJSONObject(i);
                 String text = t == null ? "" : t.optString("text", "").trim();
                 if (text.isEmpty()) continue;
@@ -545,6 +552,7 @@ final class PcBridge {
                     .put("week_panels", Math.max(0, nums.optInt("week_panels", 0))).put("done", Math.max(0, nums.optInt("done", 0))));
         }
         writeAtomic(new File(root, "latest.json"), info.toString().getBytes("UTF-8"));
+        Todos.cleanupIfChanged(ctx);                     // 电脑已经应用的点击，从手机的点击记录里拿掉
         StoryWidget.refresh(ctx);                        // 桌面上放了小组件的话，马上换成这一篇
         boolean notified = false;
         if (b.optBoolean("notify", false) && !day.isEmpty()) {

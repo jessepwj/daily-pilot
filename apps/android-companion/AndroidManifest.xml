@@ -91,6 +91,9 @@
 
         <receiver android:name=".RecWatch" android:exported="false" />
 
+        <!-- 早上提醒通知上的「都办完了」按钮：只收自己发出去的那条 PendingIntent，不对外开放 -->
+        <receiver android:name=".TodoAct" android:exported="false" />
+
         <!-- 系统安装接口回报安装结果（只收系统发给自己的那条 PendingIntent，不对外开放） -->
         <receiver android:name=".UpdResult" android:exported="false" />
 

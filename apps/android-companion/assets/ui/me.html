@@ -113,6 +113,32 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
 .card h2 em{font-style:normal;margin-left:6px;padding:1px 8px;border-radius:999px;background:rgba(29,127,120,.12);color:var(--brand);letter-spacing:0}
 [data-skin="holo"] .card h2 em{background:rgba(98,230,255,.12)}
 
+/* 待办区：五节（看着已经办完了 / 还没做完的事 / 在等别人 / 交给 AI 的 / 刚帮你勾掉的）。
+   类名都以 td- 开头，画法集中在下面 JS 里的 renderTodoArea 和它调用的 td* 函数；以后换皮肤只改这一段 CSS 和那几个函数。 */
+.td h2{margin:0 0 2px;font-size:16.5px;font-weight:800;letter-spacing:0;color:var(--ink)}
+.td-lead{margin:3px 0 0;font-size:13.5px;line-height:1.6;color:var(--sub)}
+.td-list{list-style:none;margin:6px 0 0;padding:0}
+.td-item{padding:13px 0 12px}
+.td-item + .td-item{border-top:1px solid var(--line)}
+.td-text{font-size:16px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}
+.td-meta{margin-top:3px;font-size:13px;line-height:1.55;color:var(--sub);overflow-wrap:anywhere}
+.td-meta.is-warn{color:var(--warn);font-weight:600}
+.td-btns{display:flex;gap:8px;margin-top:10px}
+.td-btn{flex:1 1 0;min-width:0;height:44px;padding:0 6px;border-radius:12px;font-size:14.5px;font-weight:700;color:var(--ink);background:transparent;box-shadow:0 0 0 1.5px var(--line) inset;white-space:nowrap}
+.td-btn.is-main{background:var(--brand);color:#fff;box-shadow:none}
+[data-skin="holo"] .td-btn.is-main{background:linear-gradient(180deg,#8EF0FF,#19B8FF);color:#031018}
+.td-btn:active{transform:scale(.97)}
+.td-all{display:block;width:100%;margin-top:10px}
+.td-more{display:block;width:100%;height:44px;margin-top:4px;border-radius:12px;font-size:14.5px;font-weight:700;color:var(--brand)}
+.td-tag{display:inline-block;margin-right:7px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.7;vertical-align:1px;background:rgba(31,163,124,.14);color:var(--ok)}
+.td-tag.is-drop{background:rgba(139,130,119,.16);color:var(--sub)}
+.td-empty .big{margin-top:2px}
+/* 点完以后的一句反馈，浮在页面底部，带「撤销」 */
+.toast{position:fixed;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));max-width:488px;margin:0 auto;display:none;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-radius:16px;background:var(--ink);color:var(--bg);box-shadow:0 14px 34px -14px rgba(0,0,0,.6);font-size:14.5px;line-height:1.5;z-index:9}
+.toast.on{display:flex}
+.toast span{flex:1;min-width:0}
+.toast button{flex:none;height:44px;padding:0 16px;border-radius:12px;font-weight:800;background:var(--bg);color:var(--ink)}
+
 /* 录音与暂停 */
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:13px}
 .seg button{height:48px;border-radius:14px;background:transparent;box-shadow:0 0 0 1.5px var(--line) inset;font-size:15px;font-weight:700;color:var(--ink)}
@@ -137,20 +163,51 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
 </head>
 <body>
 <div class="wrap" id="app" aria-live="polite"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 (function () {
   var app = document.getElementById('app');
   var HAS = typeof window.DP !== 'undefined';
-  /* 在浏览器里单独打开这个文件时用的示例数据（开发预览用；在 App 里走真数据） */
+  /* 在浏览器里单独打开这个文件时用的示例数据（开发预览用；在 App 里走真数据）。
+     待办单示例：五种情况各有一两条。网址后面加 #legacy 看老电脑端（没有 todos.json）的样子，加 #holo 看深色皮肤，加 #empty 看没有待办的样子；
+     单独打开时点按钮也有用：点击记在页面里，刷新就没了。 */
+  function isoDay(off) { var d = new Date(Date.now() + off * 86400000); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()); }
+  function mockTodo(hash) {
+    var it = function (id, text, day, extra) {
+      var o = { id: id, text: text, day: isoDay(day), age_days: -day, state: 'open', due: '', who: '', note: '', why: '', money_or_promise: false, stale: false, maybe_since: '' };
+      for (var k in extra) o[k] = extra[k];
+      return o;
+    };
+    if (hash.indexOf('empty') >= 0) return { schema: 1, auto_confirm_days: 3, counts: { mine: 0, maybe: 0, waiting: 0, ai: 0 }, items: [], recent_closed: [], marks: [], file_t: Date.now() - 600000 };
+    return { schema: 1, updated: isoDay(0) + 'T11:30:00', rev: '3fa9c1d2', auto_confirm_days: 3, counts: { mine: 5, maybe: 2, waiting: 2, ai: 1 },
+      file_t: Date.now() - 20 * 60000, marks: [],
+      items: [
+        it('0a1b2c', '给妈妈订周末回家的车票', -5, { state: 'maybe', why: '收到 12306 出票通知（12 月 5 日 18:20）', maybe_since: isoDay(-1) }),
+        it('5e6f7a', '把 3000 块定金转给王总', -8, { state: 'maybe', why: '微信里王总说「定金收到了」', maybe_since: isoDay(-2), money_or_promise: true }),
+        it('a1b2c3', '周五前把报表发给李姐', -1, { due: isoDay(0), who: '李姐' }),
+        it('b2c3d4', '下周三前交季度总结', -2, { due: isoDay(3) }),
+        it('c3d4e5', '查必应后台的转化设置', -2),
+        it('d4e5f6', '回复房东关于续租的事', -9, { stale: true }),
+        it('e5f6a7', '整理上个月的发票', 0),
+        it('f6a7b8', '等李姐回报价', -3, { state: 'waiting', who: '李姐', note: '12-05 李姐说下周一给' }),
+        it('a7b8c9', '等快递送新键盘', -5, { state: 'waiting' }),
+        it('b8c9d0', '帮我比较三款降噪耳机', -2, { state: 'ai' }) ],
+      recent_closed: [
+        { id: '9f8e7d', text: '把合同发给王总', state: 'done', how: 'ai', on: isoDay(0), why: '王总 12-06 回「收到了」' },
+        { id: '8e7d6c', text: '给小区物业交停车费', state: 'done', how: 'auto', on: isoDay(-1), why: '' },
+        { id: '7d6c5b', text: '去看那个展', state: 'dropped', how: 'user', on: isoDay(-2), why: '' } ] };
+  }
   var MOCK = { now: Date.now(), version: '1.5.1', ui_mode: 'simple', skin: (location.hash || '').indexOf('holo') >= 0 ? 'holo' : 'paper', pause_until_ms: 0,
     story: { latest: '2026-12-04', title: '差的那 3200 块，找到了', poster: 'poster/2026-12-04.html', play: 'play/2026-12-04.html', month: 'month/2026-12.html', people: 'people.html', week: { href: 'week/2026-W49.html', play: 'play/2026-W49.html', range: '11月30日 – 12月6日', days: 6, complete: false, tag: '先苦后甜的一周' }, todos_open: 4, todos: [
       { text: '把核对好的报表发给李姐', day: '2026-12-04', age_days: 0 },
       { text: '周五前把合同改好发给王总', day: '2026-12-03', age_days: 1 },
-      { text: '给妈妈订周末回家的车票', day: '2026-11-30', age_days: 4 } ] },
+      { text: '给妈妈订周末回家的车票', day: '2026-11-30', age_days: 4 } ], todo: mockTodo(location.hash || '') },
     report: { t: Date.now() - 40000, light: (location.hash || '').indexOf('warn') >= 0 ? 'yellow' : 'green', light_reason: '正常',
       problems: (location.hash || '').indexOf('warn') >= 0 ? [{ level: 'yellow', text: '系统可能会在后台把 Daily Pilot 关掉（没有加入电池白名单）' }] : [],
       records: { notif: { today: 37 }, location: { age_s: 260 }, rec: { enabled: true, state: 'recording', today_rec_ms: 7860000 } },
       sync: { last_pull_ms: Date.now() - 42 * 60000, backlog_files: 3 }, phone: { free_gb: 24.5 } } };
+
+  if ((location.hash || '').indexOf('legacy') >= 0) delete MOCK.story.todo;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function two(n) { return n < 10 ? '0' + n : '' + n; }
@@ -184,6 +241,214 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
     layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5M3 17.5l9 5 9-5" opacity=".55"/></svg>',
     plane: '<svg class="plane" viewBox="0 0 48 48"><path class="w1" d="M44 5 6 20.5l13.8 7.1z"/><path class="w2" d="M44 5 19.8 27.6 25 42z"/></svg>'
   };
+
+  /* ---------------- 待办区 ----------------
+     数据：story.todo = 电脑送来的 todos.json（items 还挂着的事、recent_closed 最近关掉的）加上 marks（手机上点过、电脑还没应用的点击）。
+     点了以后马上生效：这里把 marks 叠加在 todos.json 之上再画，电脑应用完送来新单子，那些 marks 就被原生那边清掉了。
+     没有 story.todo（老电脑端）就走 renderTodoLegacy：只列、不给按钮。 */
+  var DAY_MS = 86400000;
+  var TD_SHOW = { open: 8, ai: 5, closed: 5 };       /* 每节先露几条，其余点「再看 N 件」展开（看着已经办完了的、在等别人的一律全列） */
+  var tdExpand = { open: false, ai: false, closed: false };
+  var tdUndo = null, tdTimer = 0;                    /* 最近一次点击怎么撤回：{ ids, action }，页面底部的反馈条上的「撤销」用 */
+
+  function dayNum(str) { var p = String(str || '').split('-'); if (p.length < 3) return NaN; return Date.UTC(+p[0], +p[1] - 1, +String(p[2]).slice(0, 2)) / DAY_MS; }
+  function daysAgo(day, now) { var a = dayNum(day), d = new Date(now); return isNaN(a) ? null : Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS - a); }
+  function dueWord(due, now) {
+    var d = daysAgo(due, now);
+    if (d === null) return '';
+    if (d > 0) return '已过期 ' + d + ' 天';
+    if (d === 0) return '今天到期';
+    if (d === -1) return '明天到期';
+    return dayCn(due).replace(/ /g, '') + '到期';
+  }
+  function notedWord(day, now) {
+    var d = daysAgo(day, now);
+    return d === null ? '' : d <= 0 ? '今天记的' : d === 1 ? '昨天记的' : d + ' 天前记的';
+  }
+
+  /* 每件事现在算什么：id → done / drop / wait / open / reopen。规则和 Todos.java 的 effective() 一样，改一边要改另一边：
+     同一件事的点击按先后入栈；undo 撤掉栈顶那一次（栈是空的，就是撤销电脑那边已经关掉的，记成 reopen）；最后看栈顶。 */
+  function effective(marks) {
+    var st = Object.create(null), out = Object.create(null);
+    (marks || []).forEach(function (m) {
+      var s = st[m.id] || (st[m.id] = []);
+      if (m.action === 'undo') { if (!s.length) s.push('reopen'); else if (s[s.length - 1] !== 'reopen') s.pop(); }
+      else s.push(m.action);
+    });
+    Object.keys(st).forEach(function (id) { if (st[id].length) out[id] = st[id][st[id].length - 1]; });
+    return out;
+  }
+
+  /* 叠加以后分成五栏。open 按期限近的在前、期限一样新记的在前；closed 里自己刚点的排前面 */
+  function todoView(t) {
+    var eff = effective(t.marks), at = Object.create(null), v = { open: [], maybe: [], waiting: [], ai: [], mine: [], closed: [] };
+    (t.marks || []).forEach(function (m) { at[m.id] = m.at; });
+    function closedByMe(it, a) {
+      v.mine.push({ id: it.id, text: it.text, state: a === 'done' ? 'done' : 'dropped', how: 'me', pending: true, on: '', at: at[it.id] || 0 });
+    }
+    (t.items || []).forEach(function (it) {
+      var a = eff[it.id], st = it.state || 'open';
+      if (a === 'done' || a === 'drop') return closedByMe(it, a);
+      if (a === 'wait') st = 'waiting'; else if (a === 'open') st = 'open';
+      var c = {}; for (var k in it) c[k] = it[k];
+      c.state = st;
+      if (v[st]) v[st].push(c);
+    });
+    (t.recent_closed || []).forEach(function (r) {
+      var a = eff[r.id];
+      if (!a) return v.closed.push(r);
+      if (a === 'done' || a === 'drop') return closedByMe(r, a);
+      var c = { id: r.id, text: r.text, day: '', who: '', note: '', due: '', why: '', stale: false, money_or_promise: false, reopened: true };
+      c.state = a === 'wait' ? 'waiting' : 'open';
+      v[c.state].push(c);
+    });
+    var idx = 0; v.open.forEach(function (x) { x._i = idx++; });
+    v.open.sort(function (a, b) {
+      var ea = !a.due, eb = !b.due;
+      if (ea !== eb) return ea ? 1 : -1;
+      if (!ea && a.due !== b.due) return a.due < b.due ? -1 : 1;
+      var da = a.day || '', db = b.day || '';
+      return da !== db ? (da < db ? 1 : -1) : a._i - b._i;
+    });
+    v.mine.sort(function (a, b) { return b.at - a.at; });
+    v.closed = v.mine.concat(v.closed);
+    return v;
+  }
+
+  function tdBtn(act, id, label, main) {
+    return '<button class="td-btn' + (main ? ' is-main' : '') + '" data-act="todo" data-do="' + act + '" data-id="' + esc(id) + '">' + label + '</button>';
+  }
+  function tdMeta(text, warn) { return text ? '<p class="td-meta' + (warn ? ' is-warn' : '') + '">' + esc(text) + '</p>' : ''; }
+  function tdItem(it, metas, btns) {
+    return '<li class="td-item"><p class="td-text">' + (it.tag || '') + esc(it.text) + '</p>' + metas + (btns ? '<div class="td-btns">' + btns + '</div>' : '') + '</li>';
+  }
+  /* 一节：标题、件数、一句说明、（pre：列表前的按钮）、列表。列表超过 limit 条时多出的收起，点「再看 N 件」展开 */
+  function tdSection(cls, title, count, lead, pre, items, limit, key) {
+    var shown = limit && !tdExpand[key] ? items.slice(0, limit) : items;
+    var h = '<section class="card td td-' + cls + '"><h2>' + title + (count ? '<em>' + count + ' 件</em>' : '') + '</h2>' + (lead ? '<p class="td-lead">' + esc(lead) + '</p>' : '');
+    h += (pre || '') + '<ul class="td-list">' + shown.join('') + '</ul>';
+    if (limit && items.length > limit) h += '<button class="td-more" data-act="more" data-k="' + key + '">' + (tdExpand[key] ? '收起' : '再看 ' + (items.length - limit) + ' 件') + '</button>';
+    return h + '</section>';
+  }
+
+  function renderTodoArea(st, now) {
+    var t = st.todo;
+    if (!t) return renderTodoLegacy(st);
+    var v = todoView(t), days = +t.auto_confirm_days || 0, h = '', lead = '';
+    var got = t.file_t ? Math.floor((now - t.file_t) / DAY_MS) : 0;
+    if (got >= 2) lead = '电脑 ' + got + ' 天没来更新这张单子了。你点的先存在手机上，电脑来取的时候会照着改。';
+
+    if (v.maybe.length) {
+      var rows = v.maybe.map(function (it) {
+        var since = it.maybe_since ? daysAgo(it.maybe_since, now) : 0, left = days - (since || 0), metas = '';
+        metas += tdMeta(it.why ? '依据：' + it.why : '');
+        metas += tdMeta(it.money_or_promise ? '这件涉及钱或答应过别人的事，要你点一下，不会自动收起。' : days <= 0 ? '要你点一下才算。' : left <= 0 ? '今天会自动收起。' : '再过 ' + left + ' 天自动收起。');
+        return tdItem(it, metas, tdBtn('done', it.id, '办完了', true) + tdBtn('open', it.id, '还没', false) + tdBtn('drop', it.id, '不做了', false));
+      });
+      var all = v.maybe.length >= 2 ? '<button class="td-btn is-main td-all" data-act="todo-all" data-do="done" data-ids="' + esc(v.maybe.map(function (x) { return x.id; }).join(',')) + '">都办完了</button>' : '';
+      h += tdSection('maybe', '看着已经办完了，点一下就收', v.maybe.length, lead || '电脑在你的记录里看到了办完的迹象。', all, rows, 0, 'maybe');
+      lead = '';
+    }
+    if (v.open.length) {
+      var rows2 = v.open.map(function (it) {
+        var metas = '', due = dueWord(it.due, now), age = daysAgo(it.day, now);
+        if (it.reopened) metas += tdMeta('刚撤销，电脑同步后恢复原样。');
+        if (due) metas += tdMeta(due, daysAgo(it.due, now) >= 0);
+        if (it.stale && age !== null) metas += tdMeta('挂了 ' + age + ' 天，还要做吗？', true);
+        else if (!it.reopened && age !== null) metas += tdMeta(notedWord(it.day, now));
+        if (it.note) metas += tdMeta('进展：' + it.note);
+        return tdItem(it, metas, tdBtn('done', it.id, '办完了', true) + tdBtn('drop', it.id, '不做了', false) + tdBtn('wait', it.id, '在等别人', false));
+      });
+      h += tdSection('open', '还没做完的事', v.open.length, lead, '', rows2, TD_SHOW.open, 'open');
+      lead = '';
+    }
+    if (v.waiting.length) {
+      var rows3 = v.waiting.map(function (it) {
+        var age = daysAgo(it.day, now), metas = tdMeta('等' + (it.who || '别人') + (age !== null && age >= 1 ? '，已经 ' + age + ' 天了。' : '。'));
+        if (it.note) metas += tdMeta('进展：' + it.note);
+        return tdItem(it, metas, tdBtn('done', it.id, '办好了', true) + tdBtn('drop', it.id, '不用等了', false));
+      });
+      h += tdSection('waiting', '在等别人', v.waiting.length, lead, '', rows3, 0, 'waiting');
+      lead = '';
+    }
+    if (v.ai.length) {
+      var rows4 = v.ai.map(function (it) { return tdItem(it, '', ''); });
+      h += tdSection('ai', '交给 AI 的', v.ai.length, 'AI 做完会自己勾掉，不用你管。', '', rows4, TD_SHOW.ai, 'ai');
+    }
+    if (v.closed.length) {
+      var rows5 = v.closed.map(function (c) {
+        var drop = c.state === 'dropped', on = c.on ? dayCn(c.on) : '', how;
+        if (c.pending) how = '你刚点了「' + (drop ? '不做了' : '办完了') + '」。电脑同步后，会从单子上拿掉。';
+        else if (c.how === 'ai') how = c.why ? '看到：' + c.why : '电脑在记录里看到已经办完了。';
+        else if (c.how === 'auto') how = (days > 0 ? days + ' 天没点，' : '') + '自动收起了。';
+        else if (c.how === 'user') how = '你自己标的。';
+        else how = '';
+        var it = { text: c.text, tag: '<span class="td-tag' + (drop ? ' is-drop' : '') + '">' + (drop ? '不做了' : '办完了') + '</span>' };
+        return tdItem(it, tdMeta((on ? on + ' · ' : '') + how), '<button class="td-btn" data-act="todo" data-do="undo" data-id="' + esc(c.id) + '">撤销</button>');
+      });
+      h += tdSection('closed', '刚帮你勾掉的', v.closed.length, '勾错了可以撤销。', '', rows5, TD_SHOW.closed, 'closed');
+    }
+    if (!h) {
+      h = '<section class="card td td-empty"><h2>还没做完的事</h2><p class="big">现在没有挂着的事</p><p class="note">' + (lead ? esc(lead) + ' ' : '') +
+          '电脑整理时记下的、你答应过别人的事，会出现在这里。</p></section>';
+    }
+    return h;
+  }
+
+  /* 老电脑端（没有 todos.json）：只列电脑整理时记下的，没有按钮 */
+  function renderTodoLegacy(st) {
+    var todos = st.todos || [], open = Math.max(st.todos_open || 0, todos.length), html = '';
+    if (todos.length) {
+      html += '<section class="card"><h2>还没做完的事<em>' + open + ' 件</em></h2><ul class="todos">';
+      for (var ti = 0; ti < todos.length && ti < 5; ti++) {
+        var td = todos[ti], age = td.age_days || 0;
+        var when = age <= 0 ? '今天记的' : age === 1 ? '昨天记的' : age + ' 天前记的';
+        html += '<li><i></i><span>' + esc(td.text) + '<small' + (age >= 3 ? ' class="old"' : '') + '>' + when + '</small></span></li>';
+      }
+      html += '</ul><p class="note">' + (open > Math.min(5, todos.length) ? '另外还有 ' + (open - Math.min(5, todos.length)) + ' 件。' : '') +
+              '做完了不用自己勾：电脑上的 AI 助手整理时会从当天的记录里认出来，也可以直接跟它说一声「这件做完了」。</p></section>';
+    }
+    return html;
+  }
+
+  /* ---- 点一下 ---- */
+  var TD_MSG = {
+    done: '记下了：办完了。电脑同步后，会从单子上拿掉。',
+    drop: '记下了：不做了。电脑同步后，会从单子上拿掉。',
+    wait: '记下了：在等别人。',
+    open: '记下了：还没办完，放回「还没做完的事」。',
+    undo: '撤销了，这件事回到单子里。'
+  };
+  function toast(msg, undo) {
+    var el = document.getElementById('toast');
+    tdUndo = undo || null;
+    el.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button data-act="toast-undo">撤销</button>' : '');
+    el.className = 'toast on';
+    clearTimeout(tdTimer);
+    tdTimer = setTimeout(function () { el.className = 'toast'; tdUndo = null; }, 7000);
+  }
+  /* 记下点击。App 里交给原生写进 files/todo/marks.jsonl；浏览器里单独预览时记在示例数据里 */
+  function todoMark(ids, action) {
+    var res = null;
+    try {
+      if (HAS && window.DP.markTodo) res = JSON.parse(ids.length === 1 ? window.DP.markTodo(ids[0], action) : window.DP.markAll(JSON.stringify(ids), action));
+      else if (!HAS) {
+        var t = MOCK.story.todo, marks = t.marks, ms = [];
+        ids.forEach(function (id) { var m = 'm-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6); ms.push(m); marks.push({ mark: m, id: id, action: action, at: Date.now(), src: 'me' }); });
+        res = { ok: true, marks: ms };
+      }
+    } catch (e) { res = null; }
+    return !!(res && res.ok);
+  }
+  function todoClick(ids, action) {
+    if (!ids.length) return;
+    if (!todoMark(ids, action)) { toast('没记上，请再点一下。'); return; }
+    last = ''; load();
+    var msg = ids.length > 1 && action === 'done' ? '记下了：' + ids.length + ' 件都办完了。电脑同步后，会从单子上拿掉。' :
+              ids.length > 1 && action === 'undo' ? '撤销了，这 ' + ids.length + ' 件事回到单子里。' : TD_MSG[action];
+    /* 撤回：关掉的事用 undo；「在等别人」点错了就放回「还没做完的事」；「还没」和撤销本身不给撤回 */
+    toast(msg, action === 'done' || action === 'drop' ? { ids: ids, action: 'undo' } : action === 'wait' ? { ids: ids, action: 'open' } : null);
+  }
 
   function render(s) {
     var now = s.now || Date.now(), rep = s.report || {}, recs = rep.records || {}, sync = rep.sync || {};
@@ -264,18 +529,8 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
               (st.people ? '<button class="go ghost" data-act="page" data-rel="' + esc(st.people) + '">这些日子里的人</button>' : '') + '</div></section>';
     }
 
-    /* 还没做完的事：电脑整理时记下的，做完了它会自己勾掉 */
-    var todos = st.todos || [], open = Math.max(st.todos_open || 0, todos.length);
-    if (todos.length) {
-      html += '<section class="card"><h2>还没做完的事<em>' + open + ' 件</em></h2><ul class="todos">';
-      for (var ti = 0; ti < todos.length && ti < 5; ti++) {
-        var td = todos[ti], age = td.age_days || 0;
-        var when = age <= 0 ? '今天记的' : age === 1 ? '昨天记的' : age + ' 天前记的';
-        html += '<li><i></i><span>' + esc(td.text) + '<small' + (age >= 3 ? ' class="old"' : '') + '>' + when + '</small></span></li>';
-      }
-      html += '</ul><p class="note">' + (open > Math.min(5, todos.length) ? '另外还有 ' + (open - Math.min(5, todos.length)) + ' 件。' : '') +
-              '做完了不用自己勾：电脑上的 AI 助手整理时会从当天的记录里认出来，也可以直接跟它说一声「这件做完了」。</p></section>';
-    }
+    /* 待办：电脑送来的单子，可以在这里点掉；点了立刻生效，电脑下次来取时照着改 */
+    html += renderTodoArea(st, now);
 
     /* 录音与暂停 */
     html += '<section class="card"><h2>录音</h2>';
@@ -320,8 +575,12 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
   }
   app.addEventListener('click', function (e) {
     var b = e.target.closest ? e.target.closest('[data-act]') : null;
-    if (!b || !HAS) return;
+    if (!b) return;
     var a = b.getAttribute('data-act');
+    if (a === 'todo') { todoClick([b.getAttribute('data-id') || ''], b.getAttribute('data-do') || ''); return; }
+    if (a === 'todo-all') { todoClick((b.getAttribute('data-ids') || '').split(',').filter(Boolean), b.getAttribute('data-do') || ''); return; }
+    if (a === 'more') { var k = b.getAttribute('data-k'); tdExpand[k] = !tdExpand[k]; last = ''; load(); return; }
+    if (!HAS) return;
     if (a === 'settings') window.DP.openSettings();
     else if (a === 'story') window.DP.openStory();
     else if (a === 'page') window.DP.openPage(b.getAttribute('data-rel') || '');
@@ -330,6 +589,10 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
     else if (a === 'pauseday') window.DP.pause(2);
     else if (a === 'resume') window.DP.pause(0);
     setTimeout(function () { last = ''; load(); }, 700);
+  });
+  document.getElementById('toast').addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-act="toast-undo"]') : null;
+    if (b && tdUndo) { var u = tdUndo; tdUndo = null; todoClick(u.ids, u.action); }
   });
   window.dpRefresh = function () { last = ''; load(); };
   load();
