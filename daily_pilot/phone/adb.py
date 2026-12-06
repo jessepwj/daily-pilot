@@ -276,7 +276,9 @@ def connected_registered_serial() -> str:
         return ""
     mine = _registered_serials()
     if mine:
-        return next((s for s in ready if s in mine), "")
+        # Wireless debugging (Android 11+) connects as `ip:<random port>`: the phone's address is what identifies it.
+        hosts = {m.rsplit(":", 1)[0] for m in mine if ":" in m}
+        return next((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), "")
     return ready[0] if len(ready) == 1 else ""
 
 

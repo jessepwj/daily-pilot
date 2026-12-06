@@ -53,32 +53,22 @@ def _default_device_entry() -> tuple[str, dict[str, Any]]:
     return "", {}
 
 
-def _adb_forward(port: int, fresh: bool = False) -> tuple[int, int, bool]:
-    """(local port, stale port, reused) of an adb forward to the bridge on this computer's own phone; (0, 0) when adb does
-    not have that phone right now (then also 0, False). An existing forward is reused so ports do not pile up; `fresh` makes a new one
-    and names the old one, to be dropped once the new one answers (a forward left from before the phone's network
-    changed can stop passing anything)."""
-    from daily_pilot.phone.adb import connected_registered_serial
+def _forwards(serial: str, port: int) -> list[int]:
+    """Local ports of every adb forward from this computer to `port` on that phone."""
+    listed = run_adb(["forward", "--list"], timeout=5)
+    out: list[int] = []
+    for line in (listed.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == serial and parts[2] == f"tcp:{port}" and parts[1].startswith("tcp:") and parts[1][4:].isdigit():
+            out.append(int(parts[1][4:]))
+    return out
 
+
+def _drop_forward(serial: str, local: int) -> None:
     try:
-        serial = connected_registered_serial()
-        if not serial:
-            return 0, 0, False
-        old = 0
-        listed = run_adb(["forward", "--list"], timeout=5)
-        for line in (listed.stdout or "").splitlines():
-            parts = line.split()
-            if len(parts) == 3 and parts[0] == serial and parts[2] == f"tcp:{port}" and parts[1].startswith("tcp:") and parts[1][4:].isdigit():
-                old = int(parts[1][4:])
-                break
-        if old and not fresh:
-            return old, 0, True
-        made = run_adb(["forward", "tcp:0", f"tcp:{port}"], serial=serial, timeout=8)
-        lines = [ln.strip() for ln in (made.stdout or "").splitlines() if ln.strip()]
-        new = int(lines[-1]) if lines and lines[-1].isdigit() else 0
-        return new, (old if new and old != new else 0), False
+        run_adb(["forward", "--remove", f"tcp:{local}"], serial=serial, timeout=5)
     except Exception:
-        return 0, 0, False
+        pass
 
 
 def _last_kind() -> str:
@@ -101,34 +91,55 @@ def _remember_kind(kind: str) -> None:
 
 
 def _via_adb_forward(alias: str, port: int, token: str, timeout: float) -> dict[str, Any] | None:
-    """The bridge through an adb forward, or None. A reused forward that does not answer is made again once."""
-    for fresh in (False, True):
-        fwd, stale, reused = _adb_forward(port, fresh=fresh)
-        if not fwd:
-            return None
-        try:
-            ping = _http_json("127.0.0.1", fwd, token, "/ping", timeout=max(timeout, 3.0))
-        except Exception:
-            ping = {}
-        if ping.get("ok"):
-            if stale:
-                _drop_forward(stale)
-            ep = {"ok": True, "alias": alias, "host": "127.0.0.1", "port": fwd, "bridge_port": port, "token": token,
-                  "kind": "adb_forward", "transport": "companion_bridge", "address": f"bridge://127.0.0.1:{fwd}", "ping": ping}
-            _BRIDGE_CACHE["ts"] = time.time()
-            _BRIDGE_CACHE["ep"] = ep
-            _remember_kind("adb_forward")
-            return ep
-        if not reused:
-            return None          # a forward made just now that does not answer: the app's bridge is not up, nothing to redo
-    return None
+    """The bridge through an adb forward on this computer's own phone, or None. An existing forward is used when it
+    answers; otherwise one new forward is tried (a forward left from before the phone's network changed can stop
+    passing anything). At most one forward is left behind, and none when the bridge does not answer at all."""
+    from daily_pilot.phone.adb import connected_registered_serial
 
-
-def _drop_forward(local: int) -> None:
     try:
-        run_adb(["forward", "--remove", f"tcp:{local}"], timeout=5)
+        serial = connected_registered_serial()
+        if not serial:
+            return None
+        existing = _forwards(serial, port)
     except Exception:
-        pass
+        return None
+
+    def answers(local: int) -> dict[str, Any]:
+        try:
+            ping = _http_json("127.0.0.1", local, token, "/ping", timeout=max(timeout, 3.0))
+            return ping if ping.get("ok") else {}
+        except Exception:
+            return {}
+
+    use, ping = 0, {}
+    if existing:
+        ping = answers(existing[0])
+        if ping:
+            use = existing[0]
+    if not use:
+        try:
+            made = run_adb(["forward", "tcp:0", f"tcp:{port}"], serial=serial, timeout=8)
+            lines = [ln.strip() for ln in (made.stdout or "").splitlines() if ln.strip()]
+            new = int(lines[-1]) if lines and lines[-1].isdigit() else 0
+        except Exception:
+            new = 0
+        if new:
+            ping = answers(new)
+            if ping:
+                use = new
+            else:
+                _drop_forward(serial, new)
+    for local in existing:
+        if local != use:
+            _drop_forward(serial, local)
+    if not use:
+        return None
+    ep = {"ok": True, "alias": alias, "host": "127.0.0.1", "port": use, "bridge_port": port, "token": token,
+          "kind": "adb_forward", "transport": "companion_bridge", "address": f"bridge://127.0.0.1:{use}", "ping": ping}
+    _BRIDGE_CACHE["ts"] = time.time()
+    _BRIDGE_CACHE["ep"] = ep
+    _remember_kind("adb_forward")
+    return ep
 
 
 def _http_json(
@@ -197,7 +208,6 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
                    allow_adb_forward: bool = True) -> dict[str, Any]:
     """Where the phone's bridge answers. `allow_adb_forward=False` for checks that ask whether the phone can be
     reached without adb (pairing, `verify --require-wireless`): there an adb forward must not count."""
-    """Find a reachable LAN or Tailscale Companion Bridge endpoint using the paired token."""
     alias, entry = _default_device_entry()
     token = str(entry.get("bridge_token", "") or "").strip()
     port = int(entry.get("bridge_port", DEFAULT_BRIDGE_PORT) or DEFAULT_BRIDGE_PORT)
@@ -225,7 +235,9 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
     if entry.get("tailscale_ip"):
         candidates.append(("tailscale", str(entry["tailscale_ip"])))
 
+    forward_tried = False
     if allow_adb_forward and _last_kind() == "adb_forward":      # the addresses did not answer last time: don't wait on them first
+        forward_tried = True
         ep = _via_adb_forward(alias, port, token, timeout)
         if ep:
             return ep
@@ -255,7 +267,7 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
     # The phone answers adb but not the bridge's own address: for example the app is excluded from a VPN such as
     # Tailscale (app split tunneling, needed for the glasses' hotspot), so connections over the VPN never reach it.
     # adb itself is a system service the exclusion does not touch: reach the bridge through an adb port forward.
-    if allow_adb_forward:
+    if allow_adb_forward and not forward_tried:
         ep = _via_adb_forward(alias, port, token, timeout)
         if ep:
             return ep

@@ -148,7 +148,8 @@ def default_config() -> dict[str, Any]:
             # "looks done" that nobody tapped is put away as done after this many days (0: always wait for a tap);
             # money and promises to someone always wait for the person
             "auto_confirm_days": 3,
-            # on the list this long without any news: the organizer asks "还要做吗"
+            # on the list this long without any news: the organizer looks again and puts it away when it is clearly
+            # no longer needed (saying why; the person can undo), otherwise leaves it on the list without asking
             "stale_days": 7,
         },
         "retention": {

@@ -210,16 +210,33 @@ def test_verdicts_close_only_on_a_quote_found_in_the_material(vault: Path) -> No
 
 def test_not_needed_is_put_away_only_with_a_reason_and_never_for_money(vault: Path) -> None:
     _write(vault, "- [ ] [2026-12-01] 去看那个展 🆔 hhhhhh\n- [ ] [2026-12-01] 答应王总周五给反馈 #钱或承诺 🆔 iiiiii\n"
-                  "- [ ] [2026-12-01] 订周末的餐厅 🆔 jjjjjj\n")
+                  "- [ ] [2026-12-01] 订周末的餐厅 🆔 jjjjjj\n- [ ] [2026-12-01] 问问物业停车位 🆔 kkkkkk\n")
     res = followup.apply_review(vault, [{"id": "hhhhhh", "verdict": "drop"},                            # no reason given
                                         {"id": "iiiiii", "verdict": "drop", "note": "王总说不用了"},       # a promise
-                                        {"id": "jjjjjj", "verdict": "drop", "note": "周末的饭局取消了"}], "2026-12-06", "")
+                                        {"id": "jjjjjj", "verdict": "drop", "note": "周末的饭局取消了"},
+                                        {"id": "kkkkkk", "verdict": "drop", "note": "挂了 9 天没动静，好像不用做了"}],  # only silence
+                                "2026-12-06", "")
     assert [(c["id"], c["state"]) for c in res["closed"]] == [("jjjjjj", "dropped")]
-    assert {m["id"] for m in res["maybe"]} == {"hhhhhh", "iiiiii"}
-    # the person can take it back, and from then on it is theirs to put away
-    assert followup.change_todos(vault, ["jjjjjj"], "undo")["changed"][0]["to"] == "open"
-    res = followup.apply_review(vault, [{"id": "jjjjjj", "verdict": "drop", "note": "还是取消了"}], "2026-12-07", "")
-    assert res["closed"] == [] and _by_text(vault, "餐厅")["state"] == "maybe"
+    assert [m["id"] for m in res["maybe"]] == ["iiiiii"]                     # only money or a promise is asked about
+    assert _by_text(vault, "看那个展")["state"] == "open" and _by_text(vault, "停车位")["state"] == "open"
+    # the person can take it back: the organizer's reason no longer shows as the latest news, and it is not asked again
+    assert followup.change_todos(vault, ["jjjjjj"], "undo", day="2026-12-06")["changed"][0]["to"] == "open"
+    assert "你点了撤销" in _by_text(vault, "餐厅")["note"]
+    res = followup.apply_review(vault, [{"id": "jjjjjj", "verdict": "drop", "note": "还是取消了，李姐说的"}], "2026-12-07", "")
+    assert res["closed"] == res["maybe"] == [] and _by_text(vault, "餐厅")["state"] == "open"
+
+
+def test_what_the_organizer_put_away_shows_on_the_phone_and_goes_back_where_it_was(vault: Path) -> None:
+    _write(vault, "- [ ] [2026-12-01] 等快递员回电话 #在等 🆔 llllll\n- [ ] [2026-12-01] 帮我查下周的天气 #交给AI 🆔 mmmmmm\n")
+    day = _today()
+    followup.apply_review(vault, [{"id": "llllll", "verdict": "drop", "note": "快递已经放驿站了"},
+                                  {"id": "mmmmmm", "verdict": "drop", "note": "行程取消了，不出门"}], day, "")
+    doc = followup.todos_json(vault, day)
+    rc = {c["id"]: c for c in doc["recent_closed"]}
+    assert (rc["llllll"]["how"], rc["llllll"]["state"], rc["llllll"]["why"], rc["llllll"]["back"]) == ("ai", "dropped", "快递已经放驿站了", "waiting")
+    assert rc["mmmmmm"]["back"] == "ai"
+    followup.change_todos(vault, ["llllll", "mmmmmm"], "undo", day=day)
+    assert _by_text(vault, "快递员")["state"] == "waiting" and _by_text(vault, "天气")["state"] == "ai"
 
 
 def test_phone_taps_apply_once_win_over_the_organizer_and_undo(vault: Path) -> None:

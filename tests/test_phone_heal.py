@@ -37,7 +37,7 @@ def phone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "dp_home"))
     monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
-    state: dict[str, Any] = {"granted": set(), "calls": [], "refuse": False, "forwards": []}
+    state: dict[str, Any] = {"granted": set(), "calls": [], "refuse": False, "forwards": [], "next_port": 41234}
 
     def run_adb(args: list[str], serial: str | None = None, timeout: float = 20.0, binary: bool = False):
         state["calls"].append(args)
@@ -53,7 +53,8 @@ def phone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if args == ["forward", "--list"]:
             return done("".join(f"phone:5555 tcp:{p} tcp:18765\r\n" for p in state["forwards"]))
         if args[:2] == ["forward", "tcp:0"]:
-            new = 41234 + len(state["forwards"])
+            new = state["next_port"]
+            state["next_port"] += 1
             state["forwards"].append(new)
             return done(f"{new}\n")
         if args[:2] == ["forward", "--remove"]:
@@ -74,12 +75,30 @@ def test_what_a_restart_took_back_is_granted_again_and_nothing_else(phone: dict[
     # READ_PHONE_STATE was turned off by the person (USER_SET); BLUETOOTH_SCAN was never seen granted; user 999 is not ours
     assert companion.lost_permissions("phone:5555") == ["android.permission.RECORD_AUDIO"]
     res = companion.heal_permissions()
-    assert res == {"ok": True, "lost": ["android.permission.RECORD_AUDIO"], "granted_again": ["android.permission.RECORD_AUDIO"], "still_missing": []}
+    assert res == {"ok": True, "lost": ["android.permission.RECORD_AUDIO"], "granted_again": ["android.permission.RECORD_AUDIO"],
+                   "still_missing": [], "left_alone": ["android.permission.READ_PHONE_STATE"]}
     grants = [c for c in phone["calls"] if c[:3] == ["shell", "pm", "grant"]]
     assert grants == [["shell", "pm", "grant", "app.dailypilot.companion", "android.permission.RECORD_AUDIO"]]
     assert not any(c[:2] in (["shell", "appops"], ["shell", "cmd"]) for c in phone["calls"])   # no other settings redone
     phone["calls"].clear()
-    assert companion.heal_permissions() == {"ok": True, "lost": []}
+    assert companion.heal_permissions() == {"ok": True, "lost": [], "left_alone": ["android.permission.READ_PHONE_STATE"]}
+
+
+def test_quiet_pulls_do_not_rewrite_the_state_and_each_phone_keeps_its_own(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import daily_pilot.config as config
+
+    companion.heal_permissions()
+    companion.heal_permissions()            # sees what was granted back
+    writes: list[dict[str, Any]] = []
+    real = companion.update_state
+    monkeypatch.setattr(companion, "update_state", lambda **kw: (writes.append(kw), real(**kw))[1])
+    for _ in range(3):
+        companion.heal_permissions()
+    assert writes == []
+    seen = config.load_state()["phone_permissions_seen"]
+    assert isinstance(seen, dict) and len(seen) == 1 and "android.permission.RECORD_AUDIO" in next(iter(seen.values()))
+    # another phone has seen nothing yet: the glasses permissions given on the first are not pushed onto it
+    assert companion._seen_permissions("another") == set()
 
 
 def test_a_phone_that_refuses_is_not_asked_again_every_pull(phone: dict[str, Any]) -> None:
@@ -122,14 +141,32 @@ def test_the_bridge_is_reached_through_adb_when_its_address_is_not(phone: dict[s
     assert bridge.bridge_ping()["ok"] is False
 
 
-def test_a_forward_that_stopped_passing_anything_is_made_again_and_only_then_dropped(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    phone["forwards"].append(40000)                                  # left from before the network changed
-    monkeypatch.setattr(bridge, "_http_json", lambda host, port, *a, **kw: {"ok": True} if port == 41235 else (_ for _ in ()).throw(OSError("stale")))
+def test_a_forward_that_stopped_passing_anything_is_made_again_and_the_old_ones_dropped(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    phone["forwards"] += [40000, 40001]                              # left from before the network changed
+    monkeypatch.setattr(bridge, "_http_json", lambda host, port, *a, **kw: {"ok": True} if port == 41234 else (_ for _ in ()).throw(OSError("stale")))
     ep = bridge.resolve_bridge(allow_arp_scan=False)
-    assert ep["ok"] and ep["port"] == 41235 and phone["forwards"] == [41235]
+    assert ep["ok"] and ep["port"] == 41234 and phone["forwards"] == [41234]
 
 
-def test_a_new_forward_to_a_bridge_that_is_not_up_is_not_made_twice(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_forwards_do_not_pile_up_while_the_bridge_is_not_up(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot.config import update_state
+
     monkeypatch.setattr(bridge, "_http_json", lambda *a, **kw: (_ for _ in ()).throw(OSError("down")))
-    assert bridge.resolve_bridge(allow_arp_scan=False)["ok"] is False
-    assert sum(1 for c in phone["calls"] if c[:2] == ["forward", "tcp:0"]) == 1
+    update_state(bridge_last_kind="adb_forward")                     # it went through adb last time: tried first, and only once
+    for _ in range(5):
+        bridge._BRIDGE_CACHE.clear()
+        phone["calls"].clear()
+        assert bridge.resolve_bridge(allow_arp_scan=False)["ok"] is False
+        assert sum(1 for c in phone["calls"] if c[:2] == ["forward", "tcp:0"]) == 1
+        assert phone["forwards"] == []
+
+
+def test_wireless_debugging_on_a_random_port_is_still_this_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    import daily_pilot.phone.adb as adb
+
+    monkeypatch.setattr(adb, "_registered_serials", lambda: {"ABC123", "192.168.1.20:5555"})
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [{"serial": "192.168.1.99:5555", "state": "device"},
+                                                                 {"serial": "192.168.1.20:37123", "state": "device"}])
+    assert adb.connected_registered_serial() == "192.168.1.20:37123"
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [{"serial": "192.168.1.99:5555", "state": "device"}])
+    assert adb.connected_registered_serial() == ""

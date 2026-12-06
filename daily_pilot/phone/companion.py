@@ -237,15 +237,17 @@ def permission_state(serial: str, pkg: str | None = None) -> dict[str, Any] | No
     sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=serial, timeout=8).stdout.strip()
     sdk = int(sdk_out) if sdk_out.isdigit() else 34
     ours = {perm for perm, lo, hi in RUNTIME_PERMISSIONS if lo <= sdk <= hi}
-    granted, taken = [], []
+    granted, taken, off = [], [], []
     for perm, ok, flags in re.findall(r"(android\.permission\.[A-Z_]+): granted=(true|false)(?:, flags=\[([^\]]*)\])?", m.group(0)):
         if perm not in ours:
             continue
         if ok == "true":
             granted.append(perm)
         elif "USER_SET" not in flags and "USER_FIXED" not in flags:
-            taken.append(perm)
-    return {"granted": sorted(set(granted)), "taken": sorted(set(taken))}
+            taken.append(perm)          # what HyperOS takes back on a restart carries no USER_SET (seen on a real phone)
+        else:
+            off.append(perm)
+    return {"granted": sorted(set(granted)), "taken": sorted(set(taken)), "left_alone": sorted(set(off))}
 
 
 def lost_permissions(serial: str, pkg: str | None = None) -> list[str] | None:
@@ -253,8 +255,25 @@ def lost_permissions(serial: str, pkg: str | None = None) -> list[str] | None:
     st = permission_state(serial, pkg)
     if st is None:
         return None
-    seen = set(load_state().get("phone_permissions_seen") or [])
+    seen = _seen_permissions(_phone_key(serial))
     return [p for p in st["taken"] if p not in _GLASSES_PERMISSIONS or p in seen]
+
+
+def _phone_key(serial: str) -> str:
+    """Which phone: the alias it was set up under (its serial changes between USB and wireless), else the serial."""
+    try:
+        from daily_pilot.config import load_devices
+
+        return str(load_devices().get("default") or "") or serial
+    except Exception:
+        return serial
+
+
+def _seen_permissions(key: str) -> set[str]:
+    seen = load_state().get("phone_permissions_seen") or {}
+    if isinstance(seen, list):          # 1.6.1 before release kept one list for every phone
+        return set(seen)
+    return set(seen.get(key) or []) if isinstance(seen, dict) else set()
 
 
 def heal_permissions(serial: str | None = None) -> dict[str, Any]:
@@ -269,11 +288,18 @@ def heal_permissions(serial: str | None = None) -> dict[str, Any]:
     st = permission_state(dev_serial, pkg)
     if st is None:
         return {"ok": False, "error": "读不到 App 的权限（没装、或 dumpsys 出错）"}
-    seen = sorted(set(load_state().get("phone_permissions_seen") or []) | set(st["granted"]))
-    update_state(phone_permissions_seen=seen)
+    key = _phone_key(dev_serial)
+    before = _seen_permissions(key)
+    seen = before | set(st["granted"])
+    raw = load_state().get("phone_permissions_seen")
+    if seen != before or not isinstance(raw, dict):
+        allseen = dict(raw) if isinstance(raw, dict) else {}
+        allseen[key] = sorted(seen)
+        update_state(phone_permissions_seen=allseen)
     lost = [p for p in st["taken"] if p not in _GLASSES_PERMISSIONS or p in seen]
+    quiet = {"left_alone": st["left_alone"]} if st["left_alone"] else {}       # turned off by the person: not touched
     if not lost:
-        return {"ok": True, "lost": []}
+        return {"ok": True, "lost": [], **quiet}
     last = load_state().get("phone_permissions_heal") or {}
     if sorted(last.get("still_missing") or []) == lost and time.time() - float(last.get("t") or 0) < HEAL_RETRY_S:
         return {"ok": False, "lost": lost, "skipped": "上次补授没成功，6 小时内不再试"}
@@ -286,7 +312,7 @@ def heal_permissions(serial: str | None = None) -> dict[str, Any]:
     still = [p for p in lost if p in after["taken"]]
     update_state(phone_permissions_heal={"t": time.time(), "still_missing": still})
     return {"ok": not still, "lost": lost, "granted_again": [p for p in lost if p not in still], "still_missing": still,
-            **({"failed": failed} if failed else {})}
+            **({"failed": failed} if failed else {}), **quiet}
 
 
 def ctl_call(

@@ -354,6 +354,20 @@ def _dated_note(note: str, day: str) -> str:
     return f"{day[5:]} {note}" if len(day) == 10 else note
 
 
+# "No news" is not a reason to put something away: it says nothing about whether the thing still needs doing.
+_NO_NEWS = re.compile(
+    r"(一直|很久|好久|多天|几天|这几天|最近|已经|挂了|超过|\d+\s*天(以上)?)*\s*(都|也|还)?\s*(没有?|无|不见|未)人?再?"
+    r"(动静|提|提到|提起|进展|消息|下文|更新|回音|跟进|新进展|反馈)(了|过)?"
+    r"|挂了\s*\d*\s*天(以上)?|\d+\s*天(以上)?|好像|看着|看起来|看样子|似乎|应该|可能|估计|所以|因此|大概"
+    r"|不用做了|不需要了|不用了吧|不做了|过期了|算了")
+
+
+def _says_why(reason: str) -> bool:
+    """A reason to put an item away names something that happened (who said what, what changed), not just silence."""
+    rest = _NO_NEWS.sub("", _NOTE_DATE.sub("", reason.strip()))
+    return len(re.findall(r"[\w\u4e00-\u9fff]", rest)) >= 4
+
+
 # ---------------------------------------------------------------------------------------
 # Changing the list: one lock, the file read fresh, only touched lines rewritten, one backup ever
 # ---------------------------------------------------------------------------------------
@@ -648,10 +662,16 @@ def _match(items: list[dict[str, Any]], ref: str, states: Iterable[str]) -> tupl
 
 
 def _undo(sh: _Sheet, it: dict[str, Any], why: str, at: str = "") -> bool:
-    """Put a closed item back the way it was before it was closed, and remember that the person undid it."""
+    """Put a closed item back the way it was before it was closed, and remember that the person undid it. When the
+    organizer had put it away, its reason no longer shows as the latest news: the person said it is still needed."""
     if it["state"] not in CLOSED:
         return False
-    return sh.change(it, _undo_to(sh.history(it["id"])), by="user", why=f"撤销：{why}" if why else "撤销", at=at)
+    entries = sh.history(it["id"])
+    last = _last_close(entries)
+    note = None
+    if last and last["by"] != "user":
+        note = _dated_note("你点了撤销：还要做" if it["state"] == "dropped" else "你点了撤销：还没办完", (at or _today())[:10])
+    return sh.change(it, _undo_to(entries), by="user", why=f"撤销：{why}" if why else "撤销", at=at, note=note)
 
 
 def _undo_to(entries: list[dict[str, str]]) -> str:
@@ -738,8 +758,10 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
     done    + its quote found in the day's material, not money or a promise, not undone by the person -> closed (ai)
             otherwise -> "looks done" (#可能办完了), with the grounds in 💬
     maybe   -> looks done (only when the organizer really cannot tell)
-    drop    + a reason, not money or a promise, not undone by the person -> put away as not needed (ai, can be undone)
-            otherwise -> looks done, 💬 "还要做吗：…"
+    drop    + a reason that names what happened, not money or a promise, not undone by the person
+              -> put away as not needed (ai, can be undone)
+            money or a promise -> looks done, 💬 "还要做吗：…" (only the person puts those away)
+            undone by the person before, or no real reason ("没动静") -> left as it is, nobody is asked
     waiting -> #在等;       open -> the 💬 is updated (and an item that only looked done goes back on the list)
     `legacy_done` (the older `todos_done`): a "done" without a quote.
     """
@@ -792,14 +814,16 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
                     if was != "maybe":
                         out["maybe"].append({"id": it["id"], "text": it["text"], "why": grounds, "reason": reason,
                                              "money_or_promise": it["money_or_promise"]})
-                elif v == "drop" and r["note"].strip() and not it["money_or_promise"] and not _user_guard(sh.history(it["id"])):
-                    # the organizer judged it no longer needed and said why: put it away (the person can undo it),
-                    # rather than handing the person a question to judge it all over again
+                elif v == "drop" and not it["money_or_promise"]:
+                    # the organizer judged it no longer needed: put it away when it says what happened (the person can
+                    # undo it), rather than handing the person a question to judge it all over again. The person
+                    # already said it is still needed, or there is no real reason: it stays as it is, nobody asked.
                     why = r["note"].strip()
-                    sh.change(it, "dropped", by="ai", why=why, on=day, note=_dated_note(why, day))
-                    out["closed"].append({"id": it["id"], "text": it["text"], "how": "ai", "why": why, "state": "dropped"})
+                    if _says_why(why) and not _user_guard(sh.history(it["id"])):
+                        sh.change(it, "dropped", by="ai", why=why, on=day, note=_dated_note(why, day))
+                        out["closed"].append({"id": it["id"], "text": it["text"], "how": "ai", "why": why, "state": "dropped"})
                 elif v in ("maybe", "drop"):
-                    grounds = note or _dated_note("整理时看着像办完了" if v == "maybe" else "好像不用做了", day)
+                    grounds = note or _dated_note("整理时看着像办完了", day)
                     if v == "drop":
                         grounds = _dated_note("还要做吗：" + (r["note"].strip() or "好像不用做了"), day)
                     was = it["state"]
@@ -1113,8 +1137,11 @@ def context_md(ctx: dict[str, Any]) -> list[str]:
             "`done` 办完了、`maybe` 可能办完了、`open` 还没办完、`waiting` 在等别人、`drop` 好像不用做了。"
             "有新进展就写进 `note`（一句话），没有就留空。判 `done` 要把素材里能证明它办了的那句原话抄进 `quote`、"
             "出处写进 `source`（比如「微信 李姐 12-05 14:02」）：程序会去素材里核对，对不上的、钱进出的、用户答应别人的事，"
-            "都只会放进「可能办完了」等用户点一下。拿不准就判 `maybe`，在 `note` 里写清为什么。"
-            f"挂了 {stale} 天以上、一点进展都没有的，判 `maybe`，`note` 写「还要做吗：……」。"
+            "都只会放进「可能办完了」等用户点一下。自己判断，不要把事推回给用户：只有真看不出、又要紧的才判 `maybe`，在 `note` 里写清为什么。"
+            "判 `drop` 要在 `note` 里写出看得出不用做了的那件事（谁说了什么、什么变了），程序就替用户收掉、用户可以撤销；"
+            "只写「没动静」「一直没提」不算理由，不会收。钱进出的、答应别人的事判 `drop` 只会问用户一句。"
+            f"挂了 {stale} 天以上没进展的：看得出已经不用做的判 `drop` 写理由，看不出的判 `open`，不要每天问用户「还要做吗」。"
+            "💬 里写着「你点了撤销」的，是用户说过还要做的，别再判 `drop`。"
             "下面「待办的后续」是每件事相关的人这几天的往来，判之前先看。"
         )
         md.append("记新待办之前先对一遍这张单子：同一件事换了说法、换了人称，都算已经在上面，写进它的 `todos_review`，不要再记成新的。"
