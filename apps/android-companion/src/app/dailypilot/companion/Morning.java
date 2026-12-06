@@ -172,7 +172,7 @@ final class Morning implements Mod {
             if (!m.doneIds.isEmpty()) {              // 「都办完了」：对列在通知里的这几件写 done，点了就记下，不用打开 App
                 Intent bi = new Intent(app, TodoAct.class).setAction(TodoAct.ACT_DONE_ALL).putExtra("ids", m.doneIds.toArray(new String[0]));
                 PendingIntent pi = PendingIntent.getBroadcast(app, 8, bi, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                b.addAction(new Notification.Action.Builder(Icon.createWithResource(app, Notifs.statIcon(app)), "都办完了", pi).build());
+                b.addAction(new Notification.Action.Builder(Icon.createWithResource(app, Notifs.statIcon(app)), m.doneIds.size() == 1 ? "办完了" : "都办完了", pi).build());
             }
             Bitmap face = Notifs.storyPicture(app, info == null ? "" : info.optString("avatar", ""), 256);   // 主角的小头像：一眼认得出是谁在提醒
             if (face != null) b.setLargeIcon(face);
@@ -217,7 +217,7 @@ final class Morning implements Mod {
             }
             if (maybe <= SHOW_MAYBE) {
                 for (JSONObject t : v.maybe) m.doneIds.add(Todos.str(t, "id"));
-                big.append("\n对的话，点下面的「都办完了」。");
+                big.append(maybe == 1 ? "\n对的话，点下面的「办完了」。" : "\n对的话，点下面的「都办完了」。");
             } else {
                 big.append("\n另外还有 ").append(maybe - SHOW_MAYBE).append(" 件，点开逐条看。");
             }

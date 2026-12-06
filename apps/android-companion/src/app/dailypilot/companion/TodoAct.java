@@ -54,7 +54,7 @@ public class TodoAct extends BroadcastReceiver {
         int left = Todos.openCount(app);
         String title, text;
         if (n > 0) {
-            title = "记下了：" + n + " 件都办完了";
+            title = n == 1 ? "记下了：办完了" : "记下了：" + n + " 件都办完了";
             text = "电脑同步后，会从单子上拿掉。" + (left > 0 ? "还有 " + left + " 件事要做，点开看。" : "单子上没有别的要做的事了。");
         } else if (handled) {
             title = "这几件已经处理过了";
