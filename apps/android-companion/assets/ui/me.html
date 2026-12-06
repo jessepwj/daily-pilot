@@ -359,6 +359,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
       var rows5 = v.closed.map(function (c) {
         var drop = c.state === 'dropped', on = c.on ? dayCn(c.on) : '', how;
         if (c.pending) how = '你刚点了「' + (drop ? '不做了' : '办完了') + '」。电脑同步后，会从单子上拿掉。';
+        else if (c.how === 'ai' && drop) how = c.why ? '看着不用做了：' + c.why : '电脑判断这件不用做了。';
         else if (c.how === 'ai') how = c.why ? '看到：' + c.why : '电脑在记录里看到已经办完了。';
         else if (c.how === 'auto') how = (days > 0 ? days + ' 天没点，' : '') + '自动收起了。';
         else if (c.how === 'user') how = '你自己标的。';

@@ -737,7 +737,9 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
 
     done    + its quote found in the day's material, not money or a promise, not undone by the person -> closed (ai)
             otherwise -> "looks done" (#可能办完了), with the grounds in 💬
-    maybe   -> looks done;  drop -> looks done, 💬 "还要做吗：…" (only the person says something is not wanted)
+    maybe   -> looks done (only when the organizer really cannot tell)
+    drop    + a reason, not money or a promise, not undone by the person -> put away as not needed (ai, can be undone)
+            otherwise -> looks done, 💬 "还要做吗：…"
     waiting -> #在等;       open -> the 💬 is updated (and an item that only looked done goes back on the list)
     `legacy_done` (the older `todos_done`): a "done" without a quote.
     """
@@ -790,6 +792,12 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
                     if was != "maybe":
                         out["maybe"].append({"id": it["id"], "text": it["text"], "why": grounds, "reason": reason,
                                              "money_or_promise": it["money_or_promise"]})
+                elif v == "drop" and r["note"].strip() and not it["money_or_promise"] and not _user_guard(sh.history(it["id"])):
+                    # the organizer judged it no longer needed and said why: put it away (the person can undo it),
+                    # rather than handing the person a question to judge it all over again
+                    why = r["note"].strip()
+                    sh.change(it, "dropped", by="ai", why=why, on=day, note=_dated_note(why, day))
+                    out["closed"].append({"id": it["id"], "text": it["text"], "how": "ai", "why": why, "state": "dropped"})
                 elif v in ("maybe", "drop"):
                     grounds = note or _dated_note("整理时看着像办完了" if v == "maybe" else "好像不用做了", day)
                     if v == "drop":

@@ -181,18 +181,18 @@ def test_verdicts_close_only_on_a_quote_found_in_the_material(vault: Path) -> No
         {"id": "aaaaaa", "verdict": "done", "note": "李姐说收到了", "quote": "报表收到了，下午我看", "source": "微信 李姐 12-06 14:02"},
         {"id": "bbbbbb", "verdict": "done", "quote": "12306 已出票"},          # only in the list's own notes: proves nothing
         {"id": "cccccc", "verdict": "done", "quote": "你向王总转账 3000.00 元"},  # found, but money waits for the person
-        {"id": "dddddd", "verdict": "drop", "note": "一直没提"},
+        {"id": "dddddd", "verdict": "drop", "note": "展览上周就结束了"},   # judged not needed, with a reason: put away
         {"id": "eeeeee", "verdict": "waiting", "note": "李姐说下周一给"},
         {"id": "ffffff", "verdict": "open", "note": "周报还差一段"},
         {"id": "nope00", "verdict": "done"},
     ], "2026-12-06", BUNDLE, legacy_done=["跟小周"])
-    assert [(c["id"], c["how"]) for c in res["closed"]] == [("aaaaaa", "ai")]
+    assert [(c["id"], c["how"]) for c in res["closed"]] == [("aaaaaa", "ai"), ("dddddd", "ai")]
     assert {m["id"]: m["reason"] for m in res["maybe"]} == {
-        "bbbbbb": "素材里没找到这句原话", "cccccc": "钱或答应别人的事，要你自己点", "dddddd": "", "gggggg": "没给出素材里的原话"}
+        "bbbbbb": "素材里没找到这句原话", "cccccc": "钱或答应别人的事，要你自己点", "gggggg": "没给出素材里的原话"}
     assert res["unknown"] == ["nope00"]
     st = {t["id"]: t for t in followup.read_todos(vault)}
     assert st["aaaaaa"]["state"] == "done" and st["aaaaaa"]["closed_on"] == "2026-12-06"
-    assert st["dddddd"]["state"] == "maybe" and st["dddddd"]["note"] == "12-06 还要做吗：一直没提"
+    assert st["dddddd"]["state"] == "dropped" and st["dddddd"]["note"] == "12-06 展览上周就结束了"
     assert st["eeeeee"]["state"] == "waiting" and st["eeeeee"]["note"] == "12-06 李姐说下周一给"
     assert st["ffffff"]["state"] == "open" and st["ffffff"]["note"] == "12-06 周报还差一段"   # it only looked done
     assert st["cccccc"]["money_or_promise"] and "#钱或承诺" in (vault / "wiki" / "todos.md").read_text(encoding="utf-8")
@@ -206,6 +206,20 @@ def test_verdicts_close_only_on_a_quote_found_in_the_material(vault: Path) -> No
     res = followup.apply_review(vault, [{"id": "aaaaaa", "verdict": "done", "quote": "报表收到了，下午我看"}], "2026-12-07", BUNDLE)
     assert res["closed"] == [] and res["maybe"][0]["reason"] == "你撤销过，要你自己点"
     assert followup.change_todos(vault, ["aaaaaa"], "done")["changed"][0]["to"] == "done"
+
+
+def test_not_needed_is_put_away_only_with_a_reason_and_never_for_money(vault: Path) -> None:
+    _write(vault, "- [ ] [2026-12-01] 去看那个展 🆔 hhhhhh\n- [ ] [2026-12-01] 答应王总周五给反馈 #钱或承诺 🆔 iiiiii\n"
+                  "- [ ] [2026-12-01] 订周末的餐厅 🆔 jjjjjj\n")
+    res = followup.apply_review(vault, [{"id": "hhhhhh", "verdict": "drop"},                            # no reason given
+                                        {"id": "iiiiii", "verdict": "drop", "note": "王总说不用了"},       # a promise
+                                        {"id": "jjjjjj", "verdict": "drop", "note": "周末的饭局取消了"}], "2026-12-06", "")
+    assert [(c["id"], c["state"]) for c in res["closed"]] == [("jjjjjj", "dropped")]
+    assert {m["id"] for m in res["maybe"]} == {"hhhhhh", "iiiiii"}
+    # the person can take it back, and from then on it is theirs to put away
+    assert followup.change_todos(vault, ["jjjjjj"], "undo")["changed"][0]["to"] == "open"
+    res = followup.apply_review(vault, [{"id": "jjjjjj", "verdict": "drop", "note": "还是取消了"}], "2026-12-07", "")
+    assert res["closed"] == [] and _by_text(vault, "餐厅")["state"] == "maybe"
 
 
 def test_phone_taps_apply_once_win_over_the_organizer_and_undo(vault: Path) -> None:
