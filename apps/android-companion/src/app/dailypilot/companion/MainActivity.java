@@ -106,13 +106,13 @@ public class MainActivity extends Activity {
     };
 
     @Override protected void onCreate(Bundle b) {
-        setTheme(Ui.isDark(this) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        shellSkin = MeView.skinOf(getApplicationContext());
+        setTheme("aurora".equals(shellSkin) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(b);
         Migrate.run(this);   // 升级后只做一次的调整：设置页要显示调整后的真实状态
         // 时间线页里有反馈输入框：键盘出来时让页面缩小，输入框不被挡住
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ui = new Ui(this);
-        shellSkin = MeView.skinOf(getApplicationContext());
         ex = Executors.newSingleThreadExecutor();
         act = Executors.newSingleThreadExecutor();
 
@@ -161,6 +161,7 @@ public class MainActivity extends Activity {
             @Override public void openStory() { applyTab(T_STORY, true); }
             @Override public void openPage(String rel) { applyTab(T_STORY, true); story.open(rel); }
             @Override public void setMode(boolean pro) { MainActivity.this.setMode(pro); }
+            @Override public void setSkin(String skin) { MainActivity.this.setSkin(skin); }
         });
         body.addView(story.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(tl.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -173,7 +174,7 @@ public class MainActivity extends Activity {
             @Override public void immersive(boolean on) { syncTabBar(); }
         });
         setContentView(root);
-        ui.bars(ui.bg, ui.surface);
+        ui.bars(ui.bg, ui.tabBg);
         try {
             String want = getIntent() == null ? null : getIntent().getStringExtra("tab");
             if ("status".equals(want)) lastTab = T_STATUS;
@@ -300,20 +301,23 @@ public class MainActivity extends Activity {
 
     private View buildTabBar() {
         LinearLayout wrap = ui.vbox();
-        wrap.setBackgroundColor(ui.surface);
-        wrap.addView(ui.hline());
+        wrap.setBackgroundColor(ui.tabBg);
+        View line = new View(this);
+        line.setBackgroundColor(ui.tabLine);
+        line.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp("pop".equals(ui.skin) ? 2f : 0.7f))));
+        wrap.addView(line);
         LinearLayout bar = ui.hbox();
         String[] names = {"连环画", "时间线", simple ? "我的" : "状态"};
         for (int i = 0; i < TABS; i++) {
             final int idx = i;
             LinearLayout t = ui.vbox();
             t.setGravity(Gravity.CENTER_HORIZONTAL);
-            t.setPadding(0, ui.dp(8), 0, ui.dp(8));
+            t.setPadding(0, ui.dp(7), 0, ui.dp(8));
             t.setClickable(true);
-            t.setBackground(ui.press(0, ui.surface2, 0, 0, 0));
-            tabIcon[i] = new TabIcon(this, i == T_STORY ? 2 : i == T_TL ? 0 : simple ? 3 : 1);
-            t.addView(tabIcon[i], new LinearLayout.LayoutParams(ui.dp(60), ui.dp(32)));
-            tabLabel[i] = ui.tv(names[i], 13, ui.sub, Ui.W_MED);
+            t.setBackground(ui.press(0, ui.tabPress, 0, 0, 0));
+            tabIcon[i] = new TabIcon(this, i == T_STORY ? 2 : i == T_TL ? 0 : simple ? 3 : 1, ui.skin);
+            t.addView(tabIcon[i], new LinearLayout.LayoutParams(ui.dp(56), ui.dp(28)));
+            tabLabel[i] = ui.tv(names[i], 11.5f, ui.tabInactive, Ui.W_MED);
             tabLabel[i].setGravity(Gravity.CENTER);
             tabLabel[i].setPadding(0, ui.dp(2), 0, 0);
             t.addView(tabLabel[i]);
@@ -339,9 +343,9 @@ public class MainActivity extends Activity {
         if (t == T_STATUS && simple) me.onShow();
         for (int i = 0; i < TABS; i++) {
             boolean on = i == t;
-            tabLabel[i].setTextColor(on ? ui.accent : ui.sub);
+            tabLabel[i].setTextColor(on ? ui.tabActive : ui.tabInactive);
             tabLabel[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Ui.medium());
-            tabIcon[i].setState(on, i == T_STATUS ? badgeColor : 0, on ? ui.accent : ui.sub, ui.surface);
+            tabIcon[i].setState(on, i == T_STATUS ? badgeColor : 0, on ? ui.tabActive : ui.tabInactive, ui.tabBg);
         }
         if (t == T_TL) { if (resumed) tl.onShow(); } else tl.onHide();
         if (t == T_STORY) story.onShow();
@@ -362,20 +366,22 @@ public class MainActivity extends Activity {
         int c = err != null || "red".equals(light) ? ui.badFill : "yellow".equals(light) ? ui.warnFill : 0;
         if (c == badgeColor) return;
         badgeColor = c;
-        tabIcon[T_STATUS].setState(tab == T_STATUS, c, tab == T_STATUS ? ui.accent : ui.sub, ui.surface);
+        tabIcon[T_STATUS].setState(tab == T_STATUS, c, tab == T_STATUS ? ui.tabActive : ui.tabInactive, ui.tabBg);
     }
 
-    /** 标签图标：0 = 时间线（竖轴上三个点带三条横线）、1 = 状态（圆环里一条心跳线）；右上角可带一个提醒点。 */
+    /** 标签图标：0 = 时间线、1 = 状态、2 = 连环画、3 = 我的；右上角可带一个提醒点。 */
     static final class TabIcon extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final int kind;
+        private final String skin;
         private boolean on;
         private int dot, color, bgc;
 
-        TabIcon(Context c, int kind) {
+        TabIcon(Context c, int kind, String skin) {
             super(c);
             this.kind = kind;
+            this.skin = skin == null ? "swiss" : skin;
         }
 
         void setState(boolean on, int dot, int color, int bgc) {
@@ -385,57 +391,66 @@ public class MainActivity extends Activity {
 
         @Override protected void onDraw(Canvas cv) {
             float d = getResources().getDisplayMetrics().density, W = getWidth(), H = getHeight();
-            if (on) {   // 选中：图标后面一个淡色胶囊
+            if (on) {
                 p.setStyle(Paint.Style.FILL);
-                p.setColor(Ui.alpha(color, 0x2A));
-                cv.drawRoundRect(new RectF(0, 0, W, H), H / 2f, H / 2f, p);
+                if ("pop".equals(skin)) {
+                    // 波普风：深黑底栏上顶部荧光黄指示条
+                    p.setColor(color);
+                    float bw = 22 * d, bh = 3 * d;
+                    cv.drawRoundRect(new RectF((W - bw) / 2f, 0, (W + bw) / 2f, bh), bh / 2f, bh / 2f, p);
+                } else {
+                    // 精工 / 极光：柔和居中胶囊
+                    p.setColor(Ui.alpha(color, "aurora".equals(skin) ? 0x2E : 0x1A));
+                    float pw = 46 * d, ph = 26 * d;
+                    cv.drawRoundRect(new RectF((W - pw) / 2f, (H - ph) / 2f, (W + pw) / 2f, (H + ph) / 2f), ph / 2f, ph / 2f, p);
+                }
             }
             cv.save();
-            float s = 24 * d;   // 图标本体 24dp，居中
-            cv.translate((W - s) / 2f, (H - s) / 2f);
+            float s = 21 * d;   // 图标本体 21dp，居中更精致
+            cv.translate((W - s) / 2f, (H - s) / 2f + ("pop".equals(skin) ? 1.5f * d : 0));
             float w = s, h = s;
             p.setColor(color);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
             if (kind == 0) {
-                float ax = 5.5f * d;
+                float ax = 5f * d;
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(1.6f * d);
-                cv.drawLine(ax, 3 * d, ax, h - 3 * d, p);
-                float[] ys = {5.5f * d, h / 2f, h - 5.5f * d};
+                p.setStrokeWidth(1.5f * d);
+                cv.drawLine(ax, 2.5f * d, ax, h - 2.5f * d, p);
+                float[] ys = {5f * d, h / 2f, h - 5f * d};
                 for (int i = 0; i < 3; i++) {
                     p.setStyle(Paint.Style.FILL);
-                    cv.drawCircle(ax, ys[i], (on && i == 0 ? 3.4f : 2.6f) * d, p);
+                    cv.drawCircle(ax, ys[i], (on && i == 0 ? 3.0f : 2.3f) * d, p);
                     p.setStyle(Paint.Style.STROKE);
-                    p.setStrokeWidth((on ? 2.4f : 2f) * d);
-                    cv.drawLine(ax + 6 * d, ys[i], w - (i == 1 ? 6 : 3) * d, ys[i], p);
+                    p.setStrokeWidth((on ? 2.1f : 1.75f) * d);
+                    cv.drawLine(ax + 5.2f * d, ys[i], w - (i == 1 ? 5.2f : 2.5f) * d, ys[i], p);
                 }
-            } else if (kind == 2) {   // 连环画：一幅小画（画框 + 太阳 + 山）
+            } else if (kind == 2) {   // 连环画：画框 + 太阳 + 山
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
-                cv.drawRoundRect(new RectF(2.5f * d, 4 * d, w - 2.5f * d, h - 4 * d), 3 * d, 3 * d, p);
+                p.setStrokeWidth((on ? 2.0f : 1.65f) * d);
+                cv.drawRoundRect(new RectF(2f * d, 3.5f * d, w - 2f * d, h - 3.5f * d), 3 * d, 3 * d, p);
                 p.setStyle(Paint.Style.FILL);
-                cv.drawCircle(w - 8 * d, 9 * d, 1.8f * d, p);
+                cv.drawCircle(w - 7f * d, 8f * d, 1.6f * d, p);
                 p.setStyle(Paint.Style.STROKE);
                 path.reset();
-                path.moveTo(5.5f * d, h - 7 * d);
-                path.lineTo(10 * d, h - 12.5f * d);
-                path.lineTo(13.5f * d, h - 9 * d);
-                path.lineTo(15.5f * d, h - 11 * d);
-                path.lineTo(18.5f * d, h - 7 * d);
+                path.moveTo(4.8f * d, h - 6.2f * d);
+                path.lineTo(8.8f * d, h - 11f * d);
+                path.lineTo(11.8f * d, h - 8f * d);
+                path.lineTo(13.6f * d, h - 9.8f * d);
+                path.lineTo(16.2f * d, h - 6.2f * d);
                 cv.drawPath(path, p);
-            } else if (kind == 3) {   // 我的：一个小人（头 + 肩）
+            } else if (kind == 3) {   // 我的：头 + 肩
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
-                cv.drawCircle(w / 2f, 8.2f * d, 3.9f * d, p);
+                p.setStrokeWidth((on ? 2.0f : 1.65f) * d);
+                cv.drawCircle(w / 2f, 7.2f * d, 3.4f * d, p);
                 path.reset();
-                path.moveTo(4.6f * d, h - 3.4f * d);
-                path.cubicTo(4.6f * d, h - 9.6f * d, w - 4.6f * d, h - 9.6f * d, w - 4.6f * d, h - 3.4f * d);
+                path.moveTo(4f * d, h - 3f * d);
+                path.cubicTo(4f * d, h - 8.4f * d, w - 4f * d, h - 8.4f * d, w - 4f * d, h - 3f * d);
                 cv.drawPath(path, p);
             } else {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth((on ? 2.2f : 1.8f) * d);
-                float r = Math.min(w, h) / 2f - 2.5f * d;
+                p.setStrokeWidth((on ? 2.0f : 1.65f) * d);
+                float r = Math.min(w, h) / 2f - 2.2f * d;
                 cv.drawCircle(w / 2f, h / 2f, r, p);
                 path.reset();
                 float cy = h / 2f, x0 = w / 2f - r * 0.62f;
@@ -451,9 +466,9 @@ public class MainActivity extends Activity {
             if (dot != 0) {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(bgc);
-                cv.drawCircle(W / 2f + 12 * d, 6 * d, 6f * d, p);
+                cv.drawCircle(W / 2f + 11 * d, 5.5f * d, 5.5f * d, p);
                 p.setColor(dot);
-                cv.drawCircle(W / 2f + 12 * d, 6 * d, 4.5f * d, p);
+                cv.drawCircle(W / 2f + 11 * d, 5.5f * d, 4f * d, p);
             }
         }
     }
@@ -617,6 +632,27 @@ public class MainActivity extends Activity {
                         @Override public void run() {
                             if (isFinishing() || isDestroyed()) return;
                             lastTab = T_STATUS;
+                            recreate();
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    /** 切换全局皮肤：swiss（瑞士精工）/ aurora（液态极光）/ pop（波普画报）。写进 config.json 并刷新小组件与外壳。 */
+    private void setSkin(final String raw) {
+        final String skin = "aurora".equals(raw) ? "aurora" : "pop".equals(raw) ? "pop" : "swiss";
+        final Context app = getApplicationContext();
+        try {
+            act.execute(new Runnable() {
+                @Override public void run() {
+                    try { ConfigWatch.patchConfig(app, new JSONObject().put("ui_skin", skin), "ui", null); } catch (Throwable ignored) { }
+                    try { StoryWidget.refresh(app); } catch (Throwable ignored) { }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            lastTab = tab;
                             recreate();
                         }
                     });
@@ -1780,47 +1816,57 @@ public class MainActivity extends Activity {
 
         final Activity act;
         final float density;
+        final String skin;
         final boolean dark;
-        // 调色板（浅色/深色各一套，构造时选定）
+        // 调色板（瑞士精工 / 液态极光 / 波普画报三套，构造时按 skinOf 选定）
         int bg, surface, surface2, line, line2, text, sub, primary, onPrimary, accent;
         int ok, okFill, okSoft, warn, warnFill, warnSoft, bad, badFill, badSoft, orange, orangeSoft, off, thumb;
         int divider, track, orangeFill, okBanner, badBanner;   // 卡片内分隔线、电量条轨道、橙色竖条、横幅底色
+        int tabBg, tabActive, tabInactive, tabLine, tabPress;  // 底部标签栏配色（波普风使用深黑底栏 + 荧光黄激活）
 
         Ui(Activity a) {
             act = a;
             density = a.getResources().getDisplayMetrics().density;
-            boolean holo = "holo".equals(MeView.skinOf(a.getApplicationContext()));   // 喜欢科幻风的人：整个外壳跟着用全息深色
-            dark = holo || isDark(a);
-            if (holo) {
-                bg = 0xFF030915; surface = 0xFF071326; surface2 = 0xFF0E2242; line = 0xFF16325C; line2 = 0xFF2C5A8C;
-                text = 0xFFE6F6FF; sub = 0xFF8FB2C8; primary = 0xFF19B8FF; onPrimary = 0xFF031018; accent = 0xFF62E6FF;
-                ok = 0xFF62E6FF; okFill = 0xFF1487C4; okSoft = 0xFF0A2440;
-                warn = 0xFFFFB454; warnFill = 0xFFE8962A; warnSoft = 0xFF33240F;
-                bad = 0xFFFF8A96; badFill = 0xFFD9485A; badSoft = 0xFF3A1622;
-                orange = 0xFFFFB454; orangeSoft = 0xFF33240F; off = 0xFF27405F; thumb = 0xFFE3F2FA;
-                divider = line; track = surface2; orangeFill = orange; okBanner = okFill; badBanner = badFill;
-            } else if (dark) {
-                bg = 0xFF0D1417; surface = 0xFF162126; surface2 = 0xFF1F2D33; line = 0xFF2A3A41; line2 = 0xFF4A5C63;
-                text = 0xFFE8EFF1; sub = 0xFFA7B6BB; primary = 0xFF2A8394; onPrimary = 0xFFFFFFFF; accent = 0xFF7CCBD6;
-                ok = 0xFF5BD18B; okFill = 0xFF2B9A5A; okSoft = 0xFF173326;
-                warn = 0xFFF2B93B; warnFill = 0xFFE8A317; warnSoft = 0xFF3A3018;
-                bad = 0xFFFF8080; badFill = 0xFFD64545; badSoft = 0xFF3A1F22;
-                orange = 0xFFFFA45C; orangeSoft = 0xFF3A2A1A; off = 0xFF43535A; thumb = 0xFFE3EAEC;
-                divider = line; track = surface2; orangeFill = orange; okBanner = okFill; badBanner = badFill;
+            skin = MeView.skinOf(a.getApplicationContext());
+            dark = "aurora".equals(skin);
+            if ("aurora".equals(skin)) {
+                bg = 0xFF0F0B21; surface = 0xFF1A1436; surface2 = 0xFF261E4A; line = 0xFF33295E; line2 = 0xFF4D3F85;
+                text = 0xFFFFFFFF; sub = 0xFFA9B6D9; primary = 0xFFFF7EB6; onPrimary = 0xFF1A0816; accent = 0xFF64E8FF;
+                ok = 0xFF5EF2B6; okFill = 0xFF10B981; okSoft = 0xFF112E2D;
+                warn = 0xFFFFD166; warnFill = 0xFFF59E0B; warnSoft = 0xFF342718;
+                bad = 0xFFFF8FA3; badFill = 0xFFF43F5E; badSoft = 0xFF3A1628;
+                orange = 0xFFFFD166; orangeSoft = 0xFF342718; off = 0xFF433A6B; thumb = 0xFFFFFFFF;
+                divider = 0xFF2B2252; track = 0xFF261E4A; orangeFill = 0xFFFFD166; okBanner = 0xFF0F8B6D; badBanner = 0xFFE11D48;
+                tabBg = 0xFF15102E; tabActive = 0xFFFF7EB6; tabInactive = 0xFF8B97BD; tabLine = 0xFF2B2252; tabPress = 0xFF231B45;
+            } else if ("pop".equals(skin)) {
+                bg = 0xFFFAF7F0; surface = 0xFFFFFFFF; surface2 = 0xFFF0ECE1; line = 0xFF141414; line2 = 0xFF141414;
+                text = 0xFF111111; sub = 0xFF525252; primary = 0xFF2447F9; onPrimary = 0xFFFFFFFF; accent = 0xFF2447F9;
+                ok = 0xFF00875A; okFill = 0xFF00A86B; okSoft = 0xFFE5FF52;
+                warn = 0xFFC2410C; warnFill = 0xFFFF4D29; warnSoft = 0xFFFFE5DC;
+                bad = 0xFFD92D20; badFill = 0xFFFF3B30; badSoft = 0xFFFFE4E2;
+                orange = 0xFFFF4D29; orangeSoft = 0xFFFFE5DC; off = 0xFF737373; thumb = 0xFFFFFFFF;
+                divider = 0xFF141414; track = 0xFFE5E0D5; orangeFill = 0xFFFF4D29; okBanner = 0xFF141414; badBanner = 0xFFFF4D29;
+                tabBg = 0xFF141414; tabActive = 0xFFE5FF52; tabInactive = 0xFFA3A3A3; tabLine = 0xFF141414; tabPress = 0xFF262626;
             } else {
-                // 浅色：边线、次要字、开关关闭态都按白底上的对比度调过（文字 ≥4.5:1，边线/关闭态轨道 ≥1.5:1 / 2.9:1）
-                bg = 0xFFF3F5F6; surface = 0xFFFFFFFF; surface2 = 0xFFE8EDEF; line = 0xFFC9D1D5; line2 = 0xFF9AA7AC;
-                text = 0xFF182226; sub = 0xFF5A666B; primary = 0xFF0F3D4A; onPrimary = 0xFFFFFFFF; accent = 0xFF1F6F7A;
-                ok = 0xFF167A43; okFill = 0xFF2E9E5B; okSoft = 0xFFE1F3E8;
-                warn = 0xFF9A5A00; warnFill = 0xFFE8A317; warnSoft = 0xFFFCF1D9;
-                bad = 0xFFB83232; badFill = 0xFFD64545; badSoft = 0xFFFBE9E9;
-                orange = 0xFFA94700; orangeSoft = 0xFFFDEBDD; off = 0xFF8E9BA0; thumb = 0xFFFFFFFF;
-                divider = 0xFFE1E6E8; track = 0xFFDDE3E6; orangeFill = 0xFFE8710A; okBanner = 0xFF26894F; badBanner = 0xFFC93B3B;
+                // 瑞士精工（主默认）：极净冷白底、细线卡、克莱因蓝主色与信号橙点缀
+                bg = 0xFFFAFAFA; surface = 0xFFFFFFFF; surface2 = 0xFFF3F4F6; line = 0xFFE6E8EE; line2 = 0xFFCFD4DF;
+                text = 0xFF0F1115; sub = 0xFF5E6470; primary = 0xFF1D4ED8; onPrimary = 0xFFFFFFFF; accent = 0xFF1D4ED8;
+                ok = 0xFF15803D; okFill = 0xFF16A34A; okSoft = 0xFFDCFCE7;
+                warn = 0xFFC2410C; warnFill = 0xFFEA580C; warnSoft = 0xFFFFEDD5;
+                bad = 0xFFB91C1C; badFill = 0xFFDC2626; badSoft = 0xFFFEE2E2;
+                orange = 0xFFEA580C; orangeSoft = 0xFFFFEDD5; off = 0xFF9CA3AF; thumb = 0xFFFFFFFF;
+                divider = 0xFFE6E8EE; track = 0xFFE5E7EB; orangeFill = 0xFFEA580C; okBanner = 0xFF15803D; badBanner = 0xFFDC2626;
+                tabBg = 0xFFFFFFFF; tabActive = 0xFF1D4ED8; tabInactive = 0xFF6B7280; tabLine = 0xFFE6E8EE; tabPress = 0xFFF3F4F6;
             }
         }
 
         static boolean isDark(Context c) {
             return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        }
+
+        private static boolean isLightColor(int c) {
+            int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+            return (r * 299 + g * 587 + b * 114) / 1000 >= 145;
         }
 
         int dp(float v) { return (int) (v * density + 0.5f); }
@@ -1852,7 +1898,9 @@ public class MainActivity extends Activity {
                     WindowInsetsController c = w.getInsetsController();
                     if (c != null) {
                         int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                        c.setSystemBarsAppearance(dark ? 0 : m, m);
+                        int flags = (isLightColor(status) ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
+                                | (isLightColor(nav) ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0);
+                        c.setSystemBarsAppearance(flags, m);
                     }
                 }
             } catch (Throwable ignored) { }
@@ -1924,7 +1972,9 @@ public class MainActivity extends Activity {
 
         LinearLayout card() {
             LinearLayout c = vbox();
-            c.setBackground(shape(surface, line, 1, 16));
+            float strokeDp = "pop".equals(skin) ? 1.5f : 1f;
+            float radDp = "aurora".equals(skin) ? 20f : "pop".equals(skin) ? 14f : 12f;
+            c.setBackground(shape(surface, line, strokeDp, radDp));
             c.setPadding(dp(16), dp(12), dp(16), dp(12));
             return c;
         }

@@ -45,12 +45,13 @@
 
   {{#first_time}}
   <section class="card route" aria-label="今天的时间分布">
-    <div class="card-head"><h2>今日航线</h2><small>24H ROUTE</small></div>
-    <div class="track">
+    <div class="card-head"><h2>今日航线</h2><small>24H ROUTE · 点节点看瞬间</small></div>
+    <div class="track" id="route-track">
       <span class="track-line"></span>
-      {{#panels}}{{#has_time}}<i class="dot" style="left:{{day_pct}}%"><em>{{time}}</em></i>{{/has_time}}{{/panels}}
+      {{#panels}}{{#has_time}}<button type="button" class="dot" data-n="{{n}}" data-time="{{time}}" data-cap="{{caption}}" style="left:{{day_pct}}%"><em>{{time}}</em></button>{{/has_time}}{{/panels}}
     </div>
     <div class="scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+    <div class="route-peek" id="route-peek" hidden></div>
   </section>
   {{/first_time}}
 
@@ -60,7 +61,7 @@
         <div class="card-head"><h2>今天发生的事</h2><small>FLIGHT LOG</small></div>
         <ol class="log">
           {{#panels}}
-          <li class="entry">
+          <li class="entry" id="seg-{{n}}">
             <div class="entry-rail"><span class="entry-n">{{n}}</span></div>
             <div class="entry-body">
               {{#time}}<time>{{time}}</time>{{/time}}

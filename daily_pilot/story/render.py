@@ -513,26 +513,36 @@ def with_motion(page: str, mode: str | None = None) -> str:
 
 
 PLAY_ENTRY = (
-    # a little room at the very end of the page, so the floating button never sits on top of the page's last lines
-    '<div aria-hidden="true" style="height:68px"></div>'
-    '<a href="{href}" aria-label="把这一天放映一遍" style="position:fixed;left:14px;bottom:18px;z-index:55;display:inline-flex;'
-    "align-items:center;gap:7px;height:42px;padding:0 17px 0 14px;border-radius:999px;background:rgba(18,20,28,.84);color:#fff;"
-    "font:700 14px/1 -apple-system,BlinkMacSystemFont,'PingFang SC','HarmonyOS Sans SC','Noto Sans SC','Microsoft YaHei',sans-serif;"
-    'text-decoration:none;letter-spacing:.04em;box-shadow:0 6px 18px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.16) inset;'
-    '-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)">'
-    '<svg width="13" height="14" viewBox="0 0 13 14" aria-hidden="true"><path d="M1.5 1.2v11.6L12 7z" fill="#fff"/></svg>放映</a>'
+    # 底部居中统一极简悬浮胶囊（整合放映 + 海报），替代旧版左下黑+右下蓝左右打架遮挡画面
+    '<div aria-hidden="true" style="height:74px"></div>'
+    '<div class="dp-float-dock" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:55;display:inline-flex;'
+    'align-items:center;gap:4px;padding:4px;border-radius:999px;background:rgba(15,17,24,.84);color:#fff;'
+    'box-shadow:0 12px 30px -6px rgba(0,0,0,.38),0 0 0 1px rgba(255,255,255,.14) inset;'
+    '-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)">'
+    '<a href="{href}" aria-label="把这一天放映一遍" style="display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 15px 0 13px;'
+    "border-radius:999px;background:rgba(255,255,255,.14);color:#fff;font:700 13px/1 -apple-system,BlinkMacSystemFont,'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',sans-serif;"
+    'text-decoration:none;letter-spacing:.03em;white-space:nowrap">'
+    '<svg width="11" height="12" viewBox="0 0 13 14" aria-hidden="true"><path d="M1.5 1.2v11.6L12 7z" fill="#fff"/></svg>放映</a>'
+    '{poster_btn}</div>'
     # a page shown as a small live preview (the gallery) does not need the button
-    # (no braces in here: this string goes through str.format)
     "<script>if(window.self!==window.top)for(var a=document.currentScript.previousElementSibling,i=0;i<2&&a;i++,a=a.previousElementSibling)"
     "a.style.display='none'</script>"
 )
 
+POSTER_BTN_TMPL = (
+    '<a href="{poster_href}" aria-label="生成今日海报" style="display:inline-flex;align-items:center;height:36px;padding:0 14px;'
+    "border-radius:999px;color:rgba(255,255,255,.92);font:700 13px/1 -apple-system,BlinkMacSystemFont,'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',sans-serif;"
+    'text-decoration:none;letter-spacing:.02em;white-space:nowrap">海报</a>'
+)
 
-def with_play_entry(page: str, href: str) -> str:
-    """Every look gets the same small floating button that plays the day (bottom left; the phone app's own
-    poster button sits bottom right)."""
+
+def with_play_entry(page: str, href: str, poster_href: str = "") -> str:
+    """Every look gets one centered floating glass pill for play + poster (no more clashing left/right buttons)."""
     i = page.rfind("</body>")
-    return page if i < 0 or not href else page[:i] + PLAY_ENTRY.format(href=html.escape(href, quote=True)) + page[i:]
+    if i < 0 or not href:
+        return page
+    pbtn = POSTER_BTN_TMPL.format(poster_href=html.escape(poster_href, quote=True)) if poster_href else ""
+    return page[:i] + PLAY_ENTRY.format(href=html.escape(href, quote=True), poster_btn=pbtn) + page[i:]
 
 
 SHARED_DIR = BUILTIN_THEMES_DIR / "_shared"
@@ -574,7 +584,7 @@ def render_day_html(
         return with_credit(page)
     if meta.get("plays_itself"):  # the pixel town replays the day on its own map: a second "play" button only confuses
         return page
-    return with_play_entry(page, (nav or {}).get("play_href", ""))
+    return with_play_entry(page, (nav or {}).get("play_href", ""), (nav or {}).get("poster_href", ""))
 
 
 # ---------------------------------------------------------------------------------------
@@ -675,6 +685,7 @@ def _nav_for(root: Path, day: str, theme_id: str, in_theme_dir: bool) -> dict[st
         "album_href": f"{up}index.html",
         "gallery_href": f"{up}gallery.html",
         "play_href": f"{up}play/{day}.html" if _playable(root, day) else "",
+        "poster_href": f"{up}poster/{day}.html" if _playable(root, day) else "",
         # "the full record" is the pro look of the same day; the pro page itself has nowhere deeper to go
         "detail_href": theme_hrefs.get(PRO_THEME, "") if theme_id != PRO_THEME else "",
         "theme_hrefs": theme_hrefs,

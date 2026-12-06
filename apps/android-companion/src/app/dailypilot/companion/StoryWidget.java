@@ -73,12 +73,14 @@ public final class StoryWidget extends AppWidgetProvider {
     static RemoteViews build(Context c) {
         RemoteViews rv = new RemoteViews(c.getPackageName(), id(c, "widget_story", "layout"));
         int root = id(c, "w_root", "id"), pic = id(c, "w_pic", "id"), kicker = id(c, "w_kicker", "id"), title = id(c, "w_title", "id"), todo = id(c, "w_todo", "id");
-        boolean holo = "holo".equals(MeView.skinOf(c));
-        rv.setInt(root, "setBackgroundResource", id(c, holo ? "widget_bg_holo" : "widget_bg_paper", "drawable"));
-        rv.setInt(todo, "setBackgroundResource", id(c, holo ? "widget_chip_holo" : "widget_chip_paper", "drawable"));
-        rv.setTextColor(kicker, holo ? 0xFF8DB1C9 : 0xFF9A7B5F);
-        rv.setTextColor(title, holo ? 0xFFE8F7FF : 0xFF3A2A20);
-        rv.setTextColor(todo, holo ? 0xFFFFC777 : 0xFFA1500F);
+        String skin = MeView.skinOf(c);
+        boolean aurora = "aurora".equals(skin);
+        boolean pop = "pop".equals(skin);
+        rv.setInt(root, "setBackgroundResource", id(c, aurora ? "widget_bg_holo" : pop ? "widget_bg_pop" : "widget_bg_paper", "drawable"));
+        rv.setInt(todo, "setBackgroundResource", id(c, aurora ? "widget_chip_holo" : pop ? "widget_chip_pop" : "widget_chip_paper", "drawable"));
+        rv.setTextColor(kicker, aurora ? 0xFFA9B6D9 : pop ? 0xFF525252 : 0xFF5E6470);
+        rv.setTextColor(title, aurora ? 0xFFFFFFFF : pop ? 0xFF111111 : 0xFF0F1115);
+        rv.setTextColor(todo, aurora ? 0xFF64E8FF : pop ? 0xFF111111 : 0xFF1D4ED8);
 
         JSONObject info = StoryView.latestInfo(c);
         String day = StoryView.latestDay(c);

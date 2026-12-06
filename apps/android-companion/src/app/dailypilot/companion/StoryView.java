@@ -11,7 +11,6 @@ import android.provider.MediaStore;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 import java.io.OutputStream;
-import java.util.regex.Matcher;
 import android.graphics.drawable.GradientDrawable;
 import android.app.Activity;
 import android.content.Context;
@@ -55,10 +54,7 @@ final class StoryView {
     private final FrameLayout root;
     private final LinearLayout empty;
     private WebView web;
-    private static final Pattern DAY_URL = Pattern.compile("/story/(?:[a-z_]+/)?(\\d{4}-\\d{2}-\\d{2})\\.html$");
     private TextView demoPill;      // 演示模式下浮在页面底部的小字「示例内容」，出现几秒后自己淡出
-    private TextView posterBtn;     // 看某一天时右下角的「海报」：打开这一天的一屏海报（可存相册、可分享）
-    private String posterRel = "";  // 当前这一天的海报在 story/ 里的相对路径；不在看某一天时为空
 
     /** 放映页要占满整屏：进了放映页请外面把底部标签栏收起来，离开再放回来。 */
     interface Chrome { void immersive(boolean on); }
@@ -169,8 +165,8 @@ final class StoryView {
         }
     }
 
-    /** 换了一页：正在看某一天、而且这一天有海报时，右下角亮出「海报」按钮；别的页面收起来。 */
-    private void onPage(String url) {
+    /** 换了一页：放映页隐藏底栏；多皮肤回顾/画册/海报/放映页同步 App 当前皮肤（swiss / aurora / pop）。 */
+    private void onPage(WebView v, String url, boolean finished) {
         try {
             boolean play = url != null && url.contains("/story/play/");
             if (play != immersive) {
@@ -178,42 +174,17 @@ final class StoryView {
                 if (chrome != null) chrome.immersive(play);
             }
         } catch (Throwable ignored) { }
-        try {
-            String rel = "";
-            if (url != null) {
-                Matcher m = DAY_URL.matcher(Uri.parse(url).getPath() == null ? "" : Uri.parse(url).getPath());
-                boolean isPoster = url.contains("/story/poster/") || url.contains("/story/play/");   // 海报页、放映页自己不再挂「海报」按钮
-                if (!isPoster && m.find() && new File(new File(dir(act), "poster"), m.group(1) + ".html").isFile()) rel = "poster/" + m.group(1) + ".html";
-            }
-            posterRel = rel;
-            if (rel.isEmpty()) {
-                if (posterBtn != null) posterBtn.setVisibility(View.GONE);
-                return;
-            }
-            if (posterBtn == null) {
-                posterBtn = new TextView(act);
-                posterBtn.setText("海报");
-                posterBtn.setTextSize(14);
-                posterBtn.setTypeface(posterBtn.getTypeface(), android.graphics.Typeface.BOLD);
-                posterBtn.setGravity(Gravity.CENTER);
-                posterBtn.setTextColor(ui.onPrimary);
-                posterBtn.setPadding(ui.dp(18), 0, ui.dp(18), 0);
-                GradientDrawable g = new GradientDrawable();
-                g.setColor(ui.primary);
-                g.setCornerRadius(ui.dp(999));
-                posterBtn.setBackground(g);
-                posterBtn.setElevation(ui.dp(6));
-                posterBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { if (!posterRel.isEmpty()) open(posterRel); }
-                });
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(42), Gravity.BOTTOM | Gravity.END);
-                lp.bottomMargin = ui.dp(18);
-                lp.rightMargin = ui.dp(16);
-                root.addView(posterBtn, lp);
-            }
-            posterBtn.setVisibility(View.VISIBLE);
-            posterBtn.bringToFront();
-        } catch (Throwable ignored) { }
+        if (finished && v != null && url != null) {
+            try {
+                boolean multiSkin = url.contains("/story/week/") || url.contains("/story/month/")
+                        || url.contains("/story/poster/") || url.contains("/story/play/")
+                        || url.endsWith("/story/index.html") || url.endsWith("/story/people.html");
+                if (multiSkin) {
+                    String sk = MeView.skinOf(act.getApplicationContext());
+                    v.evaluateJavascript("document.documentElement.setAttribute('data-skin','" + sk + "');var s=document.getElementById('stage');if(s)s.setAttribute('data-skin','" + sk + "');", null);
+                }
+            } catch (Throwable ignored) { }
+        }
     }
 
     /** 给海报页的接口：把海报那一块存成图片放进相册，或者直接交给系统的分享。 */
@@ -285,7 +256,7 @@ final class StoryView {
             g.setCornerRadius(ui.dp(999));
             demoPill.setBackground(g);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            lp.bottomMargin = ui.dp(70);
+            lp.bottomMargin = ui.dp(82);
             root.addView(demoPill, lp);
         }
         demoPill.animate().cancel();
@@ -357,9 +328,9 @@ final class StoryView {
         base = b;
         web.addJavascriptInterface(new AppBridge(), "DPApp");   // 只给本机 story/ 目录里的页面用：存海报
         web.setWebViewClient(new WebViewClient() {
-            @Override public void onPageFinished(WebView v, String url) { onPage(url); }
+            @Override public void onPageFinished(WebView v, String url) { onPage(v, url, true); }
 
-            @Override public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) { onPage(url); }
+            @Override public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) { onPage(v, url, false); }
 
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 return route(v, req == null ? null : req.getUrl(), base);

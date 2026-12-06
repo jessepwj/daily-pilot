@@ -6,10 +6,12 @@
   --num:"Arial Black","Helvetica Neue",Impact,"PingFang SC",sans-serif;
   color-scheme:light;
 }
-[data-skin="clean"]{ --bg:#FBFAF7; --card:#FFFFFF; --ink:#1B1B1A; --sub:#77756F; --brand:#1F5F5B; --accent:#C2552D; --note:#F4F1E8; --page:#ECEAE4;
+[data-skin="clean"],[data-skin="swiss"]{ --bg:#FAFAFA; --card:#FFFFFF; --ink:#0F1115; --sub:#5E6470; --brand:#1D4ED8; --accent:#EA580C; --note:#F3F4F6; --page:#EFEFF2;
   --num:"SF Pro Display","Helvetica Neue","PingFang SC",sans-serif }
-[data-skin="holo"]{ --bg:#030915; --card:#071326; --ink:#E8F7FF; --sub:#8DB1C9; --brand:#62E6FF; --accent:#FFB454; --note:rgba(255,180,84,.1); --page:#01040B;
-  --num:"DIN Alternate","Bahnschrift","SF Pro Display","Helvetica Neue",sans-serif; color-scheme:dark }
+[data-skin="holo"],[data-skin="aurora"]{ --bg:#0F0B21; --card:rgba(255,255,255,.10); --ink:#FFFFFF; --sub:rgba(235,241,255,.76); --brand:#FF7EB6; --accent:#64E8FF; --note:rgba(100,232,255,.14); --page:#070512;
+  --num:"SF Pro Display","DIN Alternate","Helvetica Neue",sans-serif; color-scheme:dark }
+[data-skin="pop"]{ --bg:#FAF7F0; --card:#FFFFFF; --ink:#111111; --sub:#525252; --brand:#2447F9; --accent:#FF4D29; --note:#E5FF52; --page:#EAE5D9;
+  --num:"Arial Black","SF Pro Display","PingFang SC",sans-serif; color-scheme:light }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{display:flex;flex-direction:column;align-items:center;background:var(--page);color:var(--ink);font-family:var(--zh);-webkit-font-smoothing:antialiased;overflow:hidden}
