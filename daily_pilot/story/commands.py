@@ -62,6 +62,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     rd = st.add_parser("render", help="按已保存的内容重画某一天；或用 --input 直接从一份整理结果画出来")
     rd.add_argument("--date", default=None)
     rd.add_argument("--input", default=None, help="整理结果 JSON（字符串或文件路径，格式同 `record publish`）")
+    rd.add_argument("--material", default=None,
+                    help="这一天的素材或日记（文本文件）：给了就按它核对对白、说话人和时刻，对不上的删掉；不给只抹掉号码")
     st.add_parser("rebuild", help="把所有日子和画册首页全部重画一遍")
 
     ex = st.add_parser("export", help="导出某一天：一个可以单独发给别人的网页文件，或一张长图")
@@ -518,7 +520,14 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
 
     if cmd == "render":
         if args.input:
-            return publish_story(root, _load_json(args.input))
+            from daily_pilot.story.checks import check_story
+
+            material = ""
+            if args.material:
+                mp = Path(args.material).expanduser()
+                material = mp.read_text(encoding="utf-8") if mp.is_file() else ""
+            payload, checks = check_story(_load_json(args.input), material)
+            return {**publish_story(root, payload), "story_checks": checks}
         day = _latest_day(root, args.date)
         if not day or day not in list_days(root):
             return {"ok": False, "code": "ERR_NO_STORY", "error": "这一天还没有连环画。先整理并发布这一天（`daily-pilot record publish`）。"}

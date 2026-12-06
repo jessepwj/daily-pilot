@@ -220,7 +220,15 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         try:
             wx_raw = json.loads(wx_file.read_text(encoding="utf-8"))
             for c in wx_raw.get("chats", [])[:30]:
-                msgs = [f"[{m['time'][11:16]}] {m['text']}" for m in c.get("messages", [])[-40:]]
+                # who said it: without this the organizer cannot tell the user's words from the other side's, and
+                # puts lines in the wrong mouth. One-to-one chats often leave the other side's sender empty.
+                other = "" if c.get("is_group") else str(c.get("display_name") or "")
+
+                def _who(m: dict[str, Any], other: str = other) -> str:
+                    return "我" if m.get("from_me") else str(m.get("sender") or other)
+
+                msgs = [f"[{m['time'][11:16]}] {_who(m)}：{m['text']}" if _who(m) else f"[{m['time'][11:16]}] {m['text']}"
+                        for m in c.get("messages", [])[-40:]]
                 wx_chats.append({
                     "chat": c.get("display_name", c.get("username", "")),
                     "is_group": c.get("is_group", False),
@@ -317,6 +325,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.append("")
     if wx_chats:
         md_lines.append("## 微信聊天摘录")
+        md_lines.append("（每条前面写着是谁说的，「我」是用户本人。）")
         for c in wx_chats:
             tag = "群聊" if c["is_group"] else "私聊"
             md_lines.append(f"### {c['chat']}（{tag}，{c['count']} 条）")
