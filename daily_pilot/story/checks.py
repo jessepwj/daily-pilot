@@ -72,7 +72,11 @@ _LAZY_NAME = _NAME + "?"                     # shortest name first, so 「他只
 _IMMEDIATE_VERB = re.compile(rf"(对方|本人|{_LAZY_NAME}){_CLOCK}\s*{_VERB}\s*$")     # 「本人说」「本人 17:44 已回」「对方说」
 _IMMEDIATE_COLON = re.compile(rf"(对方|本人|{_LAZY_NAME})(?:（[^）]*）)?\s*[：:]\s*$")
 _PRONOUNS = {"他", "她", "他们", "她们", "对面", "那边"}      # in a day written about the user (本人), "he/she" is someone else
-_REPLY_TO = re.compile(r"^(?:回绝|回复|答复|告诉|拒绝|提醒|通知|回)\S")        # 「回绝啊哦：」: the user answering 啊哦
+_REPLY_TO = re.compile(r"^(?:回绝|回复|答复|拒绝)\S")        # 「09:40 回绝啊哦：」 in a written-up day: the user answering 啊哦
+_CHAT_LINE = re.compile(r"^\s*[-*]\s*\[\d{1,2}[:：]\d{2}")    # 「- [14:02] 名字：…」: a chat line names its writer, nothing to guess
+_SELF_TO = re.compile(rf"^(?:本人|我)(?:对|向|跟|给|和)(\S{{1,8}}?){_VERB}$")   # 「本人对何齐说」「我跟他说」
+_SELF_ANSWERS = re.compile(r"^(?:本人|我)(?:回复|答复|告诉|回|问)(\S{1,8})$")
+_HEARD = re.compile(r"说|回|问|答|讲|听|看|收|告|转|念|喊|叫|读")   # someone else speaking, heard or passed on
 _CLAUSE_HEAD = re.compile(r"^[\s\-*>]*(?:\[[^\]]*\]\s*)?(?:\d{1,2}[:：]\d{2}(?:\s*[–\-~]\s*\d{1,2}[:：]\d{2})?\s*)?\**")
 _LINE_LABEL = re.compile(
     rf"^\s*(?:[-*]\s*)?(?:\[[^\]]*\]\s*)?(?:\d{{1,2}}[:：]\d{{2}}(?:\s*[–\-~]\s*\d{{1,2}}[:：]\d{{2}})?\s*)?\**({_NAME})\**(?:（[^）]*）)?\s*[：:]")
@@ -86,6 +90,9 @@ def _label(name: str) -> str:
         return "self"
     if name in OTHER_SIDE or name in _PRONOUNS:
         return "other"
+    for mine in ("我的", "我"):                  # 「我妈说」「我的老板：」: the person is 妈 / 老板 (matched against 妈妈 / 老板)
+        if name.startswith(mine) and len(name) > len(mine) and not name.startswith("我们"):
+            return name[len(mine):]
     return name
 
 
@@ -100,15 +107,21 @@ def _speaker(line: str, at: int) -> str:
     before = line[:at].rstrip("「『\"“ ")
     # the clause the words belong to, without the list mark, time and bold: 「本人批准阶段 A 发布」「回绝啊哦」「何齐」
     clause = _CLAUSE_HEAD.sub("", re.split(r"[，,。；;！!？?]", before)[-1]).rstrip("：: ")
+    diary = not _CHAT_LINE.match(line)
+    m = _SELF_TO.match(clause)
+    if diary and m and not _HEARD.search(m.group(1)):
+        return "self"                                   # 「本人对何齐说」「我跟他说」: the user speaking to someone
+    m = _SELF_ANSWERS.match(clause)
+    if diary and m and not _HEARD.search(m.group(1)):
+        return "self"                                   # 「本人回何齐：」「本人问刘华生：」; not 「本人回头听李姐说」
     for rx in (_IMMEDIATE_VERB, _IMMEDIATE_COLON):
         m = rx.search(before[-20:])
         if m:
             who = _label(m.group(1))
-            if who and who not in ("self", "other"):
-                if clause.startswith(("本人", "我")) and not m.group(1).startswith(("本人", "我")):
-                    return "self"                       # 「本人批准阶段 A 发布：」「本人对何齐说」: the user is speaking
-                if clause.startswith("对方") and not m.group(1).startswith("对方"):
-                    return "other"
+            if diary and who and who not in ("self", "other"):
+                if (rx is _IMMEDIATE_COLON and clause.startswith("本人") and not m.group(1).startswith("本人")
+                        and not _HEARD.search(clause[2:])):
+                    return "self"                       # 「本人批准阶段 A 发布：」; not 「本人听到李姐说：」
                 if clause.startswith(m.group(1)) and _REPLY_TO.match(m.group(1)):
                     return "self"                       # 「回绝啊哦：」 has no subject: the user answering 啊哦
             if who:
@@ -135,14 +148,28 @@ def _quote_sources(say: str, lines: list[str]) -> list[str] | None:
                 continue
         else:
             # a short line must be whole utterances: one piece between punctuation, or a few in a row (「好的，收到」)
+            if n not in _norm(line):
+                continue
             parts = [_norm(p) for p in re.split(r"[，,。.！!？?；;：:「」『』\[\]【】/|…\n]+", line)]
-            if not any("".join(parts[i:j]) == n for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
-                       if len("".join(parts[i:j - 1])) < len(n)):
+            if not _whole_run(parts, n):
                 continue
         # where in the raw line the words start: the first raw position whose normalised prefix reaches them
         raw_at = _raw_index(line, n)
         found.append(_speaker(line, raw_at) if raw_at >= 0 else "")
     return found or None
+
+
+def _whole_run(parts: list[str], n: str) -> bool:
+    """`n` is one piece, or a few pieces in a row, of `parts` (pieces of a line between punctuation)."""
+    for i in range(len(parts)):
+        acc = ""
+        for p in parts[i:]:
+            acc += p
+            if len(acc) >= len(n):
+                if acc == n:
+                    return True
+                break
+    return False
 
 
 def _raw_index(line: str, n: str) -> int:

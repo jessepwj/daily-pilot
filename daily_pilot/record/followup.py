@@ -959,7 +959,8 @@ def todos_json(root: Path, today: str | None = None) -> dict[str, Any]:
     recent = []
     for when, t, last in closed:
         recent.append({"id": t["id"], "text": short(t["text"]), "state": t["state"], "how": last["by"] if last else "",
-                       "on": when, "why": last["why"] if last else "", "back": _undo_to(log.get(t["id"], []))})
+                       "on": when, "why": last["why"] if last else "", "back": _undo_to(log.get(t["id"], [])),
+                       "money_or_promise": bool(t["money_or_promise"])})
 
     body: dict[str, Any] = {
         "schema": 1,

@@ -277,7 +277,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
       var a = eff[r.id];
       if (!a) return v.closed.push(r);
       if (a === 'done' || a === 'drop') return closedByMe(r, a);
-      var c = { id: r.id, text: r.text, day: '', who: '', note: '', due: '', why: '', stale: false, money_or_promise: false, reopened: true, no_auto: true };
+      var c = { id: r.id, text: r.text, day: '', who: '', note: '', due: '', why: '', stale: false, money_or_promise: !!r.money_or_promise, reopened: true, no_auto: true };
       /* 撤销了电脑那边关掉的：回到电脑说的那一栏（back）；老电脑端没有 back，就回「还没做完的事」 */
       c.state = a === 'wait' ? 'waiting' : a === 'reopen' && r.back ? r.back : 'open';
       v[c.state].push(c);

@@ -192,3 +192,30 @@ def test_how_a_written_up_day_says_who_spoke() -> None:
                        panel("跑通再找你吧", "你"), panel("直接可以安排发布了", "叶彬"), material=diary)
     assert [bool(p["say"]) for p in ps] == [True, True, True, True, True, False, False]
     assert len(notes) == 2
+
+
+def test_heard_from_someone_and_contacts_whose_names_look_like_words() -> None:
+    material = (
+        "- 10:00 本人听到李姐说「周五之前一定给你」\n"
+        "- 11:00 本人收到王总发「定金已转过去了」\n"
+        "- 12:00 本人对他说「这事明天再定吧」\n"
+        "- 13:00 我妈说「周末早点回来吃饭」\n"
+        "- [14:02] 回头客：老板这周还营业吗\n"
+        "- [14:05] 我的老板：报告下午给我就行\n"
+        "- 17:20 本人回何齐：「没有，去了天台山」。\n"
+        "- 17:30 本人回头听李姐说：「那就下周吧」\n"
+    )
+    ps, notes, _ = run(panel("周五之前一定给你", "李姐"), panel("定金已转过去了", "王总"), panel("这事明天再定吧", "你"),
+                       panel("周末早点回来吃饭", "妈妈"), panel("老板这周还营业吗", "回头客"), panel("报告下午给我就行", "我的老板"),
+                       panel("周五之前一定给你", "你"), panel("老板这周还营业吗", "你"),
+                       panel("没有，去了天台山", "你"), panel("那就下周吧", "李姐"), panel("那就下周吧", "你"), material=material)
+    assert [bool(p["say"]) for p in ps] == [True, True, True, True, True, True, False, False, True, True, False]
+    assert len(notes) == 3
+
+
+def test_a_long_transcript_line_is_checked_quickly() -> None:
+    import time
+    line = "[对方] " + "，".join(f"第{i}句话" for i in range(3000))
+    t0 = time.time()
+    run(panel("好的", "你"), panel("行吧", "你"), panel("第29句话", "对方"), material=line)
+    assert time.time() - t0 < 2
