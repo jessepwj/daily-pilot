@@ -218,31 +218,75 @@ def grant_permissions(
     }
 
 
-def lost_permissions(serial: str, pkg: str | None = None) -> list[str]:
-    """Runtime permissions the app should have but does not, for the phone's main user. Some phones (HyperOS)
-    take them all back after a restart: recording then stops without a word until someone grants them again."""
+# Added in 1.6.1 for the glasses: granted back only on phones where they were seen granted before (not pushed on
+# people who never gave them)
+_GLASSES_PERMISSIONS = {"android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.NEARBY_WIFI_DEVICES"}
+HEAL_RETRY_S = 6 * 3600
+
+
+def permission_state(serial: str, pkg: str | None = None) -> dict[str, Any] | None:
+    """The app's runtime permissions for the phone's main user: {"granted": [...], "taken": [...]}, where "taken"
+    are ours, for this Android version, not granted, and not turned off by the person (USER_SET / USER_FIXED).
+    None when it cannot be read. Some phones (HyperOS) take them all back after a restart, and recording then
+    stops without a word until someone grants them again."""
     pkg = pkg or load_config().get("phone", {}).get("app_package", APP_PACKAGE)
     out = run_adb(["shell", "dumpsys", "package", pkg], serial=serial, timeout=15).stdout or ""
     m = re.search(r"(?ms)^\s*User 0:.*?(?=^\s*User \d+:|\Z)", out)     # not a second space (Xiaomi's XSpace, user 999)
-    block = m.group(0) if m else ""
-    ours = {perm for perm, _, _ in RUNTIME_PERMISSIONS}
-    return sorted({p for p in re.findall(r"(android\.permission\.[A-Z_]+): granted=false", block) if p in ours})
+    if not m or "runtime permissions:" not in m.group(0):
+        return None
+    sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=serial, timeout=8).stdout.strip()
+    sdk = int(sdk_out) if sdk_out.isdigit() else 34
+    ours = {perm for perm, lo, hi in RUNTIME_PERMISSIONS if lo <= sdk <= hi}
+    granted, taken = [], []
+    for perm, ok, flags in re.findall(r"(android\.permission\.[A-Z_]+): granted=(true|false)(?:, flags=\[([^\]]*)\])?", m.group(0)):
+        if perm not in ours:
+            continue
+        if ok == "true":
+            granted.append(perm)
+        elif "USER_SET" not in flags and "USER_FIXED" not in flags:
+            taken.append(perm)
+    return {"granted": sorted(set(granted)), "taken": sorted(set(taken))}
+
+
+def lost_permissions(serial: str, pkg: str | None = None) -> list[str] | None:
+    """What a restart took back and should be granted again (None when it cannot be read)."""
+    st = permission_state(serial, pkg)
+    if st is None:
+        return None
+    seen = set(load_state().get("phone_permissions_seen") or [])
+    return [p for p in st["taken"] if p not in _GLASSES_PERMISSIONS or p in seen]
 
 
 def heal_permissions(serial: str | None = None) -> dict[str, Any]:
-    """Grant again whatever the phone took back (checked on every pull; nothing happens when all is in place)."""
-    target = resolve_target_serial(serial)
-    if not target.get("ok"):
-        return {"ok": False, "skipped": "no adb"}
-    dev_serial = target["serial"]
-    lost = lost_permissions(dev_serial)
+    """Grant again only what was taken back, only on this computer's own phone when adb already has it, and not
+    the same failure again within HEAL_RETRY_S (a phone that refuses `pm grant` would otherwise be asked every pull)."""
+    from daily_pilot.phone.adb import connected_registered_serial
+
+    dev_serial = serial or connected_registered_serial()
+    if not dev_serial:
+        return {"ok": True, "skipped": "no adb"}
+    pkg = load_config().get("phone", {}).get("app_package", APP_PACKAGE)
+    st = permission_state(dev_serial, pkg)
+    if st is None:
+        return {"ok": False, "error": "读不到 App 的权限（没装、或 dumpsys 出错）"}
+    seen = sorted(set(load_state().get("phone_permissions_seen") or []) | set(st["granted"]))
+    update_state(phone_permissions_seen=seen)
+    lost = [p for p in st["taken"] if p not in _GLASSES_PERMISSIONS or p in seen]
     if not lost:
         return {"ok": True, "lost": []}
-    brand_key = probe_device_info(dev_serial).get("brand_key", "generic")
-    res = grant_permissions(serial=dev_serial, brand_key=brand_key)
-    still = lost_permissions(dev_serial)
+    last = load_state().get("phone_permissions_heal") or {}
+    if sorted(last.get("still_missing") or []) == lost and time.time() - float(last.get("t") or 0) < HEAL_RETRY_S:
+        return {"ok": False, "lost": lost, "skipped": "上次补授没成功，6 小时内不再试"}
+    failed = []
+    for perm in lost:
+        p = run_adb(["shell", "pm", "grant", pkg, perm], serial=dev_serial, timeout=8)
+        if p.returncode != 0:
+            failed.append(f"{perm}: {(p.stderr or p.stdout).strip()[:120]}")
+    after = permission_state(dev_serial, pkg) or {"taken": lost}
+    still = [p for p in lost if p in after["taken"]]
+    update_state(phone_permissions_heal={"t": time.time(), "still_missing": still})
     return {"ok": not still, "lost": lost, "granted_again": [p for p in lost if p not in still], "still_missing": still,
-            "grant": {k: res.get(k) for k in ("granted_count", "failed")}}
+            **({"failed": failed} if failed else {})}
 
 
 def ctl_call(

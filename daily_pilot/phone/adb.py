@@ -267,6 +267,19 @@ def _registered_serials() -> set[str]:
     return out
 
 
+def connected_registered_serial() -> str:
+    """The adb serial of the phone this computer was set up with, if adb already has it (never connects, so it is
+    cheap when the phone is away). A computer set up without any address uses the only phone connected."""
+    try:
+        ready = [d["serial"] for d in list_connected_devices() if d.get("state") == "device"]
+    except Exception:
+        return ""
+    mine = _registered_serials()
+    if mine:
+        return next((s for s in ready if s in mine), "")
+    return ready[0] if len(ready) == 1 else ""
+
+
 def _connect_registered(entry: dict[str, Any]) -> dict[str, Any]:
     candidates: list[tuple[str, str]] = []
     if entry.get("lan_ip"):

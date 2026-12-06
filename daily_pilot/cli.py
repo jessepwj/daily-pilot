@@ -655,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.phone_cmd == "bridge":
             if args.action == "pair":
                 return _emit(pair_bridge_via_adb(serial=args.serial), as_json)
-            return _emit(bridge_ping(), as_json)
+            return _emit({k: v for k, v in bridge_ping().items() if k != "token"}, as_json)   # the token stays off screens and logs
         if args.phone_cmd == "remote-setup":
             return _emit(setup_phone_remote_tailscale(serial=args.serial), as_json)
         if args.phone_cmd == "restore-wireless":
