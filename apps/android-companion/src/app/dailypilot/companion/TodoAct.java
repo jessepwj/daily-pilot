@@ -26,9 +26,16 @@ public class TodoAct extends BroadcastReceiver {
 
     @Override public void onReceive(Context c, Intent i) {
         if (i == null || !ACT_DONE_ALL.equals(i.getAction())) return;
-        Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+        final Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+        final String[] ids = i.getStringArrayExtra("ids");
+        final PendingResult pr = goAsync();        // 等文件锁、写盘、重画小组件，都不放在主线程上
+        new Thread(new Runnable() { @Override public void run() {
+            try { handle(app, ids); } finally { pr.finish(); }
+        } }, "todo-act").start();
+    }
+
+    private static void handle(Context app, String[] ids) {
         try {
-            String[] ids = i.getStringArrayExtra("ids");
             List<String> list = new ArrayList<>(ids == null ? new ArrayList<String>() : Arrays.asList(ids));
             int asked = list.size();
             // 通知可能是几个小时前发的：这期间在 App 里点过「还没」、或电脑已经把它收了，就不能再替用户点一次 done。只对现在还在「看着已经办完了」里的写

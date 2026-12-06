@@ -277,8 +277,9 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
       var a = eff[r.id];
       if (!a) return v.closed.push(r);
       if (a === 'done' || a === 'drop') return closedByMe(r, a);
-      var c = { id: r.id, text: r.text, day: '', who: '', note: '', due: '', why: '', stale: false, money_or_promise: false, reopened: true };
-      c.state = a === 'wait' ? 'waiting' : 'open';
+      var c = { id: r.id, text: r.text, day: '', who: '', note: '', due: '', why: '', stale: false, money_or_promise: false, reopened: true, no_auto: true };
+      /* 撤销了电脑那边关掉的：回到电脑说的那一栏（back）；老电脑端没有 back，就回「还没做完的事」 */
+      c.state = a === 'wait' ? 'waiting' : a === 'reopen' && r.back ? r.back : 'open';
       v[c.state].push(c);
     });
     var idx = 0; v.open.forEach(function (x) { x._i = idx++; });
@@ -321,7 +322,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
       var rows = v.maybe.map(function (it) {
         var since = it.maybe_since ? daysAgo(it.maybe_since, now) : 0, left = days - (since || 0), metas = '';
         metas += tdMeta(it.why ? '依据：' + it.why : '');
-        metas += tdMeta(it.money_or_promise ? '这件涉及钱或答应过别人的事，要你点一下，不会自动收起。' : days <= 0 ? '要你点一下才算。' : left <= 0 ? '今天会自动收起。' : '再过 ' + left + ' 天自动收起。');
+        metas += tdMeta(it.money_or_promise ? '这件涉及钱或答应过别人的事，要你点一下，不会自动收起。' : days <= 0 || it.no_auto ? '要你点一下才算。' : left <= 0 ? '今天会自动收起。' : '再过 ' + left + ' 天自动收起。');
         return tdItem(it, metas, tdBtn('done', it.id, '办完了', true) + tdBtn('open', it.id, '还没', false) + tdBtn('drop', it.id, '不做了', false));
       });
       var all = v.maybe.length >= 2 ? '<button class="td-btn is-main td-all" data-act="todo-all" data-do="done" data-ids="' + esc(v.maybe.map(function (x) { return x.id; }).join(',')) + '">都办完了</button>' : '';

@@ -167,3 +167,28 @@ def test_more_ways_a_diary_names_the_speaker() -> None:
                        panel("今天坐高铁碰到林哥了", "你"), material=diary)
     assert [bool(p["say"]) for p in ps] == [True, True, True, False]
     assert len(notes) == 1
+
+
+def test_short_replies_with_a_comma_and_several_turns_on_one_line() -> None:
+    material = ("- [14:02] 李姐：好的，收到\n- [14:03] 李姐：对，就这样，周五见\n"
+                "[对方] 钱什么时候到 [本人] 好的我今天转给你\n")
+    ps, notes, _ = run(panel("好的，收到", "李姐"), panel("对，就这样", "李姐"), panel("就这样，周五", "李姐"),
+                       panel("好的我今天转给你", "你"), panel("钱什么时候到", "你"), material=material)
+    # whole short utterances are kept; a short stretch cut across them is not; each turn has its own speaker
+    assert [bool(p["say"]) for p in ps] == [True, True, False, True, False]
+    assert [n["why"] for n in notes] == ["素材里找不到这句原话", "素材里这句话不是这个人说的"]
+
+
+def test_how_a_written_up_day_says_who_spoke() -> None:
+    diary = (
+        "- 09:42 本人批准阶段 A 发布：「直接可以安排发布了」。\n"
+        "- 12:34 本人说 AI 只能加速、做不了从 0 到 1，他回「跑通再找你吧」。\n"
+        "- 刘华生没表态：20:31 他只问「之前有过类似的效果吗」，没回应价格。\n"
+        "- 折叠原因：由程勇接手，本人 10:12 已回「当然啊，直接沟通就行」\n"
+        "- 09:40 回绝啊哦：「做不了不在能力范围」\n"
+    )
+    ps, notes, _ = run(panel("直接可以安排发布了", "你"), panel("跑通再找你吧", "叶彬"), panel("之前有过类似的效果吗", "刘华生"),
+                       panel("当然啊，直接沟通就行", "你"), panel("做不了不在能力范围", "你"),
+                       panel("跑通再找你吧", "你"), panel("直接可以安排发布了", "叶彬"), material=diary)
+    assert [bool(p["say"]) for p in ps] == [True, True, True, True, True, False, False]
+    assert len(notes) == 2

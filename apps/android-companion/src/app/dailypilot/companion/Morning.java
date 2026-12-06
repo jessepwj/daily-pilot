@@ -213,11 +213,14 @@ final class Morning implements Mod {
             for (int i = 0; i < maybe && i < SHOW_MAYBE; i++) {
                 JSONObject t = v.maybe.get(i);
                 big.append("\n· ").append(Todos.str(t, "text").trim());
-                if (t.optBoolean("money_or_promise", false)) big.append("（钱或答应过的事）");
+                if (t.optBoolean("money_or_promise", false)) big.append("（钱或答应过的事，打开 App 逐条点）");
             }
             if (maybe <= SHOW_MAYBE) {
-                for (JSONObject t : v.maybe) m.doneIds.add(Todos.str(t, "id"));
-                big.append(maybe == 1 ? "\n对的话，点下面的「办完了」。" : "\n对的话，点下面的「都办完了」。");
+                // 钱或答应过别人的事要用户逐条点，不跟着通知上的按钮一起记
+                for (JSONObject t : v.maybe) if (!t.optBoolean("money_or_promise", false)) m.doneIds.add(Todos.str(t, "id"));
+                int n = m.doneIds.size();
+                if (n > 0) big.append(n == 1 ? (n == maybe ? "\n对的话，点下面的「办完了」。" : "\n另一件对的话，点下面的「办完了」。")
+                                             : (n == maybe ? "\n对的话，点下面的「都办完了」。" : "\n其余 " + n + " 件对的话，点下面的「都办完了」。"));
             } else {
                 big.append("\n另外还有 ").append(maybe - SHOW_MAYBE).append(" 件，点开逐条看。");
             }

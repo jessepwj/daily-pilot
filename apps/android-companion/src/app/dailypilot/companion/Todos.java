@@ -366,12 +366,13 @@ final class Todos {
             else if ("open".equals(a)) st = "open";
             add(v, st, it);
         }
-        JSONArray rc = todo.optJSONArray("recent_closed");        // 撤销了电脑那边已经关掉的事：回到「还要做」
+        JSONArray rc = todo.optJSONArray("recent_closed");        // 撤销了电脑那边已经关掉的事：回到电脑说的那一栏（back，老电脑端没有就是「还要做」）
         for (int i = 0; rc != null && i < rc.length(); i++) {
             JSONObject it = rc.optJSONObject(i);
             if (it == null || str(it, "text").trim().isEmpty()) continue;
             String a = eff.get(str(it, "id"));
-            if ("reopen".equals(a) || "open".equals(a)) add(v, "open", it);
+            if ("reopen".equals(a)) add(v, str(it, "back").isEmpty() ? "open" : str(it, "back"), it);
+            else if ("open".equals(a)) add(v, "open", it);
             else if ("wait".equals(a)) add(v, "waiting", it);
         }
         sortOpen(v.open);

@@ -374,7 +374,7 @@ def _locked() -> Iterator[None]:
                     lock.unlink()
                     continue
             except OSError:
-                continue
+                pass                                           # the lock went away between the two calls: just try again
             if time.time() > deadline:
                 break                                          # better to go ahead than to lose the change
             time.sleep(0.1)
@@ -651,11 +651,18 @@ def _undo(sh: _Sheet, it: dict[str, Any], why: str, at: str = "") -> bool:
     """Put a closed item back the way it was before it was closed, and remember that the person undid it."""
     if it["state"] not in CLOSED:
         return False
-    last = _last_close(sh.history(it["id"]))
+    return sh.change(it, _undo_to(sh.history(it["id"])), by="user", why=f"撤销：{why}" if why else "撤销", at=at)
+
+
+def _undo_to(entries: list[dict[str, str]]) -> str:
+    """Where an undo puts a closed item back. The person's own tap undone: exactly where it was before (they
+    tapped the wrong button). Closed by the organizer or put away by itself: the person is saying it is not
+    done, so "looks done" goes back on their own list; waiting stays waiting. The phone shows the same (`back`)."""
+    last = _last_close(entries)
     back = last["from"] if last and last["from"] in HANGING else "open"
-    if back == "maybe":
-        back = "open"        # the person just said it is not done: it goes back on their own list
-    return sh.change(it, back, by="user", why=f"撤销：{why}" if why else "撤销", at=at)
+    if back == "maybe" and not (last and last["by"] == "user"):
+        back = "open"
+    return back
 
 
 def change_todos(root: Path, refs: list[str], action: str, by: str = "user", day: str | None = None, why: str = "") -> dict[str, Any]:
@@ -709,13 +716,16 @@ def _norm(s: str) -> str:
 def material_text(bundle_md: str) -> str:
     """The day's material as evidence: the bundle without its 前情提要 (that part is the list itself and the
     organizer's own earlier notes, so a sentence found only there proves nothing)."""
-    return re.sub(r"(?ms)^## 前情提要.*?(?=^## |\Z)", "", str(bundle_md or ""))
+    text = re.sub(r"(?ms)^## 前情提要.*?(?=^## |\Z)", "", str(bundle_md or ""))
+    # in 待办的后续 each item is headed by its own wording (### [id] text): copying that back is not evidence
+    return re.sub(r"(?ms)^## 待办的后续.*?(?=^## |\Z)", lambda m: re.sub(r"(?m)^###[^\n]*\n?", "", m.group(0)), text)
 
 
 def quote_found(quote: str, material_norm: str) -> bool:
-    """The whole quote, or a run of at least 8 of its characters, is in the material (spaces and punctuation aside)."""
+    """The whole quote (at least 4 characters: 「收到」「好的」 are everywhere), or a run of at least 8 of its
+    characters, is in the material (spaces and punctuation aside)."""
     q = _norm(quote)
-    if len(q) < 2 or not material_norm:
+    if len(q) < 4 or not material_norm:
         return False
     if q in material_norm:
         return True
@@ -737,7 +747,8 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
     for rv in reviews or []:
         if isinstance(rv, dict) and str(rv.get("id") or "").strip():
             rows.append({"ref": str(rv["id"]).strip(), "verdict": str(rv.get("verdict") or "").strip().lower(),
-                         "note": str(rv.get("note") or ""), "quote": str(rv.get("quote") or ""), "source": str(rv.get("source") or "")})
+                         "note": str(rv.get("note") or ""), "quote": str(rv.get("quote") or ""), "source": str(rv.get("source") or ""),
+                         "money": rv.get("money_or_promise") is True})
     for ref in legacy_done or []:
         if str(ref).strip():
             rows.append({"ref": str(ref).strip(), "verdict": "done", "note": "", "quote": "", "source": "", "legacy": True})
@@ -755,6 +766,11 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
                 continue
             for it in hits:
                 out["reviewed"].append(it["id"])
+                if r.get("money") and not it["money_or_promise"]:
+                    # an older item that is money or a promise to someone: from now on only the person closes it
+                    it["money_or_promise"] = it["money_tag"] = True
+                    if it not in sh.added:
+                        sh.touched[it["line"]] = it
                 v = r["verdict"]
                 note = _dated_note(r["note"], day)
                 if v == "done":
@@ -849,11 +865,9 @@ def marks_applied() -> list[str]:
 def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
     """Apply the person's taps in order, each one once (by its `mark`). The person's word wins over the
     organizer's. A number not on the list is skipped and noted in the log."""
-    known = marks_applied()
-    seen = set(known)
-    fresh = [m for m in marks if str(m.get("mark")) not in seen]
-    out: dict[str, Any] = {"applied": [], "not_found": [], "changed": [], "already_known": len(marks) - len(fresh)}
-    if not fresh:
+    out: dict[str, Any] = {"applied": [], "not_found": [], "changed": [], "already_known": 0}
+    if not any(str(m.get("mark")) not in set(marks_applied()) for m in marks):
+        out["already_known"] = len(marks)
         return out
 
     def when(m: dict[str, Any]) -> float:
@@ -862,9 +876,13 @@ def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
         except (TypeError, ValueError):
             return 0.0
 
-    fresh = sorted(enumerate(fresh), key=lambda im: (when(im[1]), im[0]))
     new_ids: list[str] = []
-    with _editing(root) as sh:
+    with _locked():                                   # another pull may be applying the same taps right now
+        known = marks_applied()
+        seen = set(known)
+        fresh = sorted(enumerate(m for m in marks if str(m.get("mark")) not in seen), key=lambda im: (when(im[1]), im[0]))
+        out["already_known"] = len(marks) - len(fresh)
+        sh = _Sheet(root)
         for _, m in fresh:
             mark, tid, action = str(m["mark"]), str(m["id"]).strip(), str(m["action"]).strip().lower()
             if mark in seen:
@@ -891,12 +909,13 @@ def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
                     ok = False
                 if ok and old != it["state"]:
                     out["changed"].append({"id": it["id"], "text": it["text"], "from": old, "to": it["state"]})
-    try:
-        from daily_pilot.config import update_state
+        sh.save()
+        try:
+            from daily_pilot.config import update_state
 
-        update_state(todo_marks_applied=(known + new_ids)[-MARKS_KEPT:])
-    except Exception:
-        pass
+            update_state(todo_marks_applied=(known + new_ids)[-MARKS_KEPT:])
+        except Exception:
+            pass
     return out
 
 
@@ -921,17 +940,26 @@ def todos_json(root: Path, today: str | None = None) -> dict[str, Any]:
         "id": t["id"], "text": short(t["text"]), "day": t["day"], "age_days": t["age_days"], "state": t["state"],
         "due": t["due"], "who": t["waits_on"], "note": t["note"], "why": t["note"] if t["state"] == "maybe" else "",
         "money_or_promise": bool(t["money_or_promise"]), "stale": bool(t["stale"]), "maybe_since": t["maybe_since"],
+        # "looks done" that will not be put away by itself (see auto_confirm): the phone must not promise it
+        "no_auto": t["state"] == "maybe" and (bool(t["money_or_promise"]) or bool(t["user_guard"]) or not t["maybe_since"]
+                                              or not cfg["auto_confirm_days"]),
     } for t in hanging]
 
     log = read_log(root)
     since = (date.fromisoformat(today) - timedelta(days=3)).isoformat()
-    closed = [t for t in everything if t["state"] in CLOSED and since <= (t["closed_on"] or "") <= today]
-    closed.sort(key=lambda t: (t["closed_on"], t["line"]), reverse=True)
-    recent = []
-    for t in closed:
+    closed = []
+    for t in everything:
+        if t["state"] not in CLOSED:
+            continue
         last = _last_close(log.get(t["id"], []))
+        when = max(t["closed_on"] or "", last["day"] if last else "")    # catching up an old day closes things today
+        if since <= when <= today:
+            closed.append((when, t, last))
+    closed.sort(key=lambda x: (x[0], x[1]["line"]), reverse=True)
+    recent = []
+    for when, t, last in closed:
         recent.append({"id": t["id"], "text": short(t["text"]), "state": t["state"], "how": last["by"] if last else "",
-                       "on": t["closed_on"], "why": last["why"] if last else ""})
+                       "on": when, "why": last["why"] if last else "", "back": _undo_to(log.get(t["id"], []))})
 
     body: dict[str, Any] = {
         "schema": 1,

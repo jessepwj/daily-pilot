@@ -247,6 +247,43 @@ def test_phone_taps_apply_once_win_over_the_organizer_and_undo(vault: Path) -> N
     assert followup.read_marks(Path("/nonexistent/marks.jsonl")) == []
 
 
+def test_review_fixes_copying_the_item_back_undo_of_own_tap_money_flag_and_what_the_phone_is_told(vault: Path) -> None:
+    _write(vault, "\n".join([
+        "- [ ] [2026-12-01] 周五前把报表发给 [[李姐]] 🆔 aaaaaa",
+        "- [ ] [2026-12-01] 答应王总周五给反馈 🆔 bbbbbb",
+        "- [ ] [2026-12-01] 给 [[妈妈]] 订车票 🆔 cccccc",
+        "- [ ] [2026-12-01] 写周报 #可能办完了 🆔 dddddd 💬 12-05 看着写了",
+    ]) + "\n")
+    # the item's own wording heads its follow-up in the bundle: copying it back is not a quote; nor is a two-character word
+    res = followup.apply_review(vault, [
+        {"id": "aaaaaa", "verdict": "done", "quote": "周五前把报表发给李姐"},
+        {"id": "bbbbbb", "verdict": "done", "quote": "报表收到了，下午我看", "money_or_promise": True},   # an older promise
+        {"id": "cccccc", "verdict": "done", "quote": "收到"},
+    ], "2026-12-06", BUNDLE)
+    assert res["closed"] == [] and {m["id"] for m in res["maybe"]} == {"aaaaaa", "bbbbbb", "cccccc"}
+    assert "答应王总周五给反馈 #可能办完了 #钱或承诺" in (vault / "wiki" / "todos.md").read_text(encoding="utf-8")
+    assert _by_text(vault, "反馈")["money_or_promise"]
+
+    # the person taps 办完了 on "looks done" and then undoes it: back to "looks done", as the phone shows it
+    ms = int(datetime(2026, 12, 6, 9, 0).timestamp() * 1000)
+    followup.apply_marks(vault, [{"mark": "u-1", "id": "cccccc", "action": "done", "at": ms},
+                                 {"mark": "u-2", "id": "cccccc", "action": "undo", "at": ms + 1000}])
+    assert _by_text(vault, "车票")["state"] == "maybe"
+
+    doc = followup.todos_json(vault, "2026-12-06")
+    by = {i["id"]: i for i in doc["items"]}
+    assert by["cccccc"]["no_auto"] is True          # the person undid a close: it waits for them
+    assert by["bbbbbb"]["no_auto"] is True          # money or a promise
+    assert by["dddddd"]["no_auto"] is True          # written by hand: no date it started to look done
+    assert by["aaaaaa"]["no_auto"] is False         # the organizer marked it today: put away after the days
+
+    # closed while catching up an old day: still shown as just closed (and where undo puts it back)
+    followup.apply_review(vault, [{"id": "aaaaaa", "verdict": "done", "quote": "报表收到了，下午我看"}], "2026-11-20", BUNDLE)
+    doc = followup.todos_json(vault, _today())
+    got = [c for c in doc["recent_closed"] if c["id"] == "aaaaaa"]
+    assert got and got[0]["on"] == _today() and got[0]["back"] == "open"
+
+
 def test_looks_done_is_put_away_after_the_configured_days_but_money_waits(vault: Path) -> None:
     _write(vault, "- [ ] [2026-12-01] 给 [[妈妈]] 订车票 🆔 bbbbbb\n- [ ] [2026-12-01] 把定金转给王总 🆔 cccccc\n")
     followup.apply_review(vault, [{"id": "bbbbbb", "verdict": "maybe", "note": "收到出票通知"},
@@ -281,7 +318,7 @@ def test_todos_json_for_the_phone(vault: Path) -> None:
     assert doc["counts"] == {"mine": 2, "maybe": 1, "waiting": 1, "ai": 1}
     assert [i["id"] for i in doc["items"]] == ["0a1b2c", "a1b2c3", "1d1d1d", "d4e5f6", "7a8b9c"]   # looks-done first, then by due
     first = doc["items"][1]
-    assert set(first) == {"id", "text", "day", "age_days", "state", "due", "who", "note", "why", "money_or_promise", "stale", "maybe_since"}
+    assert set(first) == {"id", "text", "day", "age_days", "state", "due", "who", "note", "why", "money_or_promise", "stale", "maybe_since", "no_auto"}
     assert first["text"] == "周五前把报表发给李姐" and first["who"] == "李姐" and first["due"] == _today(1) and first["why"] == ""
     assert doc["items"][0]["why"] == "收到 12306 出票通知" and doc["items"][3]["who"] == "李姐"
     assert doc["items"][2]["stale"] is True and first["stale"] is False

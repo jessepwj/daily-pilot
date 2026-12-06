@@ -66,12 +66,17 @@ def _mask_tree(obj: Any, notes: list[dict[str, str]], where: str = "") -> Any:
 
 _NAME = r"[^\s\[\]【】〔〕（）()：:，,。；;、/|「」*#>\-把给向对在从被让的了和跟与着过将到去来上下里中是有这那]{1,8}"
 _CLOCK = r"(?:\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?"
-_VERB = r"(?:又|还|就|也|再|才|便)?(?:说|回|答|问|发|喊|讲|叫|写)(?:了句|了|道|着)?"
-_IMMEDIATE_VERB = re.compile(rf"(对方|本人|{_NAME}){_CLOCK}\s*{_VERB}\s*$")     # 「本人说」「本人 17:44 回」「对方说」
-_IMMEDIATE_COLON = re.compile(rf"(对方|本人|{_NAME})(?:（[^）]*）)?\s*[：:]\s*$")
+_ADVERB = r"(?:已经|已|只|都|先|又|还|就|也|再|才|便|立刻|马上|直接|随即|当场|然后|接着)?"
+_VERB = rf"{_ADVERB}(?:说|回|答|问|发|喊|讲|叫|写)(?:了句|了|道|着)?"
+_LAZY_NAME = _NAME + "?"                     # shortest name first, so 「他只问」 is 他 + 只问, not 他只 + 问
+_IMMEDIATE_VERB = re.compile(rf"(对方|本人|{_LAZY_NAME}){_CLOCK}\s*{_VERB}\s*$")     # 「本人说」「本人 17:44 已回」「对方说」
+_IMMEDIATE_COLON = re.compile(rf"(对方|本人|{_LAZY_NAME})(?:（[^）]*）)?\s*[：:]\s*$")
+_PRONOUNS = {"他", "她", "他们", "她们", "对面", "那边"}      # in a day written about the user (本人), "he/she" is someone else
+_REPLY_TO = re.compile(r"^(?:回绝|回复|答复|告诉|拒绝|提醒|通知|回)\S")        # 「回绝啊哦：」: the user answering 啊哦
+_CLAUSE_HEAD = re.compile(r"^[\s\-*>]*(?:\[[^\]]*\]\s*)?(?:\d{1,2}[:：]\d{2}(?:\s*[–\-~]\s*\d{1,2}[:：]\d{2})?\s*)?\**")
 _LINE_LABEL = re.compile(
     rf"^\s*(?:[-*]\s*)?(?:\[[^\]]*\]\s*)?(?:\d{{1,2}}[:：]\d{{2}}(?:\s*[–\-~]\s*\d{{1,2}}[:：]\d{{2}})?\s*)?\**({_NAME})\**(?:（[^）]*）)?\s*[：:]")
-_LINE_SIDE = re.compile(r"^\s*(?:[-*]\s*)?\[(本人|本方|我|对方)\]")
+_SIDE_TAG = re.compile(r"\[(本人|本方|我|对方)\]")
 
 
 def _label(name: str) -> str:
@@ -79,7 +84,7 @@ def _label(name: str) -> str:
         return ""
     if name in SELF_WORDS or name.endswith("本人"):
         return "self"
-    if name in OTHER_SIDE:
+    if name in OTHER_SIDE or name in _PRONOUNS:
         return "other"
     return name
 
@@ -93,15 +98,24 @@ def _speaker(line: str, at: int) -> str:
     if q >= 0 and line.find("」", q, at) == -1:
         at = q
     before = line[:at].rstrip("「『\"“ ")
+    # the clause the words belong to, without the list mark, time and bold: 「本人批准阶段 A 发布」「回绝啊哦」「何齐」
+    clause = _CLAUSE_HEAD.sub("", re.split(r"[，,。；;！!？?]", before)[-1]).rstrip("：: ")
     for rx in (_IMMEDIATE_VERB, _IMMEDIATE_COLON):
         m = rx.search(before[-20:])
         if m:
             who = _label(m.group(1))
+            if who and who not in ("self", "other"):
+                if clause.startswith(("本人", "我")) and not m.group(1).startswith(("本人", "我")):
+                    return "self"                       # 「本人批准阶段 A 发布：」「本人对何齐说」: the user is speaking
+                if clause.startswith("对方") and not m.group(1).startswith("对方"):
+                    return "other"
+                if clause.startswith(m.group(1)) and _REPLY_TO.match(m.group(1)):
+                    return "self"                       # 「回绝啊哦：」 has no subject: the user answering 啊哦
             if who:
                 return who
-    m = _LINE_SIDE.match(line)
-    if m:
-        return "other" if m.group(1) == "对方" else "self"
+    tags = list(_SIDE_TAG.finditer(line, 0, at))     # a call transcript: the nearest [本人] / [对方] before the words
+    if tags:
+        return "other" if tags[-1].group(1) == "对方" else "self"
     m = _LINE_LABEL.match(line)
     if m and m.end() <= at:
         return _label(m.group(1))
@@ -120,8 +134,10 @@ def _quote_sources(say: str, lines: list[str]) -> list[str] | None:
             if n not in _norm(line):
                 continue
         else:
-            parts = [p for p in re.split(r"[，,。.！!？?；;：:「」『』\[\]【】/|…\n]+", line)]
-            if not any(_norm(p) == n for p in parts):
+            # a short line must be whole utterances: one piece between punctuation, or a few in a row (「好的，收到」)
+            parts = [_norm(p) for p in re.split(r"[，,。.！!？?；;：:「」『』\[\]【】/|…\n]+", line)]
+            if not any("".join(parts[i:j]) == n for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
+                       if len("".join(parts[i:j - 1])) < len(n)):
                 continue
         # where in the raw line the words start: the first raw position whose normalised prefix reaches them
         raw_at = _raw_index(line, n)
