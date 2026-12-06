@@ -728,6 +728,14 @@ def material_text(bundle_md: str) -> str:
     return re.sub(r"(?ms)^## 待办的后续.*?(?=^## |\Z)", lambda m: re.sub(r"(?m)^###[^\n]*\n?", "", m.group(0)), text)
 
 
+def _shares_run(a: str, b: str, n: int) -> bool:
+    """`a` and `b` have `n` characters in a row in common."""
+    if len(a) < n or len(b) < n:
+        return False
+    runs = {b[i:i + n] for i in range(len(b) - n + 1)}
+    return any(a[i:i + n] in runs for i in range(len(a) - n + 1))
+
+
 def quote_found(quote: str, material_norm: str) -> bool:
     """The whole quote (at least 4 characters: 「收到」「好的」 are everywhere), or a run of at least 8 of its
     characters, is in the material (spaces and punctuation aside)."""
@@ -807,7 +815,10 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
                     # undo it), rather than handing the person a question to judge it all over again. Nothing in the
                     # material, or the person already said it is still needed: it stays as it is, nobody asked.
                     # "No news" never shows it: silence says nothing about whether a thing still needs doing.
-                    found = bool(r["quote"]) and quote_found(r["quote"], hay)
+                    # stricter than done: the whole sentence, word for word (a true half and an invented half is not
+                    # it), and not the words the item was first asked in (the request is no sign it is off)
+                    q = _norm(r["quote"])
+                    found = len(q) >= 4 and q in hay and not _shares_run(q, _norm(display_text(it["text"])), 8)
                     if found and it["state"] == "ai":
                         sh.change(it, None, by="ai", why=note, note=note or None)     # whoever does it reads why first
                     elif found and not _user_guard(sh.history(it["id"])):

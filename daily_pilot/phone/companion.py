@@ -306,6 +306,8 @@ def heal_permissions(serial: str | None = None) -> dict[str, Any]:
         if [p for p in st["left_alone"] if p not in told]:
             quiet["left_alone_new"] = [p for p in st["left_alone"] if p not in told]
     if not lost:
+        if (load_state().get("phone_permissions_heal") or {}).get("still_missing"):
+            update_state(phone_permissions_heal={"t": time.time(), "still_missing": []})     # doctor stops saying so
         return {"ok": True, "lost": [], **quiet}
     last = load_state().get("phone_permissions_heal") or {}
     if sorted(last.get("still_missing") or []) == lost and time.time() - float(last.get("t") or 0) < HEAL_RETRY_S:

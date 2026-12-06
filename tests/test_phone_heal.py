@@ -109,6 +109,11 @@ def test_a_phone_that_refuses_is_not_asked_again_every_pull(phone: dict[str, Any
     phone["calls"].clear()
     again = companion.heal_permissions()
     assert again["skipped"] and not any(c[:3] == ["shell", "pm", "grant"] for c in phone["calls"])
+    # granted by hand later: the next pull sees nothing missing, and the doctor stops saying so
+    from daily_pilot.config import load_state
+
+    phone["granted"].add("android.permission.RECORD_AUDIO")
+    assert companion.heal_permissions()["lost"] == [] and load_state()["phone_permissions_heal"]["still_missing"] == []
 
 
 def test_glasses_permissions_come_back_only_where_they_were_given_before(phone: dict[str, Any]) -> None:

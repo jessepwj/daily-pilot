@@ -227,7 +227,30 @@ def run_doctor() -> dict[str, Any]:
             fix="现在按 daily-pilot-record 技能补上：`daily-pilot record backfill --days 3` 后逐天整理发布；并检查定时还在不在。",
         ))
 
-    # 8. Update status
+    # 7c. Phone permissions: what a restart took back and could not be granted again, and what the person turned
+    # off (left alone on purpose, but the feature it serves does not work without it). Seen on each pull.
+    from daily_pilot.config import load_state
+
+    st = load_state()
+    names = {"RECORD_AUDIO": "麦克风（全天录音）", "ACCESS_FINE_LOCATION": "精确位置（地点记录）",
+             "ACCESS_COARSE_LOCATION": "大致位置（地点记录）", "ACCESS_BACKGROUND_LOCATION": "后台位置（地点记录）",
+             "POST_NOTIFICATIONS": "通知（画好了、早上提醒）", "READ_PHONE_STATE": "电话状态（通话录音）",
+             "ACTIVITY_RECOGNITION": "运动状态", "READ_MEDIA_AUDIO": "音频文件（通话录音）",
+             "READ_EXTERNAL_STORAGE": "存储（通话录音）", "BLUETOOTH_SCAN": "蓝牙扫描（眼镜）",
+             "BLUETOOTH_CONNECT": "蓝牙连接（眼镜）", "NEARBY_WIFI_DEVICES": "附近的 Wi-Fi 设备（眼镜）"}
+
+    def _cn(perms: list[str]) -> str:
+        return "、".join(names.get(p.rsplit(".", 1)[-1], p.rsplit(".", 1)[-1]) for p in perms)
+
+    missing = list((st.get("phone_permissions_heal") or {}).get("still_missing") or [])
+    off = list(st.get("phone_permissions_left_alone") or [])
+    if missing:
+        checks.append(_item("phone_permissions", "red", f"手机重启后收回的权限没补上：{_cn(missing)}",
+                            fix="手机连着电脑时运行 `daily-pilot phone grant`；补不上就在手机「设置 → 应用 → Daily Pilot → 权限」里打开。"))
+    if off:
+        checks.append(_item("phone_permissions", "yellow", f"这些权限在手机上被关掉了，对应的功能不会工作：{_cn(off)}",
+                            fix="要用就在手机「设置 → 应用 → Daily Pilot → 权限」里打开；是有意关的就不用管。"))
+
     notice = get_update_notice(allow_bg_refresh=True)
     if notice:
         checks.append(_item("update", "yellow", notice["message"], fix="运行 `daily-pilot update` 整体一键更新。"))

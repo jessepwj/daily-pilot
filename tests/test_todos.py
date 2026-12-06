@@ -229,6 +229,16 @@ def test_not_needed_is_put_away_only_when_the_material_shows_it_and_never_for_mo
     assert res["closed"] == res["maybe"] == [] and _by_text(vault, "餐厅")["state"] == "open"
 
 
+def test_putting_away_needs_the_whole_sentence_and_not_the_request_itself(vault: Path) -> None:
+    _write(vault, "- [ ] [2026-12-01] 周五前把报表发给 [[李姐]] 🆔 nnnnnn\n")
+    material = "## 待办的后续\n### [nnnnnn] 周五前把报表发给 [[李姐]]\n- 12-01 微信 李姐：周五前把报表发给我\n- 12-05 微信 李姐：下午三点开会，讨论下周的排期"
+    for quote in ("周五前把报表发给我",                                  # the request itself
+                  "周五前把报表发给我，不过后来她说不用发了",              # a true half and an invented half
+                  "下午三点开会讨论下周排期"):                            # not word for word
+        res = followup.apply_review(vault, [{"id": "nnnnnn", "verdict": "drop", "note": "李姐不要了", "quote": quote}], "2026-12-06", material)
+        assert res["closed"] == [] and _by_text(vault, "报表")["state"] == "open", quote
+
+
 def test_what_the_organizer_put_away_shows_on_the_phone_and_goes_back_where_it_was(vault: Path) -> None:
     _write(vault, "- [ ] [2026-12-01] 等快递员回电话 #在等 🆔 llllll\n- [ ] [2026-12-01] 帮我整理上个月的发票 #交给AI 🆔 mmmmmm\n")
     day = _today()
