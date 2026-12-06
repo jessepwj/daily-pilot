@@ -191,6 +191,7 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
 
     # 5b. Draw the day as a comic (the page ordinary people actually read). Never let it break the publish.
     story_res: dict[str, Any] = {"ok": False, "skipped": True}
+    story_checks: list[dict[str, str]] = []
     from daily_pilot.config import load_config as _load_cfg
 
     if _load_cfg().get("story", {}).get("enabled", True):
@@ -200,7 +201,15 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
             mine_new = [e["text"] for e in todo_entries if e["state"] == "open"]
             still_open = [t for t in followup.open_todos(root, day)       # only what the person still has to do
                           if t["day"] < day and not any(followup.same_todo(t["text"], x) for x in mine_new)]
-            story_res = publish_story(root, {**payload, "carry_todos": still_open[:3], "done_todos": followup.done_on(root, day)}, welcome=True)
+            story_payload = {**payload, "carry_todos": still_open[:3], "done_todos": followup.done_on(root, day)}
+            try:  # quotes, speakers and times checked against the day's material; numbers kept off the picture
+                from daily_pilot.story.checks import check_story
+
+                mat_file = Path(_load_cfg()["paths"]["data_dir"]).expanduser() / "bundles" / f"{day}.md"
+                story_payload, story_checks = check_story(story_payload, mat_file.read_text(encoding="utf-8") if mat_file.is_file() else "")
+            except Exception as exc:
+                story_checks = [{"where": "核对", "action": "error", "why": f"{type(exc).__name__}: {exc}", "text": ""}]
+            story_res = publish_story(root, story_payload, welcome=True)
         except Exception as exc:
             story_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     story_push: dict[str, Any] = {"skipped": True}
@@ -252,6 +261,7 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         "story_album_html": story_res.get("album_html", ""),
         "story": story_res,
         "story_on_phone": story_push,
+        "story_checks": story_checks,
         "todos_added": len(todos_new),
         "todos_already_listed": todos_already,
         "todos_closed": review.get("closed", []) + auto_closed,
