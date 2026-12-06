@@ -354,19 +354,6 @@ def _dated_note(note: str, day: str) -> str:
     return f"{day[5:]} {note}" if len(day) == 10 else note
 
 
-# "No news" is not a reason to put something away: it says nothing about whether the thing still needs doing.
-_NO_NEWS = re.compile(
-    r"(一直|很久|好久|多天|几天|这几天|最近|已经|挂了|超过|\d+\s*天(以上)?)*\s*(都|也|还)?\s*(没有?|无|不见|未)人?再?"
-    r"(动静|提|提到|提起|进展|消息|下文|更新|回音|跟进|新进展|反馈)(了|过)?"
-    r"|挂了\s*\d*\s*天(以上)?|\d+\s*天(以上)?|好像|看着|看起来|看样子|似乎|应该|可能|估计|所以|因此|大概"
-    r"|不用做了|不需要了|不用了吧|不做了|过期了|算了")
-
-
-def _says_why(reason: str) -> bool:
-    """A reason to put an item away names something that happened (who said what, what changed), not just silence."""
-    rest = _NO_NEWS.sub("", _NOTE_DATE.sub("", reason.strip()))
-    return len(re.findall(r"[\w\u4e00-\u9fff]", rest)) >= 4
-
 
 # ---------------------------------------------------------------------------------------
 # Changing the list: one lock, the file read fresh, only touched lines rewritten, one backup ever
@@ -758,10 +745,11 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
     done    + its quote found in the day's material, not money or a promise, not undone by the person -> closed (ai)
             otherwise -> "looks done" (#可能办完了), with the grounds in 💬
     maybe   -> looks done (only when the organizer really cannot tell)
-    drop    + a reason that names what happened, not money or a promise, not undone by the person
-              -> put away as not needed (ai, can be undone)
+    drop    + its quote found in the day's material (what someone said or what changed), not money or a promise,
+              not undone by the person, not handed to an AI -> put away as not needed (ai, can be undone)
             money or a promise -> looks done, 💬 "还要做吗：…" (only the person puts those away)
-            undone by the person before, or no real reason ("没动静") -> left as it is, nobody is asked
+            handed to an AI -> stays with it, the reason in 💬 (whoever does it closes it)
+            undone by the person before, or nothing in the material shows it -> left as it is, nobody is asked
     waiting -> #在等;       open -> the 💬 is updated (and an item that only looked done goes back on the list)
     `legacy_done` (the older `todos_done`): a "done" without a quote.
     """
@@ -815,12 +803,16 @@ def apply_review(root: Path, reviews: list[Any], day: str, bundle_md: str = "", 
                         out["maybe"].append({"id": it["id"], "text": it["text"], "why": grounds, "reason": reason,
                                              "money_or_promise": it["money_or_promise"]})
                 elif v == "drop" and not it["money_or_promise"]:
-                    # the organizer judged it no longer needed: put it away when it says what happened (the person can
-                    # undo it), rather than handing the person a question to judge it all over again. The person
-                    # already said it is still needed, or there is no real reason: it stays as it is, nobody asked.
-                    why = r["note"].strip()
-                    if _says_why(why) and not _user_guard(sh.history(it["id"])):
-                        sh.change(it, "dropped", by="ai", why=why, on=day, note=_dated_note(why, day))
+                    # the organizer judged it no longer needed: put it away when the material shows it (the person can
+                    # undo it), rather than handing the person a question to judge it all over again. Nothing in the
+                    # material, or the person already said it is still needed: it stays as it is, nobody asked.
+                    # "No news" never shows it: silence says nothing about whether a thing still needs doing.
+                    found = bool(r["quote"]) and quote_found(r["quote"], hay)
+                    if found and it["state"] == "ai":
+                        sh.change(it, None, by="ai", why=note, note=note or None)     # whoever does it reads why first
+                    elif found and not _user_guard(sh.history(it["id"])):
+                        why = " ".join(x for x in (r["note"].strip(), r["source"], f"「{r['quote'].strip()}」") if x)
+                        sh.change(it, "dropped", by="ai", why=why, on=day, note=note or _dated_note(why, day))
                         out["closed"].append({"id": it["id"], "text": it["text"], "how": "ai", "why": why, "state": "dropped"})
                 elif v in ("maybe", "drop"):
                     grounds = note or _dated_note("整理时看着像办完了", day)
@@ -1138,8 +1130,9 @@ def context_md(ctx: dict[str, Any]) -> list[str]:
             "有新进展就写进 `note`（一句话），没有就留空。判 `done` 要把素材里能证明它办了的那句原话抄进 `quote`、"
             "出处写进 `source`（比如「微信 李姐 12-05 14:02」）：程序会去素材里核对，对不上的、钱进出的、用户答应别人的事，"
             "都只会放进「可能办完了」等用户点一下。自己判断，不要把事推回给用户：只有真看不出、又要紧的才判 `maybe`，在 `note` 里写清为什么。"
-            "判 `drop` 要在 `note` 里写出看得出不用做了的那件事（谁说了什么、什么变了），程序就替用户收掉、用户可以撤销；"
-            "只写「没动静」「一直没提」不算理由，不会收。钱进出的、答应别人的事判 `drop` 只会问用户一句。"
+            "判 `drop` 和判 `done` 一样，要把素材里看得出不用做了的那句原话（谁说取消了、什么改了）抄进 `quote`、出处写进 `source`、"
+            "理由写进 `note`：程序核对得上就替用户收掉、用户可以撤销；核对不上的原样留着，不会去问用户。"
+            "「没动静」「一直没提」不是不用做的证据。钱进出的、答应别人的事判 `drop` 只会问用户一句。"
             f"挂了 {stale} 天以上没进展的：看得出已经不用做的判 `drop` 写理由，看不出的判 `open`，不要每天问用户「还要做吗」。"
             "💬 里写着「你点了撤销」的，是用户说过还要做的，别再判 `drop`。"
             "下面「待办的后续」是每件事相关的人这几天的往来，判之前先看。"

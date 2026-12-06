@@ -297,7 +297,14 @@ def heal_permissions(serial: str | None = None) -> dict[str, Any]:
         allseen[key] = sorted(seen)
         update_state(phone_permissions_seen=allseen)
     lost = [p for p in st["taken"] if p not in _GLASSES_PERMISSIONS or p in seen]
-    quiet = {"left_alone": st["left_alone"]} if st["left_alone"] else {}       # turned off by the person: not touched
+    # turned off by the person: not touched. Said once when that changes (recording does not work without the
+    # microphone, say), not on every pull: it is the person's own choice.
+    quiet: dict[str, Any] = {"left_alone": st["left_alone"]} if st["left_alone"] else {}
+    told = sorted(load_state().get("phone_permissions_left_alone") or [])
+    if told != st["left_alone"]:
+        update_state(phone_permissions_left_alone=st["left_alone"])
+        if [p for p in st["left_alone"] if p not in told]:
+            quiet["left_alone_new"] = [p for p in st["left_alone"] if p not in told]
     if not lost:
         return {"ok": True, "lost": [], **quiet}
     last = load_state().get("phone_permissions_heal") or {}

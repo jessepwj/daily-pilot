@@ -181,18 +181,18 @@ def test_verdicts_close_only_on_a_quote_found_in_the_material(vault: Path) -> No
         {"id": "aaaaaa", "verdict": "done", "note": "李姐说收到了", "quote": "报表收到了，下午我看", "source": "微信 李姐 12-06 14:02"},
         {"id": "bbbbbb", "verdict": "done", "quote": "12306 已出票"},          # only in the list's own notes: proves nothing
         {"id": "cccccc", "verdict": "done", "quote": "你向王总转账 3000.00 元"},  # found, but money waits for the person
-        {"id": "dddddd", "verdict": "drop", "note": "展览上周就结束了"},   # judged not needed, with a reason: put away
+        {"id": "dddddd", "verdict": "drop", "note": "展览上周就结束了"},   # nothing in the material shows it: left alone, not asked
         {"id": "eeeeee", "verdict": "waiting", "note": "李姐说下周一给"},
         {"id": "ffffff", "verdict": "open", "note": "周报还差一段"},
         {"id": "nope00", "verdict": "done"},
     ], "2026-12-06", BUNDLE, legacy_done=["跟小周"])
-    assert [(c["id"], c["how"]) for c in res["closed"]] == [("aaaaaa", "ai"), ("dddddd", "ai")]
+    assert [(c["id"], c["how"]) for c in res["closed"]] == [("aaaaaa", "ai")]
     assert {m["id"]: m["reason"] for m in res["maybe"]} == {
         "bbbbbb": "素材里没找到这句原话", "cccccc": "钱或答应别人的事，要你自己点", "gggggg": "没给出素材里的原话"}
     assert res["unknown"] == ["nope00"]
     st = {t["id"]: t for t in followup.read_todos(vault)}
     assert st["aaaaaa"]["state"] == "done" and st["aaaaaa"]["closed_on"] == "2026-12-06"
-    assert st["dddddd"]["state"] == "dropped" and st["dddddd"]["note"] == "12-06 展览上周就结束了"
+    assert st["dddddd"]["state"] == "open" and st["dddddd"]["note"] == ""
     assert st["eeeeee"]["state"] == "waiting" and st["eeeeee"]["note"] == "12-06 李姐说下周一给"
     assert st["ffffff"]["state"] == "open" and st["ffffff"]["note"] == "12-06 周报还差一段"   # it only looked done
     assert st["cccccc"]["money_or_promise"] and "#钱或承诺" in (vault / "wiki" / "todos.md").read_text(encoding="utf-8")
@@ -208,35 +208,41 @@ def test_verdicts_close_only_on_a_quote_found_in_the_material(vault: Path) -> No
     assert followup.change_todos(vault, ["aaaaaa"], "done")["changed"][0]["to"] == "done"
 
 
-def test_not_needed_is_put_away_only_with_a_reason_and_never_for_money(vault: Path) -> None:
+def test_not_needed_is_put_away_only_when_the_material_shows_it_and_never_for_money(vault: Path) -> None:
     _write(vault, "- [ ] [2026-12-01] 去看那个展 🆔 hhhhhh\n- [ ] [2026-12-01] 答应王总周五给反馈 #钱或承诺 🆔 iiiiii\n"
                   "- [ ] [2026-12-01] 订周末的餐厅 🆔 jjjjjj\n- [ ] [2026-12-01] 问问物业停车位 🆔 kkkkkk\n")
-    res = followup.apply_review(vault, [{"id": "hhhhhh", "verdict": "drop"},                            # no reason given
-                                        {"id": "iiiiii", "verdict": "drop", "note": "王总说不用了"},       # a promise
-                                        {"id": "jjjjjj", "verdict": "drop", "note": "周末的饭局取消了"},
-                                        {"id": "kkkkkk", "verdict": "drop", "note": "挂了 9 天没动静，好像不用做了"}],  # only silence
-                                "2026-12-06", "")
+    material = "## 微信\n- 小周 12-05 18:02：周六先不聚了，改天再约\n- 王总 12-05 19:00：反馈不急了"
+    res = followup.apply_review(vault, [
+        {"id": "hhhhhh", "verdict": "drop", "note": "展应该结束了"},                                   # nothing shows it
+        {"id": "iiiiii", "verdict": "drop", "note": "王总说不急", "quote": "反馈不急了"},                # a promise
+        {"id": "jjjjjj", "verdict": "drop", "note": "周末的饭局取消了", "quote": "周六先不聚了", "source": "微信 小周"},
+        {"id": "kkkkkk", "verdict": "drop", "note": "没人回复，石沉大海", "quote": "物业那边没人回复"}],   # not in the material
+        "2026-12-06", material)
     assert [(c["id"], c["state"]) for c in res["closed"]] == [("jjjjjj", "dropped")]
+    assert "周六先不聚了" in res["closed"][0]["why"]
     assert [m["id"] for m in res["maybe"]] == ["iiiiii"]                     # only money or a promise is asked about
     assert _by_text(vault, "看那个展")["state"] == "open" and _by_text(vault, "停车位")["state"] == "open"
     # the person can take it back: the organizer's reason no longer shows as the latest news, and it is not asked again
     assert followup.change_todos(vault, ["jjjjjj"], "undo", day="2026-12-06")["changed"][0]["to"] == "open"
     assert "你点了撤销" in _by_text(vault, "餐厅")["note"]
-    res = followup.apply_review(vault, [{"id": "jjjjjj", "verdict": "drop", "note": "还是取消了，李姐说的"}], "2026-12-07", "")
+    res = followup.apply_review(vault, [{"id": "jjjjjj", "verdict": "drop", "quote": "周六先不聚了"}], "2026-12-07", material)
     assert res["closed"] == res["maybe"] == [] and _by_text(vault, "餐厅")["state"] == "open"
 
 
 def test_what_the_organizer_put_away_shows_on_the_phone_and_goes_back_where_it_was(vault: Path) -> None:
-    _write(vault, "- [ ] [2026-12-01] 等快递员回电话 #在等 🆔 llllll\n- [ ] [2026-12-01] 帮我查下周的天气 #交给AI 🆔 mmmmmm\n")
+    _write(vault, "- [ ] [2026-12-01] 等快递员回电话 #在等 🆔 llllll\n- [ ] [2026-12-01] 帮我整理上个月的发票 #交给AI 🆔 mmmmmm\n")
     day = _today()
-    followup.apply_review(vault, [{"id": "llllll", "verdict": "drop", "note": "快递已经放驿站了"},
-                                  {"id": "mmmmmm", "verdict": "drop", "note": "行程取消了，不出门"}], day, "")
+    material = "- 快递 12-05：您的快递已放驿站\n- 李姐 12-05：发票不用整理了，财务那边做了"
+    followup.apply_review(vault, [{"id": "llllll", "verdict": "drop", "note": "快递已经放驿站了", "quote": "您的快递已放驿站"},
+                                  {"id": "mmmmmm", "verdict": "drop", "note": "李姐说财务做了", "quote": "发票不用整理了"}], day, material)
     doc = followup.todos_json(vault, day)
     rc = {c["id"]: c for c in doc["recent_closed"]}
-    assert (rc["llllll"]["how"], rc["llllll"]["state"], rc["llllll"]["why"], rc["llllll"]["back"]) == ("ai", "dropped", "快递已经放驿站了", "waiting")
-    assert rc["mmmmmm"]["back"] == "ai"
-    followup.change_todos(vault, ["llllll", "mmmmmm"], "undo", day=day)
-    assert _by_text(vault, "快递员")["state"] == "waiting" and _by_text(vault, "天气")["state"] == "ai"
+    assert (rc["llllll"]["how"], rc["llllll"]["state"], rc["llllll"]["back"]) == ("ai", "dropped", "waiting")
+    assert rc["llllll"]["why"].startswith("快递已经放驿站了")
+    # handed to an AI: it stays with it, with the reason, so whoever does it closes it
+    assert "mmmmmm" not in rc and _by_text(vault, "发票")["state"] == "ai" and "财务做了" in _by_text(vault, "发票")["note"]
+    followup.change_todos(vault, ["llllll"], "undo", day=day)
+    assert _by_text(vault, "快递员")["state"] == "waiting"
 
 
 def test_phone_taps_apply_once_win_over_the_organizer_and_undo(vault: Path) -> None:

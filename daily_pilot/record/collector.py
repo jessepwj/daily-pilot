@@ -49,7 +49,7 @@ def run_collect_tick() -> dict[str, Any]:
             from daily_pilot.phone.companion import heal_permissions
 
             heal = heal_permissions()
-            if heal.get("lost") or heal.get("error"):
+            if heal.get("lost") or heal.get("error") or heal.get("left_alone_new"):
                 results["sources"]["phone_permissions"] = heal
         except Exception as exc:
             results["sources"]["phone_permissions"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

@@ -76,7 +76,8 @@ def test_what_a_restart_took_back_is_granted_again_and_nothing_else(phone: dict[
     assert companion.lost_permissions("phone:5555") == ["android.permission.RECORD_AUDIO"]
     res = companion.heal_permissions()
     assert res == {"ok": True, "lost": ["android.permission.RECORD_AUDIO"], "granted_again": ["android.permission.RECORD_AUDIO"],
-                   "still_missing": [], "left_alone": ["android.permission.READ_PHONE_STATE"]}
+                   "still_missing": [], "left_alone": ["android.permission.READ_PHONE_STATE"],
+                   "left_alone_new": ["android.permission.READ_PHONE_STATE"]}        # said once, not on every pull
     grants = [c for c in phone["calls"] if c[:3] == ["shell", "pm", "grant"]]
     assert grants == [["shell", "pm", "grant", "app.dailypilot.companion", "android.permission.RECORD_AUDIO"]]
     assert not any(c[:2] in (["shell", "appops"], ["shell", "cmd"]) for c in phone["calls"])   # no other settings redone
