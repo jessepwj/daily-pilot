@@ -66,7 +66,7 @@ _LINK = re.compile(r"\[\[([^\]]+)\]\]")
 # money in or out: what makes a to-do "only the person closes it", even when the organizer forgot to say so
 _MONEY = re.compile(
     r"[¥￥]|\d\s*(?:元|块钱|块|万元|千元)|[零一二两三四五六七八九十百千万]+\s*(?:元|块钱)"
-    r"|转账|付款|收款|退款|报销|欠款|欠钱|借钱|还钱|还款|定金|订金|押金|尾款|打款|汇款|工资|房租|红包|垫付|转钱|付钱|收钱|结账|结款|回款|发票"
+    r"|转账|付款|收款|退款|报销|欠款|欠钱|借钱|还钱|还款|定金|订金|押金|尾款|打款|汇款|工资|房租|红包|垫付|转钱|付钱|收钱|结账|结款|回款"
 )
 _AHEAD = r"(?:#在等|#交给AI|#可能办完了|#钱或承诺|📅|🆔|👤|💬|✅|❌)"
 _TOKEN = re.compile(
@@ -446,7 +446,7 @@ class _Sheet:
 
     def change(self, it: dict[str, Any], state: str | None = None, by: str = "ai", why: str = "",
                on: str = "", note: str | None = None, at: str = "") -> bool:
-        before = (it["state"], it["note"], it.get("closed_on", ""), it.get("money_tag"))
+        before = (it["state"], it["note"], it.get("closed_on", ""))
         old = it["state"]
         if note is not None and _clean_field(note):
             it["note"] = _clean_field(note)
@@ -460,9 +460,9 @@ class _Sheet:
             if self._log is None:
                 self._log = read_log(self.root)
             self._log.setdefault(it["id"], []).append({"at": line[2:18], "day": line[2:12], "from": old, "to": state, "by": by, "why": why})
-        if it["money_or_promise"]:
-            it["money_tag"] = True
-        changed = before != (it["state"], it["note"], it.get("closed_on", ""), it.get("money_tag"))
+        changed = before != (it["state"], it["note"], it.get("closed_on", ""))
+        if changed and it["money_or_promise"]:
+            it["money_tag"] = True        # money noticed from the words is written down with the change, and stays
         if changed and it not in self.added:
             self.touched[it["line"]] = it
         return changed
