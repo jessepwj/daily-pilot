@@ -138,7 +138,7 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     todos_new: list[dict[str, Any]] = []
     todos_already: list[str] = []
     if todo_entries:
-        todos_new, todos_already = followup.add_todos(root, todo_entries, day)
+        todos_new, todos_already = followup.add_todos(root, payload.get("todos") or [], day)
 
     # 2b. "Looks done" nobody tapped for long enough is put away; what was shown to the organizer but got no verdict is named
     auto_closed: list[dict[str, Any]] = []

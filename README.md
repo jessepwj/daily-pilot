@@ -135,7 +135,7 @@ daily-pilot record schedule show        # 上次什么时候整理、落了哪�
 daily-pilot collect --tick              # 立刻收一次素材
 daily-pilot record pack                 # 打包当天素材给 AI 读
 daily-pilot record publish --input x.json   # 写入记录并画出连环画
-daily-pilot record todos [--done 编号或几个字]   # 还没做完的事 / 勾掉做完的
+daily-pilot record todos [--done|--drop|--wait|--open|--undo 编号或几个字]   # 挂着的事 / 办完了、不做了、在等别人、还没办完、勾错了
 daily-pilot record prefs [--add "多写孩子的事"]   # 这个人对整理的要求
 daily-pilot vault query "关键词"         # 搜记录
 daily-pilot phone look                  # 看手机屏幕

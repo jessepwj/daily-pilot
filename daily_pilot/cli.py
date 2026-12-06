@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +102,54 @@ def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = Fals
             if n:
                 print("\n" + n["message"])
     return 0 if result.get("ok", True) else 1
+
+
+def _record_todos(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    """`record todos`: list what is still on the list, or change it the way the person said."""
+    from daily_pilot.record import followup
+
+    out: dict[str, Any] = {"ok": True}
+    changed: list[dict[str, Any]] = []
+    for action in ("done", "drop", "wait", "open", "undo"):
+        refs = getattr(args, action, None)
+        if not refs:
+            continue
+        res = followup.change_todos(root, refs, action, by=args.by)
+        changed += res["changed"]
+        if res["not_found"]:
+            out.setdefault("not_found", []).extend(res["not_found"])
+        if res["ambiguous"]:
+            out.setdefault("ambiguous", []).extend(res["ambiguous"])
+    if args.add:
+        entry = {"text": args.add, "type": args.type, "who": args.who or "", "due": args.due or "", "money_or_promise": bool(args.money)}
+        added, already = followup.add_todos(root, [entry], datetime.now().strftime("%Y-%m-%d"))
+        out["added"] = [{"id": t["id"], "text": t["text"], "state": t["state"]} for t in added]
+        if already:
+            out["already_listed"] = already
+    if changed or out.get("added"):  # the phone's list follows, quietly
+        try:
+            from daily_pilot.story.push import push_todos_after_change
+
+            push_todos_after_change(root)
+        except Exception:
+            pass
+    items = followup.pending_todos(root)
+    keys = ("id", "day", "text", "age_days", "state", "due", "note", "money_or_promise", "stale")
+    out.update({
+        "changed": changed,
+        "closed": [c["text"] for c in changed if c["to"] in ("done", "dropped")],
+        "open_count": sum(1 for t in items if t["state"] == "open"),
+        "counts": followup.counts(items),
+        "open": [{**{k: t[k] for k in keys}, "who": t["waits_on"]} for t in items if t["state"] == "open"],
+        "items": [{**{k: t[k] for k in keys}, "who": t["waits_on"]} for t in items],
+        "hint": "用户说哪件办完了用 --done，不做了用 --drop，还在等别人用 --wait，还没办完用 --open，勾错了用 --undo，"
+                "后面跟编号或事项里的几个字。state：open 还要做、waiting 在等别人、ai 交给 AI、maybe 看着办完了等用户点。"
+                "对用户只说事情本身，不念编号。",
+    })
+    if out.get("ambiguous"):
+        out["ok"] = False
+        out["error"] = "有的几个字对上了不止一件，换成编号或多写几个字再试一次（见 ambiguous）"
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -347,8 +396,18 @@ def build_parser() -> argparse.ArgumentParser:
     rec_pub.add_argument("--vault", default=None)
     rec_dis = rec_sub.add_parser("dismiss-hint", help="忽略某条整理后的配置优化建议（以后不再重复提醒）")
     rec_dis.add_argument("hint_id", help="建议 ID，例如 rec_night_privacy / voiceprint_self")
-    rec_td = rec_sub.add_parser("todos", help="还没做完的事（带编号、等了几天）；用 --done 把做完的勾掉")
-    rec_td.add_argument("--done", nargs="+", default=None, help="做完了的那几件：编号，或者事项里的几个字")
+    rec_td = rec_sub.add_parser("todos", help="挂着的事（带编号、状态、等了几天）；--done/--drop/--wait/--open/--undo 改状态，--add 记一件")
+    rec_td.add_argument("--done", nargs="+", default=None, help="办完了的那几件：编号，或者事项里的几个字")
+    rec_td.add_argument("--drop", nargs="+", default=None, help="不做了的那几件（不算办完）")
+    rec_td.add_argument("--wait", nargs="+", default=None, help="在等别人的那几件（不算用户自己的待办）")
+    rec_td.add_argument("--open", nargs="+", default=None, help="还没办完的那几件（把「可能办完了」「在等」打回「还要做」）")
+    rec_td.add_argument("--undo", nargs="+", default=None, help="刚才勾错了：把关掉的那几件恢复成关掉之前的样子")
+    rec_td.add_argument("--add", default=None, help="记下一件新的事，例如「周五前把报表发给 [[李姐]]」")
+    rec_td.add_argument("--type", default="我要做", choices=["我要做", "在等别人", "交给AI"], help="和 --add 一起用：这件事是谁的")
+    rec_td.add_argument("--who", default=None, help="和 --add 一起用：在等谁 / 跟谁有关")
+    rec_td.add_argument("--due", default=None, help="和 --add 一起用：期限 YYYY-MM-DD")
+    rec_td.add_argument("--money", action="store_true", help="和 --add 一起用：钱进出或答应别人的事（只有用户自己能关）")
+    rec_td.add_argument("--by", default="user", choices=["user", "ai"], help="谁改的：用户说的（默认），或接下这件事的 AI 自己办完了")
     rec_pf = rec_sub.add_parser("prefs", help="这位用户对「怎么整理、怎么画」提过的要求，每次整理前都会看到；--add 记一条")
     rec_pf.add_argument("--add", default=None, help="记下一条要求，例如「多写孩子的事」「别写工作细节」「叫我老潘」")
     rec_pf.add_argument("--remove", type=int, default=None, help="删掉第几条（从 1 数）")
@@ -672,22 +731,7 @@ def main(argv: list[str] | None = None) -> int:
 
             root = get_vault_dir()
             if args.record_cmd == "todos":
-                closed = followup.close_todos(root, args.done) if args.done else []
-                items = followup.open_todos(root)
-                if closed:  # the phone's "still to do" list follows, quietly
-                    try:
-                        from daily_pilot.story.push import push_after_publish
-
-                        push_after_publish(root, notify=False)
-                    except Exception:
-                        pass
-                return _emit({
-                    "ok": True,
-                    "closed": [c["text"] for c in closed],
-                    "open_count": len(items),
-                    "open": [{k: t[k] for k in ("id", "day", "text", "age_days")} for t in items],
-                    "hint": "用户说哪件做完了：`daily-pilot record todos --done <编号或事项里的几个字>`。对用户只说事情本身，不念编号。",
-                }, as_json)
+                return _emit(_record_todos(root, args), as_json)
             if args.add:
                 return _emit(followup.add_pref(root, args.add), as_json)
             if args.remove:

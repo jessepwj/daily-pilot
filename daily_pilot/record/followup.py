@@ -876,6 +876,7 @@ def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
             day, at = stamp.strftime("%Y-%m-%d"), stamp.strftime("%Y-%m-%d %H:%M")
             why = f"{_SRC_CN.get(str(m.get('src') or ''), '手机上')}点了「{ACTION_CN.get(action, action)}」"
             hits = sh.by_id(tid)
+            out["applied"].append(mark)
             if not hits:
                 sh.note_missing(tid, why + "，单子上没有这个编号", str(m.get("text") or ""))
                 out["not_found"].append(tid)
@@ -890,7 +891,6 @@ def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
                     ok = False
                 if ok and old != it["state"]:
                     out["changed"].append({"id": it["id"], "text": it["text"], "from": old, "to": it["state"]})
-            out["applied"].append(mark)
     try:
         from daily_pilot.config import update_state
 
