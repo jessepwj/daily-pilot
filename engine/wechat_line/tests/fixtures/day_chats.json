@@ -1,0 +1,33 @@
+{
+  "_说明": "虚构的一天聊天（主人「林知」，身边人小周、老陈、阿梅、王姐、赵工），格式同 remote_export.py 的 chat 记录；at 是当天几点几分几秒（北京时间），测试里换成时间戳。",
+  "self": "wxid_linzhi",
+  "chats": [
+    {"username": "wxid_zhou01", "name": "小周", "nick": "周周", "remark": "小周", "type": "private", "messages": [
+      {"id": 101, "svr": 5001, "at": "09:12:03", "from": "小周", "uid": "wxid_zhou01", "kind": "text", "text": "林知，下午三点的评审会改到四点了，你能来吗？"},
+      {"id": 102, "svr": 5002, "at": "09:13:20", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "可以，四点我到会议室。"},
+      {"id": 103, "svr": 5003, "at": "09:14:00", "from": "小周", "uid": "wxid_zhou01", "kind": "text", "text": "好，材料我发你邮箱。"},
+      {"id": 104, "svr": 5004, "at": "09:15:10", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "好的，今天下班前我把预算表发你。"},
+      {"id": 110, "svr": 5010, "at": "17:40:00", "from": "小周", "uid": "wxid_zhou01", "kind": "voice", "text": "[语音 3s]", "voice_ms": 3000},
+      {"id": 111, "svr": 5011, "at": "17:45:12", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "收到，马上发。"}
+    ]},
+    {"username": "wxid_chen02", "name": "老陈", "nick": "陈哥", "remark": "老陈", "type": "private", "messages": [
+      {"id": 201, "svr": 5101, "at": "12:05:00", "from": "老陈", "uid": "wxid_chen02", "kind": "text", "text": "周六去爬山吗？"},
+      {"id": 202, "svr": 5102, "at": "12:07:30", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "去，早上八点公园门口见。"},
+      {"id": 203, "svr": 5103, "at": "12:08:00", "from": "老陈", "uid": "wxid_chen02", "kind": "text", "text": "行，我带水。"},
+      {"id": 204, "svr": 5104, "at": "12:09:40", "from": "老陈", "uid": "wxid_chen02", "kind": "transfer", "text": "[转账·发起转账] ¥88.00 AA 门票", "pay": {"kind": "transfer", "amount": "¥88.00", "memo": "AA 门票", "state": "发起转账"}}
+    ]},
+    {"username": "88001@chatroom", "name": "项目群", "nick": "", "remark": "", "type": "group", "messages": [
+      {"id": 301, "svr": 5201, "at": "10:00:10", "from": "赵工", "uid": "wxid_zhao03", "kind": "text", "text": "大家注意下周二上线冻结。", "role": "context"},
+      {"id": 302, "svr": 5202, "at": "10:02:40", "from": "王姐", "uid": "wxid_wang04", "kind": "text", "text": "@林知 报销单你签一下", "at_me": true, "role": "anchor"},
+      {"id": 303, "svr": 5203, "at": "10:05:00", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "好，我下午签。", "role": "anchor"},
+      {"id": 304, "svr": 5204, "at": "10:06:00", "from": "赵工", "uid": "wxid_zhao03", "kind": "text", "text": "收到。", "role": "context"}
+    ]},
+    {"username": "wxid_promo09", "name": "优惠推送号", "nick": "优惠推送号", "remark": "", "type": "private", "messages": [
+      {"id": 401, "svr": 5301, "at": "08:00:00", "from": "优惠推送号", "uid": "wxid_promo09", "kind": "text", "text": "限时优惠！立即下单领取红包补贴，新购补贴叠加券，福利多多"},
+      {"id": 402, "svr": 5302, "at": "08:30:00", "from": "优惠推送号", "uid": "wxid_promo09", "kind": "link", "text": "[链接] 秒杀特价｜https://example.com/promo"}
+    ]},
+    {"username": "filehelper", "name": "文件传输助手", "nick": "文件传输助手", "remark": "", "type": "filehelper", "messages": [
+      {"id": 501, "svr": 5401, "at": "20:10:00", "from": "me", "uid": "wxid_linzhi", "kind": "text", "text": "周日记得给阿梅买生日蛋糕。"}
+    ]}
+  ]
+}

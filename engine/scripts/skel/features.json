@@ -1,0 +1,13 @@
+{
+ "edit": true,
+ "learn": true,
+ "judge": true,
+ "agent_todo": true,
+ "selfcheck": true,
+ "reconcile": true,
+ "auto_person": true,
+ "money_write": false,
+ "money_llm": false,
+ "person_facts": false,
+ "person_profile": false
+}

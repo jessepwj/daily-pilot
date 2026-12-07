@@ -1,0 +1,5 @@
+{
+  "_说明": "理解骨架两次定时整理（run_understand.py）各用哪种跑法。cli = 方式 A：understand.py 里每一步模型调用都是命令行 `claude -p`（现在的跑法）；session = 方式 B「心跳会话」：模型那一步不调命令行，写成请求文件（理解/<日期>/_agent/）等开着的会话（Claude Code 之类）读请求、写回答，再用 skel/agent_step.py resume 接着跑；到 14:47 还没发布，自动重跑（skel/retry_unpublished.py）从停下的那一步接着做，会话答了的直接用，没答的命令行补。命令行 `run_understand.py --runner cli|session` 临时覆盖这里的值（不改文件）；--retry 永远按 cli。值不是 cli|session、或这个文件读不出来，都按 cli 跑。两次现在都是 cli，改成 session 前先在隔离目录试跑过（见 skel/DESIGN.md「两种跑法」）。",
+  "noon": "cli",
+  "night": "cli"
+}

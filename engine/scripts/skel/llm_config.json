@@ -1,0 +1,182 @@
+{
+  "_说明": "理解骨架各步用哪个后端、模型、推理强度、给不给工具。后端 claude = claude -p（已实现）；codex = codex exec（GPT-6，命令拼装已写好但还没真调用过）；file = 心跳会话回答（方式 B，不在这里配：用环境变量 SKEL_LLM_BACKEND=file 覆盖所有步骤，见 skel/DESIGN.md「两种跑法」）。步骤里没写的项用 default。换后端：把某步改成 {\"backend\": \"codex\", \"model\": \"gpt-6-luna\", \"effort\": \"high\"}，其余不用动。tools 是允许的工具名列表，空 = 不给工具（cross、verify 要回原文，给 Read、Grep、Glob）。timeout 秒，budget_usd 是 claude 每次调用的美元上限（防工具循环跑飞）。",
+  "_分档": "各步的分档：edit（综合判断）用 opus high；other、reconcile 用 haiku；photos（定时拍的照片）用 haiku low；其余（plan、block、cross、verify、compose、judge、selfcheck、learn、weekly、photos_manual、writeback、writeback_facts）用 sonnet high；ledger_dream（夜里核对账本）、quick（白天快报，都是 2026-11-12 加）也用 sonnet high：要判断关不关账本里的事、挑新待办，原话由脚本核对。想省钱就把某一步降一档、想更稳就升一档，改完拿几天的材料前后对照比一比再定。",
+  "_full": "full=true：这一步在知识库目录里起 claude -p（需要配 paths.vault；没配知识库就不生效，照普通的只读工具跑），加载知识库的规矩，全部工具、不用批准（--permission-mode bypassPermissions），原料和理解目录用 --add-dir 加进来，答案照旧只写在回复里（skel/llm.py 的 FULL_NOTE）。tools 照旧要非空（understand.py 靠它决定给不给读的目录）；full 时 tools、bash_allow 不再限制工具。codex 后端不看这个。不想让模型在知识库里有全部权限，把对应步骤的 full 删掉或改成 false。",
+  "system": "你是个人记录整理助手，为本人（{owner_name}）整理他一天的个人记录。严格按用户消息里的要求和格式回答，用中文，不要闲聊，不要解释你的做法。输出由脚本落盘，不要尝试写文件。",
+  "default": {
+    "backend": "claude",
+    "model": "sonnet",
+    "effort": "high",
+    "tools": [],
+    "timeout": 900,
+    "budget_usd": 4
+  },
+  "steps": {
+    "plan": {
+      "model": "sonnet",
+      "effort": "high",
+      "timeout": 900,
+      "budget_usd": 4
+    },
+    "block": {
+      "model": "sonnet",
+      "effort": "high",
+      "timeout": 1200,
+      "budget_usd": 3
+    },
+    "other": {
+      "model": "haiku",
+      "effort": "high",
+      "timeout": 600,
+      "budget_usd": 1
+    },
+    "cross": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob"
+      ],
+      "timeout": 2400,
+      "budget_usd": 10,
+      "full": true
+    },
+    "verify": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob"
+      ],
+      "timeout": 3600,
+      "budget_usd": 10,
+      "full": true
+    },
+    "compose": {
+      "model": "sonnet",
+      "effort": "high",
+      "timeout": 900
+    },
+    "judge": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob"
+      ],
+      "timeout": 1200,
+      "budget_usd": 3,
+      "full": true
+    },
+    "matter_link": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 150,
+      "budget_usd": 2
+    },
+    "selfcheck": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash"
+      ],
+      "bash_allow": [
+        "python3 {scripts}/skel/query.py",
+        "python3 {scripts}/skel/kbindex.py search"
+      ],
+      "timeout": 1200,
+      "budget_usd": 4,
+      "full": true
+    },
+    "edit": {
+      "model": "opus",
+      "effort": "high",
+      "timeout": 1200,
+      "budget_usd": 4
+    },
+    "learn": {
+      "model": "sonnet",
+      "effort": "high",
+      "timeout": 600,
+      "budget_usd": 1.5
+    },
+    "weekly": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 600,
+      "budget_usd": 1.5
+    },
+    "photos": {
+      "model": "haiku",
+      "effort": "low",
+      "tools": [],
+      "timeout": 300,
+      "budget_usd": 0.5
+    },
+    "photos_manual": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 600,
+      "budget_usd": 1
+    },
+    "writeback": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 600,
+      "budget_usd": 1
+    },
+    "writeback_facts": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 900,
+      "budget_usd": 1.5
+    },
+    "reconcile": {
+      "model": "haiku",
+      "effort": "medium",
+      "tools": [],
+      "timeout": 300,
+      "budget_usd": 0.6
+    },
+    "ledger_dream": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 300,
+      "budget_usd": 1.5
+    },
+    "quick": {
+      "model": "sonnet",
+      "effort": "high",
+      "tools": [],
+      "timeout": 420,
+      "budget_usd": 1.5
+    },
+    "money_for": {
+      "model": "haiku",
+      "effort": "medium",
+      "tools": [],
+      "timeout": 300,
+      "budget_usd": 0.5
+    }
+  },
+  "backends": {
+    "claude": {
+      "bin": "{claude}"
+    },
+    "codex": {
+      "bin": "{codex}"
+    }
+  }
+}

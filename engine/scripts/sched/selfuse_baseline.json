@@ -1,0 +1,345 @@
+{
+ "_说明": "自用版 launchd 任务的基线快照（脱敏：只留名字、脚本相对路径、参数、触发条件）。test_sched_jobs.py 用它核对：缺省配置下 jobs.py 渲染出的任务和自用版逐项一致。由 make_baseline.py 从自用版的 plist 目录生成。",
+ "tasks": {
+  "app-pull": {
+   "args": [],
+   "interval": 3600,
+   "script": "scripts/app_pull.py"
+  },
+  "app-watch": {
+   "args": [],
+   "interval": 600,
+   "run_at_load": true,
+   "script": "scripts/app_watch.py"
+  },
+  "glasses-pull": {
+   "args": [],
+   "interval": 1800,
+   "script": "scripts/glasses_pull.py"
+  },
+  "pc-line-midday": {
+   "args": [
+    "midday"
+   ],
+   "calendar": [
+    [
+     12,
+     28
+    ]
+   ],
+   "script": "pcline/run.py"
+  },
+  "pc-line-night": {
+   "args": [
+    "night"
+   ],
+   "calendar": [
+    [
+     0,
+     20
+    ]
+   ],
+   "script": "pcline/run.py"
+  },
+  "pc-line-wd-midday": {
+   "args": [
+    "watchdog",
+    "midday"
+   ],
+   "calendar": [
+    [
+     12,
+     40
+    ]
+   ],
+   "script": "pcline/run.py"
+  },
+  "pc-line-wd-night": {
+   "args": [
+    "watchdog",
+    "night"
+   ],
+   "calendar": [
+    [
+     1,
+     30
+    ]
+   ],
+   "script": "pcline/run.py"
+  },
+  "pc-presence": {
+   "args": [],
+   "interval": 60,
+   "run_at_load": true,
+   "script": "pcline/presence.py"
+  },
+  "phone-main-battery-log": {
+   "args": [],
+   "interval": 900,
+   "script": "scripts/battery_log.py"
+  },
+  "phone-main-collect": {
+   "args": [],
+   "calendar": [
+    [
+     null,
+     55
+    ]
+   ],
+   "script": "scripts/collect_hourly.py"
+  },
+  "phone-main-rec-morning": {
+   "args": [
+    "--morning"
+   ],
+   "calendar": [
+    [
+     7,
+     0
+    ]
+   ],
+   "script": "scripts/phone_health.py"
+  },
+  "phone-main-rec-resume": {
+   "args": [
+    "--resume"
+   ],
+   "interval": 60,
+   "script": "scripts/phone_health.py"
+  },
+  "phone-main-rec-rotate": {
+   "args": [
+    "--rotate"
+   ],
+   "calendar": [
+    [
+     4,
+     3
+    ]
+   ],
+   "script": "scripts/phone_health.py"
+  },
+  "phone-main-ts-watchdog": {
+   "args": [],
+   "interval": 180,
+   "run_at_load": true,
+   "script": "scripts/ts_watchdog.py"
+  },
+  "phone-main-wifi-pull": {
+   "args": [],
+   "interval": 7200,
+   "script": "scripts/midday.py"
+  },
+  "phone-retention": {
+   "args": [],
+   "calendar": [
+    [
+     4,
+     50
+    ]
+   ],
+   "script": "scripts/retention.py"
+  },
+  "phone-understand-night": {
+   "args": [
+    "--mode",
+    "night"
+   ],
+   "calendar": [
+    [
+     2,
+     7
+    ]
+   ],
+   "script": "scripts/run_understand.py"
+  },
+  "phone-understand-night-retry": {
+   "args": [
+    "--mode",
+    "night"
+   ],
+   "calendar": [
+    [
+     4,
+     37
+    ],
+    [
+     5,
+     37
+    ],
+    [
+     6,
+     37
+    ]
+   ],
+   "script": "scripts/skel/retry_unpublished.py"
+  },
+  "phone-understand-noon": {
+   "args": [
+    "--mode",
+    "noon"
+   ],
+   "calendar": [
+    [
+     13,
+     0
+    ]
+   ],
+   "script": "scripts/run_understand.py"
+  },
+  "phone-understand-noon-retry": {
+   "args": [
+    "--mode",
+    "noon"
+   ],
+   "calendar": [
+    [
+     14,
+     47
+    ],
+    [
+     15,
+     17
+    ],
+    [
+     15,
+     47
+    ]
+   ],
+   "script": "scripts/skel/retry_unpublished.py"
+  },
+  "skel-dispatch": {
+   "args": [],
+   "calendar": [
+    [
+     8,
+     33
+    ]
+   ],
+   "script": "scripts/skel/dispatch.py"
+  },
+  "tl-serve": {
+   "args": [],
+   "keep_alive": true,
+   "run_at_load": true,
+   "script": "scripts/tl/serve.py"
+  },
+  "wxl-am-final": {
+   "args": [
+    "--auto",
+    "am-final"
+   ],
+   "calendar": [
+    [
+     12,
+     30
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-am-pre": {
+   "args": [
+    "--auto",
+    "am-pre"
+   ],
+   "calendar": [
+    [
+     11,
+     50
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-am-retry": {
+   "args": [
+    "--auto",
+    "am-retry"
+   ],
+   "calendar": [
+    [
+     13,
+     55
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-guard-am": {
+   "args": [
+    "--auto",
+    "guard-am"
+   ],
+   "calendar": [
+    [
+     12,
+     46
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-guard-night": {
+   "args": [
+    "--auto",
+    "guard-night"
+   ],
+   "calendar": [
+    [
+     1,
+     40
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-night": {
+   "args": [
+    "--auto",
+    "night"
+   ],
+   "calendar": [
+    [
+     0,
+     40
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-night-retry": {
+   "args": [
+    "--auto",
+    "night-retry"
+   ],
+   "calendar": [
+    [
+     1,
+     10
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-night-retry2": {
+   "args": [
+    "--auto",
+    "night-retry"
+   ],
+   "calendar": [
+    [
+     3,
+     10
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  },
+  "wxl-night-retry3": {
+   "args": [
+    "--auto",
+    "night-retry"
+   ],
+   "calendar": [
+    [
+     6,
+     10
+    ]
+   ],
+   "script": "wechat_line/run_line.py"
+  }
+ }
+}

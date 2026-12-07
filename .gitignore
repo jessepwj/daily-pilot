@@ -30,3 +30,15 @@ all_keys.json
 logs/
 .DS_Store
 Thumbs.db
+
+# engine/: the full-tier engine. These live next to the code at run time but are the user's own data or local builds
+engine/scratch/
+engine/scripts/bin/
+engine/scripts/launchd/*.plist
+engine/scripts/launchd/retired/
+engine/scripts/places_extra.json
+engine/scripts/skel/writeback_map.json
+engine/scripts/skel/rules_learned.md
+engine/config/personal-record.json
+engine/asr/
+engine/secrets.env
