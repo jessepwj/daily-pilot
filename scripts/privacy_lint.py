@@ -9,9 +9,15 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Made-up people the tests and docs use on purpose (the engine's tests live as "linzhi"); a path under one of these is not anyone's
+PLACEHOLDER_USERS = ("linzhi", "yourname", "you", "user", "a")
+# Secret-looking strings that are obviously fake, kept in the tests of the scrubbers that must hide real ones
+FAKE_SECRET_MARKERS = ("abcdefghijklmnopqrstuvwx", "ABCDEFGHIJKLMNOPQRSTUVWX", "Sup3rSecretPw", "hunter2")
+SECRET_REASONS = {"Possible API secret key", "Possible GitHub token"}
+
 FORBIDDEN_PATTERNS = [
-    (r"/Users/[a-zA-Z0-9._-]+/", "Hardcoded macOS user path"),
-    (r"C:\\Users\\[a-zA-Z0-9._-]+\\", "Hardcoded Windows user path"),
+    (r"/Users/(?!(?:%s)/)[a-zA-Z0-9._-]+/" % "|".join(PLACEHOLDER_USERS), "Hardcoded macOS user path"),
+    (r"C:\\Users\\(?!(?:%s)\\)[a-zA-Z0-9._-]+\\" % "|".join(PLACEHOLDER_USERS), "Hardcoded Windows user path"),
     (r"com\.panwejie\.", "Legacy personal Android package name"),
     (r"panwejie", "Personal username reference"),
     (r"30\.68203|104\.17519", "Hardcoded personal coordinates"),
@@ -24,6 +30,10 @@ FORBIDDEN_PATTERNS = [
 
 SKIP_DIRS = {".git", "__pycache__", "dist", "out", ".pytest_cache", ".venv", "venv"}
 TEXT_EXTS = {".py", ".java", ".xml", ".md", ".json", ".yml", ".yaml", ".toml", ".txt", ".ps1", ".sh"}
+
+
+def _is_test(rel: Path) -> bool:
+    return rel.name.startswith("test_") or "tests" in rel.parts
 
 
 def main() -> int:
@@ -44,6 +54,8 @@ def main() -> int:
         for lineno, line in enumerate(text.splitlines(), start=1):
             for pat, reason in FORBIDDEN_PATTERNS:
                 if re.search(pat, line):
+                    if reason in SECRET_REASONS and _is_test(rel) and any(m in line for m in FAKE_SECRET_MARKERS):
+                        continue
                     hits.append(f"{rel}:{lineno}: [{reason}] {line.strip()[:120]}")
 
     if hits:
