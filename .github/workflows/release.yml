@@ -1,9 +1,10 @@
 name: Release Android & Manifest
 
+# Manual only. Releases are built and published from the maintainer's computer, where the signing key lives:
+# the repository has no keystore secrets, so a build here would be signed with a different key (phones could not
+# update to it) — and on every tag push this job failed anyway. Run it by hand only after DP_KEYSTORE_B64 and the
+# DP_KS_PASS / DP_KEY_PASS / DP_KEY_ALIAS secrets are set.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
