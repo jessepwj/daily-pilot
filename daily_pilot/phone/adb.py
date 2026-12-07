@@ -181,9 +181,16 @@ def probe_device_info(serial: str) -> dict[str, Any]:
     m_ts = re.search(r"inet\s+(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)/", ts_out)
     tailscale_ip = m_ts.group(1) if m_ts else ""
 
+    # The phone's own serial number: the same over USB, the LAN and Tailscale (its USB serial is usually this very
+    # value), so the phone is still recognised when it comes in over a connection that was never registered.
+    hw_serial = prop("ro.serialno") or prop("ro.boot.serialno")
+    if hw_serial:
+        _HW_SERIALS[serial] = hw_serial
+
     info = {
         "serial": serial if ":" not in serial else "",
         "usb_serial": serial if ":" not in serial else "",
+        "hw_serial": hw_serial,
         "brand": brand,
         "manufacturer": manufacturer,
         "brand_key": brand_key,
@@ -233,9 +240,9 @@ def resolve_target_serial(explicit: str | None = None) -> dict[str, Any]:
         ready.sort(key=lambda x: 0 if x["transport"] == "usb" else 1)
         if len(ready) > 1:
             # Two phones, or a phone and an emulator: the one this computer was set up with wins, however it is connected.
-            mine = _registered_serials()
+            mine = connected_registered_serial()
             for d in ready:
-                if d["serial"] in mine:
+                if d["serial"] == mine:
                     return {"ok": True, "serial": d["serial"], "transport": d["transport"]}
         return {"ok": True, "serial": ready[0]["serial"], "transport": ready[0]["transport"]}
 
@@ -254,32 +261,101 @@ def resolve_target_serial(explicit: str | None = None) -> dict[str, Any]:
     return {"ok": False, **translate_adb_error("no devices/emulators found")}
 
 
-def _registered_serials() -> set[str]:
-    """Every adb address the phone this computer was set up with can show up under."""
+_HW_SERIALS: dict[str, str] = {}      # adb serial -> the phone's own serial number, read once per run
+
+
+def _registered_entry() -> tuple[str, dict[str, Any]]:
+    """(alias, entry) of the phone this computer was set up with; ("", {}) when there is none."""
     reg = load_devices()
     devs = reg.get("devices") if isinstance(reg.get("devices"), dict) else {}
-    entry = devs.get(str(reg.get("default", "") or "")) or {}
-    if not isinstance(entry, dict):
-        return set()
+    alias = str(reg.get("default", "") or "")
+    entry = devs.get(alias) or {}
+    return (alias, entry) if isinstance(entry, dict) else ("", {})
+
+
+def _registered_serials() -> set[str]:
+    """Every adb address the phone this computer was set up with can show up under."""
+    _alias, entry = _registered_entry()
     out = {str(entry.get(k) or "") for k in ("serial", "usb_serial")}
     out |= {f"{entry[k]}:5555" for k in ("lan_ip", "tailscale_ip") if entry.get(k)}
     out.discard("")
     return out
 
 
+def _registered_hw_ids() -> set[str]:
+    """What the registered phone answers to `getprop ro.serialno`: the serial recorded at set-up, and its USB serial
+    (on most phones the same value)."""
+    _alias, entry = _registered_entry()
+    out = {str(entry.get(k) or "") for k in ("hw_serial", "serial", "usb_serial")}
+    out.discard("")
+    return out
+
+
+def _hw_serial(serial: str) -> str:
+    """The phone's own serial number behind an adb serial ("" when it cannot be read); cached for this run."""
+    if serial not in _HW_SERIALS:
+        try:
+            p = run_adb(["shell", "getprop", "ro.serialno"], serial=serial, timeout=5)
+            _HW_SERIALS[serial] = p.stdout.strip() if p.returncode == 0 else ""
+        except Exception:
+            _HW_SERIALS[serial] = ""
+    return _HW_SERIALS[serial]
+
+
+def _learn_address(serial: str, hw: str = "") -> None:
+    """The registered phone just turned up as `serial`: remember its serial number and this address, so next time it
+    is recognised by address alone without asking the phone."""
+    alias, entry = _registered_entry()
+    if not alias:
+        return
+    upd: dict[str, Any] = {}
+    if hw and not entry.get("hw_serial"):
+        upd["hw_serial"] = hw
+    if ":" in serial:
+        host, port = serial.rsplit(":", 1)
+        if port == "5555" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
+            key = "tailscale_ip" if re.match(r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", host) else "lan_ip"
+            if entry.get(key) != host:
+                upd[key] = host
+    elif not entry.get("usb_serial"):
+        upd["usb_serial"] = serial
+    if upd:
+        try:
+            upsert_device(alias, upd)
+        except Exception:
+            pass
+
+
 def connected_registered_serial() -> str:
     """The adb serial of the phone this computer was set up with, if adb already has it (never connects, so it is
-    cheap when the phone is away). A computer set up without any address uses the only phone connected."""
+    cheap when the phone is away). A computer set up without any address uses the only phone connected.
+
+    The phone may come in over a connection that was never registered (set up over Tailscale, now on the home LAN;
+    set up wirelessly, now on a cable): then the phone's own serial number tells, and the new address is remembered.
+    When it cannot tell, it returns "" rather than guess: the wrong phone must never be worked on."""
     try:
         ready = [d["serial"] for d in list_connected_devices() if d.get("state") == "device"]
     except Exception:
         return ""
     mine = _registered_serials()
-    if mine:
-        # Wireless debugging (Android 11+) connects as `ip:<random port>`: the phone's address is what identifies it.
-        hosts = {m.rsplit(":", 1)[0] for m in mine if ":" in m}
-        return next((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), "")
-    return ready[0] if len(ready) == 1 else ""
+    hw_ids = _registered_hw_ids()
+    if not mine and not hw_ids:
+        return ready[0] if len(ready) == 1 else ""
+    # Wireless debugging (Android 11+) connects as `ip:<random port>`: the phone's address is what identifies it.
+    hosts = {m.rsplit(":", 1)[0] for m in mine if ":" in m}
+    hit = next((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), "")
+    if hit:
+        _alias, entry = _registered_entry()
+        if not entry.get("hw_serial"):
+            _learn_address(hit, _hw_serial(hit))      # an older set-up without the serial number: learn it now
+        return hit
+    if hw_ids:
+        for s in ready:
+            hw = _hw_serial(s)
+            if hw and hw in hw_ids:
+                _learn_address(s, hw)
+                return s
+    return ""
 
 
 def _connect_registered(entry: dict[str, Any]) -> dict[str, Any]:
