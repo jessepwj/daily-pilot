@@ -76,21 +76,54 @@ def _run_git(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProc
     )
 
 
+def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
+    """Earlier versions updated git clones from the release tarball, which leaves the clone's files at the release
+    they were updated to while git still sits on the older commit. When every changed or new file is exactly what the
+    tag of the version running now has, those changes are that update and nothing of the person's own: return the
+    paths, so they can be put back and git can move forward. None = something else is in the way (left alone)."""
+    tag = f"v{__version__}"
+    if _run_git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}"]).returncode != 0:
+        return None
+    paths = []
+    for ln in lines:
+        code, path = ln[:2], ln[3:].strip().strip('"')
+        if not path or "->" in path or code.strip() not in ("M", "??"):
+            return None
+        want = _run_git(["rev-parse", "-q", "--verify", f"{tag}:{path}"])
+        have = _run_git(["hash-object", "--", path])
+        if want.returncode != 0 or have.returncode != 0 or want.stdout.strip() != have.stdout.strip():
+            return None
+        paths.append(path)
+    return paths
+
+
 def _update_code_git(target_tag: str = "") -> dict[str, Any]:
-    status = _run_git(["status", "--porcelain"])
-    if status.returncode != 0:
-        return {"ok": False, "method": "git", "error": status.stderr.strip()}
-    if status.stdout.strip():
-        return {
-            "ok": False,
-            "method": "git",
-            "blocked": True,
-            "error": "工作区存在未提交改动，已阻止覆盖。请先提交/暂存或使用干净安装目录。",
-        }
     head_before = _run_git(["rev-parse", "HEAD"]).stdout.strip()
     fetch = _run_git(["fetch", "--tags", "origin"])
     if fetch.returncode != 0:
         return {"ok": False, "method": "git", "error": fetch.stderr.strip(), "head_before": head_before}
+    status = _run_git(["status", "--porcelain", "--untracked-files=all"])
+    if status.returncode != 0:
+        return {"ok": False, "method": "git", "error": status.stderr.strip()}
+    lines = [ln for ln in status.stdout.splitlines() if ln.strip()]
+    if lines:
+        ours = _left_by_tarball_update(lines)
+        if ours is None:
+            return {
+                "ok": False,
+                "method": "git",
+                "blocked": True,
+                "error": "工作区存在未提交改动，已阻止覆盖。请先提交/暂存或使用干净安装目录。",
+            }
+        tracked = [p for ln, p in zip(lines, ours) if ln[:2].strip() == "M"]
+        if tracked:
+            _run_git(["checkout", "--", *tracked])
+        for ln, p in zip(lines, ours):
+            if ln[:2] == "??":
+                try:
+                    (REPO_ROOT / p).unlink()
+                except OSError:
+                    pass
 
     if target_tag:
         ref = target_tag
@@ -249,7 +282,10 @@ def run_full_update(
     code_changed = False
     if not skip_code and is_newer(remote_ver, __version__):
         tarball = (manifest.get("artifacts") or {}).get("source_tarball")
-        if _is_git_repo(REPO_ROOT) and not tarball:
+        # A git clone updates with git, whatever else the release offers: the source tarball would overwrite only the
+        # product folders (not engine/, apps/, docs/ ...), leave the clone out of step with itself, and run over any
+        # local changes that git would have stopped at
+        if _is_git_repo(REPO_ROOT):
             res = _update_code_git(manifest.get("tag", ""))
             head_before = res.get("head_before", "")
             code_changed = bool(res.get("changed"))

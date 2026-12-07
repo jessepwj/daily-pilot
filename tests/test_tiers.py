@@ -74,7 +74,7 @@ def test_switching_tiers_does_not_leave_two_pullers_or_none(machine: Path) -> No
     _full_set_up(machine)
     state = machine / "home" / ".local" / "state" / "daily-pilot-full"
     state.mkdir(parents=True)
-    (state / "full-schedule.json").write_text("{}", encoding="utf-8")
+    (state / "full-schedule.json").write_text('{"installed_at": "2026-12-07 10:00:00", "jobs": []}', encoding="utf-8")
     res = tiers.set_tier("simple")                     # the full tier's jobs still run: both would pull the phone
     assert res["ok"] is False and "schedule remove" in res["error"]
     (state / "full-schedule.json").unlink()

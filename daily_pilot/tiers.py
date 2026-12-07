@@ -38,10 +38,8 @@ def setting(cfg: dict[str, Any] | None = None) -> str:
 
 
 def full_active(cfg: dict[str, Any] | None = None) -> bool:
-    s = setting(cfg)
-    if s == "simple" or not full_tier.available():
-        return False
-    return s == "full" or full_config_path().is_file()
+    """Full only where it can run: the engine is here and has been set up (its config exists), and simple was not chosen."""
+    return setting(cfg) != "simple" and full_tier.available() and full_config_path().is_file()
 
 
 def _ai_cli() -> str:
@@ -108,9 +106,21 @@ def assess() -> dict[str, Any]:
 
 
 def full_jobs_installed() -> bool:
-    """The full tier's scheduled jobs are on this computer: the marker its `schedule install` leaves in its state folder."""
+    """The full tier's scheduled jobs are on this computer: asked of the full tier itself (`status --json` reports the
+    marker its `schedule install` leaves, wherever its config puts the state folder); a guess at the default place
+    only when it cannot answer."""
     import json
+    import subprocess
 
+    if full_tier.available():
+        try:
+            proc = subprocess.run([sys.executable, str(full_tier.ENTRY), "status", "--json"], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, PYTHONUTF8="1"))
+            got = json.loads(proc.stdout).get("products", {}).get("schedule_by_full")
+            if isinstance(got, bool):
+                return got
+        except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
+            pass
     try:
         cfg = json.loads(full_config_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):

@@ -18,7 +18,7 @@ from daily_pilot import REPO_ROOT
 
 ENGINE = REPO_ROOT / "engine"
 ENTRY = ENGINE / "full.py"
-NOT_HERE = ("这份 Daily Pilot 里没有完整档（engine/full.py 不在）：完整档要用 git 克隆装的 Daily Pilot。"
+NOT_HERE = ("这份 Daily Pilot 用不了完整档：完整档要用 git 克隆装的 Daily Pilot（压缩包装的更新时会整个换掉程序目录，完整档自己的文件留不住）。"
             "简单档照常能用；要完整档，按 README「两档」一节用 git clone 重新装一份。")
 
 

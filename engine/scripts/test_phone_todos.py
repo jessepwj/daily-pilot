@@ -83,6 +83,51 @@ check("手机上没改过的条目撤销不了", {x["id"]: x for x in L.load(LED
 T.apply([{"mark": "m6", "id": "L2", "action": "open", "at": now_ms + 12}])
 check("重新打开：dropped → open", {x["id"]: x for x in L.load(LEDGER)["items"]}["L2"]["status"] == "open")
 
+# 复核第二轮：整理关掉的也能在手机上撤销；「看起来办完了」点「还没」当场生效；recent_closed 写清谁关的、撤回哪；反馈不让 learn 再调模型
+led = L.load(LEDGER)
+for x in led["items"]:
+    if x["id"] == "L6":
+        x["history"] = [{"status": "waiting", "mode": "noon", "note": "建账"}, {"status": "done", "mode": "night", "note": "通话里说办了"}]
+L.save(led, LEDGER)
+rc = {t["id"]: t for t in T.export()["recent_closed"]}
+check("recent_closed：整理关的写 ai、撤回到关之前的 waiting", rc["L6"]["how"] == "ai" and rc["L6"]["back"] == "waiting", rc.get("L6"))
+check("recent_closed：手机上点的写 user", rc.get("L2", {}).get("how", "user") == "user")
+T.apply([{"mark": "m7", "id": "L6", "action": "undo", "at": now_ms + 20}])
+check("整理关掉的，手机上撤销 = 放回单子（回到 waiting）", {x["id"]: x for x in L.load(LEDGER)["items"]}["L6"]["status"] == "waiting")
+cp_item = {x["id"]: x for x in L.load(LEDGER)["items"]}["L4"]
+cp_item_hist_n = len(cp_item.get("history") or [])
+led = L.load(LEDGER)
+for x in led["items"]:
+    if x["id"] == "L4":
+        x["close_proposal"]["hist_n"] = cp_item_hist_n
+L.save(led, LEDGER)
+T.apply([{"mark": "m8", "id": "L4", "action": "open", "at": now_ms + 21}])
+l4 = {x["id"]: x for x in L.load(LEDGER)["items"]}["L4"]
+check("「看起来办完了」点「还没」：待确认撤回、记一笔不再提、状态不变", "close_proposal" not in l4 and l4["status"] == "open"
+      and any(h.get("close_decline") for h in l4["history"]), l4)
+check("……手机下一份单子里它回到「我要做」", next(t for t in T.export()["items"] if t["id"] == "L4")["state"] == "open")
+rows = [json.loads(x) for x in open(found[0], encoding="utf-8")]
+check("反馈记成网页标签同款（source=web、via=phone），learn 不再调模型", all(r["source"] == "web" and r.get("via") == "phone" for r in rows), rows[-1])
+
+mt = os.path.getmtime(LEDGER)
+T.apply([{"mark": "m9", "id": "NOPE2", "action": "done", "at": now_ms + 30}])
+check("什么都没改：账本不重写", os.path.getmtime(LEDGER) == mt)
+
+good = open(LEDGER, encoding="utf-8").read()
+os.remove(LEDGER)
+try:
+    T.export()
+    check("账本不见了：不导出（免得把手机上的单子清空）", False)
+except T.LedgerUnreadable:
+    check("账本不见了：不导出（免得把手机上的单子清空）", True)
+r = T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])
+check("账本不见了：勾选不写、不算用过（下次再用）", r.get("ok") is False and "m10" not in T._load_state()["applied"] and not os.path.exists(LEDGER), r)
+open(LEDGER, "w", encoding="utf-8").write(json.dumps({"items": [], "pad": "x" * 3000}))
+r = T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])
+check("账本读出来是空的、文件却不小：不动", r.get("ok") is False and json.load(open(LEDGER, encoding="utf-8"))["pad"], r)
+open(LEDGER, "w", encoding="utf-8").write(good)
+check("账本回来以后那一下照用", T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])["applied"] == ["m10"])
+
 open(os.environ["PR_CONFIG"], "w").write(json.dumps({"phone_todos": {"enabled": False}}))
 import importlib  # noqa: E402
 import prconfig  # noqa: E402

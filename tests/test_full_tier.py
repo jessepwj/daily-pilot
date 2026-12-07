@@ -82,6 +82,15 @@ def test_update_asks_the_full_tier_to_realign_only_when_code_changed(monkeypatch
     rep = updater.run_full_update(push_phone=False)
     assert rep["ok"] and calls == ["realign"] and rep["steps"]["full_tier"] == {"ok": True, "aligned": []}
 
+    calls.clear()                                               # a release always lists its source tarball: a clone still uses git
+    used: list[str] = []
+    monkeypatch.setattr(updater, "fetch_remote_manifest", lambda **kw: {"version": "99.0.0", "tag": "v99.0.0",
+                                                                       "artifacts": {"source_tarball": {"url": "https://x/t.tar.gz"}}})
+    monkeypatch.setattr(updater, "_update_code_tarball", lambda url, sha="": used.append("tarball") or {"ok": True, "changed": True})
+    monkeypatch.setattr(updater, "_update_code_git", lambda tag: used.append("git") or {"ok": True, "changed": True, "head_before": "abc"})
+    updater.run_full_update(push_phone=False)
+    assert used == ["git"] and calls == ["realign"]
+
     calls.clear()
     monkeypatch.setattr(updater, "_update_code_git", lambda tag: {"ok": True, "changed": False})
     updater.run_full_update(push_phone=False)
@@ -146,3 +155,39 @@ def test_the_real_export_answers_off_when_switched_off(tmp_path: Path, monkeypat
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"phone_todos": {"enabled": False}}), encoding="utf-8")
     assert full_tier.todos_doc() is None
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
+                          env={**__import__("os").environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                               "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
+
+
+def test_a_clone_left_behind_by_the_old_tarball_update_moves_on_with_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Up to 1.6.1 a git clone was updated from the release tarball: its files at the new release, git still on the
+    old commit. The next update (with git) must recognise that and move on, but stop at anything the person changed."""
+    from daily_pilot import updater
+
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.py").write_text("one\n")
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.6.1"); _git(origin, "tag", "v1.6.1")
+    (origin / "a.py").write_text("two\n"); (origin / "new.py").write_text("new\n")
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.7.0"); _git(origin, "tag", "v1.7.0")
+    (origin / "a.py").write_text("three\n")
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.7.1"); _git(origin, "tag", "v1.7.1")
+    _git(tmp_path, "clone", "-q", str(origin), str(clone))
+    _git(clone, "checkout", "-q", "v1.6.1")
+    (clone / "a.py").write_text("two\n"); (clone / "new.py").write_text("new\n")       # what the tarball update to 1.7.0 left
+
+    orig = updater._run_git
+    monkeypatch.setattr(updater, "_run_git", lambda args, cwd=clone: orig(args, cwd=clone))
+    monkeypatch.setattr(updater, "REPO_ROOT", clone)
+    monkeypatch.setattr(updater, "__version__", "1.7.0")
+    (clone / "mine.txt").write_text("my own note\n")
+    assert updater._update_code_git("v1.7.1").get("blocked")                            # something of the person's: stop
+    (clone / "mine.txt").unlink()
+    res = updater._update_code_git("v1.7.1")
+    assert res["ok"] and res["changed"] and (clone / "a.py").read_text() == "three\n"
+    assert _git(clone, "status", "--porcelain") == ""
