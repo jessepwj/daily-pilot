@@ -20,6 +20,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
     monkeypatch.setenv("PR_CONFIG", str(tmp_path / "full" / "config.json"))
     monkeypatch.setattr(tiers, "_ai_cli", lambda: "claude")
+    monkeypatch.setattr(tiers.platform, "system", lambda: "Darwin")      # CI runs on Linux, where the full tier has no scheduler
     return tmp_path
 
 
