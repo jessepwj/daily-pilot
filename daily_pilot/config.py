@@ -107,6 +107,7 @@ def default_config() -> dict[str, Any]:
             "remote_user": "",
             "remote_key": "",
             "remote_python": "python",
+            "remote_timeout": 600,
             "transcribe_voice": True,
         },
         "asr": {

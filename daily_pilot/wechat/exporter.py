@@ -272,8 +272,11 @@ class LocalWeChatReader:
         start_ts: int,
         end_ts: int,
         chat_filter: str = "",
-        limit_per_chat: int = 200,
+        limit_per_chat: int = 0,
     ) -> dict[str, Any]:
+        """Every message of every chat between start_ts and end_ts, oldest first. limit_per_chat > 0 caps each chat
+        (quick checks only); a capped chat says so ("truncated"), it is never cut without a word: a busy chat used to
+        lose its whole afternoon to a cap of 200."""
         if not self.db_dir.is_dir():
             return {"ok": False, "code": "ERR_WECHAT_DATA_NOT_FOUND", "error": "未配置有效的微信 db_storage 目录"}
         if not self.keys:
@@ -350,10 +353,15 @@ class LocalWeChatReader:
                     sql = (
                         f'SELECT local_id, local_type, create_time, real_sender_id, message_content, WCDB_CT_message_content '
                         f'FROM "{tbl}" WHERE create_time >= ? AND create_time < ? '
-                        f'ORDER BY create_time ASC LIMIT ?'
+                        f'ORDER BY create_time ASC' + (' LIMIT ?' if limit_per_chat > 0 else '')
                     )
+                    params: tuple[Any, ...] = (start_ts, end_ts) + ((limit_per_chat,) if limit_per_chat > 0 else ())
                     try:
-                        rows = conn.execute(sql, (start_ts, end_ts, limit_per_chat)).fetchall()
+                        rows = conn.execute(sql, params).fetchall()
+                        more = 0
+                        if limit_per_chat > 0 and len(rows) >= limit_per_chat:
+                            more = int(conn.execute(f'SELECT COUNT(*) FROM "{tbl}" WHERE create_time >= ? AND create_time < ?',
+                                                    (start_ts, end_ts)).fetchone()[0]) - len(rows)
                     except sqlite3.OperationalError:
                         continue
                     if not rows:
@@ -362,6 +370,8 @@ class LocalWeChatReader:
                         uname,
                         {"username": uname, "display_name": display, "is_group": is_group, "messages": []},
                     )
+                    if more > 0:
+                        entry["truncated"] = int(entry.get("truncated", 0)) + more
                     for local_id, ltype, cts, rsid, content, ct in rows:
                         decoded = decode_content(content, ct)
                         kind, text = parse_wechat_message(ltype, decoded, is_group)
@@ -380,6 +390,8 @@ class LocalWeChatReader:
             finally:
                 conn.close()
 
+        for c in chats.values():          # one chat can be spread over several message_N.db shards
+            c["messages"].sort(key=lambda m: (m["ts"], m["id"]))
         chat_list = sorted(chats.values(), key=lambda c: len(c["messages"]), reverse=True)
         return {
             "ok": True,
@@ -416,6 +428,9 @@ def smoke_test_filehelper(hours: int = 24) -> dict[str, Any]:
     }
 
 
+REMOTE_TIMEOUT_S = 600
+
+
 def pull_wechat(
     hours: int = 24,
     chat_filter: str = "",
@@ -446,21 +461,40 @@ def pull_wechat(
         user = wcfg.get("remote_user", "")
         target = f"{user}@{host}" if user else host
         py = wcfg.get("remote_python", "python")
+        # A day goes over as that day (`--date`, which every version understands), not as "the last N hours": filling
+        # in a missed day used to fetch the hours before now instead.
+        window = f"--date {date_str}" if date_str else f"--hours {max(1, int(hours))}"
         remote_cmd = [
             "ssh",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=8",
             target,
-            f"{py} -m daily_pilot wechat pull --hours {hours} --json"
+            f"{py} -m daily_pilot wechat pull {window} --json"
             + (f" --chat {chat_filter}" if chat_filter else ""),
         ]
         if wcfg.get("remote_key"):
             remote_cmd[1:1] = ["-i", wcfg["remote_key"]]
-        proc = subprocess.run(remote_cmd, capture_output=True, text=True, errors="replace", timeout=60)
+        # A whole day of a busy WeChat takes a while to decrypt and read on the other computer: one minute was not enough
+        try:
+            timeout = max(30, int(wcfg.get("remote_timeout") or REMOTE_TIMEOUT_S))
+        except (TypeError, ValueError):
+            timeout = REMOTE_TIMEOUT_S
+        try:
+            proc = subprocess.run(remote_cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "code": "ERR_WECHAT_REMOTE_TIMEOUT",
+                "error": f"Windows 那台电脑 {timeout} 秒没读完微信记录（可能睡着了、网络慢，或这一天的聊天特别多）",
+                "user_action": "确认那台电脑开着、微信登录着；聊天很多的话把 `wechat.remote_timeout` 调大（单位秒）再试。",
+            }
         if proc.returncode != 0:
             return {"ok": False, "code": "ERR_WECHAT_REMOTE_SSH", "error": (proc.stderr or proc.stdout).strip()}
         import json as _json
 
-        return _json.loads(proc.stdout)
+        try:
+            return _json.loads(proc.stdout)
+        except ValueError:
+            return {"ok": False, "code": "ERR_WECHAT_REMOTE_OUTPUT", "error": "Windows 那边返回的不是完整的结果", "raw": proc.stdout[-500:]}
 
     return LocalWeChatReader().pull_messages(start_ts=start_ts, end_ts=end_ts, chat_filter=chat_filter)

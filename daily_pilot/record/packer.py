@@ -12,6 +12,61 @@ from typing import Any
 from daily_pilot.config import load_config, load_state, update_state
 
 
+
+# WeChat in the day's bundle: how much text the organizer gets (a busy day of chats easily runs to hundreds of
+# thousands of characters), how many chats at most, and the least any one chat gets when the budget is shared
+WX_CHAR_BUDGET = 40000
+WX_CHAT_LIMIT = 80
+WX_CHAT_FLOOR = 600
+GAP_LINE = "……（中间省略 {n} 条，原文在当天的微信记录里）……"
+
+
+def share_budget(sizes: list[int], total: int, floor: int = 0) -> list[int]:
+    """Split `total` characters among items of the given sizes: everything fits -> each gets its size; otherwise the
+    small ones get all they need and the big ones share the rest equally (water-filling), never below `floor`."""
+    if sum(sizes) <= total:
+        return list(sizes)
+    out = [0] * len(sizes)
+    left, todo = total, sorted(range(len(sizes)), key=lambda i: sizes[i])
+    while todo:
+        share = max(floor, left // len(todo))
+        i = todo[0]
+        if sizes[i] <= share:
+            out[i] = sizes[i]
+            left -= sizes[i]
+            todo.pop(0)
+            continue
+        for j in todo:
+            out[j] = min(sizes[j], share)
+        break
+    return out
+
+
+def fit_lines(lines: list[str], budget: int) -> tuple[list[str], int]:
+    """Keep `lines` within `budget` characters: the first third of the budget for how the conversation started, the
+    rest for how it went on, and one line saying how many were left out in between. Returns (lines, left out)."""
+    if sum(len(x) + 1 for x in lines) <= budget:
+        return list(lines), 0
+    head: list[str] = []
+    used = 0
+    for x in lines:
+        if used + len(x) + 1 > budget // 3:
+            break
+        head.append(x)
+        used += len(x) + 1
+    tail: list[str] = []
+    used = 0
+    for x in reversed(lines[len(head):]):
+        if used + len(x) + 1 > budget - budget // 3:
+            break
+        tail.append(x)
+        used += len(x) + 1
+    tail.reverse()
+    if not head and not tail and lines:          # one line longer than the whole budget: its start, marked
+        return [lines[-1][: max(20, budget - 20)] + "……"], len(lines) - 1
+    n = len(lines) - len(head) - len(tail)
+    return head + [GAP_LINE.format(n=n)] + tail, n
+
 def dismiss_optimization_hint(hint_id: str) -> dict[str, Any]:
     """Persist a dismissed optimization hint ID so the user is never nagged about it again."""
     hid = (hint_id or "").strip()
@@ -322,13 +377,20 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     notifs: list[str] = notif["lines"]
     phone_timeline: list[str] = tl["lines"]
 
-    # 3. WeChat chats
+    # 3. WeChat chats: the whole day of every chat when it fits; a busy day shares a budget, and a chat that does not
+    # fit keeps its start and its end and says how many lines in between were left out (they stay in wechat/<day>.json)
     wx_chats: list[dict[str, Any]] = []
+    wx_more_chats = 0
     wx_file = data_dir / "wechat" / f"{day}.json"
     if wx_file.is_file():
         try:
             wx_raw = json.loads(wx_file.read_text(encoding="utf-8"))
-            for c in wx_raw.get("chats", [])[:30]:
+            raw_chats = [c for c in wx_raw.get("chats", []) if isinstance(c, dict) and c.get("messages")]
+            # one-to-one chats first (a single line from one person can matter more than a busy group), then by size
+            raw_chats.sort(key=lambda c: (bool(c.get("is_group")), -len(c.get("messages") or [])))
+            wx_more_chats = max(0, len(raw_chats) - WX_CHAT_LIMIT)
+            picked: list[tuple[dict[str, Any], list[str]]] = []
+            for c in raw_chats[:WX_CHAT_LIMIT]:
                 # who said it: without this the organizer cannot tell the user's words from the other side's, and
                 # puts lines in the wrong mouth. One-to-one chats often leave the other side's sender empty.
                 other = "" if c.get("is_group") else str(c.get("display_name") or "")
@@ -336,13 +398,17 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 def _who(m: dict[str, Any], other: str = other) -> str:
                     return "我" if m.get("from_me") else str(m.get("sender") or other)
 
-                msgs = [f"[{m['time'][11:16]}] {_who(m)}：{m['text']}" if _who(m) else f"[{m['time'][11:16]}] {m['text']}"
-                        for m in c.get("messages", [])[-40:]]
+                picked.append((c, [f"[{m['time'][11:16]}] {_who(m)}：{m['text']}" if _who(m) else f"[{m['time'][11:16]}] {m['text']}"
+                                   for m in c.get("messages", [])]))
+            shares = share_budget([sum(len(x) + 1 for x in lines) for _c, lines in picked], WX_CHAR_BUDGET, WX_CHAT_FLOOR)
+            for (c, lines), budget in zip(picked, shares):
+                msgs, left_out = fit_lines(lines, budget)
                 wx_chats.append({
                     "chat": c.get("display_name", c.get("username", "")),
                     "is_group": c.get("is_group", False),
-                    "count": len(c.get("messages", [])),
+                    "count": len(c.get("messages", [])) + int(c.get("truncated") or 0),
                     "messages": msgs,
+                    "left_out": left_out + int(c.get("truncated") or 0),
                 })
         except Exception:
             pass
@@ -450,8 +516,12 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.append("（每条前面写着是谁说的，「我」是用户本人。）")
         for c in wx_chats:
             tag = "群聊" if c["is_group"] else "私聊"
-            md_lines.append(f"### {c['chat']}（{tag}，{c['count']} 条）")
+            cut = f"，这里放不下全部，中间省略了 {c['left_out']} 条" if c.get("left_out") else ""
+            md_lines.append(f"### {c['chat']}（{tag}，{c['count']} 条{cut}）")
             md_lines.extend(f"- {m}" for m in c["messages"])
+            md_lines.append("")
+        if wx_more_chats:
+            md_lines.append(f"（另有 {wx_more_chats} 个群聊没有放进来：这里最多放 {WX_CHAT_LIMIT} 个会话，私聊优先。）")
             md_lines.append("")
     if hints:
         md_lines.append("## 可顺手优化的配置建议（供 AI 在汇报结尾挑 1–2 条问用户，由用户决定）")
