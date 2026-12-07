@@ -157,6 +157,10 @@ def build_jobs(cfg) -> list:
     if ct:
         add(Job("comic", "core", "每日连环画：把昨天整天那轮的整理画成连环画、送到手机（画过的不重画，整理还没发布就等下一次）",
                 "scripts/comic/run.py", ("--scheduled",), _cal(*(parse_hm(x, "schedule.comic.times") for x in ct)), selfuse="daily-comic"))
+    s = _opt_seconds(cfg, "schedule.phone_todos.seconds", 3600) if cfg.get("phone_todos.enabled", True) else 0
+    if s:
+        add(Job("phone-todos", "app", "手机上的待办：拉手机上点的勾选写回账本，账本有变化就把新的待办单送到手机", "scripts/phone_todos.py",
+                ("sync",), _every(s)))
 
     # ---------------------------------------------------------------- 本地网页（常驻）
     add(Job("tl-serve", "web", "本地网页服务（时间线、反馈）：常驻，退出后自动拉起", "scripts/tl/serve.py", (),

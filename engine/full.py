@@ -127,15 +127,20 @@ def _drop_marker(cfg) -> None:
 
 def _refuse_foreign(a, cfg, ctx: P.Context) -> bool:
     """装/卸之前：同名任务是手工装的（不是完整档装的），没加 --take-over 就停下说清楚。返回 True = 停下。"""
-    if getattr(a, "take_over", False) or _read_marker(cfg):
-        return False
     bad = S.foreign(cfg, ctx)
     if not bad:
         return False
-    print(f"停下了：这台机器上已经有 {len(bad)} 个同名的定时任务不是完整档装的（标签前缀 {ctx.prefix}），装或卸会把它们换掉或停掉：", file=sys.stderr)
+    if getattr(a, "take_over", False):
+        print(f"注意（--take-over）：下面 {len(bad)} 个不是完整档装的任务，同名的会被换掉；名字不同的不会被停，得自己卸掉，不然两套一起跑：", file=sys.stderr)
+        for p in bad[:12]:
+            print(f"  {p}", file=sys.stderr)
+        return False
+    print(f"停下了：这台机器上已经有 {len(bad)} 个定时任务不是完整档装的（标签前缀 {ctx.prefix}）：同名的装卸会把它们换掉或停掉，"
+          f"做同一件事的会和完整档两套一起跑：", file=sys.stderr)
     for p in bad[:8]:
         print(f"  {p}", file=sys.stderr)
-    print(f"多半是自己手工装的一套。要么在配置里把 launchd.label_prefix 换成别的（例如 app.dailypilot.full），要么确认由完整档接管后加 --take-over 重跑。", file=sys.stderr)
+    print(f"多半是自己手工装的一套。要么先卸掉它们，要么在配置里把 launchd.label_prefix 换成别的（例如 app.dailypilot.full），"
+          f"要么确认由完整档接管后加 --take-over 重跑。", file=sys.stderr)
     return True
 
 
@@ -366,6 +371,8 @@ def _schedule_restart(a, cfg, ctx: P.Context) -> int:
     if a.dry_run:
         print("[dry-run] 会重启已装并在跑的常驻服务（本地网页 tl-serve）；这里没有执行任何命令。")
         return 0
+    if _refuse_foreign(a, cfg, ctx):            # 同名的手工常驻服务也不替别人重启
+        return 1
     res = S.restart_services(cfg, ctx)
     if a.json:
         print(json.dumps({"platform": ctx.platform, "results": res}, ensure_ascii=False, indent=2))
@@ -526,15 +533,25 @@ def cmd_after_update(a) -> int:
     没有标记（没装、或是手工装的 launchd）就什么都不碰。输出一行 JSON 给 Daily Pilot 的更新报告。"""
     out = {"ok": True, "skipped": "", "aligned": [], "failed": [], "restarted": []}
     cfg = load_cfg(strict=False)
-    if not _read_marker(cfg):
+    mk = _read_marker(cfg)
+    if not mk:
         out["skipped"] = "这台机器的定时任务不是完整档装的（没有标记），不动"
     elif cfg.errors:
         out["ok"] = False
         out["skipped"] = f"完整档的配置读不出来，没有对齐定时任务（修好后 {CLI} schedule install --changed）：" + "；".join(m for _, m in cfg.errors)
     else:
         ctx = P.make_context(cfg)
+        differs = [k for k in ("platform", "prefix", "repo") if mk.get(k) and mk.get(k) != getattr(ctx, k)]
+        bad = S.foreign(cfg, ctx)
         if ctx.platform not in S.REAL_INSTALL:
             out["skipped"] = f"{ctx.platform} 不自动安装定时任务"
+        elif differs:          # 例如另一份 Daily Pilot（别的目录）在更新：任务是从别处装的，不从这里改
+            out["skipped"] = (f"定时任务是从别处装的（{'、'.join(f'{k} {mk.get(k)}' for k in differs)}），这次更新不动它们；"
+                              f"要换成这一份，在这里跑 {CLI} schedule install --changed")
+        elif bad:
+            out["ok"] = False
+            out["skipped"] = (f"有 {len(bad)} 个不是完整档装的任务会撞上（{os.path.basename(bad[0])} 等），没有对齐；"
+                              f"处理好后 {CLI} schedule install --changed")
         else:
             _, results = _align(cfg, ctx)
             out["aligned"] = [r["name"] for r in results if r["ok"]]

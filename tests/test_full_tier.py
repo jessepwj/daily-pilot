@@ -36,7 +36,9 @@ def test_full_passes_the_rest_of_the_line_through(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(full_tier.subprocess, "call", fake_call)
     assert cli.main(["full", "jobs", "--json", "--enabled"]) == 7          # exit code comes back as is
     assert seen["cmd"][1:] == [str(full_tier.ENTRY), "jobs", "--json", "--enabled"]   # --json is not eaten by daily-pilot's own parser
-    assert seen["cwd"] == str(full_tier.ENGINE)
+    assert seen["cwd"] is None                                              # relative paths stay the caller's
+    cli.main(["--json", "full", "jobs"])
+    assert seen["cmd"][1:] == [str(full_tier.ENTRY), "jobs", "--json"]       # --json in front of `full` still reaches it
 
 
 def test_full_says_what_to_do_when_the_engine_is_not_in_this_install(monkeypatch: pytest.MonkeyPatch,
@@ -120,3 +122,27 @@ def test_an_unchanged_phone_app_is_not_reinstalled(tmp_path: Path, monkeypatch: 
     update_state(installed_apk_version="1.6.0")
     updater.run_full_update(skip_code=True)
     assert installs == ["S1"]                                                   # an older app is updated
+
+
+def test_on_a_full_tier_computer_the_phone_gets_the_ledger_or_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone's to-do list is the full tier's ledger there; switched off or unreadable, nothing is sent (the comic's
+    push used to replace the phone's list with the simple tier's empty one)."""
+    from daily_pilot import tiers
+    from daily_pilot.story import push
+
+    monkeypatch.setattr(tiers, "full_active", lambda cfg=None: True)
+    doc = {"schema": 1, "rev": "abc", "items": [{"id": "L1", "text": "报价", "state": "open"}]}
+    monkeypatch.setattr(full_tier, "todos_doc", lambda timeout=60.0: doc)
+    f = push._todos_file(tmp_path, tmp_path)
+    assert f is not None and json.loads(f.read_text(encoding="utf-8"))["items"][0]["id"] == "L1"
+    monkeypatch.setattr(full_tier, "todos_doc", lambda timeout=60.0: None)
+    (tmp_path / push.TODOS_FILE).unlink()
+    assert push._todos_file(tmp_path, tmp_path) is None and not (tmp_path / push.TODOS_FILE).exists()
+
+
+def test_the_real_export_answers_off_when_switched_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = _isolated(tmp_path, monkeypatch)
+    cfg = home / ".config" / "personal-record" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"phone_todos": {"enabled": False}}), encoding="utf-8")
+    assert full_tier.todos_doc() is None

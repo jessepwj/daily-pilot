@@ -203,6 +203,7 @@ DEFAULTS = {
         },
         "dispatch": {"run_at": "08:33", "morning_from": 9, "afternoon_from": 13},   # skel-dispatch.plist；skel/dispatch.py:215-216
         "comic": {"times": ["08:10", "10:10", "14:10"]},             # 每日连环画（scripts/comic/run.py）：凌晨那轮发布后画昨天；空 = 不画
+        "phone_todos": {"seconds": 3600},                           # 手机上的待办（scripts/phone_todos.py sync）多久对一次；0 = 不排
         "quick": {"times": []},                                     # 白天快报（skel/quick.py，开关 quick）的时刻，如 ["09:05", "11:05"]；空 = 不排这个定时任务
         "weekly": {"day": 6},                                       # skel/weekly.py:462 weekday() == 6
         # 手机线、App 线、眼镜线的周期任务（只用于生成定时任务，见 scripts/sched/jobs.py）。间隔类写秒数，0 = 关掉这个任务；固定时刻写 HH:MM，空 = 关掉
@@ -249,6 +250,7 @@ DEFAULTS = {
         "watchdog": {"refused_alert_hours": [1, 7]},              # 私网通、5555 连不上多久后提醒本人去 App 点「恢复远程控制」（小时，列表有几项最多提醒几次）
     },
     "comic": {"out_dir": None, "dp_home": "", "dp_app": "", "model": "sonnet", "effort": "high"},   # 每日连环画（scripts/comic/run.py）
+    "phone_todos": {"enabled": True},                             # 待办账本和手机 App「我的」页互通（scripts/phone_todos.py）
     "update": {"auto": False, "time": ""},                        # 已不用：完整档跟着 Daily Pilot 一起更新（daily-pilot update）；留着只为老配置里的这两个键不报「不认识」
 }
 
@@ -320,6 +322,7 @@ SECTION_HELP = {
     "retention": "保留天数（比现在更小 = 更激进地删，别随便改小）。",
     "pc": "电脑线（macOS 和 Windows 都能跑，能记的东西不同，缺口写进覆盖说明）。",
     "phone": "手机端：App 约定、连接方式、手机控制开关、体检和看门狗。",
+    "phone_todos": "待办账本和手机 App 的「我的」页互通：账本里挂着的送到手机，手机上点的「办了 / 不用做了 / 还在等 / 撤销」写回账本（scripts/phone_todos.py；多久对一次在 schedule.phone_todos.seconds）。关掉后推连环画也不碰手机上的待办单。",
     "comic": "每日连环画：把前一天整天那轮的整理画成 Daily Pilot 的连环画，送到手机（scripts/comic/run.py；时刻在 schedule.comic.times）。",
     "update": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",
 }

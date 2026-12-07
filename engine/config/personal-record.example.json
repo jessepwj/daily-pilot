@@ -388,6 +388,10 @@
         "14:10"
       ]
     },
+    "phone_todos": {
+      "_说明_seconds": "",
+      "seconds": 3600
+    },
     "quick": {
       "_说明_times": "白天快报（skel/quick.py，开关 quick）每天跑的时刻，如 [\"09:05\", \"11:05\", \"15:05\"]：只看上一轮之后这段，有新定下的事、新待办、办掉的才推。空 = 不排这个定时任务。",
       "times": []
@@ -574,6 +578,11 @@
     "model": "sonnet",
     "_说明_effort": "写连环画的推理强度，缺省 high。",
     "effort": "high"
+  },
+  "phone_todos": {
+    "_说明": "待办账本和手机 App 的「我的」页互通：账本里挂着的送到手机，手机上点的「办了 / 不用做了 / 还在等 / 撤销」写回账本（scripts/phone_todos.py；多久对一次在 schedule.phone_todos.seconds）。关掉后推连环画也不碰手机上的待办单。",
+    "_说明_enabled": "",
+    "enabled": true
   },
   "update": {
     "_说明": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",

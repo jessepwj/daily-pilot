@@ -362,7 +362,7 @@ def push_story(root: Path, notify: bool = True, allow_adb: bool = True, demo: bo
         extra = {**extra, "demo": True}
     stage = Path(tempfile.mkdtemp(prefix="dp-todos-"))
     try:
-        todos_file = _todos_file(root, stage)
+        todos_file = _todos_file(root, stage, demo=demo)
         if todos_file is not None:   # the whole list travels with every push (a demo sends the sample week's list)
             files = {**files, TODOS_FILE: todos_file}
         res = _push_via_bridge(files, latest, title, notify and bool(cfg.get("phone_notify", True)), taste, extra)
@@ -414,12 +414,22 @@ def push_after_publish(root: Path, notify: bool = True) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------
 # The to-do list on its own: after the phone's taps were applied, or the list changed some other way
 # ---------------------------------------------------------------------------------------
-def _todos_file(root: Path, folder: Path) -> Path | None:
-    """`todos.json` written into `folder` (see followup.todos_json for what is in it)."""
+def _todos_file(root: Path, folder: Path, demo: bool = False) -> Path | None:
+    """`todos.json` written into `folder` (see followup.todos_json for what is in it). On a full-tier computer the
+    list is the full tier's ledger; when that is switched off or unreadable nothing is sent and the phone keeps its list."""
     try:
-        from daily_pilot.record.followup import todos_json
+        from daily_pilot.tiers import full_active
 
-        doc = todos_json(root)
+        if full_active() and not demo:          # a demo sends the sample week's list
+            from daily_pilot.full_tier import todos_doc
+
+            doc = todos_doc()
+            if doc is None:
+                return None
+        else:
+            from daily_pilot.record.followup import todos_json
+
+            doc = todos_json(root)
     except Exception:
         return None
     f = folder / TODOS_FILE

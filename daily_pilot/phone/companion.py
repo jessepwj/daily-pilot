@@ -154,7 +154,7 @@ def install_apk(apk_path: str | None = None, serial: str | None = None, chat_pre
 
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
     cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
-    update_state(installed_apk_version=installed_app_version(dev_serial) or __version__, pending_phone_apk_update="")
+    update_state(installed_apk_version=installed_app_version(dev_serial), pending_phone_apk_update="")   # unknown stays "": the next update asks the phone
     if chat_preview is False:
         try:   # they said no before it was installed: the organizer is not to suggest it again
             from daily_pilot.record.packer import dismiss_optimization_hint

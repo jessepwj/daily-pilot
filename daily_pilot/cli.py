@@ -496,10 +496,15 @@ def _load_json_arg(raw: str) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     utf8_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if raw_argv[:1] == ["full"]:                       # the full tier has its own command line, --json included
+    lead = [a for a in raw_argv if a != "--json"][:1]
+    if lead == ["full"]:                               # the full tier has its own command line, --json included
         from daily_pilot.full_tier import run_cli
 
-        return run_cli(raw_argv[1:])
+        i = raw_argv.index("full")
+        rest = raw_argv[i + 1:]
+        if "--json" in raw_argv[:i] and "--json" not in rest:     # `daily-pilot --json full jobs` = `daily-pilot full jobs --json`
+            rest.append("--json")
+        return run_cli(rest)
     as_json_flag = "--json" in raw_argv
     cleaned_argv = [a for a in raw_argv if a != "--json"]
     parser = build_parser()

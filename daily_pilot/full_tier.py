@@ -23,7 +23,9 @@ NOT_HERE = ("这份 Daily Pilot 里没有完整档（engine/full.py 不在）：
 
 
 def available() -> bool:
-    return ENTRY.is_file()
+    """Only in a git clone: a zip install's update replaces the program folders wholesale, and the full tier keeps
+    files of its own under engine/ that must not be wiped (see docs/full/README.md)."""
+    return ENTRY.is_file() and (REPO_ROOT / ".git").exists()
 
 
 def _env() -> dict[str, str]:
@@ -33,12 +35,13 @@ def _env() -> dict[str, str]:
 
 
 def run_cli(args: list[str]) -> int:
-    """Run `full.py <args>` with this Python, passing its output and exit code straight through."""
+    """Run `full.py <args>` with this Python, passing its output and exit code straight through (full.py finds itself by
+    its own path; the working directory stays the caller's so `--answers answers.json` means the file they are next to)."""
     if not available():
         print(NOT_HERE, file=sys.stderr)
         return 2
     try:
-        return subprocess.call([sys.executable, str(ENTRY), *args], cwd=str(ENGINE), env=_env())
+        return subprocess.call([sys.executable, str(ENTRY), *args], env=_env())     # the caller's directory: relative paths in args stay right
     except KeyboardInterrupt:
         return 130
 
@@ -64,3 +67,25 @@ def after_update(timeout: float = 600.0) -> dict[str, Any]:
         return {"ok": proc.returncode == 0, "rc": proc.returncode, "error": (proc.stderr or proc.stdout or "")[-800:]}
     out.setdefault("ok", proc.returncode == 0)
     return out
+
+
+def todos_doc(timeout: float = 60.0) -> dict[str, Any] | None:
+    """The full tier's to-do ledger in the shape of the phone's todos.json (engine/scripts/phone_todos.py export).
+
+    None when the full tier's phone to-dos are switched off (phone_todos.enabled) or the ledger cannot be read:
+    then nothing is sent and the list on the phone stays as it is, rather than being replaced by an empty one.
+    """
+    script = ENGINE / "scripts" / "phone_todos.py"
+    if not script.is_file():
+        return None
+    try:
+        proc = subprocess.run([sys.executable, str(script), "export"], cwd=str(ENGINE), env=_env(),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = [x for x in (proc.stdout or "").splitlines() if x.strip()]
+    try:
+        doc = json.loads(lines[-1]) if proc.returncode == 0 and lines else None
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) and doc.get("schema") == 1 and isinstance(doc.get("items"), list) else None

@@ -403,13 +403,16 @@ def verify_record(require_published_note: bool = False, require_scheduler: bool 
 
     # 3. Live collect tick + bundle pack
     tick = run_collect_tick()
-    pc_ok = bool(tick.get("sources", {}).get("pc", {}).get("ok", False))
-    checks.append(_check(
-        "collect_tick",
-        pc_ok,
-        "后台采集心跳实测成功（已写入今日电脑活动样本）" if pc_ok else "采集心跳实测失败",
-        fix="" if pc_ok else "请检查数据目录写权限后重跑 `daily-pilot collect --tick`。",
-    ))
+    if tick.get("skipped"):      # a full-tier computer: the full tier collects (its own doctor checks that)
+        checks.append(_check("collect_tick", True, "这台电脑用完整档收集，简单档的后台收集让路（完整档的情况看 `daily-pilot full doctor`）"))
+    else:
+        pc_ok = bool(tick.get("sources", {}).get("pc", {}).get("ok", False))
+        checks.append(_check(
+            "collect_tick",
+            pc_ok,
+            "后台采集心跳实测成功（已写入今日电脑活动样本）" if pc_ok else "采集心跳实测失败",
+            fix="" if pc_ok else "请检查数据目录写权限后重跑 `daily-pilot collect --tick`。",
+        ))
 
     today = datetime.now().strftime("%Y-%m-%d")
     pack = pack_day_bundle(today)

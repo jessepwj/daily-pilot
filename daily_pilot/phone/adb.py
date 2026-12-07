@@ -183,7 +183,7 @@ def probe_device_info(serial: str) -> dict[str, Any]:
 
     # The phone's own serial number: the same over USB, the LAN and Tailscale (its USB serial is usually this very
     # value), so the phone is still recognised when it comes in over a connection that was never registered.
-    hw_serial = prop("ro.serialno") or prop("ro.boot.serialno")
+    hw_serial = _real_hw(prop("ro.serialno")) or _real_hw(prop("ro.boot.serialno"))
     if hw_serial:
         _HW_SERIALS[serial] = hw_serial
 
@@ -291,12 +291,21 @@ def _registered_hw_ids() -> set[str]:
     return out
 
 
+_PLACEHOLDER_HW = {"unknown", "0123456789abcdef", "0000000000000000", "null", "none"}
+
+
+def _real_hw(v: str) -> str:
+    """A serial number some phones report for every unit (emulators, some cheap builds) tells nothing apart: ignore it."""
+    v = (v or "").strip()
+    return "" if v.lower() in _PLACEHOLDER_HW or len(set(v)) <= 1 else v
+
+
 def _hw_serial(serial: str) -> str:
     """The phone's own serial number behind an adb serial ("" when it cannot be read); cached for this run."""
     if serial not in _HW_SERIALS:
         try:
             p = run_adb(["shell", "getprop", "ro.serialno"], serial=serial, timeout=5)
-            _HW_SERIALS[serial] = p.stdout.strip() if p.returncode == 0 else ""
+            _HW_SERIALS[serial] = _real_hw(p.stdout) if p.returncode == 0 else ""
         except Exception:
             _HW_SERIALS[serial] = ""
     return _HW_SERIALS[serial]

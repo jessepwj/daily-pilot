@@ -46,7 +46,7 @@ def full_active(cfg: dict[str, Any] | None = None) -> bool:
 
 def _ai_cli() -> str:
     extra = [Path.home() / ".local" / "bin", Path.home() / ".claude" / "local", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
-             Path.home() / ".npm-global" / "bin", Path(os.environ.get("APPDATA", "")) / "npm"]
+             Path.home() / ".npm-global" / "bin"] + ([Path(os.environ["APPDATA"]) / "npm"] if os.environ.get("APPDATA") else [])
     path = os.pathsep.join([os.environ.get("PATH", "")] + [str(p) for p in extra if str(p)])
     for name in ("claude", "codex"):
         if shutil.which(name, path=path):
@@ -107,12 +107,32 @@ def assess() -> dict[str, Any]:
             "full_config": str(full_config_path()) if full_config_path().is_file() else ""}
 
 
+def full_jobs_installed() -> bool:
+    """The full tier's scheduled jobs are on this computer: the marker its `schedule install` leaves in its state folder."""
+    import json
+
+    try:
+        cfg = json.loads(full_config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    sd = ((cfg.get("paths") or {}) if isinstance(cfg, dict) else {}).get("state_dir") or "~/.local/state/daily-pilot-full"
+    return (Path(os.path.expanduser(str(sd))) / "full-schedule.json").is_file()
+
+
 def set_tier(value: str) -> dict[str, Any]:
     value = value.lower()
     if value not in SETTINGS:
         return {"ok": False, "error": f"tier 只能是 {' / '.join(SETTINGS)}"}
     if value == "full" and not full_tier.available():
         return {"ok": False, "error": full_tier.NOT_HERE}
+    if value == "full" and not full_config_path().is_file():
+        # the simple tier's collector would stop and nothing would collect until the full tier is set up
+        return {"ok": False, "error": "完整档还没设置：先 `daily-pilot full setup`、再 `daily-pilot full schedule install`，设好以后 auto 就会用它。"
+                                      "现在切过去，简单档的后台收集会停，什么都不收。"}
+    if value == "simple" and full_jobs_installed():
+        # both tiers would pull the phone and confirm its files for deletion
+        return {"ok": False, "error": "完整档的定时任务还装着，它还会按时拉手机、整理。要退回简单档，先 `daily-pilot full schedule remove`，"
+                                      "再切；不然两边一起拉手机。完整档已经整理好的东西都还在。"}
     apply_answers({"tier": value})
     out = assess()
     out["set"] = value

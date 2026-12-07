@@ -45,6 +45,6 @@ Daily Pilot 是什么：每天自动收集用户手机、微信、电脑上发�
 
 - `daily_pilot/`：命令行程序，只用 Python 标准库。`story/` 是连环画（样式在 `story/themes/`，画面包在 `story/packs/`，样式怎么做见 `docs/story-themes.md`）。
 - `skills/`：四份给 AI 助手的使用说明，`daily-pilot skill install` 会把它们同步到本机各个 AI 的目录。
-- `apps/android-companion/`：安卓伴侣 App 源码；编好的安装包在 `prebuilt/`，安装时直接用，不需要联网下载。
+- `apps/android-companion/`：安卓伴侣 App 源码；编好的安装包在 `prebuilt/`，安装时直接用，不需要联网下载。App 有自己的版本号（清单里的 `android:versionName`），不跟着每次发版走：改了这个目录就要把它调高，不然用户的手机收不到新 App；没改就别动，更新时就不会重装。
 - `tests/`：`python -m pytest -q`。改了技能里的命令或样式字段，测试会检查它们是否真的存在。
 - `engine/`：完整档（`daily-pilot full …` 转到 `engine/full.py`），开发约定在 `docs/full/dev/设计.md`，测试 `cd engine/scripts && python3 run_tests.py`。代码里不写任何人的名字、路径、ID，提交前跑 `python3 scripts/privacy_lint.py`。

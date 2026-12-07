@@ -66,3 +66,16 @@ def test_doctor_names_the_tier(machine: Path) -> None:
 
     items = {c["name"]: c for c in run_doctor()["checks"]}
     assert items["tier"]["summary"].startswith("简单档")
+
+
+def test_switching_tiers_does_not_leave_two_pullers_or_none(machine: Path) -> None:
+    res = tiers.set_tier("full")                       # not set up: the collector would stop and nothing would collect
+    assert res["ok"] is False and "full setup" in res["error"]
+    _full_set_up(machine)
+    state = machine / "home" / ".local" / "state" / "daily-pilot-full"
+    state.mkdir(parents=True)
+    (state / "full-schedule.json").write_text("{}", encoding="utf-8")
+    res = tiers.set_tier("simple")                     # the full tier's jobs still run: both would pull the phone
+    assert res["ok"] is False and "schedule remove" in res["error"]
+    (state / "full-schedule.json").unlink()
+    assert tiers.set_tier("simple")["current"] == "simple"

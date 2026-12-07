@@ -9,7 +9,7 @@ from . import jobs as J
 from .testkit import REPO, Tmp, mkcfg
 
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selfuse_baseline.json")
-RIZHI_ONLY = set()                    # 完整档才有、自用版没有的任务（以前的自动更新 update 已去掉：跟着 Daily Pilot 更新）
+RIZHI_ONLY = {"phone-todos"}          # 完整档才有、自用版没有的任务：手机上的待办（本人那台等本人点头再开）。以前的自动更新 update 已去掉：跟着 Daily Pilot 更新
 
 
 def trig_sig(tr):

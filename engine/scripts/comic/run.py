@@ -2,7 +2,7 @@
 """每日连环画（完整档）：每天早上把前一天整天那轮的整理结果画成 Daily Pilot 的连环画，送到手机 App 里。
 
 只读整理的产物，不改它的任何文件，也不在它的流程里：
-  材料  有知识库（features.wiki_daypage）时用知识库日页 <paths.vault>/wiki/reflections/个人记录/<日> 个人记录.md；
+  材料  知识库里有那天的日页就用它 <paths.vault>/wiki/reflections/个人记录/<日> 个人记录.md；
         没有就用整理的成稿 <understand_root>/<日>/05_成稿.md。那一天的整天那轮发布过（<understand_root>/<日>/07_published_night.json 在）才画。
   写    调一次模型（claude -p，配置 comic.model / comic.effort）。写法用产品自己的规定（skills/daily-pilot-record/SKILL.md 的
         「第 2.5 步」），加上本目录 prompt.md 里针对日页的几条；可选的画面、样式从产品命令里现取。再让模型对着材料核一遍（review_prompt.md）。
@@ -665,7 +665,8 @@ def scheduled():
         if not UNDERSTAND.is_dir():
             failures.append(f"整理结果的目录不在（{UNDERSTAND}；数据盘没挂上？）")
         elif not OUT.is_dir() or not (DP_HOME / "config.json").is_file():
-            failures.append("还没做过第一次设置（python3 scripts/comic/run.py setup）")
+            # 没设置过 = 没打算用（完整档缺省排了这个任务）：只记日志不告警，免得天天提醒一件没要的事
+            log("连环画还没设置过（要用就在完整档目录跑 python3 scripts/comic/run.py setup；不要就把 schedule.comic.times 设成 []），这次不画")
         else:
             new = 0
             for k in range(CATCH_UP_DAYS + 1, 0, -1):          # 从早到晚：前三天里漏的，再是昨天

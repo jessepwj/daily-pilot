@@ -307,7 +307,11 @@ def main() -> int:
     ap.add_argument("--target", choices=["all", "companion", "plfd"], default="all")
     args = ap.parse_args()
 
-    version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    # The phone app has its own version, the one in its manifest (it does not move with every release, so an update
+    # that does not change the app does not reinstall it; scripts/build_release.py records the same number).
+    # Changing anything under apps/android-companion means raising android:versionName there.
+    m = re.search(r'android:versionName="([^"]+)"', (REPO_ROOT / "apps" / "android-companion" / "AndroidManifest.xml").read_text(encoding="utf-8"))
+    version = m.group(1) if m else (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     sdk = find_sdk(args.android_sdk)
     bt = find_build_tools(sdk, args.build_tools)
     out_dir = Path(args.out_dir).expanduser().resolve()

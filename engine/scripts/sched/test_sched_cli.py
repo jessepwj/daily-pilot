@@ -124,6 +124,29 @@ class Cli(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertIn("不是完整档装的", out["skipped"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "只有 macOS 的 launchd 会和手工装的任务撞名")
+    def test_a_marker_does_not_let_hand_made_jobs_through(self):
+        """复核 12-07：「装过」的标记不能替现在的 plist 担保（换过前缀、别的目录装的）；做同一件事的手工任务（孪生）也算撞上；
+        after-update 遇到标记是别处装的（repo 不同）不动。"""
+        agents, state = os.path.join(self.t.path, "agents3"), os.path.join(self.t.path, "state3")
+        os.makedirs(agents)
+        os.makedirs(state)
+        env = dict(self.env, PR__LAUNCHD__AGENTS_DIR=agents, PR__LAUNCHD__LABEL_PREFIX="com.someone", PR__PATHS__STATE_DIR=state)
+        with open(os.path.join(state, "full-schedule.json"), "w") as f:
+            json.dump({"platform": "macos", "prefix": "com.someone", "repo": "/elsewhere", "jobs": []}, f)
+        from . import jobs as J
+        from .testkit import mkcfg
+        sel = next(j.selfuse for j in J.build_jobs(mkcfg(self.t.path, {})) if j.name == "understand-noon")
+        twin = os.path.join(agents, f"com.someone.{sel}.plist")
+        with open(twin, "wb") as f:
+            plistlib.dump({"Label": f"com.someone.{sel}", "ProgramArguments": ["/usr/bin/python3", "/x/scripts/run_understand.py"]}, f)
+        r = self.rz("schedule", "install", env=env, ok=(2,))
+        self.assertIn(os.path.basename(twin), r.stderr)
+        self.assertEqual(os.listdir(agents), [os.path.basename(twin)])
+        out = json.loads(self.rz("after-update", env=env).stdout.strip().splitlines()[-1])
+        self.assertIn("别处装的", out["skipped"])
+        self.assertEqual(os.listdir(agents), [os.path.basename(twin)])
+
     def test_own_plists_are_not_foreign(self):
         from . import plan as P, scheduler as S
         from .testkit import mkcfg

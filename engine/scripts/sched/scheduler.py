@@ -111,26 +111,32 @@ def remove(cfg, ctx: P.Context, *, only=None, run=None) -> list:
     return results
 
 
+def _plist_is_ours(p) -> bool:
+    import plistlib
+    try:
+        with open(p, "rb") as f:
+            args = [str(x) for x in (plistlib.load(f).get("ProgramArguments") or [])]
+    except Exception:      # noqa: BLE001  读不懂的 plist 也当别人的，不碰
+        return False
+    return any(os.path.basename(a) in ("full.py", "rizhi.py") and args[i + 1:i + 2] == ["run"] for i, a in enumerate(args))
+
+
 def foreign(cfg, ctx: P.Context) -> list:
-    """同名但不是完整档装的任务（macOS：plist 在，ProgramArguments 里不是 <python> full.py run …，也不是老的 rizhi.py run …）。
-    标签前缀撞上了手工装的 launchd 时，装、卸都会把别人的任务换掉或停掉，所以装卸前先看这里（full.py 遇到就停，除非 --take-over）。
+    """不是完整档装的、会撞上的任务（macOS）。两种：
+    - 同名：plist 在，ProgramArguments 里不是 <python> full.py run …（也不是老的 rizhi.py run …）。装、卸会把它换掉或停掉。
+    - 孪生：自用版同一件事的手工任务（<前缀>.<selfuse>，名字和完整档的不同）。装上完整档以后两套一起跑：一天整理两遍、两边抢着拉手机。
+    full.py 装卸前看这里，遇到就停（除非 --take-over）；不凭「装过」的标记放行，标记只说明以前装过，说明不了现在的 plist 是谁的。
     Windows 的任务都在自己的任务文件夹里，不查。"""
     if ctx.platform != "macos":
         return []
-    import plistlib
-    out = []
+    out, seen = [], set()
     for job in J.build_jobs(cfg):
         p = launchd.plist_path(job, ctx)
-        if not os.path.exists(p):
-            continue
-        try:
-            with open(p, "rb") as f:
-                args = [str(x) for x in (plistlib.load(f).get("ProgramArguments") or [])]
-        except Exception:      # noqa: BLE001  读不懂的 plist 也当别人的，不碰
-            args = []
-        ours = any(os.path.basename(a) in ("full.py", "rizhi.py") and args[i + 1:i + 2] == ["run"] for i, a in enumerate(args))
-        if not ours:
-            out.append(p)
+        twin = os.path.join(os.path.dirname(p), f"{ctx.prefix}.{job.selfuse}.plist") if job.selfuse else ""
+        for q in (p, twin):
+            if q and q not in seen and os.path.exists(q) and not _plist_is_ours(q):
+                seen.add(q)
+                out.append(q)
     return out
 
 
