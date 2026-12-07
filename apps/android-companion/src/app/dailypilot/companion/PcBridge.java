@@ -484,8 +484,9 @@ final class PcBridge {
         }
         if (dst.exists()) dst.delete();
         if (!tmp.renameTo(dst)) { tmp.delete(); sendJson(out, 500, err("无法保存 " + rel)); return; }
-        if (Todos.FILE.equals(rel)) {                    // 新的待办单到了：清掉电脑已应用的点击，桌面小组件按新件数重画
+        if (Todos.FILE.equals(rel)) {                    // 新的待办单到了：清掉电脑已应用的点击和已取走的「说一句」，桌面小组件按新件数重画
             Todos.cleanupIfChanged(ctx);
+            Said.cleanup(ctx);
             StoryWidget.refresh(ctx);
         }
         sendJson(out, 200, new JSONObject().put("ok", true).put("path", rel).put("bytes", written));
@@ -553,6 +554,7 @@ final class PcBridge {
         }
         writeAtomic(new File(root, "latest.json"), info.toString().getBytes("UTF-8"));
         Todos.cleanupIfChanged(ctx);                     // 电脑已经应用的点击，从手机的点击记录里拿掉
+        Said.cleanup(ctx);                               // 电脑已经取走的「说一句」也拿掉
         StoryWidget.refresh(ctx);                        // 桌面上放了小组件的话，马上换成这一篇
         boolean notified = false;
         if (b.optBoolean("notify", false) && !day.isEmpty()) {

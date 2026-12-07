@@ -652,12 +652,16 @@ def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
 TODO_MARKS_REL = "todo/marks.jsonl"   # the to-dos ticked on the phone, one line per tap (the app keeps it until it sees them applied)
 
 
-def _pull_todo_marks(ep: dict[str, Any], base_dir: Path) -> str:
-    """Bring `todo/marks.jsonl` over: "pulled", "absent" (nothing ticked, or an app without the buttons: the old
-    copy here goes too) or "failed" (the copy here stays; applying it again changes nothing)."""
-    q = urllib.parse.urlencode({"path": TODO_MARKS_REL})
+SAID_REL = "say/notes.jsonl"          # what was said on the phone while looking at a comic (「说一句」), one line each
+
+
+def _pull_todo_marks(ep: dict[str, Any], base_dir: Path, rel: str = TODO_MARKS_REL) -> str:
+    """Bring `todo/marks.jsonl` (or another small file the app keeps until it sees it taken, like `say/notes.jsonl`)
+    over: "pulled", "absent" (nothing there, or an app without the feature: the old copy here goes too) or "failed"
+    (the copy here stays; using it again changes nothing)."""
+    q = urllib.parse.urlencode({"path": rel})
     req = urllib.request.Request(f"http://{ep['host']}:{ep['port']}/file?{q}", headers={"X-DailyPilot-Token": ep["token"]}, method="GET")
-    dest = base_dir / TODO_MARKS_REL
+    dest = base_dir / rel
     try:
         with open_direct(req, timeout=20.0) as resp:
             data = resp.read()
@@ -763,6 +767,7 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
             pass
 
     todo_marks = _pull_todo_marks(ep, base_dir)
+    said = _pull_todo_marks(ep, base_dir, SAID_REL)
 
     from daily_pilot.record.retention import confirm_pulled_phone_files
 
@@ -772,6 +777,7 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         "ok": True,
         "transport": "companion_bridge",
         "todo_marks": todo_marks,
+        "said": said,
         "serial": ep["address"],
         "dest": str(base_dir),
         "pulled_folders": pulled_folders,
@@ -781,3 +787,14 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
         "phone_confirm": confirm_res,
         "delete_after_pull": bool(cfg.get("retention", {}).get("phone_confirm_after_pull", True)),
     }
+
+
+def pull_phone_file(rel: str, base_dir: Path) -> str:
+    """One small file from the phone app over the LAN bridge into base_dir/rel: "pulled", "absent" or "failed".
+    Used by the full tier for the to-do taps and what was said on the comic."""
+    if rel not in (TODO_MARKS_REL, SAID_REL):
+        return "failed"
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)
+    if not ep.get("ok"):
+        return "failed"
+    return _pull_todo_marks(ep, Path(base_dir), rel)

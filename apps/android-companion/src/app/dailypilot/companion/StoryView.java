@@ -1,6 +1,11 @@
 package app.dailypilot.companion;
 
+import android.app.AlertDialog;
 import android.content.ContentResolver;
+import android.content.DialogInterface;
+import android.text.InputType;
+import android.view.WindowManager;
+import android.widget.EditText;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -34,6 +39,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -48,6 +54,7 @@ import java.util.regex.Pattern;
 final class StoryView {
     static final String DIR = "story";
     private static final Pattern DAY_PAGE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}\\.html");
+    private static final Pattern DAY_IN = Pattern.compile("(\\d{4}-\\d{2}-\\d{2})\\.html");
 
     private final Activity act;
     private final Ui ui;
@@ -55,6 +62,8 @@ final class StoryView {
     private final LinearLayout empty;
     private WebView web;
     private TextView demoPill;      // 演示模式下浮在页面底部的小字「示例内容」，出现几秒后自己淡出
+    private String curUrl = "";     // 正在看的那一页
+    private boolean demo;
 
     /** 放映页要占满整屏：进了放映页请外面把底部标签栏收起来，离开再放回来。 */
     interface Chrome { void immersive(boolean on); }
@@ -158,7 +167,8 @@ final class StoryView {
                 shown = key;
                 web.loadUrl(Uri.fromFile(pageFor(day)).toString());
             }
-            if (info != null && info.optBoolean("demo", false)) showDemoPill();
+            demo = info != null && info.optBoolean("demo", false);
+            if (demo) showDemoPill();
             else if (demoPill != null) demoPill.setVisibility(View.GONE);
         } catch (Throwable t) {
             Store.log(act, "连环画页打开失败：" + t);
@@ -173,8 +183,10 @@ final class StoryView {
                 immersive = play;
                 if (chrome != null) chrome.immersive(play);
             }
+            if (url != null) curUrl = url;
         } catch (Throwable ignored) { }
         if (finished && v != null && url != null) {
+            addSay(v);
             try {
                 boolean multiSkin = url.contains("/story/week/") || url.contains("/story/month/")
                         || url.contains("/story/poster/") || url.contains("/story/play/")
@@ -189,6 +201,12 @@ final class StoryView {
 
     /** 给海报页的接口：把海报那一块存成图片放进相册，或者直接交给系统的分享。 */
     private final class AppBridge {
+        @JavascriptInterface public void say() {
+            act.runOnUiThread(new Runnable() {
+                @Override public void run() { askSay(); }
+            });
+        }
+
         @JavascriptInterface public void savePoster(final int x, final int y, final int w, final int h, final String name, final int share) {
             act.runOnUiThread(new Runnable() {
                 @Override public void run() { capture(x, y, w, h, name, share == 1); }
@@ -241,6 +259,95 @@ final class StoryView {
             Store.log(act, "存海报失败：" + t);
             Toast.makeText(act, "没存成，直接截屏也可以", Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** 正在看的是哪一天（日页、换了样式的那一天）；画册首页、回顾页这些不是某一天的，返回空。 */
+    private String curDay() {
+        Matcher m = DAY_IN.matcher(curUrl == null ? "" : curUrl);
+        return m.find() ? m.group(1) : "";
+    }
+
+    /**
+     * 「说一句」放在每一天那一页的最后（页面本身不动，App 打开时在末尾加一小块）：浮在上面会挡住页面底部的字和按钮。
+     * 只加在某一天的页面上（画册首页、回顾、放映页不加），示例内容不加。
+     */
+    private static final String SAY_JS =
+            "(function(){if(document.getElementById('dp-say'))return;"
+            + "var d=document.createElement('div');d.id='dp-say';"
+            + "d.style.cssText='margin:28px 16px 40px;padding:16px 18px;border-radius:16px;background:rgba(128,128,128,.14);"
+            + "font:15px/1.5 -apple-system,system-ui,sans-serif;color:inherit;display:flex;align-items:center;gap:12px';"
+            + "var t=document.createElement('div');t.style.cssText='flex:1;opacity:.85';"
+            + "t.textContent='这一篇哪里画错了、漏了什么，或者以后想怎么画？';"
+            + "var bg=getComputedStyle(document.body).backgroundColor,m=bg.match(/\\d+/g),dark=true;"
+            + "if(m&&m.length>=3&&!(m.length>3&&+m[3]===0)){dark=(0.299*m[0]+0.587*m[1]+0.114*m[2])<140;}"
+            + "else{var h=getComputedStyle(document.documentElement).backgroundColor.match(/\\d+/g);if(h&&h.length>=3)dark=(0.299*h[0]+0.587*h[1]+0.114*h[2])<140;}"
+            + "var b=document.createElement('button');b.textContent='说一句';"
+            + "b.style.cssText='flex:none;border:0;border-radius:999px;padding:9px 18px;font:600 15px system-ui,sans-serif;'"
+            + "+(dark?'background:#fff;color:#141A22':'background:#141A22;color:#fff');"
+            + "b.onclick=function(){try{DPApp.say()}catch(e){}};"
+            + "d.appendChild(t);d.appendChild(b);document.body.appendChild(d);})();";
+
+    private void addSay(WebView v) {
+        try {
+            if (v == null || demo || immersive || curDay().isEmpty()) return;
+            v.evaluateJavascript(SAY_JS, null);
+        } catch (Throwable ignored) { }
+    }
+
+    private void askSay() {
+        final String day = curDay();
+        final String page = curUrl == null ? "" : curUrl.replaceFirst("^.*?/story/", "story/");
+        String what;
+        try {
+            what = day.isEmpty() ? "说说这些连环画" : "说说 " + Integer.parseInt(day.substring(5, 7)) + " 月 " + Integer.parseInt(day.substring(8, 10)) + " 日这一篇";
+        } catch (Throwable t) {
+            what = "说说这一篇";
+        }
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(22), ui.dp(6), ui.dp(22), 0);
+        TextView tip = new TextView(act);
+        tip.setText("哪里画错了、漏了什么、以后想怎么画，直接说。下一次整理会照着改。");
+        tip.setTextSize(13);
+        tip.setTextColor(0xFF6B7280);
+        box.addView(tip);
+        final EditText in = new EditText(act);
+        in.setHint("比如：第 3 格那句话不是我说的；下午见客户这件事没画上；以后别画这么长");
+        in.setTextSize(15);
+        in.setMinLines(3);
+        in.setMaxLines(8);
+        in.setGravity(Gravity.TOP | Gravity.START);
+        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = ui.dp(10);
+        box.addView(in, lp);
+        int waiting = Said.pending(act);
+        if (waiting > 0) {
+            TextView w = new TextView(act);
+            w.setText("还有 " + waiting + " 句在手机上，等电脑来取（电脑开着、连得上手机时，一个钟头内会取走）");
+            w.setTextSize(12);
+            w.setTextColor(0xFF9CA3AF);
+            w.setPadding(0, ui.dp(6), 0, 0);
+            box.addView(w);
+        }
+        AlertDialog d = new AlertDialog.Builder(act)
+                .setTitle(what)
+                .setView(box)
+                .setNegativeButton("算了", null)
+                .setPositiveButton("记下", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface di, int which) {
+                        String text = in.getText() == null ? "" : in.getText().toString();
+                        if (text.trim().isEmpty()) return;
+                        String id = Said.add(act.getApplicationContext(), day, page, text);
+                        Toast.makeText(act, id != null ? "记下了。电脑来取的时候带走，下一次整理会照着改" : "没记下来，再试一次",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }).create();
+        try {
+            if (d.getWindow() != null) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        } catch (Throwable ignored) { }
+        d.show();
+        in.requestFocus();
     }
 
     /** 手机里放的是示例而不是用户自己的日子时，提醒一下；不挡内容，六秒后淡出。 */

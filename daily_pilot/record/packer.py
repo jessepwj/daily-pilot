@@ -470,6 +470,12 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.extend(followup.context_md(ctx))
     except Exception:
         pass
+    try:
+        from daily_pilot.record import said
+
+        md_lines.extend(said.bundle_lines(data_dir))
+    except Exception:
+        pass
     if follow:
         texts = {str(t.get("id")): str(t.get("text", "")) for t in ctx.get("open_todos") or []}
         md_lines.append(f"## 待办的后续（挂着的事里提到的人，从记下那天起最多 {FOLLOW_DAYS} 天的往来，按时间；每件最多 {FOLLOW_LINES} 条）")

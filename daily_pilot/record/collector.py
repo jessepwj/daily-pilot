@@ -63,7 +63,17 @@ def run_collect_tick() -> dict[str, Any]:
 
     # 2b. To-dos: apply what was ticked on the phone, put away what looked done and nobody answered, tell the phone
     try:
-        results["todos"] = sync_todos(data_dir, (results["sources"].get("phone") or {}).get("todo_marks", ""))
+        phone_res = results["sources"].get("phone") or {}
+        said_new = 0
+        try:
+            from daily_pilot.record import said
+
+            said_new = said.take(data_dir)["new"] if phone_res.get("said") == "pulled" else 0
+            if said_new:
+                results["said"] = {"new": said_new}
+        except Exception as exc:
+            results["said"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        results["todos"] = sync_todos(data_dir, phone_res.get("todo_marks", ""), said_new=said_new)
     except Exception as exc:
         results["todos"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -168,7 +178,7 @@ def run_collect_tick() -> dict[str, Any]:
     return results
 
 
-def sync_todos(data_dir: Path, marks_pulled: str = "") -> dict[str, Any]:
+def sync_todos(data_dir: Path, marks_pulled: str = "", said_new: int = 0) -> dict[str, Any]:
     """One tick of the to-do list: the phone's taps (`phone/todo/marks.jsonl`, just pulled) applied once each,
     "looks done" put away after `todos.auto_confirm_days`, and a fresh `todos.json` for the phone whenever
     something changed, the phone still holds taps it has not seen confirmed, or an earlier send did not get through."""
@@ -185,7 +195,7 @@ def sync_todos(data_dir: Path, marks_pulled: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {"ok": True, "marks": len(marks), "applied": len(applied["applied"]), "changed": applied["changed"],
                            "not_found": applied["not_found"], "auto_closed": auto}
     phone_waits = marks_pulled == "pulled" and applied["already_known"] > 0
-    if applied["applied"] or auto or phone_waits or load_state().get("todos_push_pending"):
+    if applied["applied"] or auto or phone_waits or said_new or load_state().get("todos_push_pending"):   # said_new: the phone lets go of what was taken
         try:
             from daily_pilot.story.push import push_todos
 

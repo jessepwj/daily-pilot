@@ -431,22 +431,28 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
         if p.returncode == 0:
             pulled.append(sub)
 
-    # the to-dos ticked on the phone (not under any of the folders above: the app keeps the file until it sees them applied)
-    marks_local = base_dir / "todo" / "marks.jsonl"
-    todo_marks = "failed"
-    has = run_adb(["shell", "test", "-f", f"{remote_root}/todo/marks.jsonl", "&&", "echo", "yes"], serial=dev_serial, timeout=8)
-    if has.returncode == 0 and "yes" in has.stdout:
-        marks_local.parent.mkdir(parents=True, exist_ok=True)
-        tmp = marks_local.with_suffix(".part")
-        if run_adb(["pull", f"{remote_root}/todo/marks.jsonl", str(tmp)], serial=dev_serial, timeout=30).returncode == 0 and tmp.is_file():
-            tmp.replace(marks_local)
-            todo_marks = "pulled"
-    elif has.returncode in (0, 1) and "error" not in (has.stderr or "").lower():   # asked and answered: no such file there
-        try:
-            marks_local.unlink()
-        except OSError:
-            pass
-        todo_marks = "absent"
+    # small files the app keeps until it sees them taken (not under any of the folders above): the to-dos ticked on
+    # the phone, and what was said on a comic
+    def pull_small(rel: str) -> str:
+        local = base_dir / rel
+        has = run_adb(["shell", "test", "-f", f"{remote_root}/{rel}", "&&", "echo", "yes"], serial=dev_serial, timeout=8)
+        if has.returncode == 0 and "yes" in has.stdout:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            tmp = local.with_suffix(".part")
+            if run_adb(["pull", f"{remote_root}/{rel}", str(tmp)], serial=dev_serial, timeout=30).returncode == 0 and tmp.is_file():
+                tmp.replace(local)
+                return "pulled"
+            return "failed"
+        if has.returncode in (0, 1) and "error" not in (has.stderr or "").lower():   # asked and answered: no such file there
+            try:
+                local.unlink()
+            except OSError:
+                pass
+            return "absent"
+        return "failed"
+
+    todo_marks = pull_small("todo/marks.jsonl")
+    said = pull_small("say/notes.jsonl")
 
     call_rec_res: dict[str, Any] = {"pulled_sources": [], "skipped": True}
     if cfg.get("phone", {}).get("pull_system_call_rec", True):
@@ -462,6 +468,7 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
         "dest": str(base_dir),
         "pulled_folders": pulled,
         "todo_marks": todo_marks,
+        "said": said,
         "call_recordings": call_rec_res,
         "phone_confirm": confirm_res,
         "delete_after_pull": bool(cfg.get("retention", {}).get("phone_confirm_after_pull", True)),

@@ -77,5 +77,17 @@ try:
 except ValueError:
     check("标题太长：让模型重写", True)
 
+check("没人说过话：说一句那一节写「没有」", C.said_text() == "（没有）")
+from tl import status as TS  # noqa: E402
+os.makedirs(os.path.dirname(TS.answers_path()), exist_ok=True)
+import datetime as _dt  # noqa: E402
+now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+with open(TS.answers_path(), "w", encoding="utf-8") as f:
+    f.write(json.dumps({"time": now, "via": "phone", "text": "以后别画这么长", "page": {"path": "/连环画/", "day": ""}}, ensure_ascii=False) + "\n")
+    f.write(json.dumps({"time": now, "source": "web", "text": "网页上说的", "page": {"path": "/2026-12-05.html", "day": "2026-12-05"}}, ensure_ascii=False) + "\n")
+st = C.said_text()
+check("说一句：手机上看连环画说的进提示词，网页上说的不进", "以后别画这么长" in st and "网页上说的" not in st, st)
+check("提示词里有这一节", "以后别画这么长" in C.build_prompt(day, PAGE, [], [], "", "（没有）"))
+
 print(json.dumps({"failed": FAILS}, ensure_ascii=False) if FAILS else "全部通过")
 sys.exit(1 if FAILS else 0)

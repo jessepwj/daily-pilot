@@ -189,8 +189,8 @@ function renderBoxList(){
   var el=$("fb-list");if(!el)return;
   if(!CAN){el.innerHTML="";return;}
   if(S.err){el.innerHTML='<div class="fb-msg err">'+esc(S.err)+'</div>';return;}
-  if(!S.loaded){el.innerHTML='<div class="fb-msg">正在读已交的反馈…</div>';return;}
-  if(!S.feedback.length){el.innerHTML='<div class="fb-msg">'+(CFG.type==="day"?"这一天":"这一页")+'还没交过反馈</div>';return;}
+  if(!S.loaded){el.innerHTML='<div class="fb-msg">正在读你说过的…</div>';return;}
+  if(!S.feedback.length){el.innerHTML='<div class="fb-msg">'+(CFG.type==="day"?"这一天":"这一页")+'还没说过什么</div>';return;}
   var rows=S.showAll?S.feedback:S.feedback.slice(0,3);
   el.innerHTML=rows.map(function(f){
     return '<div class="fb-it"><div class="tx">'+esc(f.text)+'</div>'+(Array.from(String(f.text||"")).length>110?'<div class="more">（只显示了前 4 行，点一下看你的全文）</div>':'')+'<div class="mt"><span>'+esc(f.at_short||f.at)+'</span>'+(pgLabel(f)?'<span class="pgl">'+esc(pgLabel(f))+'</span>':'')+chip(f)+'</div>'+
@@ -207,15 +207,15 @@ function barRow(f,i){
 function renderBar(){
   var el=$("s-fbbar");if(!el)return;
   if(!CAN){el.innerHTML="";return;}
-  if(S.err){el.innerHTML='<div class="card fbbar"><div class="fbbar-h"><b>我的反馈</b><span class="sm">读不到反馈状态（'+esc(S.err)+'）</span></div></div>';return;}
+  if(S.err){el.innerHTML='<div class="card fbbar"><div class="fbbar-h"><b>我说过的</b><span class="sm">读不到状态（'+esc(S.err)+'）</span></div></div>';return;}
   if(!S.loaded){el.innerHTML="";return;}
   /* 这一页自己的反馈（在这个页面交的）；会话里说的、飞书回复、别的页面交的单列在「别处来的反馈」里折叠着，不混在一起（本人 10-17），也不丢 */
   var all=S.recent||[],rows=S.barAll?all:all.slice(0,3),np=all.filter(function(f){return f.state!=="processed";}).length,ex=S.elsewhere||[];
-  var sm=!all.length?"这一页还没交过反馈。":(np?'<span class="sm pend">'+np+' 条已收到，等下次整理处理（不用重复交，要补充直接再交一条）</span>':'<span class="sm">这一页 '+all.length+' 条都已处理</span>');
-  el.innerHTML='<div class="card fbbar"><div class="fbbar-h"><b>我的反馈</b>'+(all.length?sm:'<span class="sm">'+sm+'</span>')+'</div>'+
+  var sm=!all.length?"这一页还没说过什么。":(np?'<span class="sm pend">'+np+' 条已收到，等下次整理处理（不用重复交，要补充直接再交一条）</span>':'<span class="sm">这一页 '+all.length+' 条都已处理</span>');
+  el.innerHTML='<div class="card fbbar"><div class="fbbar-h"><b>我说过的</b>'+(all.length?sm:'<span class="sm">'+sm+'</span>')+'</div>'+
     (rows.length?'<div class="fbbar-l">'+rows.map(barRow).join("")+'</div>':"")+
     (!S.barAll&&all.length>3?'<button type="button" class="fb-more" data-barmore="1">再看 '+(all.length-3)+' 条</button>':"")+
-    (ex.length?'<button type="button" class="fb-more" data-elsemore="1">'+(S.elseOpen?'收起别处来的反馈':'别处来的反馈 '+ex.length+' 条（会话、飞书、别的页面）')+'</button>':"")+
+    (ex.length?'<button type="button" class="fb-more" data-elsemore="1">'+(S.elseOpen?'收起在别处说的':'在别处说的 '+ex.length+' 条（会话、飞书、别的页面）')+'</button>':"")+
     (ex.length&&S.elseOpen?'<div class="fbbar-else"><div class="else-h">这些不是在这一页交的，只是和这一页有关或是最近说的，列在这里免得你以为没收到</div><div class="fbbar-l">'+ex.map(function(f){return barRow(f,1);}).join("")+'</div></div>':"")+'</div>';
 }
 
@@ -271,8 +271,8 @@ function sendFb(){
     var row=j.row||{id:j.id,at:j.time||"",at_short:String(j.time||"").slice(11),text:v,state:"received",result:"已收到，下次整理时处理",done_at:"",page:{label:""},touched:[]};
     if(!j.duplicate){S.feedback.unshift(row);S.recent.unshift(row);}
     S.loaded=true;S.err="";
-    renderBoxList();renderBar();setFbMsg("已收到 "+(row.at_short||"")+"，下次整理时处理。页面顶部「我的反馈」能看到处理进度","ok");
-    toast("反馈已提交 ✓");
+    renderBoxList();renderBar();setFbMsg("已收到 "+(row.at_short||"")+"，下次整理时处理。页面顶部「我说过的」能看到处理进度","ok");
+    toast("记下了 ✓");
     load();
   });
 }
@@ -293,14 +293,14 @@ function buildBox(){
   var el=ensureBox();
   document.body.classList.add("has-fb");
   var url=(CFG.base||"http://127.0.0.1:8765")+(CFG.type==="day"?"/"+CFG.day+".html":CFG.type==="index"?"/index.html":location.pathname);
-  var off=CAN?"":'<div class="fb-off">现在是直接打开的文件，不能交反馈。用 <b>'+esc(url)+'</b> 打开才能反馈（Mac 和开着 Tailscale 的手机都行）；页面上其他内容照常看。</div>';
-  var hint=!CAN?"":(CFG.type==="day"?'<p class="fh">待办旁边的小按钮也可以直接标：已办 / 不用做了 / 还在等 / 写一句。每件事、每条旁边的小「引」能把它引用到这个框里，接着说你的意见就行</p>':(CFG.type==="index"?'<p class="fh">在总览页交的反馈，会连同这页上的待办一起记下，整理时能对上你说的是哪几条。</p>':'<p class="fh">在这页交的反馈，会记下是在哪个页面交的。</p>'));
-  el.innerHTML='<div class="card fb"><h3><span>反馈 <small>一次说完就行，下次整理时统一处理</small></span><button type="button" class="fb-head-x" id="fb-close">收起</button></h3>'+
+  var off=CAN?"":'<div class="fb-off">现在是直接打开的文件，不能在这里说。用 <b>'+esc(url)+'</b> 打开才能说（Mac 和开着 Tailscale 的手机都行）；页面上其他内容照常看。</div>';
+  var hint=!CAN?"":(CFG.type==="day"?'<p class="fh">待办旁边的小按钮也可以直接标：已办 / 不用做了 / 还在等 / 写一句。每件事、每条旁边的小「引」能把它引用到这个框里，接着说你的意见就行</p>':(CFG.type==="index"?'<p class="fh">在总览页说的，会连同这页上的待办一起记下，整理时能对上你说的是哪几条。</p>':'<p class="fh">在这页说的，会记下是在哪个页面说的。</p>'));
+  el.innerHTML='<div class="card fb"><h3><span>说一句 <small>哪里不对、漏了什么、以后想怎么整理，一次说完，下次整理照着改</small></span><button type="button" class="fb-head-x" id="fb-close">收起</button></h3>'+
     '<textarea id="fb-text" rows="5" placeholder="用语音输入一次说完：哪些办了、哪些不对、哪些不想看、补充什么" autocomplete="off"'+(CAN?'':' disabled')+'></textarea>'+
     '<div class="fb-row"><button type="button" id="fb-send" class="fb-btn"'+(CAN?'':' disabled')+'>交</button><span id="fb-msg" class="fb-msg"></span></div>'+off+hint+'<div id="fb-list" class="fb-list"></div></div>';
   if(!$("fb-fab")&&CAN){
     var fab=document.createElement("button");fab.type="button";fab.id="fb-fab";fab.className="fb-fab";
-    fab.innerHTML='<span>🎙️ 反馈</span><span class="fbn"></span>';
+    fab.innerHTML='<span>🎙️ 说一句</span><span class="fbn"></span>';
     fab.addEventListener("click",function(){openDrawer(true);});
     document.body.appendChild(fab);
   }
@@ -356,7 +356,7 @@ function marksHtml(it,opt){
     if(st.note&&!fb.some(function(m){return m.text&&sn&&m.text.indexOf(sn)>=0;}))notes.push(st.note);
   }
   fb.forEach(function(m){
-    h+='<span class="sb '+(m.state==="processed"?'fbd':'fbp')+'">已反馈 '+esc(m.at)+(m.state==="processed"?' · 已处理 '+esc(m.done_at):' · 已收到，下次整理处理')+'</span>';
+    h+='<span class="sb '+(m.state==="processed"?'fbd':'fbp')+'">说过了 '+esc(m.at)+(m.state==="processed"?' · 已处理 '+esc(m.done_at):' · 已收到，下次整理处理')+'</span>';
     if(m.text)notes.push(m.text);
   });
   return h+notes.map(function(t){return '<span class="sn">'+esc(t)+'</span>';}).join("");
@@ -369,14 +369,14 @@ function load(cb){
     if(!j||!j.ok)throw new Error((j&&j.error)||"读取失败");
     S.feedback=j.feedback||[];S.recent=j.recent||[];S.elsewhere=j.elsewhere||[];S.items=j.items||[];S.tags=j.tags||{};S.pending=j.pending_page||{n:0,last_at:""};S.run=j.run||null;
     S.loaded=true;S.err="";reindex();
-  }).catch(function(e){S.err="读不到已交的反馈："+((e&&e.message)||e)+"（服务没开？看日志目录里的 tl-serve.log）";}).then(function(){
+  }).catch(function(e){S.err="读不到你说过的："+((e&&e.message)||e)+"（服务没开？看日志目录里的 tl-serve.log）";}).then(function(){
     renderBoxList();renderBar();fire();if(cb)cb();
   });
 }
 /* 本页有反馈已收到、还没整理：在条目上没法知道指的哪几条，所以在列表上方提醒一句（pageNote 返回这句话的文字，页面把它放到合适的位置；没有要提醒的返回空） */
 function pageNote(){
   if(!S.pending||!S.pending.n)return "";
-  return "这一页你交过 "+S.pending.n+" 条反馈（最近 "+S.pending.last_at+"），已收到，下次整理时处理；整理之前，下面条目的状态还没按它改。不用重复交。";
+  return "这一页你说过 "+S.pending.n+" 条（最近 "+S.pending.last_at+"），已收到，下次整理时处理；整理之前，下面条目的状态还没按它改。不用重复交。";
 }
 
 function init(cfg){

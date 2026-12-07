@@ -399,7 +399,7 @@ final class TimelineView {
         if (html == null) { showError(e); return; }
         cur = path;
         show(path, html, "没连上电脑：" + e.getMessage() + "\n显示的是 " + fmtTime(Tl.cacheTime(act, key(path)))
-                + " 手机里存的旧内容；反馈、打标签要连上电脑才交得出去。点这里重试。");
+                + " 手机里存的旧内容；说的话、打的标签要连上电脑才交得出去。点这里重试。");
     }
 
     private void show(String path, String html, String note) {

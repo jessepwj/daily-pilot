@@ -28,7 +28,7 @@ final class ModHost {
 
     static synchronized void tick(Context ctx, Cfg cfg, long now) {
         try { ConfigWatch.check(ctx); } catch (Throwable t) { Store.log(ctx, "ConfigWatch 异常 " + t); }
-        try { Todos.cleanupIfChanged(ctx); } catch (Throwable ignored) { }   // 电脑应用过的待办点击，从点击记录里拿掉（数据线直接推 todos.json 时没有别的信号）
+        try { Todos.cleanupIfChanged(ctx); Said.cleanup(ctx); } catch (Throwable ignored) { }   // 电脑应用过的待办点击，从点击记录里拿掉（数据线直接推 todos.json 时没有别的信号）
         StoryWidget.refreshIfChanged(ctx);              // 连环画换了（比如用数据线直接推过来的）就把桌面小组件重画一遍
         for (Mod m : ALL) {
             St s = ST.get(m.name());

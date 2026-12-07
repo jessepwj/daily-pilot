@@ -960,6 +960,17 @@ def apply_marks(root: Path, marks: list[dict[str, Any]]) -> dict[str, Any]:
 STATE_ORDER = {"maybe": 0, "open": 1, "waiting": 2, "ai": 3}
 
 
+def _said_received() -> list[str]:
+    """What was said on the phone (「说一句」) and has been taken here: the phone deletes those lines."""
+    try:
+        from daily_pilot.config import load_config
+        from daily_pilot.record import said
+
+        return said.received_ids(Path(load_config()["paths"]["data_dir"]).expanduser())
+    except Exception:
+        return []
+
+
 def todos_json(root: Path, today: str | None = None) -> dict[str, Any]:
     today = today or _today()
     cfg = _todos_cfg()
@@ -1004,6 +1015,7 @@ def todos_json(root: Path, today: str | None = None) -> dict[str, Any]:
         "items": items,
         "recent_closed": recent,
         "marks_applied": marks_applied()[-500:],
+        "said_received": _said_received(),
     }
     rev = hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
     return {"schema": 1, "updated": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "rev": rev, **{k: v for k, v in body.items() if k != "schema"}}

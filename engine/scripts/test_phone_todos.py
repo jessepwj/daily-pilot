@@ -149,7 +149,7 @@ open(j, "a").write('{"id": "L1", "text": "半')
 check("新格式有半行：不是空账", not T._really_empty(j))
 
 calls = []
-T._pull_marks, T._push, T._adb_device = (lambda folder: "failed"), (lambda: calls.append("push") or {"ok": True}), (lambda: False)
+T._pull_marks, T._push, T._adb_device = (lambda folder, rel=T.MARKS_REL: "failed"), (lambda: calls.append("push") or {"ok": True}), (lambda: False)
 open(os.environ["PR_CONFIG"], "w").write("{}")
 r = T.sync()
 check("手机局域网和数据线都连不上：不白送", calls == [] and r["pushed"].get("skipped"), r)
@@ -159,6 +159,17 @@ check("局域网不通但插着线：照送", calls == ["push"])
 calls.clear()
 T.sync()
 check("送过、什么都没变：下个钟头不再送", calls == [])
+
+# 看连环画时「说一句」：每句只收一次，记成网页反馈框同款（learn 照着改），取走的编号回给手机
+said = [{"id": "s-1", "at": now_ms + 60, "day": "2026-12-06", "page": "story/2026-12-06.html", "text": "第 3 格那句话不是我说的"},
+        {"id": "s-2", "at": now_ms + 61, "day": "", "page": "story/index.html", "text": "以后别画这么长"}]
+check("说一句：两句都收下", T.take_said(said) == 2)
+check("说一句：再来一遍不重复收", T.take_said(said) == 0)
+rows = [json.loads(x) for x in open(found[0], encoding="utf-8") if '"via": "phone"' in x and '"feedback"' in x]
+check("说一句：记成网页反馈框同款，页面写明是连环画、哪一天", len(rows) == 2 and rows[0]["source"] == "web" and rows[0]["kind"] == "feedback"
+      and rows[0]["page"]["path"] == "/连环画/2026-12-06.html" and rows[0]["day"] == "2026-12-06" and rows[0]["message_id"].startswith("web-"), rows[:1])
+check("说一句：没说哪一天的算交的那天、页面是连环画首页", rows[1]["page"]["path"] == "/连环画/" and rows[1]["day"] == today.isoformat(), rows[1])
+check("说一句：取走的编号回给手机", {"s-1", "s-2"} <= set(T.export()["said_received"]))
 
 mt = os.path.getmtime(LEDGER)
 T.apply([{"mark": "m9", "id": "NOPE2", "action": "done", "at": now_ms + 30}])

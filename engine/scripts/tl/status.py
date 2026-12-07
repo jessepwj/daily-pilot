@@ -305,6 +305,8 @@ def source_phrase(a):
     if not sp:
         return ""
     t, app = sp["type"], sp["via"] == "app"
+    if a.get("via") == "phone" and str((a.get("page") or {}).get("path") or "").startswith("/连环画/"):
+        return "手机 App 看连环画时点「说一句」"       # scripts/phone_todos.py 取走的
     if t == "feishu":
         return "飞书回复里"
     if t == "session":

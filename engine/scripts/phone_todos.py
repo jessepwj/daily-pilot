@@ -10,6 +10,8 @@
            所以发布前 reapply_web 会补回发布期间点的，网页上的「撤销」也撤得掉手机上点的。账本里没有这个编号的只记下来，不新建。
   sync     定时任务（phone-todos）：从手机拉勾选 → apply → 有变化、手机还攒着已用过的勾选、或者上次没送到，就把新的 todos.json 送过去
            （送这一步交给 Daily Pilot 的 push_todos：先走 App 的局域网通道，不行再走数据线）。
+  说一句   看连环画时在手机上点「说一句」说的话（files/say/notes.jsonl）也在 sync 里一起取走，照网页反馈框交的样子记进 answers.jsonl
+           （source=web、via=phone、kind=feedback、页面写成「/连环画/<日>.html」），下一次整理的 learn 照着改；取走的编号列在 said_received 里，手机据此删掉。
 开关 phone_todos.enabled（缺省开）；关着时 export 返回 off，Daily Pilot 推连环画时也不碰手机上的待办单。
 
 用法：python3 phone_todos.py export | apply <marks.jsonl> | sync   （都打印一行 JSON）
@@ -17,6 +19,7 @@
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -189,7 +192,8 @@ def export(today=None, ledger=None):
     body = {"schema": 1, "auto_confirm_days": 0,
             "counts": {"mine": sum(t["state"] == "open" for t in items), "maybe": sum(t["state"] == "maybe" for t in items),
                        "waiting": sum(t["state"] == "waiting" for t in items), "ai": sum(t["state"] == "ai" for t in items)},
-            "items": items, "recent_closed": recent, "marks_applied": _load_state()["applied"][-500:]}
+            "items": items, "recent_closed": recent, "marks_applied": _load_state()["applied"][-500:],
+            "said_received": _load_state().get("said", [])[-500:]}
     rev = hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
     return {"schema": 1, "updated": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "rev": rev,
             **{k: v for k, v in body.items() if k != "schema"}}
@@ -354,12 +358,76 @@ def _dp(code, timeout=180):
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
-def _pull_marks(folder):
-    """从手机拉勾选文件到 folder/todo/marks.jsonl：pulled / absent（手机上没有）/ failed（下次再拉）。"""
-    code = ("from pathlib import Path\nfrom daily_pilot.phone.bridge import resolve_bridge, _pull_todo_marks\n"
-            "ep = resolve_bridge(timeout=2.0, allow_arp_scan=True)\n"
-            f"print(json.dumps({{'state': _pull_todo_marks(ep, Path({folder!r})) if ep.get('ok') else 'failed'}}))")
+def _pull_marks(folder, rel=MARKS_REL):
+    """从手机拉一个小文件到 folder/<rel>（勾选 todo/marks.jsonl、说的话 say/notes.jsonl）：pulled / absent（手机上没有）/ failed（下次再拉）。
+    老一点的 Daily Pilot 没有 pull_phone_file，只拉得了勾选。"""
+    code = ("from pathlib import Path\nfrom daily_pilot.phone import bridge as B\n"
+            f"rel, folder = {rel!r}, Path({folder!r})\n"
+            "f = getattr(B, 'pull_phone_file', None)\n"
+            "if f:\n    state = f(rel, folder)\n"
+            "elif rel == 'todo/marks.jsonl':\n"
+            "    ep = B.resolve_bridge(timeout=2.0, allow_arp_scan=True)\n"
+            "    state = B._pull_todo_marks(ep, folder) if ep.get('ok') else 'failed'\n"
+            "else:\n    state = 'failed'\n"
+            "print(json.dumps({'state': state}))")
     return _dp(code, timeout=60).get("state") or "failed"
+
+
+SAID_REL = "say/notes.jsonl"
+
+
+def read_said(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(o, dict) and str(o.get("id") or "").strip() and str(o.get("text") or "").strip():
+                    out.append(o)
+    except OSError:
+        pass
+    return out
+
+
+def take_said(notes):
+    """看连环画时在手机上「说一句」说的：每句只收一次，照网页反馈框交的那样记进 answers.jsonl（下一次整理的 learn 照着改）。返回收了几句。"""
+    rows = []
+    with L.file_lock():
+        st = _load_state()
+        seen = set(st.setdefault("said", []))
+        try:
+            with open(_answers_path(), encoding="utf-8") as f:
+                ids = {json.loads(ln).get("message_id") for ln in f if ln.strip().startswith("{")}
+        except (OSError, ValueError):
+            ids = set()
+        for n in sorted(notes, key=_when):
+            sid = str(n["id"])
+            if sid in seen:
+                continue
+            seen.add(sid)
+            st["said"].append(sid)
+            ts = _when(n)
+            stamp = dt.datetime.fromtimestamp(ts) if ts > 0 else dt.datetime.now()
+            day = str(n.get("day") or "")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                day = ""
+            ms = int(stamp.timestamp() * 1000)
+            while f"web-{ms}" in ids:                  # 编号和网页交的同一个样式（网页那边会按它算先后），撞了往后挪一毫秒
+                ms += 1
+            ids.add(f"web-{ms}")
+            rows.append({"day": day or stamp.strftime("%Y-%m-%d"), "time": stamp.strftime("%Y-%m-%d %H:%M"), "message_id": f"web-{ms}",
+                         "text": str(n["text"]).strip()[:20000], "source": "web", "via": "phone", "kind": "feedback",
+                         "page": {"type": "other", "path": f"/连环画/{day}.html" if day else "/连环画/", "day": day, "hash": "", "open": [],
+                                  "view": "手机上的连环画（说「第几格」是连环画里的第几格）", "via": "app"},
+                         "page_type": "other", "said_id": sid})
+        for r in rows:
+            _append_jsonl(_answers_path(), r)
+        st["said"] = st["said"][-KEEP_MARKS:]
+        _save_state(st)
+    return len(rows)
 
 
 def _push():
@@ -393,13 +461,16 @@ def sync():
     res = apply(marks) if marks else {"applied": [], "changed": [], "not_found": [], "already_known": 0}
     if res.get("ok") is False:
         return {"ok": False, "marks": pulled, "error": res.get("error")}
-    if res["applied"]:
+    said_state = _pull_marks(folder, SAID_REL)
+    said_new = take_said(read_said(os.path.join(folder, SAID_REL))) if said_state == "pulled" else 0
+    if res["applied"] or said_new:
         rev = export()["rev"]
-    out = {"ok": True, "marks": pulled, "applied": len(res["applied"]), "changed": res["changed"], "not_found": res["not_found"]}
-    if pulled == "failed" and not res["applied"] and not _adb_device():
+    out = {"ok": True, "marks": pulled, "applied": len(res["applied"]), "changed": res["changed"], "not_found": res["not_found"],
+           "said": said_state, "said_new": said_new}
+    if pulled == "failed" and not res["applied"] and not said_new and not _adb_device():
         out["pushed"] = {"ok": False, "skipped": "手机这会儿连不上，下次再送"}     # 局域网通道和数据线都没有：不白试一遍送
         return out
-    if res["applied"] or res["already_known"] or rev != st.get("pushed_rev") or st.get("push_pending"):
+    if res["applied"] or res["already_known"] or said_new or rev != st.get("pushed_rev") or st.get("push_pending"):
         out["pushed"] = _push()
         with L.file_lock():
             st = _load_state()
@@ -412,7 +483,7 @@ def sync():
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(description="完整档：待办账本和手机 App 的「我的」页互通")
+    ap = argparse.ArgumentParser(description="完整档：待办账本和手机 App 的「我的」页互通；也取走看连环画时「说一句」说的话")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("export", help="账本 → 手机 App 的 todos.json（关着时 {ok:false, off:true}）")
     p = sub.add_parser("apply", help="把一个 marks.jsonl 里没用过的勾选写回账本")
