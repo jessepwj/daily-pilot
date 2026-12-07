@@ -171,6 +171,9 @@ def test_wireless_debugging_on_a_random_port_is_still_this_phone(monkeypatch: py
     import daily_pilot.phone.adb as adb
 
     monkeypatch.setattr(adb, "_registered_serials", lambda: {"ABC123", "192.168.1.20:5555"})
+    monkeypatch.setattr(adb, "_registered_hw_ids", lambda: {"ABC123"})
+    monkeypatch.setattr(adb, "_hw_serial", lambda s: {"192.168.1.20:37123": "ABC123"}.get(s, "OTHER"))
+    monkeypatch.setattr(adb, "_learn_address", lambda *a, **k: None)
     monkeypatch.setattr(adb, "list_connected_devices", lambda: [{"serial": "192.168.1.99:5555", "state": "device"},
                                                                  {"serial": "192.168.1.20:37123", "state": "device"}])
     assert adb.connected_registered_serial() == "192.168.1.20:37123"

@@ -107,6 +107,7 @@ def default_config() -> dict[str, Any]:
             "remote_user": "",
             "remote_key": "",
             "remote_python": "python",
+            "remote_timeout": 600,
             "transcribe_voice": True,
         },
         "asr": {
@@ -364,7 +365,9 @@ def save_devices(data: dict[str, Any]) -> Path:
 def upsert_device(alias: str, info: dict[str, Any], make_default: bool = False) -> dict[str, Any]:
     reg = load_devices()
     existing = reg["devices"].get(alias, {})
-    merged = {**existing, **info}
+    # An empty value means "not seen this time" (a wireless probe has no USB serial, a phone off Wi-Fi has no LAN
+    # address): it must not wipe what an earlier probe recorded, or the phone stops being recognised.
+    merged = {**existing, **{k: v for k, v in info.items() if v not in ("", None) or not existing.get(k)}}
     reg["devices"][alias] = merged
     if make_default or not reg.get("default"):
         reg["default"] = alias

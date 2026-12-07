@@ -35,6 +35,8 @@ description: 只读提取并整理 Windows PC 微信 4.x 本地聊天记录（�
 | 按日期拉取整天聊天 | `daily-pilot wechat pull --date 2026-12-04 --json` |
 | 只查某个人或某个群 | `daily-pilot wechat pull --hours 72 --chat "张三" --json` |
 
+拉取会把时间窗里每个会话的消息全部读出来（不截断）。远程模式按 `--date` 拉的就是那一天；整天聊天很多、Windows 那边读得慢时，把 `wechat.remote_timeout`（秒，默认 600）调大：`daily-pilot setup set wechat.remote_timeout=1200`。整理用的当天材料包放不下全部聊天时，每个会话保留开头和结尾，中间写明省略了几条，原文仍在当天的微信记录里。
+
 ## 整理与写回知识库
 
 - 读回聊天记录后，按「关键结论 → 谁答应了什么（待办）→ 做了什么决定 → 涉及人物」提炼给用户。
