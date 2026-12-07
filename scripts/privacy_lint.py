@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,6 +33,20 @@ SKIP_DIRS = {".git", "__pycache__", "dist", "out", ".pytest_cache", ".venv", "ve
 TEXT_EXTS = {".py", ".java", ".xml", ".md", ".json", ".yml", ".yaml", ".toml", ".txt", ".ps1", ".sh"}
 
 
+def _files() -> list[Path]:
+    """What the repo ships: the files git tracks (and new ones not yet added, so a forgotten `git add` is still
+    checked), never ignored local files such as the links next to the engine that point at someone's own data.
+    Outside a git checkout (an unpacked release), every file under the folder."""
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=REPO_ROOT,
+                             capture_output=True, timeout=60)
+        if out.returncode == 0:
+            return sorted(REPO_ROOT / x for x in out.stdout.decode("utf-8", "replace").split("\0") if x)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return sorted(REPO_ROOT.rglob("*"))
+
+
 def _is_test(rel: Path) -> bool:
     return rel.name.startswith("test_") or "tests" in rel.parts
 
@@ -39,7 +54,7 @@ def _is_test(rel: Path) -> bool:
 def main() -> int:
     hits: list[str] = []
     self_path = Path(__file__).resolve()
-    for p in sorted(REPO_ROOT.rglob("*")):
+    for p in _files():
         if any(part in SKIP_DIRS for part in p.parts):
             continue
         if not p.is_file() or p.resolve() == self_path:

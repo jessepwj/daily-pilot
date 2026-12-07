@@ -31,14 +31,20 @@ logs/
 .DS_Store
 Thumbs.db
 
-# engine/: the full-tier engine. These live next to the code at run time but are the user's own data or local builds
-engine/scratch/
-engine/scripts/bin/
-engine/scripts/launchd/*.plist
-engine/scripts/launchd/retired/
-engine/scripts/places_extra.json
-engine/scripts/skel/writeback_map.json
-engine/scripts/skel/rules_learned.md
-engine/config/personal-record.json
-engine/asr/
-engine/secrets.env
+# engine/: the full-tier engine. Next to the code at run time, never shipped: the user's own data, local builds and
+# tools, and the links an existing install keeps pointing back at its old data folders
+/engine/scratch
+/engine/asr
+/engine/tools
+/engine/android
+/engine/mindmap
+/engine/devices.json
+/engine/.phone.lock
+/engine/secrets.env
+/engine/third_party/jev-*
+/engine/scripts/bin
+/engine/scripts/launchd
+/engine/scripts/places_extra.json
+/engine/scripts/skel/writeback_map.json
+/engine/scripts/skel/rules_learned.md
+/engine/config/personal-record.json
