@@ -681,6 +681,29 @@ def t_audit():
     check("审计：回看天数生效（只看 1 天：U5 的 12-02 不算）", {r["id"]: r["tier"] for r in rows2}["U5"] == "不动")
 
 
+# ---------------------------------------------------------------- 提出过、这一轮又被当场关掉的：只在「自动关了」，不留在「等你确认」
+def t_proposed_then_closed():
+    with flag(True):
+        led = {"version": 1, "items": [item("X1", "整理甲的课程清单"), item("X2", "回复丙的消息"), item("X3", "整理丁的资料")]}
+        ed, led1, _ = rnd(led, D1, "noon", [sig("X1", basis="会话里说清单已交付"), sig("X2", basis="丙已回"), sig("X3", basis="丁的资料已发")])
+        check("前提：三条都进了这一节", [r["ledger_id"] for r in ed["close_review"]["rows"]] == ["X1", "X2", "X3"])
+        # 第二轮：X2 被 edit 当场关掉（有直接证据），X1、X3 还在
+        ed2 = edit_for(led1, [sig("X1", basis="会话里说清单已交付"), sig("X3", basis="丁的资料已发")])
+        for e in ed2["ledger"]:
+            if e["ledger_id"] == "X2":
+                e.update(change="done", status="done", note="本人 10:03 说已经回了")
+        CR.plan_round(ed2, led1, D1, "noon")
+        check("plan_round 时 X2 还在清单里（账本这时还没关）", [r["ledger_id"] for r in ed2["close_review"]["rows"]] == ["X1", "X2", "X3"])
+        after, changes = P.ledger_plan(led1, ed2, D1, "noon", None)
+        cr = ed2["close_review"]
+        check("X2 当场关了：在「自动关了」里", [a["ledger_id"] for a in cr["auto"]] == ["X2"] and by(after, "X2")["status"] == "done")
+        check("X2 不再留在「等你确认」的清单里，序号重排成 1、2", [(r["n"], r["ledger_id"]) for r in cr["rows"]] == [(1, "X1"), (2, "X3")], str(cr["rows"]))
+        after_b, _ = P.ledger_plan(led1, ed2, D1, "noon", None)
+        check("同一份 edit 重算一遍账本结果不变（清单不会越滤越少）", [(r["n"], r["ledger_id"]) for r in ed2["close_review"]["rows"]] == [(1, "X1"), (2, "X3")])
+        pr = CR.parse_reply("2 还没", cr["rows"])
+        check("回复「2 还没」对到重排后的序号 2（X3），回复「3 还没」不在清单里（认不出）", pr == {"all": False, "no": {2}} and CR.parse_reply("3 还没", cr["rows"]) is None, str(pr))
+
+
 # ---------------------------------------------------------------- 失败不拦发布
 def t_failsafe():
     led = {"version": 1, "items": [item("F1", "整理甲的课程清单"), item("F2", "回复丙的消息")]}
@@ -728,7 +751,7 @@ def t_failsafe():
 
 def main():
     for name, fn in (("OWNER_RE 收窄", t_owner_re), ("研判看全部挂着的", t_judge_inputs), ("信号", t_signals), ("一整轮", t_rounds), ("撤回和不重复提", t_withdraw), ("当场关的和网页撤销", t_direct_undo),
-                     ("渲染和落盘", t_render), ("回复解析", t_parse), ("learn", t_learn), ("夜里核对", t_dream), ("分组", t_grouping), ("网页", t_page), ("只读审计", t_audit), ("失败不拦发布", t_failsafe)):
+                     ("渲染和落盘", t_render), ("回复解析", t_parse), ("learn", t_learn), ("夜里核对", t_dream), ("分组", t_grouping), ("网页", t_page), ("只读审计", t_audit), ("失败不拦发布", t_failsafe), ("提出后当场关", t_proposed_then_closed)):
         print(f"--- {name}")
         try:
             fn()

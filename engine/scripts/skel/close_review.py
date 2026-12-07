@@ -300,6 +300,12 @@ def land(after, changes, edit, day, mode):
             d = plan["close"][lid]
             out.append(_close(x, day, mode, AUTO_HOW, d["basis"], d["verdict"], x["status"], source=x[FIELD].get("source", "")))
             cr["auto"].append({"ledger_id": lid, "text": x.get("text", ""), "basis": d["basis"], "how": AUTO_HOW})
+    # 5) 这一轮已经关掉的（上面几步登记在 auto 里的），不再留在「等你确认」的清单里：以前提出过、这一轮又被研判当场关掉的条目会同时出现在「等你确认」和「自动关了」两处
+    base = cr.setdefault("_rows0", [dict(r) for r in cr.get("rows") or []])      # 同一份 edit 重算账本时从最初的清单重新过滤
+    closed = {a["ledger_id"] for a in cr["auto"]}
+    cr["rows"] = [dict(r) for r in base if r["ledger_id"] not in closed]
+    for n, r in enumerate(cr["rows"], 1):
+        r["n"] = n
     return after, out
 
 
