@@ -48,3 +48,7 @@ daily_pilot = [
     "story/packs/*/*.webp",
     "story/packs/*/thumbs/*.webp",
 ]
+
+[tool.pytest.ini_options]
+# the engine (engine/) has its own test runner: engine/scripts/run_tests.py
+testpaths = ["tests"]

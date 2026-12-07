@@ -1,0 +1,213 @@
+{
+ "_说明": "每个 App 的实测策略，ph look 会按前台包名打印对应提示。mode: tree 界面树可用；ocr 树恒空必须文字识别（用 wx）；tree-unstable 视频流页面读树慢且常失败（读树超时 4 秒，失败后转 OCR）；tree-huge 一次读树巨大。更新时写上日期。",
+ "com.tencent.mm": {
+  "name": "微信（分身和原版同包名）",
+  "mode": "ocr",
+  "note": "无障碍树恒空（开无障碍也没变）。读和发消息一律用 ph.py wx 系列：list/unread/chat/read/say/send/clear/tab/watch（本地 OCR，气泡归属按底色加头像侧；say/send 默认在文件传输助手，别的会话带 --chat 会话名确认收件人）。分身用 ph.py clone 或 wx open 直接拉起，包名启动打不开分身。系统通知是关着的，新消息靠 wx unread/watch 轮询。点图标、进子页面用 ph.py go \"目标\" --app 微信分身：读屏是视图树（dumpsys activity --user 999 top，可点击框和资源 ID，0.1 到 0.2 秒）加 OCR 文字融合，图标按下面 vtree.icons 起名；弹窗菜单视图树里没有，自动退回纯 OCR；原版前台一律拒绝。2026-10-10 实测通过：搜索、加号菜单、表情、返回、输入框输入。",
+  "tested": "2026-10-09",
+  "vtree": {
+   "ver": "8.0.78",
+   "user": 999,
+   "main_tabs": [
+    "微信",
+    "通讯录",
+    "发现",
+    "我"
+   ],
+   "skip_classes": [
+    "ChattingAvatarImageView",
+    "MMNeat7extView",
+    "X2CTextView"
+   ],
+   "skip_rids_on_main": [
+    "actionbar_up_indicator"
+   ],
+   "icons": {
+    "meb": "搜索",
+    "jha": "搜索",
+    "plus_icon": "加号（菜单：发起群聊、添加朋友等）",
+    "jga": "加号（菜单）",
+    "actionbar_up_indicator": "返回",
+    "fq": "更多（聊天信息）",
+    "bpe": "切换语音输入",
+    "bqr": "表情",
+    "bjz": "更多功能（加号）",
+    "b5i": "返回",
+    "mec": "搜索（放大镜）"
+   },
+   "版本说明": "对照表按 2026-10-10 的微信分身版本，图标名是我对着截图一个个核对的；微信升级后资源 ID 可能变，变了会显示成「图标·ID」，对着截图补表即可",
+   "chat_list_classes": [
+    "ConversationFolderItemView"
+   ],
+   "nav_rid": "nvt"
+  }
+ },
+ "com.ss.android.ugc.aweme": {
+  "name": "抖音",
+  "mode": "tree-unstable",
+  "note": "首页是视频流：读树成功 3–4 秒、常失败，失败后设备端卡约 12 秒（脚本已改走 adb 备用路并在 20 秒内直接 OCR）；首页用 tab 抖音 首页 或 look --ocr（约 1.5 秒）。非视频页（搜索结果、消息、个人页）读树约 0.5 秒。深链可用：feed、search、search?keyword=、notification；user/profile/self 进骨架屏。底部标签盲点：首页 朋友 消息 我（拍摄永不点）。主界面挂在 SplashActivity，不能用 Activity 名判开屏。消息页是私密页：本地读，不发给 Jev。消息标签会记住上次停留的子页（本号停在服务消息）。别点画面：单击暂停，双击点赞。 2026-10-10 起首页视频流走「OCR 加视图树融合」读屏（look、tab、tap-text、go 自动用）：能叫出点赞/评论/收藏/分享/关注/作者头像/顶部标签/底栏，tap-text 评论 这类按名字点；评论面板打开时自动退回纯 OCR。",
+  "tested": "2026-10-10",
+  "vtree": {
+   "ver": "40.6.0",
+   "pkg": "com.ss.android.ugc.aweme",
+   "prefix_mapped": true,
+   "no_merge_rids": [
+    "j_l"
+   ],
+   "icons": {
+    "gxl": "点赞",
+    "gxm": "点赞数",
+    "comment_container": "评论",
+    "e17": "评论数",
+    "d_m": "收藏",
+    "share_container": "分享",
+    "zu2": "分享数",
+    "5zg": "作者头像（进主页）",
+    "j_l": "关注（头像上的加号）",
+    "title": "作者名",
+    "desc": "视频描述",
+    "container": "相关搜索条",
+    "b6q": "返回",
+    "1ji": "单双列切换图标",
+    "iu1": "筛选",
+    "np4": "反馈入口",
+    "ph3": "赞",
+    "pg3": "收藏",
+    "poh": "分享",
+    "yx": "继续追问"
+   },
+   "icon_classes": {
+    "DiggAnimationView": "点赞",
+    "FeedCommentImageView": "评论",
+    "FeedCollectAnimationView": "收藏",
+    "PublishButton": "拍摄（发布）",
+    "DanmakuVisibilityFrameLayout": "弹幕开关"
+   },
+   "版本说明": "2026-10-10 抖音 dumpsys activity top 里取最后一棵可见的 DecorView（任务栈里前面是别的活动）；资源 ID 是混淆的，升级后要重对，类名更稳。只在视频流读树失败退回 OCR 时用。",
+   "ordered_names": {
+    "BottomTab": [
+     "首页",
+     "朋友",
+     "消息",
+     "我"
+    ],
+    "TopCornerEntranceView": [
+     "菜单（左上角）",
+     "搜索（右上角）"
+    ],
+    "HomeTopTabItemViewNew": "顶部标签{n}"
+   },
+   "overlay_ocr": [
+    "^评论\\s*[\\d.]+万?$",
+    "^爱评论的人",
+    "^大家都在搜",
+    "^AI\\s*解析$",
+    "^全部评论"
+   ],
+   "pager_cls": [
+    "VideoViewHolderRootView"
+   ],
+   "ghost_group": {
+    "names": [
+     "点赞",
+     "点赞数",
+     "评论",
+     "评论数",
+     "收藏",
+     "分享",
+     "分享数",
+     "作者头像（进主页）",
+     "关注（头像上的加号）",
+     "作者名",
+     "视频描述",
+     "弹幕开关"
+    ],
+    "text_names": [
+     "点赞数",
+     "评论数",
+     "收藏",
+     "分享数"
+    ]
+   },
+   "skip_narrow": {
+    "HomeTopTabItemViewNew": 80
+   },
+   "feed_layer": {
+    "classes": [
+     "BottomTab",
+     "PublishButton",
+     "HomeTopTabItemViewNew",
+     "TopCornerEntranceView"
+    ],
+    "tabs": [
+     "首页",
+     "朋友",
+     "消息",
+     "我"
+    ],
+    "说明": "视频流这一层的控件（底栏、拍摄按钮、顶部标签、左上菜单右上搜索）：个人主页等页面压在视频流上时，树里这些还标着可见、屏幕上没有。屏幕底部一行 OCR 里认不出至少 2 个底栏字（首页 朋友 消息 我），就判定视频流这一层被盖住，整层丢掉（2026-10-10 真机：主页上读到视频流的关注加号、底栏，点了作品格子）"
+   },
+   "need_red": [
+    "关注（头像上的加号）"
+   ],
+   "tree_ocr_supplement": true,
+   "remember_names": [
+    "HomeTopTabItemViewNew",
+    "DmtTabLayout$TabView"
+   ],
+   "drop_text_in": [
+    "DDanmakuComposeView"
+   ]
+  },
+  "dynamic": true
+ },
+ "com.smile.gifmaker": {
+  "name": "快手",
+  "mode": "tree-unstable",
+  "note": "和抖音同类，读树失败空等约15秒。看截图。",
+  "tested": "2026-10-08",
+  "dynamic": true
+ },
+ "com.sina.weibo": {
+  "name": "微博",
+  "mode": "tree-huge",
+  "note": "信息流一次读树约1336个节点、60万字节，估算19万token，绝不能原样给模型。必须用 ph look --budget 限制行数。",
+  "tested": "2026-10-08"
+ },
+ "com.xingin.xhs": {
+  "name": "小红书",
+  "mode": "tree",
+  "note": "树可用，读树约 0.2–0.5 秒。深链可用：search/result?keyword=（3 秒）、profile、home/recommend（回一级）；message/me/mine 不认，me/profile 进编辑资料页别用。底部标签盲点：首页 市集 消息 我（发布永不点）。go --text 搜索词 可本地输入并点搜索（约 7–10 秒）。消息页是私密页：本地读。冷启动偶有「打开通知」弹窗，go 会本地点掉。",
+  "tested": "2026-10-09",
+  "first_tap_retry": true
+ },
+ "tv.danmaku.bili": {
+  "name": "哔哩哔哩",
+  "mode": "tree",
+  "note": "冷启动有推送通知弹窗，先 ph clear。",
+  "tested": "2026-10-08"
+ },
+ "com.baidu.baijia": {
+  "name": "百家号",
+  "mode": "tree",
+  "note": "冷启动有通知提示弹窗，先 ph clear。",
+  "tested": "2026-10-08"
+ },
+ "com.zhihu.android": {
+  "name": "知乎",
+  "mode": "tree",
+  "note": "冷启动有开屏广告，等几秒或点跳过。",
+  "tested": "2026-10-08"
+ },
+ "com.taobao.idlefish": {
+  "name": "闲鱼",
+  "mode": "tree",
+  "note": "冷启动先开屏页，等5到10秒。",
+  "tested": "2026-10-08"
+ },
+ "com.eg.android.AlipayGphone": {
+  "name": "支付宝",
+  "mode": "untested",
+  "note": "涉及钱，没测，没本人确认不碰。"
+ }
+}

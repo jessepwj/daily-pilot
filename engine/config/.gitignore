@@ -1,0 +1,3 @@
+# 仓库根 .gitignore 里的 *.env 会把样例文件也挡掉；这里只放行样例，真密钥文件仍然忽略。
+!secrets.example.env
+secrets.env

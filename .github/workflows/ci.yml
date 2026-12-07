@@ -24,3 +24,6 @@ jobs:
         run: python scripts/privacy_lint.py
       - name: Run test suite
         run: pytest -q
+      - name: Run engine tests (full tier)
+        if: matrix.os != 'macos-latest'
+        run: python engine/scripts/run_tests.py

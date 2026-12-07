@@ -1,0 +1,12 @@
+{
+  "_说明": "手机清单样例。复制到 ~/.config/personal-record/devices.json，再在 personal-record 配置里把 devices.file 指过去。每台手机一项，键名（如 main）就是 devices.default 要填的名字。label 会成为数据盘上的目录名（个人记录/手机/<label>），起好就别改；suffix 是状态文件和日志的后缀。usb 是 adb devices 里看到的序列号；ts_ip 是手机的 Tailscale 地址（不用远程连接可以先留着占位）；lan 是局域网地址，没有写 null；size 是屏幕像素 [宽, 高]。以 _ 开头的键会被忽略。",
+  "main": {
+    "name": "我的手机",
+    "label": "REPLACE_ME-机型名",
+    "usb": "REPLACE_ME",
+    "ts_ip": "REPLACE_ME",
+    "lan": null,
+    "size": [1080, 2400],
+    "suffix": "_main"
+  }
+}

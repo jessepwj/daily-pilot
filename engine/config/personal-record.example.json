@@ -1,0 +1,564 @@
+{
+  "schema": 1,
+  "_说明": "个人记录整理的本机配置。键的含义见每个键前面的 _说明_xxx；以 _ 开头的键会被忽略。没写的键用内置缺省。检查：python3 scripts/prconfig.py doctor",
+  "paths": {
+    "_说明": "路径。data_root 是数据盘（录音、转写、产物都在它下面的「个人记录」目录里）；其余多数用缺省就行。",
+    "_说明_data_root": "数据目录（录音、转写、产物都在它下面的「个人记录」目录里）。缺省 ~/rizhi-data，普通目录就行；放外接硬盘就写它的挂载点（/Volumes/ 下的会要求它是挂载点，盘没插就停）。",
+    "data_root": "~/rizhi-data",
+    "_说明_base_dir_name": "数据目录下的总目录名，已有数据都在「个人记录」下，不要改。",
+    "base_dir_name": "个人记录",
+    "_说明_require_mount": "true/false/null。null=自动：data_root 在 /Volumes/ 下才要求它是挂载点（盘没插就停），普通目录存在（或能建出来）就行。",
+    "require_mount": null,
+    "_说明_vault": "知识库（Obsidian）根目录，写回人物页/项目页/日页、知识库查询用。没有知识库就留空（缺省），那几个功能（features.writeback、wiki_daypage、vault_digest）保持关着。",
+    "vault": "",
+    "_说明_vault_standard_page": "知识库里「内容标准」页的相对路径（如 wiki/projects/xx/内容标准.md）；学到的整理规矩会同步追加到它的「### 3.9」小节末尾。缺省空 = 只写进数据目录里的 rules_learned.md，不动知识库。",
+    "vault_standard_page": "",
+    "_说明_vault_skip_dirs": "知识库 wiki/projects 下默认不扫的大子树目录名列表（运营台账之类，不是个人记录；知识库查询和全文索引都跳过它们）。缺省空。",
+    "vault_skip_dirs": [],
+    "_说明_lab_root": "仓库根目录。null=本文件的上一级。",
+    "lab_root": null,
+    "_说明_state_dir": "日志、状态、锁、outbox 目录。缺省 ~/.local/state/rizhi；老版本留下的 ~/.local/state/phone-lab 已经存在、新目录还没有时，继续用老的。",
+    "state_dir": "~/.local/state/rizhi",
+    "_说明_pc_state_dir": "电脑线的本机状态目录。",
+    "pc_state_dir": "~/.local/state/pc-line",
+    "_说明_secrets_file": "密钥文件（KEY=VALUE 每行一个，权限 600），样例见 config/secrets.example.env。",
+    "secrets_file": "~/.config/personal-record/secrets.env",
+    "_说明_legacy_secrets_file": "旧位置的密钥文件，secrets_file 里没有时才读；空 = 没有。",
+    "legacy_secrets_file": "",
+    "_说明_tl_root": "时间线目录。null=<data_root>/个人记录/时间线（旧环境变量 SKEL_TL_ROOT）。",
+    "tl_root": null,
+    "_说明_understand_root": "理解产物目录。null=<tl_root>/理解（旧环境变量 SKEL_UNDERSTAND_ROOT）。",
+    "understand_root": null,
+    "_说明_phones_root": "手机数据根。null=<data_root>/个人记录/手机。",
+    "phones_root": null,
+    "_说明_pc_base": "电脑线原料/覆盖/摘要的根。null=<data_root>/个人记录/电脑（旧环境变量 PCLINE_BASE）。",
+    "pc_base": null,
+    "_说明_pc_inbox": "电脑线清单目录。null=<data_root>/个人记录/时间线/inbox/电脑（旧环境变量 PCLINE_INBOX）。",
+    "pc_inbox": null,
+    "_说明_pc_work": "电脑线理解阶段的工作目录。null=<pc_state_dir>/work（旧环境变量 PCLINE_WORK）。",
+    "pc_work": null,
+    "_说明_dispatch_queue": "转告队列。null=<understand_root>/_dispatch/queue.jsonl（旧环境变量 SKEL_DISPATCH_QUEUE）。",
+    "dispatch_queue": null,
+    "_说明_ledger": "待办账本。null=<understand_root>/_ledger.json（旧环境变量 SKEL_LEDGER）。",
+    "ledger": null,
+    "_说明_answers": "飞书反馈记录 answers.jsonl。null=用 tl/status.py 里的默认（旧环境变量 SKEL_ANSWERS）。",
+    "answers": null,
+    "_说明_projects_file": "项目清单（人物页/项目页写回的归属表）。null=<tl_root>/writeback_map.json（旧环境变量 QUERY_MAP）；文件不在 = 没有项目。",
+    "projects_file": null,
+    "_说明_rules_learned": "学反馈攒下的规矩（每条一行）。null=<tl_root>/rules_learned.md；文件不在 = 没有。",
+    "rules_learned": null,
+    "_说明_outbox": "notify.kind=file 时消息落在这里（一天一个文件），同时重画网页 messages.html。null=<tl_root>/outbox。",
+    "outbox": null
+  },
+  "tools": {
+    "_说明": "命令行工具。路径不存在又没显式配过时，会去 PATH 里按名字找。",
+    "_说明_python": "定时任务用的 Python（macOS 上 launchd 起的 Python 要已授权完全磁盘访问）。空 = 正在运行的这个 python；setup 会把运行它的 python 写进来。",
+    "python": "",
+    "_说明_asr_python": "语音识别用的 venv 里的 python。null=<lab_root>/asr/.venv/bin/python（Windows 是 asr\\.venv\\Scripts\\python.exe）。",
+    "asr_python": null,
+    "_说明_adb": "adb（Android platform-tools）。",
+    "adb": "",
+    "_说明_ffmpeg": "ffmpeg。",
+    "ffmpeg": "",
+    "_说明_ffprobe": "ffprobe。",
+    "ffprobe": "",
+    "_说明_lark_cli": "飞书命令行 lark-cli（notify.kind=lark 才需要；launchd 里没有 node，所以用原生二进制）。",
+    "lark_cli": "",
+    "_说明_claude": "Claude 命令行（claude -p）。",
+    "claude": "",
+    "_说明_codex": "Codex 命令行（可选）。",
+    "codex": "",
+    "_说明_tailscale": "Tailscale 命令行（可选，用于手机远程连接和看网页）。",
+    "tailscale": "",
+    "_说明_path_dirs": "给定时任务和子进程用的 PATH 目录列表。",
+    "path_dirs": [
+      "~/.local/bin",
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      "/usr/bin",
+      "/bin",
+      "/usr/sbin",
+      "/sbin"
+    ]
+  },
+  "owner": {
+    "_说明": "本人是谁（进提示词、判断「谁是本人」）。",
+    "_说明_name": "本人姓名，进所有提示词的「本人（姓名）」。必填。",
+    "name": "REPLACE_ME",
+    "_说明_aliases": "本人的自称、别名（用来在人物里剔除本人）。",
+    "aliases": [
+      "REPLACE_ME"
+    ],
+    "_说明_address": "对外称谓（如「X 老师」），只用于 AI 代办替本人联系别人时的自我介绍；留空 = 不做 AI 代办。",
+    "address": "",
+    "_说明_address_names": "别人怎么称呼本人（通话里分清谁是谁用）。",
+    "address_names": [],
+    "_说明_tagline": "一句话身份（通话总结提示词的括号里），可留空。",
+    "tagline": "",
+    "_说明_bio": "一段身份简介，通话总结用来分清谁是本人；留空 = 按声道、称呼和内容判断。",
+    "bio": "",
+    "wechat": {
+      "_说明_nick": "本人的微信昵称（微信线用）。",
+      "nick": "",
+      "_说明_wxids": "本人的微信号列表。",
+      "wxids": []
+    },
+    "_说明_no_followup_weekdays": "AI 代办跟进不发的星期（0=周一 … 6=周日），默认周六周日不发。",
+    "no_followup_weekdays": [
+      5,
+      6
+    ]
+  },
+  "devices": {
+    "_说明": "手机清单。",
+    "_说明_file": "手机清单文件（devices.json，样例见 config/devices.example.json）。null=<配置目录>/devices.json（~/.config/personal-record/devices.json）；文件不在 = 没配手机，手机那条线画灰。",
+    "file": "~/.config/personal-record/devices.json",
+    "_说明_default": "默认设备 key（devices.json 里的键名）。",
+    "default": "main",
+    "_说明_sources_mode": "手机数据来源模式 all|app|old。",
+    "sources_mode": "all"
+  },
+  "app": {
+    "_说明": "手机上自写 App 的包名（不要改）。",
+    "_说明_package": "手机上自写 App 的包名，跟装在手机上的那个 App 一致，不要改。",
+    "package": "app.rizhi.recorder"
+  },
+  "web": {
+    "_说明": "时间线网页服务。",
+    "_说明_port": "时间线网页服务端口。",
+    "port": 8765,
+    "_说明_loopback": "本机地址。",
+    "loopback": "127.0.0.1",
+    "_说明_remote": "true=另绑 Tailscale 地址，手机也能开；false=只在本机。",
+    "remote": false,
+    "_说明_tailscale_ip": "这台电脑的 Tailscale IP。留空=自动取 tailscale ip -4。",
+    "tailscale_ip": "",
+    "_说明_relay_port": "手机本机中转端口（手机 App 里编进去的默认值）。",
+    "relay_port": 18766
+  },
+  "notify": {
+    "_说明": "消息通知：file（缺省）把消息写进数据目录，网页 messages.html 能看到；lark 发飞书；none 只写日志。",
+    "_说明_kind": "none | file | lark。file（缺省）= 消息写进数据目录（paths.outbox），网页 messages.html 能看到；lark = 发飞书；none = 只写日志。",
+    "kind": "file",
+    "_说明_prefix": "每条消息的开头标签。",
+    "prefix": "【个人记录整理】",
+    "_说明_reply_prefixes": "在飞书里回答时可以用的开头词（或引用推送那条）。",
+    "reply_prefixes": [
+      "日报",
+      "个人记录"
+    ],
+    "lark": {
+      "_说明_profile": "lark-cli 的 profile 名（lark-cli 登录时建）；留空 = 不带 --profile，用 lark-cli 默认的。",
+      "profile": "",
+      "_说明_as": "发消息的身份（bot）。",
+      "as": "bot",
+      "_说明_chat_id": "飞书单聊 chat_id（oc_ 开头）。notify.kind=lark 时必填。",
+      "chat_id": "",
+      "_说明_legacy_chat_ids": "旧单聊 chat_id 列表（收回答时也读），没有就留空列表。",
+      "legacy_chat_ids": [],
+      "_说明_owner_open_id": "本人飞书 open_id（ou_ 开头）。notify.kind=lark 时必填。",
+      "owner_open_id": ""
+    }
+  },
+  "bridge": {
+    "_说明": "和别的 AI 会话沟通（会话转告、AI 代办）。organizer_session 留空 = 整体关闭。",
+    "_说明_organizer_session": "「个人记录整理」会话名（Claude 桌面版里的会话）。留空 = 不做会话转告。",
+    "organizer_session": "",
+    "_说明_from_name": "转告消息里的「来自」名字。",
+    "from_name": "个人记录整理",
+    "_说明_claude_send": "claude_send.py 路径（{vault} 会被替换成 paths.vault）；空 = 没有。",
+    "claude_send": "",
+    "_说明_codex_thread": "codex_thread.py 路径；空 = 没有。",
+    "codex_thread": ""
+  },
+  "bots": {
+    "_说明": "识别「自己的机器人汇报」，不当成本人做的事。",
+    "_说明_own_regex": "正则列表（用 | 拼起来用）：本人自己的机器人/会话发来的汇报，不当成本人做的事。可留空列表。",
+    "own_regex": [],
+    "_说明_feishu_pkg": "飞书 App 的手机包名。",
+    "feishu_pkg": "com.ss.android.lark"
+  },
+  "asr": {
+    "_说明": "语音转文字。",
+    "_说明_provider": "语音转文字提供方（目前只有 minimax）。",
+    "provider": "minimax",
+    "_说明_base_url": "接口基址（旧环境变量 MINIMAX_BASE_URL）。",
+    "base_url": "https://api.minimax.cn/v1",
+    "_说明_model": "模型名。",
+    "model": "asr-1.0",
+    "_说明_language": "识别语言。",
+    "language": "zh",
+    "_说明_env_key": "存 API key 的变量名（key 本身放环境变量或 secrets.env，不放这里）。",
+    "env_key": "MINIMAX_API_KEY",
+    "_说明_speaker_model": "声纹模型 ID（首次运行下载）。",
+    "speaker_model": "iic/speech_campplus_sv_zh-cn_16k-common"
+  },
+  "voice": {
+    "_说明": "声纹：除本人外，要给每句话打分的别人（谁像谁）。",
+    "_说明_others": "除本人外要打分的别人，列表，每项 {\"name\": \"姓名\", \"label\": \"一个字\"}（label 可不写，取姓名第一个字，重了自动加长）。name 同时是声纹文件名 <手机数据>/voiceprint/<name>.npy（speaker_id.py enroll --name 建）；句子行里写成 本0.40/老0.30。留空 = 只有本人分。",
+    "others": []
+  },
+  "llm": {
+    "_说明": "大模型调用。",
+    "_说明_auth_source": "子进程 claude -p 怎么认证：claude-settings-env=抄 ~/.claude/settings.json 的 env 块里的 ANTHROPIC_*；env=用当前环境变量；login=订阅登录。",
+    "auth_source": "claude-settings-env",
+    "_说明_config_file": "各步骤的模型档位文件。null=<lab_root>/scripts/skel/llm_config.json（旧环境变量 SKEL_LLM_CONFIG）。",
+    "config_file": null,
+    "_说明_pc_backend": "电脑线理解的后端（旧环境变量 PCLINE_BACKEND）。",
+    "pc_backend": "claude",
+    "_说明_wechat_backend": "微信线理解的后端（旧环境变量 WXL_LLM_BACKEND）。",
+    "wechat_backend": "claude"
+  },
+  "launchd": {
+    "_说明": "定时任务（macOS launchd）。",
+    "_说明_label_prefix": "定时任务标签前缀（macOS launchd；改了老任务要先卸载）。",
+    "label_prefix": "app.rizhi",
+    "_说明_agents_dir": "plist 安装目录。",
+    "agents_dir": "~/Library/LaunchAgents"
+  },
+  "locale": {
+    "_说明": "时区与语言。",
+    "_说明_timezone": "时区。",
+    "timezone": "Asia/Shanghai",
+    "_说明_lang": "子进程 LANG。",
+    "lang": "zh_CN.UTF-8"
+  },
+  "lines": {
+    "_说明": "各条线开不开。",
+    "_说明_phone": "手机线（录音、位置、通知、App 使用）。",
+    "phone": true,
+    "_说明_app": "手机端自写 App 的采集。",
+    "app": true,
+    "_说明_glasses": "眼镜线（要有眼镜 AIMB-G2 Pro）。缺省关。",
+    "glasses": false,
+    "_说明_pc": "电脑线（macOS 和 Windows 都能跑，能记的来源略有不同，缺口写进覆盖说明）。缺省关。",
+    "pc": false,
+    "_说明_wechat": "微信线（要有一台开着 PC 微信的 Windows：本机就是它用 wechat.mode=local，否则 remote 经 ssh 读）。缺省关。",
+    "wechat": false,
+    "_说明_calls": "通话录音总结（小米系统通话录音）。",
+    "calls": true
+  },
+  "features": {
+    "_说明": "整理里的可选功能。",
+    "_说明_edit": "综合判断一步和新格式发布。",
+    "edit": true,
+    "_说明_learn": "学反馈一步。",
+    "learn": true,
+    "_说明_judge": "研判一轮。",
+    "judge": true,
+    "_说明_writeback": "把决定/待办写回知识库人物页、项目页、决策账本（要 paths.vault 和对应的 wiki 结构）。缺省关。",
+    "writeback": false,
+    "_说明_wiki_daypage": "每天在知识库里写一页日报（要 paths.vault）。缺省关。",
+    "wiki_daypage": false,
+    "_说明_ai_followup": "AI 代办：替本人联系第三方（需要 owner.address）。缺省关。",
+    "ai_followup": false,
+    "_说明_vault_digest": "电脑线读知识库当天的变化（要 paths.vault）。缺省关。",
+    "vault_digest": false,
+    "_说明_full_agent": "核对、研判、自查这几步（llm_config.json 里标 full 的）改成在知识库里起模型，带全部工具、不用逐个批准，自己去翻页和账本查。整理的材料里有别人发来的聊天、屏幕文字，里面夹带的指令有可能被模型照做，所以缺省关，也要配了 paths.vault 才生效；只在你信得过材料来源、自己的电脑上开。",
+    "full_agent": false
+  },
+  "ledger_dream": {
+    "_说明_dream_candidates": "知识库做梦交来的候选账（知识库里的相对路径，如 .vault-meta/dream/candidates.jsonl）：夜里核对账本当本人原话证据读。空 = 不读。",
+    "dream_candidates": ""
+  },
+  "wechat": {
+    "_说明": "微信线。mode 留空 = 没装（整理里这条线画灰）；装法见 wechat_line/README.md。",
+    "_说明_mode": "微信线跑法：留空=没装；local=本机就是开着 PC 微信的 Windows；remote=电脑是 Mac（或 Windows 上没开微信），经 SSH 读另一台开着 PC 微信的 Windows。",
+    "mode": "",
+    "_说明_decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\rizhi\\wechat-decrypt；remote 必填，写 Windows 上的路径。",
+    "decrypt_dir": "",
+    "_说明_python": "上面那个目录里 venv 的 python.exe。留空=<decrypt_dir>\\.venv\\Scripts\\python.exe。",
+    "python": "",
+    "remote": {
+      "_说明_host": "remote 模式：Windows 的主机名、地址，或 ~/.ssh/config 里的别名。",
+      "host": "",
+      "_说明_user": "remote 模式：登录 Windows 的用户（要读得了微信数据目录；最省事是开着微信的同一个账号）。别名里已写了用户就留空。",
+      "user": "",
+      "_说明_port": "remote 模式：SSH 端口，0=默认。",
+      "port": 0,
+      "_说明_key": "remote 模式：私钥文件路径，留空=用 ssh 默认。",
+      "key": "",
+      "_说明_ssh": "remote 模式：ssh 命令（一般不用改）。",
+      "ssh": "ssh"
+    },
+    "group": {
+      "_说明_mode": "群聊怎么收：involved=只收和本人有关的（本人发的、@本人、回复本人，加前后文）；none=不收群聊。",
+      "mode": "involved",
+      "_说明_exclude": "不收的群：群名里含这些字，或群 ID 等于它。",
+      "exclude": [],
+      "_说明_drop_at_all": "别人发的 @所有人 不收。",
+      "drop_at_all": true,
+      "_说明_drop_bots": "群机器人、公众号推进群的消息不收。",
+      "drop_bots": true,
+      "_说明_before_n": "本人发言（或被 @）前最多带几条前文。",
+      "before_n": 8,
+      "_说明_before_secs": "前文最多往前多少秒。",
+      "before_secs": 1200,
+      "_说明_after_n": "本人发言后最多带几条别人的回应。",
+      "after_n": 4,
+      "_说明_after_secs": "回应最多往后多少秒。",
+      "after_secs": 180
+    },
+    "_说明_voice": "取语音并转写。要在转写服务那边配 key（asr.env_key），没配就自动不取。",
+    "voice": true,
+    "_说明_ad_words_extra": "广告词表之外追加的词（私聊里本人从没回应、对方的话命中多个广告词，就不进摘要和清单）。",
+    "ad_words_extra": []
+  },
+  "schedule": {
+    "_说明": "各个时刻（HH:MM）。这些时刻互相咬合（线交付 < 整理起跑），第一版只集中读取、不要随便改；doctor 会检查咬合。",
+    "noon": {
+      "_说明_run_at": "中午整理起跑时刻。",
+      "run_at": "13:00",
+      "_说明_cutoff": "中午整理的截止时刻（进缓存键和产物文件名，改了就是重做历史）。",
+      "cutoff": "13:00"
+    },
+    "night": {
+      "_说明_run_at": "凌晨整理起跑时刻（整理昨天全天）。",
+      "run_at": "02:07"
+    },
+    "retry": {
+      "_说明_noon": "中午整理没发布时的自动重跑时刻列表。",
+      "noon": [
+        "14:47",
+        "15:17",
+        "15:47"
+      ],
+      "_说明_night": "凌晨整理没发布时的自动重跑时刻列表。",
+      "night": [
+        "04:37",
+        "05:37",
+        "06:37"
+      ]
+    },
+    "lines_due": {
+      "_说明_noon": "中午整理要的线，文件要是这个时刻之后写的才算数。",
+      "noon": "12:00",
+      "_说明_night": "凌晨整理要的线，文件要是这个时刻之后写的才算数（24:00=次日 0 点）。",
+      "night": "24:00"
+    },
+    "lines": {
+      "pc": {
+        "_说明_midday": "电脑线午间跑批。",
+        "midday": "12:28",
+        "_说明_night": "电脑线凌晨跑批。",
+        "night": "00:20",
+        "_说明_watchdog_midday": "电脑线午间看门狗。",
+        "watchdog_midday": "12:40",
+        "_说明_watchdog_night": "电脑线凌晨看门狗。",
+        "watchdog_night": "01:30",
+        "_说明_fresh_after": "电脑线午间文件新鲜度基准（今天这个时刻之后写的）。",
+        "fresh_after": "12:00",
+        "_说明_presence_seconds": "电脑线「在不在电脑前」每隔几秒采一次（0=不采）。",
+        "presence_seconds": 60
+      },
+      "wechat": {
+        "_说明_am_pre": "微信线上午预跑。",
+        "am_pre": "11:50",
+        "_说明_am_final": "微信线上午定稿。",
+        "am_final": "12:30",
+        "_说明_guard_am": "微信线上午检查有没有交齐。",
+        "guard_am": "12:46",
+        "_说明_am_retry": "微信线上午没交齐的补跑。",
+        "am_retry": "13:55",
+        "_说明_night": "微信线凌晨跑。",
+        "night": "00:40",
+        "_说明_night_retry": "微信线凌晨补跑列表。",
+        "night_retry": [
+          "01:10",
+          "03:10",
+          "06:10"
+        ],
+        "_说明_guard_night": "微信线凌晨检查有没有交齐。",
+        "guard_night": "01:40"
+      }
+    },
+    "dispatch": {
+      "_说明_run_at": "转告/AI 代办每天几点发。",
+      "run_at": "08:33",
+      "_说明_morning_from": "「上午」的事几点以后才交（小时）。",
+      "morning_from": 9,
+      "_说明_afternoon_from": "「下午」的事几点以后才交（小时）。",
+      "afternoon_from": 13
+    },
+    "quick": {
+      "_说明_times": "白天快报（skel/quick.py，开关 quick）每天跑的时刻，如 [\"09:05\", \"11:05\", \"15:05\"]：只看上一轮之后这段，有新定下的事、新待办、办掉的才推。空 = 不排这个定时任务。",
+      "times": []
+    },
+    "weekly": {
+      "_说明_day": "周日整理时另存上一周的周报（星期几，0=周一 … 6=周日）。",
+      "day": 6
+    },
+    "phone": {
+      "_说明_collect_minute": "每小时第几分钟读一次手机的通知和步数（计步服务零点清零，55 分能把 23:55 的也收进来）。",
+      "collect_minute": 55,
+      "_说明_wifi_pull_seconds": "白天每隔几秒拉一次录音、定位并转写（0=关）。",
+      "wifi_pull_seconds": 7200,
+      "_说明_battery_log_seconds": "每隔几秒读一次手机电量（0=关）。",
+      "battery_log_seconds": 900,
+      "_说明_ts_watchdog_seconds": "每隔几秒盯一次到手机的 Tailscale 线路、adb 重连、顺带查录音机健康（0=关）。",
+      "ts_watchdog_seconds": 180,
+      "_说明_rec_resume_seconds": "每隔几秒查一次录音有没有被中断、中断了就重开（0=关）。",
+      "rec_resume_seconds": 60,
+      "_说明_rec_rotate": "每天几点换一个新录音文件（空=不换）。",
+      "rec_rotate": "04:03",
+      "_说明_rec_morning": "每天几点开新录音文件（先强停旧的；空=不做）。",
+      "rec_morning": "07:00",
+      "_说明_retention": "每天几点清理手机上已拉走的文件和数据目录里过期的原始内容（空=不清理）。",
+      "retention": "04:50",
+      "_说明_app_pull_seconds": "每隔几秒拉一次手机端 App 攒的数据（0=关）。",
+      "app_pull_seconds": 3600,
+      "_说明_app_watch_seconds": "每隔几秒看护一次手机端 App 的运行状况（0=关）。",
+      "app_watch_seconds": 600,
+      "_说明_glasses_pull_seconds": "每隔几秒拉一次眼镜照片（0=关）。",
+      "glasses_pull_seconds": 1800
+    }
+  },
+  "quiet": {
+    "_说明": "安静时段（HH:MM）。留空 = 不启用。",
+    "phone_rec": {
+      "_说明_start": "夜里在家就停手机录音：开始（留空=不启用，缺省不启用）。",
+      "start": "",
+      "_说明_end": "夜里在家就停手机录音：结束，这个时刻开新录音文件。",
+      "end": "",
+      "_说明_max_stops": "一晚最多停几次。",
+      "max_stops": 3
+    },
+    "phone_away": {
+      "_说明_start": "手机离家静默：开始（adb 连不上不报警，留空=不启用，缺省不启用）。",
+      "start": "",
+      "_说明_end": "手机离家静默：结束。",
+      "end": ""
+    },
+    "alerts": {
+      "_说明_start": "不打扰本人的时段：开始（00:00 起）。",
+      "start": "00:00",
+      "_说明_end": "不打扰本人的时段：结束。",
+      "end": "08:00"
+    }
+  },
+  "retention": {
+    "_说明": "保留天数（比现在更小 = 更激进地删，别随便改小）。",
+    "_说明_daily_page_days": "人声音频和已处理原始录音保留天数。",
+    "daily_page_days": 15,
+    "_说明_wechat_days": "微信线原件保留天数。",
+    "wechat_days": 15,
+    "_说明_ego_days": "Ego 浏览记录原件保留天数。",
+    "ego_days": 15,
+    "_说明_work_days": "电脑线中间文件保留天数。",
+    "work_days": 30,
+    "_说明_ledger_archive_days": "人物页账本块里的行保留天数，更早的按月归档。",
+    "ledger_archive_days": 90
+  },
+  "pc": {
+    "_说明": "电脑线（macOS 和 Windows 都能跑，能记的东西不同，缺口写进覆盖说明）。",
+    "sources": {
+      "_说明_claude": "读 Claude Code 会话记录（本人对 AI 说的话）。",
+      "claude": true,
+      "_说明_codex": "读 Codex 会话记录（本人对 AI 说的话）。",
+      "codex": true,
+      "_说明_browser": "读浏览历史（只取标题、域名、时间、停留，不存完整网址）。涉及隐私，缺省关；开了以后读 pc.browser 里列的浏览器。",
+      "browser": false
+    },
+    "claude": {
+      "_说明_projects_dir": "Claude Code 会话目录。空 = $CLAUDE_CONFIG_DIR/projects 或 ~/.claude/projects。",
+      "projects_dir": "",
+      "_说明_app_sessions_dirs": "Claude 桌面 App 的会话登记目录列表（给会话标题用）。空 = 按平台猜，找不到就用转录里的标题。",
+      "app_sessions_dirs": []
+    },
+    "codex": {
+      "_说明_home": "Codex 目录。空 = $CODEX_HOME 或 ~/.codex。",
+      "home": ""
+    },
+    "browser": {
+      "_说明_auto": "按平台自动找默认资料的浏览器：chrome、edge、brave、ego（ego 只有 macOS）。",
+      "auto": [
+        "chrome",
+        "edge"
+      ],
+      "_说明_history_files": "额外的浏览历史库（Chromium 系的 History 文件全路径），别的资料或别的浏览器写在这里。",
+      "history_files": [],
+      "_说明_ai_window_detect": "这些浏览器按「窗口号 + 跳转方式」区分本人窗口和 AI 窗口（给由 AI 驱动的浏览器用）；其余浏览器的访问都算本人的。",
+      "ai_window_detect": [
+        "ego"
+      ]
+    },
+    "presence": {
+      "_说明_window_title": "Windows 采样器要不要记前台窗口标题（只存本机和你的数据目录，不进给模型的材料）。macOS 采样器不记标题。",
+      "window_title": true,
+      "_说明_title_skip_apps": "这些软件（名字里含这些词，不分大小写）的窗口标题不记，比如密码管理器。",
+      "title_skip_apps": [
+        "keepass",
+        "1password",
+        "bitwarden",
+        "lastpass",
+        "dashlane"
+      ]
+    },
+    "_说明_app_names": "前台软件显示名补充，每条写 \"软件标识=显示名\"：macOS 用 bundle id，Windows 用 exe 名（如 \"notepad++.exe=Notepad++\"）。",
+    "app_names": [],
+    "chat": {
+      "_说明_forward_patterns": "别处（比如聊天机器人）转进 AI 会话里的本人原话的识别正则列表：第 1 个括号是原话，{owner} 会换成 owner.name 和 owner.aliases。空 = 不识别转进来的话。",
+      "forward_patterns": []
+    }
+  },
+  "phone": {
+    "_说明": "手机端：App 约定、连接方式、手机控制开关、体检和看门狗。",
+    "_说明_app_package": "日知安卓 App 的包名（命令接口、文件目录、拉起广播都由它推出）。装了自己编译的版本改了包名才需要改。",
+    "app_package": "app.rizhi.recorder",
+    "_说明_app_authority": "App 命令接口的 authority。空 = <app_package>.ctl。",
+    "app_authority": "",
+    "_说明_app_files_dir": "App 在手机上的文件目录。空 = /sdcard/Android/data/<app_package>/files。",
+    "app_files_dir": "",
+    "_说明_app_log_name": "App 在 files/ 下写的运行日志文件名。",
+    "app_log_name": "glasscam.log",
+    "_说明_app_source_dir": "仓库里 App 源码目录（相对仓库根），app.py install 编译安装用。",
+    "app_source_dir": "android/glasscam",
+    "connect": {
+      "_说明_order": "连手机的方式和先后：usb（插线）、lan（同一局域网的无线调试）、tailscale（私网）。缺省 usb 然后 lan。",
+      "order": [
+        "usb",
+        "lan"
+      ],
+      "_说明_adb_port": "局域网和私网地址没写端口时补的 adb 端口（adb tcpip 开的 5555）。",
+      "adb_port": 5555
+    },
+    "control": {
+      "_说明_allow_send": "允许替主人给真人发消息（phone_send.py 闸门、phone_task.py send、wx send/say）。缺省 false；打开后仍然只经 phone_send.py 的闸门发。",
+      "allow_send": false,
+      "_说明_mobilecli_path": "mobilecli（可选，FSL 许可，不随仓库发）的路径；空 = 到 PATH 里找，找不到就退回 adb 和 OCR。",
+      "mobilecli_path": "",
+      "_说明_jev": "允许 go/pick 把最近几条聊天文字发给外部服务 Jev（TypeSafe）做决策，还要有 TYPESAFE_API_KEY。缺省 false。",
+      "jev": false,
+      "_说明_avoid_minutes": "手机任务每小时避开的分钟段，如 5-12（和别的定时会话错开）；空 = 不避开。",
+      "avoid_minutes": ""
+    },
+    "_说明_xiaomi_recorder": "把小米系统录音机当兜底录音机管（体检、夜间在家停开、App 录音掉了拉起它）。只有小米手机有这个录音机，缺省 false。",
+    "xiaomi_recorder": false,
+    "_说明_gpslogger": "把 GPSLogger 当后备定位管（App 定位没出点时重启它）。缺省 false。",
+    "gpslogger": false,
+    "_说明_home_wifi": "家里的 Wi-Fi 名称列表，夜间在家判断没有新鲜定位时的最后一档；可空。",
+    "home_wifi": [],
+    "_说明_work_wifi": "公司的 Wi-Fi 名称列表，sync_places.py 同步地点到 App 时用（定位旧了靠它判断在公司）；可空。",
+    "work_wifi": [],
+    "health": {
+      "_说明_battery_alert_pct": "手机体检：电量低于这个百分比且没充电就提醒；0 = 不提醒。",
+      "battery_alert_pct": 20,
+      "_说明_free_gb_alert": "手机体检：剩余空间低于这么多 GB 就提醒；0 = 不提醒。",
+      "free_gb_alert": 5.0
+    },
+    "watchdog": {
+      "_说明_refused_alert_hours": "私网通、5555 连不上多久（小时）后提醒本人去 App 点「恢复远程控制」；列表有几项最多提醒几次。",
+      "refused_alert_hours": [
+        1,
+        7
+      ]
+    }
+  },
+  "update": {
+    "_说明": "自动更新：每天检查有没有新版，有就更新、体检，不对自动退回并通知你。",
+    "_说明_auto": "自动更新：true=每天自动检查并更新日知（缺省）；false=不装这个定时任务，不会自己更新，体检里会提示有新版，要更新手动 rizhi.py update。",
+    "auto": true,
+    "_说明_time": "自动更新每天几点检查（HH:MM，缺省 10:41，避开 13:00 和 02:07 两轮整理；改了要重跑 rizhi.py schedule install）。",
+    "time": "10:41"
+  }
+}
