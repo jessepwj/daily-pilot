@@ -380,6 +380,14 @@
       "_说明_afternoon_from": "「下午」的事几点以后才交（小时）。",
       "afternoon_from": 13
     },
+    "comic": {
+      "_说明_times": "每日连环画每天跑几次（HH:MM 列表）：画过的不重画，整理还没发布就等下一次；空列表 = 不画。缺省 08:10、10:10、14:10。",
+      "times": [
+        "08:10",
+        "10:10",
+        "14:10"
+      ]
+    },
     "quick": {
       "_说明_times": "白天快报（skel/quick.py，开关 quick）每天跑的时刻，如 [\"09:05\", \"11:05\", \"15:05\"]：只看上一轮之后这段，有新定下的事、新待办、办掉的才推。空 = 不排这个定时任务。",
       "times": []
@@ -553,6 +561,19 @@
         7
       ]
     }
+  },
+  "comic": {
+    "_说明": "每日连环画：把前一天整天那轮的整理画成 Daily Pilot 的连环画，送到手机（scripts/comic/run.py；时刻在 schedule.comic.times）。",
+    "_说明_out_dir": "连环画的记录目录（交给产品的内容、画完的记号、模型的回答）。null=<data_root>/个人记录/连环画。页面本身在产品设置的输出目录的 story/ 下。",
+    "out_dir": null,
+    "_说明_dp_home": "画连环画用的 Daily Pilot 设置目录。空=DAILY_PILOT_HOME，没有就 ~/.daily-pilot（setup 会把它的输出目录指到 comic.out_dir、登记手机）。",
+    "dp_home": "",
+    "_说明_dp_app": "画连环画用的 Daily Pilot 程序目录。空=完整档所在的这份；想不受开发影响就指向一份钉住的发布版。",
+    "dp_app": "",
+    "_说明_model": "写连环画用的模型（claude -p 的 --model），缺省 sonnet。",
+    "model": "sonnet",
+    "_说明_effort": "写连环画的推理强度，缺省 high。",
+    "effort": "high"
   },
   "update": {
     "_说明": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",

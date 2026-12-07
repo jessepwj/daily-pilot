@@ -202,6 +202,7 @@ DEFAULTS = {
                        "night": "00:40", "night_retry": ["01:10", "03:10", "06:10"], "guard_night": "01:40"},
         },
         "dispatch": {"run_at": "08:33", "morning_from": 9, "afternoon_from": 13},   # skel-dispatch.plist；skel/dispatch.py:215-216
+        "comic": {"times": ["08:10", "10:10", "14:10"]},             # 每日连环画（scripts/comic/run.py）：凌晨那轮发布后画昨天；空 = 不画
         "quick": {"times": []},                                     # 白天快报（skel/quick.py，开关 quick）的时刻，如 ["09:05", "11:05"]；空 = 不排这个定时任务
         "weekly": {"day": 6},                                       # skel/weekly.py:462 weekday() == 6
         # 手机线、App 线、眼镜线的周期任务（只用于生成定时任务，见 scripts/sched/jobs.py）。间隔类写秒数，0 = 关掉这个任务；固定时刻写 HH:MM，空 = 关掉
@@ -247,6 +248,7 @@ DEFAULTS = {
         "health": {"battery_alert_pct": 20, "free_gb_alert": 5.0},   # 手机体检提醒线：电量低于几 %（0=不提醒）、剩余空间低于几 GB
         "watchdog": {"refused_alert_hours": [1, 7]},              # 私网通、5555 连不上多久后提醒本人去 App 点「恢复远程控制」（小时，列表有几项最多提醒几次）
     },
+    "comic": {"out_dir": None, "dp_home": "", "dp_app": "", "model": "sonnet", "effort": "high"},   # 每日连环画（scripts/comic/run.py）
     "update": {"auto": False, "time": ""},                        # 已不用：完整档跟着 Daily Pilot 一起更新（daily-pilot update）；留着只为老配置里的这两个键不报「不认识」
 }
 
@@ -318,6 +320,7 @@ SECTION_HELP = {
     "retention": "保留天数（比现在更小 = 更激进地删，别随便改小）。",
     "pc": "电脑线（macOS 和 Windows 都能跑，能记的东西不同，缺口写进覆盖说明）。",
     "phone": "手机端：App 约定、连接方式、手机控制开关、体检和看门狗。",
+    "comic": "每日连环画：把前一天整天那轮的整理画成 Daily Pilot 的连环画，送到手机（scripts/comic/run.py；时刻在 schedule.comic.times）。",
     "update": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",
 }
 HELP = {
@@ -516,6 +519,12 @@ HELP = {
     "phone.health.battery_alert_pct": "手机体检：电量低于这个百分比且没充电就提醒；0 = 不提醒。",
     "phone.health.free_gb_alert": "手机体检：剩余空间低于这么多 GB 就提醒；0 = 不提醒。",
     "phone.watchdog.refused_alert_hours": "私网通、5555 连不上多久（小时）后提醒本人去 App 点「恢复远程控制」；列表有几项最多提醒几次。",
+    "comic.out_dir": "连环画的记录目录（交给产品的内容、画完的记号、模型的回答）。null=<data_root>/个人记录/连环画。页面本身在产品设置的输出目录的 story/ 下。",
+    "comic.dp_home": "画连环画用的 Daily Pilot 设置目录。空=DAILY_PILOT_HOME，没有就 ~/.daily-pilot（setup 会把它的输出目录指到 comic.out_dir、登记手机）。",
+    "comic.dp_app": "画连环画用的 Daily Pilot 程序目录。空=完整档所在的这份；想不受开发影响就指向一份钉住的发布版。",
+    "comic.model": "写连环画用的模型（claude -p 的 --model），缺省 sonnet。",
+    "comic.effort": "写连环画的推理强度，缺省 high。",
+    "schedule.comic.times": "每日连环画每天跑几次（HH:MM 列表）：画过的不重画，整理还没发布就等下一次；空列表 = 不画。缺省 08:10、10:10、14:10。",
     "update.auto": "已不用（老配置留下的键，写什么都不起作用）：更新用 daily-pilot update，看有没有新版用 daily-pilot check-update。",
     "update.time": "已不用（老配置留下的键）。",
 }
@@ -926,6 +935,7 @@ class Config:
             "paths.projects_file": lambda: j(p("paths.tl_root"), "writeback_map.json") if p("paths.tl_root") else "",
             "paths.rules_learned": lambda: j(p("paths.tl_root"), "rules_learned.md") if p("paths.tl_root") else "",
             "paths.outbox": lambda: j(p("paths.tl_root"), "outbox") if p("paths.tl_root") else "",
+            "comic.out_dir": lambda: j(p("paths.data_root"), base, "连环画") if p("paths.data_root") else "",
             "tools.asr_python": lambda: j(p("paths.lab_root"), "asr", ".venv", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python"))),      # venv 里的 python：Windows 在 Scripts\python.exe
             "devices.file": lambda: j(os.path.dirname(self.user_config), "devices.json"),
             "llm.config_file": lambda: j(p("paths.lab_root"), "scripts", "skel", "llm_config.json"),

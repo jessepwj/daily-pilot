@@ -151,6 +151,13 @@ def build_jobs(cfg) -> list:
         add(Job("quick", "core", "白天快报：看刚过去这一段，有新定下的事、新待办、办掉的就记账本、推一条短消息", "scripts/skel/quick.py", (),
                 _cal(*(parse_hm(x, "schedule.quick.times") for x in qt)), selfuse="pr-quick"))
 
+    ct = cfg.get("schedule.comic.times", []) or []          # 每日连环画（scripts/comic/run.py）：凌晨那轮发布以后画昨天；空 = 不画
+    if isinstance(ct, str):
+        ct = [x for x in re.split(r"[,，\s]+", ct) if x]
+    if ct:
+        add(Job("comic", "core", "每日连环画：把昨天整天那轮的整理画成连环画、送到手机（画过的不重画，整理还没发布就等下一次）",
+                "scripts/comic/run.py", ("--scheduled",), _cal(*(parse_hm(x, "schedule.comic.times") for x in ct)), selfuse="daily-comic"))
+
     # ---------------------------------------------------------------- 本地网页（常驻）
     add(Job("tl-serve", "web", "本地网页服务（时间线、反馈）：常驻，退出后自动拉起", "scripts/tl/serve.py", (),
             Trigger("service", run_at_load=True), net=False, selfuse="tl-serve", env=(("PYTHONDONTWRITEBYTECODE", "1"),), service=True))

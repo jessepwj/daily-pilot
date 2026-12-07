@@ -12,6 +12,26 @@
    "run_at_load": true,
    "script": "scripts/app_watch.py"
   },
+  "daily-comic": {
+   "args": [
+    "--scheduled"
+   ],
+   "calendar": [
+    [
+     8,
+     10
+    ],
+    [
+     10,
+     10
+    ],
+    [
+     14,
+     10
+    ]
+   ],
+   "script": "scripts/comic/run.py"
+  },
   "glasses-pull": {
    "args": [],
    "interval": 1800,
