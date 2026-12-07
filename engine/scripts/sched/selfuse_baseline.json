@@ -160,6 +160,13 @@
    ],
    "script": "scripts/retention.py"
   },
+  "phone-todos": {
+   "args": [
+    "sync"
+   ],
+   "interval": 3600,
+   "script": "scripts/phone_todos.py"
+  },
   "phone-understand-night": {
    "args": [
     "--mode",
