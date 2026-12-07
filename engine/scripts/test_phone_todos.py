@@ -122,6 +122,41 @@ L.save(led, LEDGER)
 rc = {t["id"]: t for t in T.export()["recent_closed"]}
 check("关掉以后追加的说明行不改「谁关的」", rc["L6"]["how"] == "user" and "已办" in rc["L6"]["why"], rc["L6"])
 
+# 复核第四轮
+led = L.load(LEDGER)
+led["items"].append({"id": "W1", "text": "等老陈回话", "who": "老陈", "since": d(2), "status": "waiting", "history": [{"status": "waiting"}],
+                     "close_proposal": {"since": d(1), "basis": "像是回了", "kind": "plain", "verdict": "done", "hist_n": 1}})
+led["items"].append({"id": "R1", "text": "重复点的", "who": "本人", "since": d(2), "status": "open", "history": []})
+led["items"].append({"id": "D1", "text": "先办了后来不用做", "who": "本人", "since": d(2), "status": "dropped", "closed": today.isoformat(),
+                     "history": [{"status": "open"}, {"status": "done", "mode": "night", "note": "整理说办了"},
+                                 {"status": "dropped", "mode": "web", "by": "本人（网页）", "note": "本人标了不用做了"}]})
+L.save(led, LEDGER)
+T.apply([{"mark": "w1", "id": "W1", "action": "open", "at": now_ms + 50}])
+w1 = {x["id"]: x for x in L.load(LEDGER)["items"]}["W1"]
+check("在等别人的「看起来办完了」点「还没」：照样在等，待确认撤回", w1["status"] == "waiting" and "close_proposal" not in w1, w1)
+T.apply([{"mark": "r1", "id": "R1", "action": "done", "at": now_ms + 51}, {"mark": "r2", "id": "R1", "action": "done", "at": now_ms + 52},
+         {"mark": "r3", "id": "R1", "action": "undo", "at": now_ms + 53}])
+check("重复点「办了」再撤销：一次就回到 open", {x["id"]: x for x in L.load(LEDGER)["items"]}["R1"]["status"] == "open")
+rc = {t["id"]: t for t in T.export()["recent_closed"]}
+check("先办了、后来本人改成不用做了：算本人那一下", rc["D1"]["how"] == "user" and rc["D1"]["back"] == "open", rc["D1"])
+j = os.path.join(TMP, "x.jsonl")
+open(j, "w").write(json.dumps({"_meta": {"v": 1}}) + "\n")
+check("新格式只有 _meta：是一本空账", T._really_empty(j))
+open(j, "a").write('{"id": "L1", "text": "半')
+check("新格式有半行：不是空账", not T._really_empty(j))
+
+calls = []
+T._pull_marks, T._push, T._adb_device = (lambda folder: "failed"), (lambda: calls.append("push") or {"ok": True}), (lambda: False)
+open(os.environ["PR_CONFIG"], "w").write("{}")
+r = T.sync()
+check("手机局域网和数据线都连不上：不白送", calls == [] and r["pushed"].get("skipped"), r)
+T._adb_device = lambda: True
+T.sync()
+check("局域网不通但插着线：照送", calls == ["push"])
+calls.clear()
+T.sync()
+check("送过、什么都没变：下个钟头不再送", calls == [])
+
 mt = os.path.getmtime(LEDGER)
 T.apply([{"mark": "m9", "id": "NOPE2", "action": "done", "at": now_ms + 30}])
 check("什么都没改：账本不重写", os.path.getmtime(LEDGER) == mt)

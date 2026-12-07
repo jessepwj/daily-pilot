@@ -65,13 +65,14 @@ def _is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
-def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 300) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ["git", "-c", "core.quotepath=false", *args],
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            encoding="utf-8",          # paths come back as UTF-8 (quotepath off), whatever the system's code page
             errors="replace",
             timeout=timeout,
         )
@@ -79,23 +80,30 @@ def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 60) -> sub
         return subprocess.CompletedProcess(["git", *args], 124, "", f"git {' '.join(args[:2])} 没完成：{exc}")
 
 
-def _fetch() -> subprocess.CompletedProcess[str]:
-    """origin first; a GitHub origin that cannot be reached is tried again through the mirrors (as downloads are)."""
+_UNREACHABLE = ("could not resolve host", "unable to access", "timed out", "没完成", "failed to connect", "connection reset",
+                "connection refused", "could not read from remote", "ssl", "early eof")
+
+
+def _fetch(target_tag: str = "") -> tuple[subprocess.CompletedProcess[str], str]:
+    """origin first. Only when GitHub cannot be reached at all, the one release tag is fetched through a mirror
+    (as downloads are), into a ref of its own: no local tag is overwritten. Returns (result, ref to move to or "")."""
     res = _run_git(["fetch", "--tags", "origin"], timeout=120)
-    if res.returncode == 0:
-        return res
+    if res.returncode == 0 or not target_tag or not any(k in (res.stderr or "").lower() for k in _UNREACHABLE):
+        return res, ""
     url = _run_git(["remote", "get-url", "origin"]).stdout.strip()
     if url.startswith("git@github.com:"):
         url = "https://github.com/" + url.split(":", 1)[1]
     if not url.startswith("https://github.com/"):
-        return res
+        return res, ""
     from daily_pilot.net import github_mirrors
 
+    local = f"refs/daily-pilot/mirror/{target_tag}"
     for m in github_mirrors():
-        alt = _run_git(["fetch", m + url, "+refs/tags/*:refs/tags/*"], timeout=120)
+        _run_git(["update-ref", "-d", local])
+        alt = _run_git(["fetch", "--no-tags", m + url, f"refs/tags/{target_tag}:{local}"], timeout=120)
         if alt.returncode == 0:
-            return alt
-    return res
+            return alt, local
+    return res, ""
 
 
 def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
@@ -109,11 +117,11 @@ def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
     paths = []
     for ln in lines:
         code, path = ln[:2], ln[3:].strip().strip('"')
-        if not path or "->" in path or code.strip() not in ("M", "??", "D"):
+        if not path or "->" in path or code not in (" M", "??", " D"):
             return None
         want = _run_git(["rev-parse", "-q", "--verify", f"{tag}:{path}"])
-        if code.strip() == "D":            # gone here and not in that release either: the update removed it
-            if want.returncode == 0:
+        if code == " D":                   # gone here (not staged) and not in that release either: the update removed it
+            if want.returncode != 1:       # 1 = "no such path in that release"; anything else is not sure enough
                 return None
         else:
             have = _run_git(["hash-object", "--", path])
@@ -125,13 +133,15 @@ def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
 
 def _update_code_git(target_tag: str = "") -> dict[str, Any]:
     head_before = _run_git(["rev-parse", "HEAD"]).stdout.strip()
-    fetch = _fetch()
+    fetch, mirrored = _fetch(target_tag)
     if fetch.returncode != 0:
         return {"ok": False, "method": "git", "error": fetch.stderr.strip(), "head_before": head_before}
-    ref = target_tag or "origin/main"
+    ref = mirrored or target_tag or "origin/main"
     # nothing is touched unless the move is a plain step forward to something that is here
     if _run_git(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]).returncode != 0:
         return {"ok": False, "method": "git", "error": f"取不到 {ref}（网络或仓库地址的问题），这次没更新", "head_before": head_before}
+    if _run_git(["merge-base", "--is-ancestor", ref, "HEAD"]).returncode == 0:
+        return {"ok": True, "method": "git", "head_before": head_before, "head_after": head_before, "changed": False}
     if _run_git(["merge-base", "--is-ancestor", "HEAD", ref]).returncode != 0:
         return {"ok": False, "method": "git", "blocked": True, "head_before": head_before,
                 "error": f"这份代码不在 {ref} 的来路上（自己提交过东西或换过分支），没法直接往前走，已停下。"}
@@ -148,9 +158,12 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
                 "blocked": True,
                 "error": "工作区存在未提交改动，已阻止覆盖。请先提交/暂存或使用干净安装目录。",
             }
-        tracked = [p for ln, p in zip(lines, ours) if ln[:2].strip() in ("M", "D")]
+        tracked = [p for ln, p in zip(lines, ours) if ln[:2] in (" M", " D")]
         if tracked:
-            _run_git(["checkout", "--", *tracked])
+            back = _run_git(["checkout", "HEAD", "--", *tracked])
+            if back.returncode != 0:          # could not put them back: leave everything else as it is
+                return {"ok": False, "method": "git", "head_before": head_before,
+                        "error": "没能把上次更新留下的文件放回去，这次没更新：" + (back.stderr or back.stdout).strip()[-300:]}
         for ln, p in zip(lines, ours):
             if ln[:2] == "??":
                 try:

@@ -188,8 +188,18 @@ def test_a_clone_left_behind_by_the_old_tarball_update_moves_on_with_git(tmp_pat
     (clone / "mine.txt").write_text("my own note\n")
     assert updater._update_code_git("v1.7.1").get("blocked")                            # something of the person's: stop
     (clone / "mine.txt").unlink()
+    _git(clone, "rm", "-q", "--cached", "a.py")                                        # a deletion the person staged: not ours to undo
+    assert updater._update_code_git("v1.7.1").get("blocked") and (clone / "new.py").is_file()
+    _git(clone, "reset", "-q", "--", "a.py")
     res = updater._update_code_git("v9.9.9")                                          # a release that is not there: nothing touched
     assert not res["ok"] and (clone / "new.py").is_file() and (clone / "a.py").read_text() == "two\n"
     res = updater._update_code_git("v1.7.1")
     assert res["ok"] and res["changed"] and (clone / "a.py").read_text() == "three\n"
     assert _git(clone, "status", "--porcelain") == ""
+    res = updater._update_code_git("v1.7.0")                                          # already past it: fine, nothing to do
+    assert res["ok"] and not res["changed"]
+    (clone / "b.py").write_text("mine\n")
+    _git(clone, "add", "b.py"); _git(clone, "commit", "-qm", "my own")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "1.7.2"); _git(origin, "tag", "v1.7.2")
+    res = updater._update_code_git("v1.7.2")                                          # own commits on top: stop, touch nothing
+    assert res.get("blocked") and (clone / "b.py").read_text() == "mine\n"
