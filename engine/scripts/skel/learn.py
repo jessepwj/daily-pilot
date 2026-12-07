@@ -295,6 +295,10 @@ def page_where(a):
 
 def feedback_header(a):
     d = msg_date(a)
+    if a.get("via") == "phone":         # scripts/phone_todos.py 取走的：看连环画时点「说一句」说的
+        about = (a.get("page") or {}).get("day") if isinstance(a.get("page"), dict) else ""
+        return (f"### 反馈编号 {a['message_id']}（本人 {d} 在手机 App 看连环画时点「说一句」说的，"
+                + (f"说的是 {about} 那一篇连环画；「第几格」指连环画里的第几格）" if about else "说的是连环画整体，不针对哪一天）"))
     if a.get("source") == "web":
         p = a.get("page") if isinstance(a.get("page"), dict) else {}
         pt = page_type(a)

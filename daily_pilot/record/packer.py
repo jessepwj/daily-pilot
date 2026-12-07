@@ -473,7 +473,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     try:
         from daily_pilot.record import said
 
-        md_lines.extend(said.bundle_lines(data_dir))
+        md_lines.extend(said.bundle_lines(data_dir, day))
     except Exception:
         pass
     if follow:

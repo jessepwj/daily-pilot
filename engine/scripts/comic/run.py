@@ -186,8 +186,9 @@ def recent_days(out_root, day, n=3):
     return "\n".join(rows[-n:]) or "（还没有画过）"
 
 
-def said_text(days=30, limit=20):
-    """他看连环画时在手机上「说一句」说的（scripts/phone_todos.py 取走后记在 answers.jsonl，页面是 /连环画/…）：最近 days 天、最多 limit 句。"""
+def said_text(day="", days=30, limit=20):
+    """他看连环画时在手机上「说一句」说的（scripts/phone_todos.py 取走后记在 answers.jsonl，页面是 /连环画/…）：最近 days 天、最多 limit 句。
+    只带没说哪一天的（以后怎么画）和说的就是正在画的这一天的；说别的哪一天画错了的，是那一天的事，整理会改，不带进每天的画。"""
     try:
         from tl import status as TS
         cut = (dt.date.today() - dt.timedelta(days=days)).isoformat()
@@ -200,8 +201,10 @@ def said_text(days=30, limit=20):
                     continue
                 path = str(((a.get("page") or {}) if isinstance(a.get("page"), dict) else {}).get("path") or "")
                 if a.get("via") == "phone" and path.startswith("/连环画/") and str(a.get("time") or "")[:10] >= cut:
-                    day = (a.get("page") or {}).get("day") or ""
-                    about = f"说 {day} 那一篇" if day else "说连环画"
+                    said_day = (a.get("page") or {}).get("day") or ""
+                    if said_day and said_day != day:
+                        continue
+                    about = f"说 {said_day} 那一篇" if said_day else "说连环画"
                     rows.append(f"- {str(a.get('time') or '')[5:16]} {about}：{' '.join(str(a.get('text') or '').split())[:300]}")
         return "\n".join(rows[-limit:]) or "（没有）"
     except Exception:  # noqa: BLE001
@@ -224,7 +227,7 @@ def build_prompt(day, page, scenes, themes, taste, recent):
         "TASTE": taste_names.get(taste, "没有特别指定，按内容挑"),
         "THEMES": "\n".join(f"- `{t['id']}`　{t.get('name', '')}：{t.get('suits', '')}" for t in mine),
         "RECENT": recent,
-        "SAID": said_text(),
+        "SAID": said_text(day),
         "DATE": day,
         "WEEKDAY": f"星期{WEEKDAYS[d.weekday()]}",
         "NEXT_DAY": f"{nxt.month} 月 {nxt.day} 日，星期{WEEKDAYS[nxt.weekday()]}",

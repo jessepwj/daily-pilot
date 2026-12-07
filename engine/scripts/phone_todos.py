@@ -398,14 +398,26 @@ def take_said(notes):
     with L.file_lock():
         st = _load_state()
         seen = set(st.setdefault("said", []))
+        ids, taken = set(), set()
         try:
             with open(_answers_path(), encoding="utf-8") as f:
-                ids = {json.loads(ln).get("message_id") for ln in f if ln.strip().startswith("{")}
-        except (OSError, ValueError):
-            ids = set()
+                for ln in f:
+                    try:
+                        a = json.loads(ln)
+                    except ValueError:
+                        continue                         # 一行坏了不连累别的行
+                    if isinstance(a, dict):
+                        ids.add(a.get("message_id"))
+                        if a.get("said_id"):
+                            taken.add(str(a["said_id"]))
+        except OSError:
+            pass
         for n in sorted(notes, key=_when):
             sid = str(n["id"])
-            if sid in seen:
+            if sid in seen or sid in taken:              # 上次写进去了、状态没来得及存：也不再写
+                if sid not in seen:
+                    seen.add(sid)
+                    st["said"].append(sid)
                 continue
             seen.add(sid)
             st["said"].append(sid)

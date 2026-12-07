@@ -68,9 +68,10 @@ def run_collect_tick() -> dict[str, Any]:
         try:
             from daily_pilot.record import said
 
-            said_new = said.take(data_dir)["new"] if phone_res.get("said") == "pulled" else 0
-            if said_new:
-                results["said"] = {"new": said_new}
+            got = said.take(data_dir) if phone_res.get("said") == "pulled" else {"new": 0, "held": 0}
+            said_new = got["new"] + got["held"]       # either way the phone needs the list of what was taken
+            if got["new"]:
+                results["said"] = {"new": got["new"]}
         except Exception as exc:
             results["said"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         results["todos"] = sync_todos(data_dir, phone_res.get("todo_marks", ""), said_new=said_new)
@@ -188,7 +189,14 @@ def sync_todos(data_dir: Path, marks_pulled: str = "", said_new: int = 0) -> dic
 
     root = get_vault_dir()
     if not (root / "wiki" / "todos.md").is_file():
-        return {"ok": True, "skipped": True}
+        if not said_new:
+            return {"ok": True, "skipped": True}
+        try:                                          # no to-do list here, but the phone still has to hear what was taken
+            from daily_pilot.story.push import push_todos
+
+            return {"ok": True, "skipped": True, "pushed": push_todos(root, allow_adb=True)}
+        except Exception as exc:
+            return {"ok": True, "skipped": True, "pushed": {"ok": False, "error": f"{type(exc).__name__}: {exc}"}}
     marks = followup.read_marks(data_dir / "phone" / "todo" / "marks.jsonl")
     applied = followup.apply_marks(root, marks) if marks else {"applied": [], "changed": [], "not_found": [], "already_known": 0}
     auto = followup.auto_confirm(root)

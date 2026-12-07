@@ -458,6 +458,8 @@ def reply_items(rec, root=None):
     if isinstance(its, list) and its:
         return its
     mid = _s(rec.get("message_id"))
+    if rec.get("via") == "phone":      # 看连环画时「说一句」说的（scripts/phone_todos.py）：说的是画，不是在回「看着已经办完了」那份清单
+        return []
     if mid.startswith("manual-") or (rec.get("source") == "web" and rec.get("kind") == "feedback"):
         d = latest_record(_s(rec.get("day"))[:10], root)
         return (d or {}).get("items") or []

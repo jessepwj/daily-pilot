@@ -203,7 +203,13 @@ final class StoryView {
     private final class AppBridge {
         @JavascriptInterface public void say() {
             act.runOnUiThread(new Runnable() {
-                @Override public void run() { askSay(); }
+                @Override public void run() {
+                    try {
+                        if (!act.isFinishing()) askSay();
+                    } catch (Throwable t) {
+                        Store.log(act, "「说一句」框没打开：" + t);
+                    }
+                }
             });
         }
 
@@ -278,9 +284,10 @@ final class StoryView {
             + "font:15px/1.5 -apple-system,system-ui,sans-serif;color:inherit;display:flex;align-items:center;gap:12px';"
             + "var t=document.createElement('div');t.style.cssText='flex:1;opacity:.85';"
             + "t.textContent='这一篇哪里画错了、漏了什么，或者以后想怎么画？';"
-            + "var bg=getComputedStyle(document.body).backgroundColor,m=bg.match(/\\d+/g),dark=true;"
-            + "if(m&&m.length>=3&&!(m.length>3&&+m[3]===0)){dark=(0.299*m[0]+0.587*m[1]+0.114*m[2])<140;}"
-            + "else{var h=getComputedStyle(document.documentElement).backgroundColor.match(/\\d+/g);if(h&&h.length>=3)dark=(0.299*h[0]+0.587*h[1]+0.114*h[2])<140;}"
+            + "function lum(c){var m=String(c||'').match(/[\\d.]+/g);if(!m||m.length<3)return -1;if(m.length>3&&parseFloat(m[3])===0)return -1;"
+            + "return 0.299*parseFloat(m[0])+0.587*parseFloat(m[1])+0.114*parseFloat(m[2]);}"
+            + "var L=lum(getComputedStyle(document.body).backgroundColor);if(L<0)L=lum(getComputedStyle(document.documentElement).backgroundColor);"
+            + "var dark=L>=0?L<140:APPDARK;"
             + "var b=document.createElement('button');b.textContent='说一句';"
             + "b.style.cssText='flex:none;border:0;border-radius:999px;padding:9px 18px;font:600 15px system-ui,sans-serif;'"
             + "+(dark?'background:#fff;color:#141A22':'background:#141A22;color:#fff');"
@@ -289,8 +296,10 @@ final class StoryView {
 
     private void addSay(WebView v) {
         try {
-            if (v == null || demo || immersive || curDay().isEmpty()) return;
-            v.evaluateJavascript(SAY_JS, null);
+            if (v == null || demo || immersive || curDay().isEmpty() || curUrl.contains("/story/poster/")) return;   // 海报是拿去分享的，不加
+            int c = ui.bg;      // 页面自己没有底色时，看 App 的底色（页面就画在它上面）
+            boolean appDark = 0.299 * ((c >> 16) & 255) + 0.587 * ((c >> 8) & 255) + 0.114 * (c & 255) < 140;
+            v.evaluateJavascript(SAY_JS.replace("APPDARK", appDark ? "true" : "false"), null);
         } catch (Throwable ignored) { }
     }
 
@@ -334,18 +343,32 @@ final class StoryView {
                 .setTitle(what)
                 .setView(box)
                 .setNegativeButton("算了", null)
-                .setPositiveButton("记下", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface di, int which) {
+                .setPositiveButton("记下", null)            // 自己接管：没写字、没记下来时框不关，字不丢
+                .create();
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(final DialogInterface di) {
+                d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
                         String text = in.getText() == null ? "" : in.getText().toString();
-                        if (text.trim().isEmpty()) return;
+                        if (text.trim().isEmpty()) {
+                            in.setError("先写一句再记下");
+                            return;
+                        }
                         String id = Said.add(act.getApplicationContext(), day, page, text);
-                        Toast.makeText(act, id != null ? "记下了。电脑来取的时候带走，下一次整理会照着改" : "没记下来，再试一次",
-                                Toast.LENGTH_LONG).show();
+                        if (id == null) {
+                            Toast.makeText(act, "没记下来，字还在，再点一次「记下」", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        Toast.makeText(act, "记下了。电脑来取的时候带走，下一次整理会照着改", Toast.LENGTH_LONG).show();
+                        d.dismiss();
                     }
-                }).create();
+                });
+            }
+        });
         try {
             if (d.getWindow() != null) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         } catch (Throwable ignored) { }
+        if (act.isFinishing()) return;
         d.show();
         in.requestFocus();
     }
