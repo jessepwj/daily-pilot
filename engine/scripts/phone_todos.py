@@ -93,10 +93,13 @@ def _closing(item):
     先关成已办、后来改成不用做了，算后来那一下）；和关之前是什么状态（撤销回到它；没有记录就当 open）。"""
     hist = [h for h in item.get("history") or [] if isinstance(h, dict)]
     final = item.get("status")
-    i = len(hist)
+    k = len(hist)
+    while k and not hist[k - 1].get("status"):          # 末尾没写状态的说明行跳过
+        k -= 1
+    i = k
     while i and hist[i - 1].get("status") == final:
         i -= 1
-    last = hist[i] if i < len(hist) else (hist[-1] if hist else {})
+    last = hist[i] if i < k else (hist[k - 1] if k else (hist[-1] if hist else {}))
     before = next((h["status"] for h in reversed(hist[:i]) if h.get("status") in ("open", "waiting")), "open")
     return last, before
 

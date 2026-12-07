@@ -203,3 +203,38 @@ def test_a_clone_left_behind_by_the_old_tarball_update_moves_on_with_git(tmp_pat
     _git(origin, "commit", "-q", "--allow-empty", "-m", "1.7.2"); _git(origin, "tag", "v1.7.2")
     res = updater._update_code_git("v1.7.2")                                          # own commits on top: stop, touch nothing
     assert res.get("blocked") and (clone / "b.py").read_text() == "mine\n"
+
+
+def test_when_github_cannot_be_reached_the_release_comes_through_a_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub unreachable: the target tag (and the running release's, to recognise what an old tarball update left)
+    come through the mirror without overwriting local tags; afterwards the tag is there and no helper ref is left."""
+    from daily_pilot import updater
+
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.py").write_text("one\n"); (origin / "old.py").write_text("old\n")
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.6.1"); _git(origin, "tag", "v1.6.1")
+    (origin / "a.py").write_text("two\n"); (origin / "old.py").unlink()
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.7.0"); _git(origin, "tag", "v1.7.0")
+    (origin / "a.py").write_text("three\n")
+    _git(origin, "add", "-A"); _git(origin, "commit", "-qm", "1.7.1"); _git(origin, "tag", "v1.7.1")
+    _git(tmp_path, "clone", "-q", "--no-tags", str(origin), str(clone))
+    _git(clone, "checkout", "-q", _git(origin, "rev-parse", "v1.6.1"))
+    _git(clone, "tag", "v1.6.1")
+    (clone / "a.py").write_text("two\n"); (clone / "old.py").unlink()                 # what the tarball update to 1.7.0 left
+    gh = "https://github.com/someone/daily-pilot.git"
+    _git(clone, "remote", "set-url", "origin", gh)
+    _git(clone, "config", "http.proxy", "http://127.0.0.1:9")                        # GitHub: nothing answers
+    _git(clone, "config", f"url.{origin}.insteadOf", "https://mirror.example/" + gh)  # the mirror: the local repository
+    monkeypatch.setenv("DAILY_PILOT_GITHUB_MIRROR", "https://mirror.example/")
+
+    orig = updater._run_git
+    monkeypatch.setattr(updater, "_run_git", lambda args, cwd=clone, timeout=300: orig(args, cwd=clone, timeout=min(timeout, 20)))
+    monkeypatch.setattr(updater, "REPO_ROOT", clone)
+    monkeypatch.setattr(updater, "__version__", "1.7.0")
+    res = updater._update_code_git("v1.7.1")
+    assert res["ok"] and res["changed"] and (clone / "a.py").read_text() == "three\n", res
+    assert not (clone / "old.py").exists() and _git(clone, "status", "--porcelain") == ""
+    assert _git(clone, "rev-parse", "v1.7.1^{commit}") == _git(origin, "rev-parse", "v1.7.1^{commit}")
+    assert "refs/daily-pilot/" not in _git(clone, "for-each-ref")

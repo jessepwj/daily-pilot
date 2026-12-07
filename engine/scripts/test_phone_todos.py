@@ -139,6 +139,9 @@ T.apply([{"mark": "r1", "id": "R1", "action": "done", "at": now_ms + 51}, {"mark
 check("重复点「办了」再撤销：一次就回到 open", {x["id"]: x for x in L.load(LEDGER)["items"]}["R1"]["status"] == "open")
 rc = {t["id"]: t for t in T.export()["recent_closed"]}
 check("先办了、后来本人改成不用做了：算本人那一下", rc["D1"]["how"] == "user" and rc["D1"]["back"] == "open", rc["D1"])
+last, before = T._closing({"status": "done", "history": [{"status": "waiting"}, {"status": "done", "mode": "web", "by": "本人（网页）"},
+                                                         {"mode": "dream", "note": "只是一句说明"}]})
+check("末尾没写状态的说明行不算谁关的", last.get("mode") == "web" and before == "waiting", (last, before))
 j = os.path.join(TMP, "x.jsonl")
 open(j, "w").write(json.dumps({"_meta": {"v": 1}}) + "\n")
 check("新格式只有 _meta：是一本空账", T._really_empty(j))
