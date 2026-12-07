@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_agent：「方式 B：心跳会话」的离线测试（2026-10-17 加）。不调任何模型（claude、codex 都换成假函数 / 假子进程），不发飞书，不动 launchd，
-全部在临时目录里：时间线、理解目录、日志和锁目录都换成临时的，不碰外接硬盘上的正式目录和 ~/.local/state/rizhi。
+全部在临时目录里：时间线、理解目录、日志和锁目录都换成临时的，不碰外接硬盘上的正式目录和 ~/.local/state/daily-pilot-full。
 
 覆盖：
   一、skel/llm.py 的 file 后端：没回答写请求并抛 AgentPending（except Exception 接不住）、有回答返回 ok、键稳定（提示词变了键才变）、带图列路径、读文件的步骤写明可读目录、
@@ -35,7 +35,7 @@ sys.path.insert(0, SCRIPTS)
 TMP = tempfile.mkdtemp(prefix="test_agent_")
 TLR = os.path.join(TMP, "tl")                         # 假的「时间线」目录
 UND = os.path.join(TLR, "理解")
-STATE = os.path.join(TMP, "state")                    # 假的 ~/.local/state/rizhi（日志、锁）
+STATE = os.path.join(TMP, "state")                    # 假的 ~/.local/state/daily-pilot-full（日志、锁）
 os.environ["SKEL_TL_ROOT"] = TLR                      # 必须在 import 之前
 os.environ["SKEL_UNDERSTAND_ROOT"] = UND
 os.environ["SKEL_LEDGER"] = os.path.join(TMP, "_ledger.json")
@@ -973,7 +973,7 @@ rc, out = as_run(["status", "--mode", "noon", "--day", DS])
 check("正式跑留下的 _agent.done-* 但没有发布标记：不当成跑完（仍是 13）", rc == 13, out)
 shutil.rmtree(dd)
 shutil.rmtree(os.path.join(UND, DS, "07_publish_dryrun"), ignore_errors=True)
-check("隔离时（本测试设了 SKEL_TL_ROOT）探锁用拷贝里的 <TL_ROOT>/_locks/，不碰正式的 ~/.local/state/rizhi", AS.default_lock_dir() == os.path.join(TLR, "_locks") and AS.default_lock_dir("/x") == "/x")
+check("隔离时（本测试设了 SKEL_TL_ROOT）探锁用拷贝里的 <TL_ROOT>/_locks/，不碰正式的 ~/.local/state/daily-pilot-full", AS.default_lock_dir() == os.path.join(TLR, "_locks") and AS.default_lock_dir("/x") == "/x")
 _old = {k: os.environ.pop(k, None) for k in ("SKEL_TL_ROOT", "SKEL_UNDERSTAND_ROOT")}
 check("不隔离时用默认锁目录（None → run_understand 的 LOG_DIR）；也不加 source 提示", AS.default_lock_dir() is None and AS.env_hint() == "")
 os.environ.update({k: v for k, v in _old.items() if v})

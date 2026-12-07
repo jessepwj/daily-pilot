@@ -455,6 +455,9 @@ def build_parser() -> argparse.ArgumentParser:
     ret_sp = ret_sub.add_parser("sync-phone", help="立即把保留/清理配置同步到手机伴侣 App")
     ret_sp.add_argument("--serial", default=None)
 
+    # --- full tier (engine/full.py; main() hands everything after "full" to it untouched) ---
+    sub.add_parser("full", help="完整档：手机全天录音、电脑、微信、通话每天整理两次（daily-pilot full --help 看它的命令）", add_help=False)
+
     # --- check-update (fast Ego-style check shortcut) ---
     sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本，不自动更新")
     sp_chk.add_argument("--force", action="store_true", help="忽略 12 小时缓存，立即联网检查")
@@ -486,6 +489,10 @@ def _load_json_arg(raw: str) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     utf8_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv[:1] == ["full"]:                       # the full tier has its own command line, --json included
+        from daily_pilot.full_tier import run_cli
+
+        return run_cli(raw_argv[1:])
     as_json_flag = "--json" in raw_argv
     cleaned_argv = [a for a in raw_argv if a != "--json"]
     parser = build_parser()

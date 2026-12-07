@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""notifier：日知的统一消息出口（配置 notify.kind：none | file | lark）。所有往外发消息的脚本都走这里，不再各自拼 lark-cli 命令。
+"""notifier：Daily Pilot 的统一消息出口（配置 notify.kind：none | file | lark）。所有往外发消息的脚本都走这里，不再各自拼 lark-cli 命令。
 
   none   不发，只在 <state_dir>/notify.log 记一行（告警会无声，不推荐）。
   file   缺省。消息追加写进数据目录 <paths.outbox>/<日期>.jsonl，同时重画网页 <时间线>/html/messages.html（网页服务里打开 /messages.html 就能看到）；不外发。
@@ -177,7 +177,7 @@ def render_page(msgs):
             "<title>消息</title><style>body{font:15px/1.6 -apple-system,\"PingFang SC\",sans-serif;max-width:760px;margin:0 auto;padding:16px;background:#f6f6f4;color:#222}"
             "h1{font-size:18px}.n{color:#777;font-size:13px;margin-bottom:12px}.m{background:#fff;border-radius:8px;padding:10px 14px;margin:10px 0;box-shadow:0 1px 2px #0001}"
             ".t{color:#888;font-size:12px}.b{margin-top:4px;word-break:break-word}.f{margin-top:6px;font-size:13px}.e{color:#888}a{color:#2b6cb0}</style></head><body>"
-            "<h1>消息</h1><div class=\"n\">notify.kind=file：日知想告诉你的话都落在这里（没有外发）。最新的在最上面。<a href=\"index.html\">回总览</a></div>"
+            "<h1>消息</h1><div class=\"n\">notify.kind=file：Daily Pilot 想告诉你的话都落在这里（没有外发）。最新的在最上面。<a href=\"index.html\">回总览</a></div>"
             + "\n".join(cards) + empty + "</body></html>\n")
 
 
@@ -251,7 +251,7 @@ def message_id(res):
 
 def _cli(argv):
     ap = argparse.ArgumentParser(description="发一条测试消息（走配置的 notify.kind）")
-    ap.add_argument("text", nargs="?", default="日知测试消息")
+    ap.add_argument("text", nargs="?", default="Daily Pilot 测试消息")
     ap.add_argument("--dry-run", action="store_true", help="只打印会怎么发，不发")
     a = ap.parse_args(argv)
     k = kind()

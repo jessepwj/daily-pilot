@@ -1,6 +1,6 @@
 """cron：Linux 的预览渲染（不是正式支持的系统，不自动安装）。
 
-日知正式支持 macOS 和 Windows。Linux 上 `rizhi.py schedule install --dry-run` 照样能跑（CI 的 ubuntu 靠它做冒烟），
+Daily Pilot 正式支持 macOS 和 Windows。Linux 上 `daily-pilot full schedule install --dry-run` 照样能跑（CI 的 ubuntu 靠它做冒烟），
 输出的是可以手动加进 `crontab -e` 的行；真安装请自己加。
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from .winsched import interval_minutes
 
 def _cmd(job: Job, ctx: P.Context) -> str:
     log = P.job_log(job, ctx)
-    return (f"cd {shlex.quote(ctx.repo)} && {shlex.quote(ctx.python)} {shlex.quote(ctx.rizhi)} run {job.name} "
+    return (f"cd {shlex.quote(ctx.repo)} && {shlex.quote(ctx.python)} {shlex.quote(ctx.entry)} run {job.name} "
             f">> {shlex.quote(log)} 2>&1")
 
 

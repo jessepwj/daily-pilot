@@ -168,7 +168,7 @@ class TestProbeParsing(unittest.TestCase):
 
 class TestHelpers(Tmp):
     def test_default_dir_uses_localappdata(self):
-        self.assertEqual(p.default_dir({"LOCALAPPDATA": r"C:\Users\a\AppData\Local"}), r"C:\Users\a\AppData\Local\rizhi\wechat-decrypt")
+        self.assertEqual(p.default_dir({"LOCALAPPDATA": r"C:\Users\a\AppData\Local"}), r"C:\Users\a\AppData\Local\DailyPilot\wechat-decrypt")
 
     def test_venv_python_by_style(self):
         self.assertEqual(p.venv_python(r"C:\x\y"), r"C:\x\y\.venv\Scripts\python.exe")

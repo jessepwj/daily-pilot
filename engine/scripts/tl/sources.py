@@ -3,7 +3,7 @@
 两个来源，任何一个没有文件都能跑（缺的当空）：
   老来源  定位 <数据根>/location/YYYYMMDD.csv（GPSLogger 记点，capture_pull 拉）
           通知 <数据根>/notifications/YYYY-MM-DD.jsonl（collect_hourly 每小时读通知栏，原格式）
-  App     手机上自写 App（配置 app.package，缺省 app.rizhi.recorder）的数据，app_pull 每小时拉到 <数据根>/app/{timeline,notif}/YYYY-MM-DD.jsonl
+  App     手机上自写 App（配置 app.package，缺省 app.dailypilot.companion）的数据，app_pull 每小时拉到 <数据根>/app/{timeline,notif}/YYYY-MM-DD.jsonl
           定位 timeline 里 source=loc、kind=fix（取点）和 passive（别的应用要定位时顺带的，只收精度 ≤100 米的），ts 毫秒，data 有 lat lon acc provider
           通知 notif 里 ev=post（发出）和 active（在栏快照，App 后续版本才写）；remove 是被划掉/被撤，不当新通知
 环境变量 PHONE_SOURCES：all（默认，两个都读合并）/ app（只读 App，模拟老来源已关）/ old（只读老来源）。
@@ -37,7 +37,7 @@ NOTIF_EPHEMERAL_MS = 60_000   # 常驻通知发出后这么久内被撤掉 → �
 COVER_GAP_SEC = 90 * 60       # 监听覆盖：相邻两行相差超过这么久，中间不算在工作
 
 # 和 collect_hourly.py 的跳过规则一致：微信不从手机拉（Windows 整理）；这些常驻/系统通知不存。再加上 App 自己。
-SKIP_PKGS = {"com.tencent.mm", prconfig.get("app.package", "app.rizhi.recorder")}
+SKIP_PKGS = {"com.tencent.mm", prconfig.get("app.package", "app.dailypilot.companion")}
 SKIP_ONGOING_PKGS = {"com.mendhak.gpslogger", "com.tailscale.ipn", "com.android.soundrecorder", "android",
                      "com.miui.securitycenter", "com.xiaomi.mi_connect_service", "com.xiaomi.aicr", "com.miui.notification",
                      "com.android.systemui", "com.miui.powerkeeper"}

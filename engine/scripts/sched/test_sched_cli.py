@@ -1,4 +1,4 @@
-"""rizhi.py 命令行冒烟（新机器口径）：HOME、数据目录都在临时目录，PR_LEGACY=0；
+"""full.py 命令行冒烟（新机器口径）：HOME、数据目录都在临时目录，PR_LEGACY=0；
 只测 --dry-run、doctor、setup、jobs 这些不碰系统调度器的入口，不装任何定时任务。
   cd scripts && python3 -m sched.test_sched_cli
 """
@@ -31,7 +31,7 @@ class Cli(unittest.TestCase):
     def rz(self, *args, env=None, stdin=None, ok=(0,)):
         r = subprocess.run([sys.executable, RIZHI, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=env or self.env, input=stdin, timeout=180, cwd=self.t.path)
-        self.assertIn(r.returncode, ok, f"rizhi.py {' '.join(args)} 退出码 {r.returncode}\n{r.stdout}\n{r.stderr}")
+        self.assertIn(r.returncode, ok, f"full.py {' '.join(args)} 退出码 {r.returncode}\n{r.stdout}\n{r.stderr}")
         return r
 
     def test_help_lists_all_subcommands(self):
@@ -48,7 +48,7 @@ class Cli(unittest.TestCase):
         self.assertGreaterEqual(len(names), 29)
         self.assertEqual(len(names), len(set(names)))
         by = {j["name"]: j for j in d["jobs"]}
-        self.assertEqual(by["understand-noon"]["command"], J.cli_python() + " rizhi.py run understand-noon")
+        self.assertEqual(by["understand-noon"]["command"], J.cli_python() + " full.py run understand-noon")
         self.assertTrue(all("selfuse" not in j for j in d["jobs"]), "jobs --json 里不能带作者自用版的任务名")
         self.assertIn("run_understand.py --mode noon", by["understand-noon"]["script_command"])
         self.assertTrue(by["understand-noon"]["enabled"])
@@ -104,15 +104,48 @@ class Cli(unittest.TestCase):
         for n in ("pc-presence", "pc-midday", "wxl-night"):
             self.assertIn(n, names)
 
-    def test_rizhi_forces_utf8_env_for_its_children(self):
-        """中文 Windows 的默认编码是 GBK：rizhi.py 起的 Python 子进程必须是 UTF-8 模式（用户自己设的 PYTHONUTF8=0 / PYTHONIOENCODING=cp936 也要盖掉）。"""
+    @unittest.skipUnless(sys.platform == "darwin", "只有 macOS 的 launchd 会和手工装的任务撞名")
+    def test_install_and_remove_stop_at_hand_made_jobs_with_the_same_names(self):
+        """12-07：标签前缀撞上手工装的 launchd（作者自用的那套就是这样）时，装、卸都先停下，不换掉、不停掉别人的任务；
+        Daily Pilot 更新后的 after-update 没有「完整档装的」标记，什么都不动。"""
+        agents = os.path.join(self.t.path, "agents")
+        os.makedirs(agents)
+        env = dict(self.env, PR__LAUNCHD__AGENTS_DIR=agents, PR__LAUNCHD__LABEL_PREFIX="com.someone")
+        mine = os.path.join(agents, "com.someone.tl-serve.plist")
+        with open(mine, "wb") as f:
+            plistlib.dump({"Label": "com.someone.tl-serve", "ProgramArguments": ["/usr/bin/python3", "/x/scripts/tl/serve.py"]}, f)
+        before = open(mine, "rb").read()
+        for args in (("schedule", "install"), ("schedule", "install", "--changed"), ("schedule", "remove")):
+            r = self.rz(*args, env=env, ok=(2,))
+            self.assertIn("不是完整档装的", r.stderr)
+            self.assertIn("com.someone.tl-serve.plist", r.stderr)
+        self.assertEqual(open(mine, "rb").read(), before)
+        out = json.loads(self.rz("after-update", env=env).stdout.strip().splitlines()[-1])
+        self.assertTrue(out["ok"])
+        self.assertIn("不是完整档装的", out["skipped"])
+
+    def test_own_plists_are_not_foreign(self):
+        from . import plan as P, scheduler as S
+        from .testkit import mkcfg
+        agents = os.path.join(self.t.path, "agents2")
+        os.makedirs(agents)
+        cfg = mkcfg(self.t.path, {"launchd": {"agents_dir": agents, "label_prefix": "com.someone"}})
+        ctx = P.make_context(cfg, platform="macos")
+        for name, prog in (("tl-serve", ["/py", "/r/engine/full.py", "run", "tl-serve"]), ("app-pull", ["/py", "/old/rizhi/rizhi.py", "run", "app-pull"]),
+                           ("app-watch", ["/py", "/x/scripts/app_watch.py"])):
+            with open(os.path.join(agents, f"com.someone.{name}.plist"), "wb") as f:
+                plistlib.dump({"Label": f"com.someone.{name}", "ProgramArguments": prog}, f)
+        self.assertEqual([os.path.basename(p) for p in S.foreign(cfg, ctx)], ["com.someone.app-watch.plist"])
+
+    def test_full_forces_utf8_env_for_its_children(self):
+        """中文 Windows 的默认编码是 GBK：full.py 起的 Python 子进程必须是 UTF-8 模式（用户自己设的 PYTHONUTF8=0 / PYTHONIOENCODING=cp936 也要盖掉）。"""
         sys.path.insert(0, os.path.dirname(RIZHI))
-        import rizhi
+        import full
         keys = ("PYTHONUTF8", "PYTHONIOENCODING")
         saved = {k: os.environ.get(k) for k in keys}
         try:
             os.environ["PYTHONUTF8"], os.environ["PYTHONIOENCODING"] = "0", "cp936"
-            rizhi._utf8_env()
+            full._utf8_env()
             self.assertEqual((os.environ["PYTHONUTF8"], os.environ["PYTHONIOENCODING"]), ("1", "utf-8"))
         finally:
             for k, v in saved.items():
@@ -153,7 +186,7 @@ class Cli(unittest.TestCase):
         for fn in mac:
             with open(os.path.join(outdir + "-macos", fn), "rb") as f:
                 d = plistlib.loads(f.read())
-            self.assertTrue(d["Label"].startswith("app.rizhi."))
+            self.assertTrue(d["Label"].startswith("app.dailypilot.full."))
         for fn in os.listdir(outdir + "-windows"):
             with open(os.path.join(outdir + "-windows", fn), "rb") as f:
                 ET.fromstring(f.read())
@@ -220,7 +253,7 @@ class Cli(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
-        # 端口被别的程序占了（回的不是日知网页服务的健康检查）：page 不能把它当成自己的服务，status 要说清
+        # 端口被别的程序占了（回的不是 Daily Pilot 网页服务的健康检查）：page 不能把它当成自己的服务，status 要说清
         for other in (None, {"ok": True, "app": "rizhi-tl", "root": "另一份数据"}, {"ok": True}):
             srv = serve(other)
             try:
@@ -229,7 +262,7 @@ class Cli(unittest.TestCase):
                 self.assertNotIn("index.html", r.stdout)
                 st = json.loads(self.rz("status", "--json", env=env).stdout)["products"]
                 self.assertEqual((st["web_state"], st["web_up"]), ("other", False))
-                self.assertIn("不是你的日知", self.rz("status", env=env).stdout)
+                self.assertIn("不是你这份 Daily Pilot 的", self.rz("status", env=env).stdout)
                 dr = self.rz("doctor", "--json", env=env, ok=(0, 1))
                 web = [i for i in json.loads(dr.stdout)["items"] if i["group"] == "网页"]
                 self.assertTrue(any(i["level"] == "bad" and "web.port" in i["text"] for i in web), web)

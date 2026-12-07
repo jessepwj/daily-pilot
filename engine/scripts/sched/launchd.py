@@ -1,7 +1,7 @@
 """launchd：macOS 的定时任务渲染器和安装器。
 
 每个任务生成一个 plist：直接调用 python 解释器（不经 /bin/bash——launchd 用 /bin/bash 跑「文稿」「桌面」「下载」目录里的脚本，
-会被 macOS 隐私保护静默拦下；python 本身已经授权过就没事），ProgramArguments 是 [python, rizhi.py, run, <任务名>]。
+会被 macOS 隐私保护静默拦下；python 本身已经授权过就没事），ProgramArguments 是 [python, full.py, run, <任务名>]。
 装法沿用自用版的经验：先 bootout 再 bootstrap，分成两条命令；手动跑通不算数，要用 launchctl kickstart 走同一条路径验证（本模块不替你 kickstart）。
 
 安装、卸载、查询都通过 run 参数（一个 argv → (rc, 标准输出, 标准错误) 的函数）调系统命令，测试时换成假的，不会真碰 launchd。
@@ -44,7 +44,7 @@ def plist_dict(job: Job, ctx: P.Context) -> dict:
     env.update(ctx.env)
     d: dict = {
         "Label": P.label(job, ctx),
-        "ProgramArguments": [ctx.python, ctx.rizhi, "run", job.name],
+        "ProgramArguments": [ctx.python, ctx.entry, "run", job.name],
         "WorkingDirectory": ctx.repo,
         "EnvironmentVariables": env,
         "ProcessType": "Background",

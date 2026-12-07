@@ -1,0 +1,86 @@
+"""`daily-pilot full ...` reaches the full tier untouched, and an update realigns only the jobs the full tier installed."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from daily_pilot import cli, full_tier
+
+
+def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "dp_home"))
+    monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
+    monkeypatch.setenv("PR_CONFIG", str(home / ".config" / "personal-record" / "config.json"))
+    monkeypatch.setenv("PR_LEGACY", "0")
+    monkeypatch.setenv("PR__PATHS__DATA_ROOT", str(tmp_path / "data"))
+    return home
+
+
+def test_full_passes_the_rest_of_the_line_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_call(cmd: list[str], **kw: Any) -> int:
+        seen["cmd"], seen["cwd"] = cmd, kw.get("cwd")
+        return 7
+
+    monkeypatch.setattr(full_tier.subprocess, "call", fake_call)
+    assert cli.main(["full", "jobs", "--json", "--enabled"]) == 7          # exit code comes back as is
+    assert seen["cmd"][1:] == [str(full_tier.ENTRY), "jobs", "--json", "--enabled"]   # --json is not eaten by daily-pilot's own parser
+    assert seen["cwd"] == str(full_tier.ENGINE)
+
+
+def test_full_says_what_to_do_when_the_engine_is_not_in_this_install(monkeypatch: pytest.MonkeyPatch,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(full_tier, "ENTRY", Path("/nonexistent/full.py"))
+    assert cli.main(["full", "doctor"]) == 2
+    assert "git 克隆" in capsys.readouterr().err
+
+
+def test_the_real_entry_lists_its_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real run of engine/full.py on an empty machine: the jobs come back as JSON, and the old self-update job is gone."""
+    _isolated(tmp_path, monkeypatch)
+    proc = subprocess.run([sys.executable, str(full_tier.ENTRY), "jobs", "--json"], capture_output=True, text=True,
+                          encoding="utf-8", cwd=str(full_tier.ENGINE), timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    jobs = {j["name"]: j for j in json.loads(proc.stdout)["jobs"]}
+    assert "understand-noon" in jobs and "update" not in jobs
+    assert jobs["understand-noon"]["command"].endswith("full.py run understand-noon")
+
+
+def test_after_update_leaves_hand_made_jobs_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No marker from `daily-pilot full schedule install` → nothing is installed, removed or restarted."""
+    _isolated(tmp_path, monkeypatch)
+    out = full_tier.after_update(timeout=120)
+    assert out["ok"] is True and "不是完整档装的" in out["skipped"] and not out.get("aligned")
+
+
+def test_update_asks_the_full_tier_to_realign_only_when_code_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot import updater
+
+    calls: list[str] = []
+    monkeypatch.setattr(updater, "fetch_remote_manifest", lambda **kw: {"version": "99.0.0", "tag": "v99.0.0"})
+    monkeypatch.setattr(updater, "_is_git_repo", lambda p: True)
+    monkeypatch.setattr(updater, "_update_code_git", lambda tag: {"ok": True, "changed": True, "head_before": "abc"})
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda include_wechat=False: {"ok": True})
+    monkeypatch.setattr(updater, "migrate_config", lambda: {"ok": True})
+    monkeypatch.setattr(updater, "install_skills", lambda: {"ok": True})
+    monkeypatch.setattr(updater, "_download_android_artifacts", lambda m: {})
+    monkeypatch.setattr(updater, "refresh_cache", lambda **kw: {})
+    monkeypatch.setattr(full_tier, "after_update", lambda timeout=600.0: calls.append("realign") or {"ok": True, "aligned": []})
+    rep = updater.run_full_update(push_phone=False)
+    assert rep["ok"] and calls == ["realign"] and rep["steps"]["full_tier"] == {"ok": True, "aligned": []}
+
+    calls.clear()
+    monkeypatch.setattr(updater, "_update_code_git", lambda tag: {"ok": True, "changed": False})
+    updater.run_full_update(push_phone=False)
+    assert calls == []

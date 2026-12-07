@@ -33,7 +33,7 @@ got = backlog(reading(14, CL))
 check("白天、最老的未确认文件 2.5 天：报一条", len(got) == 1, str(got))
 if got:
     check("标题写明文件数和天数；正文写明录音个数、谁确认", "241" in got[0].title and "2" in got[0].title and "230" in got[0].detail and "app_pull" in got[0].detail and "capture_pull" in got[0].detail, got[0].detail)
-    check("正文指到 rizhi.py status 和任务名，不写死某台机器的日志路径", "rizhi.py status" in got[0].detail and "/Users" not in got[0].detail and "scratch/" not in got[0].detail)
+    check("正文指到 daily-pilot full status 和任务名，不写死某台机器的日志路径", "daily-pilot full status" in got[0].detail and "/Users" not in got[0].detail and "scratch/" not in got[0].detail)
 check("不到 2 天（1.9）：不报", not backlog(reading(14, dict(CL, oldest_unconfirmed_age_days=1.9))))
 check("刚好 2 天：报", len(backlog(reading(14, dict(CL, oldest_unconfirmed_age_days=2)))) == 1)
 check("夜里（03:00）：不报", not backlog(reading(3, CL)))

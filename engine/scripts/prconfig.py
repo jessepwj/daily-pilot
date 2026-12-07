@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""prconfig：日知的集中配置（只用标准库）。
+"""prconfig：Daily Pilot 的集中配置（只用标准库）。
 
 要解决的事：换一台电脑、换一个人，只改一份本机配置，不改仓库里的代码和提示词。缺省值是给新用户的：不含任何人的个人信息，个人类的键没配时用到它的地方 require() 报错并说清在哪配，或者降级（不推送、不写回、那条线画灰）。
 import 本身不读文件、不碰网络、不调 adb；第一次 get() 才读配置文件。
@@ -53,21 +53,21 @@ PLACEHOLDER = "REPLACE_ME"
 _UNSET = object()
 
 
-# ============================================================================ 缺省值（给新用户的：个人类键一律空/关；数据目录缺省 ~/rizhi-data）
+# ============================================================================ 缺省值（给新用户的：个人类键一律空/关；数据目录缺省 ~/DailyPilotData/full）
 FREE_DICTS = ("skel_features",)        # 缺省是空段、子键不在 DEFAULTS 里列的配置段：写什么子键都不报「不是已知的键」
 
 
 DEFAULTS = {
     "schema": 1,
     "paths": {
-        "data_root": "~/rizhi-data",                               # 数据目录（普通目录就行；放外接硬盘就写它的挂载点，如 /Volumes/XXX）
+        "data_root": "~/DailyPilotData/full",                               # 数据目录（普通目录就行；放外接硬盘就写它的挂载点，如 /Volumes/XXX）
         "base_dir_name": "个人记录",                                 # 数据目录下的总目录名，换了就找不到已有数据，不要改
         "require_mount": None,                                     # None = 自动：data_root 在 /Volumes/ 下才要求是挂载点（盘没插就停），普通目录只要存在（或能建出来）就行
         "vault": "",                                               # 知识库（Obsidian）根目录；空 = 不写知识库（写回人物页/项目页/日页、知识库查询都关）
         "vault_standard_page": "",                                 # 知识库里「内容标准」页的相对路径（学到的规矩同步追加到它的「### 3.9」小节末尾）；空 = 不同步
         "vault_skip_dirs": [],                                     # 知识库 wiki/projects 下默认不扫的大子树（产品运营台账之类，不是个人记录），写目录名；--wide 才扫
         "lab_root": None,                                          # None = 仓库根（本文件的上一级）
-        "state_dir": "~/.local/state/rizhi",                       # 日志、状态、锁（缺省值，老机器上已有 ~/.local/state/phone-lab 的继续用那个目录，见 Config._path_raw）
+        "state_dir": "~/.local/state/daily-pilot-full",                       # 日志、状态、锁（缺省值，老机器上已有 ~/.local/state/phone-lab 的继续用那个目录，见 Config._path_raw）
         "pc_state_dir": "~/.local/state/pc-line",                  # 电脑线的本机状态目录
         "secrets_file": "~/.config/personal-record/secrets.env",   # 密钥文件
         "legacy_secrets_file": "",                                 # 旧位置的密钥文件（secrets_file 里没有时才读）；空 = 没有
@@ -114,7 +114,7 @@ DEFAULTS = {
         "default": "main",                                          # 默认设备 key
         "sources_mode": "all",                                      # all|app|old（旧环境变量 PHONE_SOURCES）
     },
-    "app": {"package": "app.rizhi.recorder"},                       # 手机上自写 App 的包名
+    "app": {"package": "app.dailypilot.companion"},                       # 手机上自写 App 的包名
     "web": {
         "port": 8765,
         "loopback": "127.0.0.1",
@@ -164,7 +164,7 @@ DEFAULTS = {
         "pc_backend": "claude",
         "wechat_backend": "claude",
     },
-    "launchd": {"label_prefix": "app.rizhi", "agents_dir": "~/Library/LaunchAgents"},
+    "launchd": {"label_prefix": "app.dailypilot.full", "agents_dir": "~/Library/LaunchAgents"},
     "locale": {"timezone": "Asia/Shanghai", "lang": "zh_CN.UTF-8"},
     "lines": {"phone": True, "app": True, "glasses": False, "pc": False, "wechat": False, "calls": True},
     "features": {
@@ -176,7 +176,7 @@ DEFAULTS = {
     "skel_features": {},                                            # 整理新功能开关的本机覆盖（键同 scripts/skel/features.json，如 {"money_write": true}）；空 = 照 features.json
     "wechat": {                                                     # 微信线（wechat_line/）；缺省 mode 为空 = 没装，整理里这条线画灰
         "mode": "",                                                 # "" 没装 | "local" 本机就是开着 PC 微信的 Windows | "remote" 经 SSH 读另一台开着 PC 微信的 Windows
-        "decrypt_dir": "",                                          # Windows 上放 config.json 和 all_keys.json 的目录（windows/prepare.py 的 --dir）；local 缺省 %LOCALAPPDATA%\rizhi\wechat-decrypt，remote 必填
+        "decrypt_dir": "",                                          # Windows 上放 config.json 和 all_keys.json 的目录（windows/prepare.py 的 --dir）；local 缺省 %LOCALAPPDATA%\DailyPilot\wechat-decrypt，remote 必填
         "python": "",                                               # 那个目录里 venv 的 python.exe；缺省 <decrypt_dir>\.venv\Scripts\python.exe
         "remote": {"host": "", "user": "", "port": 0, "key": "", "ssh": "ssh"},   # remote 模式：Windows 的主机名/地址（或 ~/.ssh/config 里的别名）、登录用户、端口（0=默认）、私钥路径（空=用 ssh 默认）、ssh 命令
         "group": {                                                  # 群聊怎么收
@@ -225,7 +225,7 @@ DEFAULTS = {
         "chat": {"forward_patterns": []},                                 # 别处转进 AI 会话里的本人原话的识别正则（第 1 组是原话；{owner} 代表 owner.name 和 owner.aliases）
     },
     "phone": {                                                    # 手机端（拉取、转写、看门狗、手机控制）；缺省值都是给新用户的，作者自用版的值写在他本机的配置里
-        "app_package": "app.rizhi.recorder",                      # 日知安卓 App 的包名；命令接口 authority=<包名>.ctl，手机上的文件目录 /sdcard/Android/data/<包名>/files，拉起广播 <包名>.RELAUNCH
+        "app_package": "app.dailypilot.companion",                      # Daily Pilot 安卓 App 的包名；命令接口 authority=<包名>.ctl，手机上的文件目录 /sdcard/Android/data/<包名>/files，拉起广播 <包名>.RELAUNCH
         "app_authority": "",                                      # 空 = <app_package>.ctl
         "app_files_dir": "",                                      # 空 = /sdcard/Android/data/<app_package>/files
         "app_log_name": "glasscam.log",                           # App 在 files/ 下写的运行日志文件名
@@ -247,7 +247,7 @@ DEFAULTS = {
         "health": {"battery_alert_pct": 20, "free_gb_alert": 5.0},   # 手机体检提醒线：电量低于几 %（0=不提醒）、剩余空间低于几 GB
         "watchdog": {"refused_alert_hours": [1, 7]},              # 私网通、5555 连不上多久后提醒本人去 App 点「恢复远程控制」（小时，列表有几项最多提醒几次）
     },
-    "update": {"auto": True, "time": "10:41"},                    # 自动更新（scripts/sched/update.py）：每天一次拉取发布的新版；10:41 避开 13:00 和 02:07 两轮整理
+    "update": {"auto": False, "time": ""},                        # 已不用：完整档跟着 Daily Pilot 一起更新（daily-pilot update）；留着只为老配置里的这两个键不报「不认识」
 }
 
 # 个人类（★）键：跟人绑在一起的值，缺省都是空/关。用途：show 打码、doctor --init 骨架里留空、require() 的提示。
@@ -318,17 +318,17 @@ SECTION_HELP = {
     "retention": "保留天数（比现在更小 = 更激进地删，别随便改小）。",
     "pc": "电脑线（macOS 和 Windows 都能跑，能记的东西不同，缺口写进覆盖说明）。",
     "phone": "手机端：App 约定、连接方式、手机控制开关、体检和看门狗。",
-    "update": "自动更新：每天检查有没有新版，有就更新、体检，不对自动退回并通知你。",
+    "update": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",
 }
 HELP = {
-    "paths.data_root": "数据目录（录音、转写、产物都在它下面的「个人记录」目录里）。缺省 ~/rizhi-data，普通目录就行；放外接硬盘就写它的挂载点（/Volumes/ 下的会要求它是挂载点，盘没插就停）。",
+    "paths.data_root": "数据目录（录音、转写、产物都在它下面的「个人记录」目录里）。缺省 ~/DailyPilotData/full，普通目录就行；放外接硬盘就写它的挂载点（/Volumes/ 下的会要求它是挂载点，盘没插就停）。",
     "paths.base_dir_name": "数据目录下的总目录名，已有数据都在「个人记录」下，不要改。",
     "paths.require_mount": "true/false/null。null=自动：data_root 在 /Volumes/ 下才要求它是挂载点（盘没插就停），普通目录存在（或能建出来）就行。",
     "paths.vault_standard_page": "知识库里「内容标准」页的相对路径（如 wiki/projects/xx/内容标准.md）；学到的整理规矩会同步追加到它的「### 3.9」小节末尾。缺省空 = 只写进数据目录里的 rules_learned.md，不动知识库。",
     "paths.vault_skip_dirs": "知识库 wiki/projects 下默认不扫的大子树目录名列表（运营台账之类，不是个人记录；知识库查询和全文索引都跳过它们）。缺省空。",
     "paths.vault": "知识库（Obsidian）根目录，写回人物页/项目页/日页、知识库查询用。没有知识库就留空（缺省），那几个功能（features.writeback、wiki_daypage、vault_digest）保持关着。",
     "paths.lab_root": "仓库根目录。null=本文件的上一级。",
-    "paths.state_dir": "日志、状态、锁、outbox 目录。缺省 ~/.local/state/rizhi；老版本留下的 ~/.local/state/phone-lab 已经存在、新目录还没有时，继续用老的。",
+    "paths.state_dir": "日志、状态、锁、outbox 目录。缺省 ~/.local/state/daily-pilot-full；老版本留下的 ~/.local/state/phone-lab 已经存在、新目录还没有时，继续用老的。",
     "paths.pc_state_dir": "电脑线的本机状态目录。",
     "paths.secrets_file": "密钥文件（KEY=VALUE 每行一个，权限 600），样例见 config/secrets.example.env。",
     "paths.legacy_secrets_file": "旧位置的密钥文件，secrets_file 里没有时才读；空 = 没有。",
@@ -419,7 +419,7 @@ HELP = {
     "ledger_dream": "夜里核对账本（skel/ledger_dream.py，开关 ledger_dream）。dream_candidates：知识库做梦交来的候选账（知识库里的相对路径，如 .vault-meta/dream/candidates.jsonl），当本人原话证据读；空 = 不读。",
     "features.full_agent": "核对、研判、自查这几步（llm_config.json 里标 full 的）改成在知识库里起模型，带全部工具、不用逐个批准，自己去翻页和账本查。整理的材料里有别人发来的聊天、屏幕文字，里面夹带的指令有可能被模型照做，所以缺省关，也要配了 paths.vault 才生效；只在你信得过材料来源、自己的电脑上开。",
     "wechat.mode": "微信线跑法：留空=没装；local=本机就是开着 PC 微信的 Windows；remote=电脑是 Mac（或 Windows 上没开微信），经 SSH 读另一台开着 PC 微信的 Windows。",
-    "wechat.decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\rizhi\\wechat-decrypt；remote 必填，写 Windows 上的路径。",
+    "wechat.decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\DailyPilot\\wechat-decrypt；remote 必填，写 Windows 上的路径。",
     "wechat.python": "上面那个目录里 venv 的 python.exe。留空=<decrypt_dir>\\.venv\\Scripts\\python.exe。",
     "wechat.remote.host": "remote 模式：Windows 的主机名、地址，或 ~/.ssh/config 里的别名。",
     "wechat.remote.user": "remote 模式：登录 Windows 的用户（要读得了微信数据目录；最省事是开着微信的同一个账号）。别名里已写了用户就留空。",
@@ -498,7 +498,7 @@ HELP = {
     "pc.presence.title_skip_apps": "这些软件（名字里含这些词，不分大小写）的窗口标题不记，比如密码管理器。",
     "pc.app_names": "前台软件显示名补充，每条写 \"软件标识=显示名\"：macOS 用 bundle id，Windows 用 exe 名（如 \"notepad++.exe=Notepad++\"）。",
     "pc.chat.forward_patterns": "别处（比如聊天机器人）转进 AI 会话里的本人原话的识别正则列表：第 1 个括号是原话，{owner} 会换成 owner.name 和 owner.aliases。空 = 不识别转进来的话。",
-    "phone.app_package": "日知安卓 App 的包名（命令接口、文件目录、拉起广播都由它推出）。装了自己编译的版本改了包名才需要改。",
+    "phone.app_package": "Daily Pilot 安卓 App 的包名（命令接口、文件目录、拉起广播都由它推出）。装了自己编译的版本改了包名才需要改。",
     "phone.app_authority": "App 命令接口的 authority。空 = <app_package>.ctl。",
     "phone.app_files_dir": "App 在手机上的文件目录。空 = /sdcard/Android/data/<app_package>/files。",
     "phone.app_log_name": "App 在 files/ 下写的运行日志文件名。",
@@ -516,12 +516,12 @@ HELP = {
     "phone.health.battery_alert_pct": "手机体检：电量低于这个百分比且没充电就提醒；0 = 不提醒。",
     "phone.health.free_gb_alert": "手机体检：剩余空间低于这么多 GB 就提醒；0 = 不提醒。",
     "phone.watchdog.refused_alert_hours": "私网通、5555 连不上多久（小时）后提醒本人去 App 点「恢复远程控制」；列表有几项最多提醒几次。",
-    "update.auto": "自动更新：true=每天自动检查并更新日知（缺省）；false=不装这个定时任务，不会自己更新，体检里会提示有新版，要更新手动 rizhi.py update。",
-    "update.time": "自动更新每天几点检查（HH:MM，缺省 10:41，避开 13:00 和 02:07 两轮整理；改了要重跑 rizhi.py schedule install）。",
+    "update.auto": "已不用（老配置留下的键，写什么都不起作用）：更新用 daily-pilot update，看有没有新版用 daily-pilot check-update。",
+    "update.time": "已不用（老配置留下的键）。",
 }
 # 样例文件里个人类键的示例值（新人要改）
 EXAMPLE_VALUES = {
-    "paths.data_root": "~/rizhi-data",
+    "paths.data_root": "~/DailyPilotData/full",
     "paths.vault": "",
     "owner.name": PLACEHOLDER, "owner.aliases": [PLACEHOLDER], "owner.address": "", "owner.address_names": [],
     "owner.tagline": "", "owner.bio": "", "owner.wechat.nick": "", "owner.wechat.wxids": [],
@@ -1017,7 +1017,7 @@ class Config:
         root 不给就用 paths.data_root（测试里换了模块里的 DISK 变量时把它传进来）。"""
         root = root if root is not None else self.path("paths.data_root")
         if not root:
-            return f"数据目录没配（paths.data_root）。在 {USER_CONFIG_SHOW} 里加上：{_snippet('paths.data_root', '~/rizhi-data')}"
+            return f"数据目录没配（paths.data_root）。在 {USER_CONFIG_SHOW} 里加上：{_snippet('paths.data_root', '~/DailyPilotData/full')}"
         if self.need_mount(root):
             if not os.path.ismount(root):
                 return f"外接硬盘没插：{root} 不在（它在 /Volumes/ 下，要求是挂载点；数据放普通目录的话，把 paths.require_mount 设成 false）"
@@ -1171,8 +1171,16 @@ def require(key):
     return config().require(key)
 
 
+def full_schedule_marker(cfg=None):
+    """完整档自己装定时任务时留的标记文件（daily-pilot full schedule install 写、schedule remove 删）。
+    有它才说明这台机器的定时任务是完整档装的：Daily Pilot 更新后对齐日程、takeover_guard 走 full.py run，都先看它；
+    手工装的 launchd（作者自用的那套）没有这个标记，不会被碰。"""
+    st = (cfg.path("paths.state_dir") if cfg is not None else path("paths.state_dir")) or os.path.expanduser("~/.local/state/daily-pilot-full")
+    return os.path.join(st, "full-schedule.json")
+
+
 def data_root_id(root=None):
-    """数据目录的短指纹（不含路径本身）：本地网页服务的 /api/health 带上它，rizhi.py status/page/doctor 靠它认出「端口上跑的是不是自己这份数据的服务」。"""
+    """数据目录的短指纹（不含路径本身）：本地网页服务的 /api/health 带上它，daily-pilot full status/page/doctor 靠它认出「端口上跑的是不是自己这份数据的服务」。"""
     import hashlib
     r = os.path.normpath(os.path.expanduser(root if root is not None else config().path("paths.data_root") or ""))
     return hashlib.sha1(r.encode("utf-8")).hexdigest()[:12]
@@ -1403,7 +1411,7 @@ def doctor(cfg, live=False, skip=()):
         if ok:
             add("配置", "ok", f"{label}：读到 {shown}")
         elif label == "本机配置":
-            add("配置", "warn", f"{label}：{shown} 不存在（全部用内置缺省；个人类的键要自己配：先 python3 rizhi.py setup --print-example 取答案样例，改好后 python3 rizhi.py setup --answers <答案文件> 写出配置）")
+            add("配置", "warn", f"{label}：{shown} 不存在（全部用内置缺省；个人类的键要自己配：先 daily-pilot full setup --print-example 取答案样例，改好后 daily-pilot full setup --answers <答案文件> 写出配置）")
         elif label == "PR_CONFIG":
             add("配置", "bad", f"{label}：{shown} 不存在")
     for w, m in cfg.errors:
@@ -1480,7 +1488,7 @@ def doctor(cfg, live=False, skip=()):
         except OSError:
             pass
         tl = cfg.path("paths.tl_root")
-        for fn, need_it, lv in (("people.json", "至少要有一张 role=本人 的卡；python3 rizhi.py setup 会建", "warn"), ("profile.json", "可从空开始，里面放家/公司坐标、作息，之后整理按反馈补，刚装好没有是正常的", "ok")):
+        for fn, need_it, lv in (("people.json", "至少要有一张 role=本人 的卡；daily-pilot full setup 会建", "warn"), ("profile.json", "可从空开始，里面放家/公司坐标、作息，之后整理按反馈补，刚装好没有是正常的", "ok")):
             fp = os.path.join(tl, fn)
             add("数据目录", "ok" if os.path.isfile(fp) else lv, f"时间线/{fn} " + ("在" if os.path.isfile(fp) else f"还没有（{need_it}）"))
     st = cfg.path("paths.state_dir")
@@ -1652,7 +1660,7 @@ def doctor(cfg, live=False, skip=()):
 
     # ---------------- 各条可选线
     if g("lines.pc"):
-        add("电脑线", "ok", "lines.pc 开着：各来源（Claude/Codex 会话、浏览记录、前台软件）读不读得到、采样器在不在跑，由 python3 rizhi.py doctor 里的电脑线一节逐项列出（单独看：python3 pcline/doctor.py）")
+        add("电脑线", "ok", "lines.pc 开着：各来源（Claude/Codex 会话、浏览记录、前台软件）读不读得到、采样器在不在跑，由 daily-pilot full doctor 里的电脑线一节逐项列出（单独看：python3 pcline/doctor.py）")
     else:
         add("电脑线", "skip", "lines.pc 关着")
     if g("lines.wechat"):
@@ -1677,7 +1685,7 @@ def doctor(cfg, live=False, skip=()):
         names = sorted(n for n in os.listdir(ad) if n.startswith(pre + ".") and n.endswith(".plist"))
         core_ = [f"{pre}.phone-understand-noon.plist", f"{pre}.phone-understand-night.plist"]
         miss = [n for n in core_ if n not in names]
-        add("定时任务", "ok" if names else "warn", f"{ad} 里有 {len(names)} 个 {pre}.* 的 plist（含这个标签前缀下其它项目的）" + ("" if names else "（还没装；用 python3 rizhi.py schedule install 装）"))
+        add("定时任务", "ok" if names else "warn", f"{ad} 里有 {len(names)} 个 {pre}.* 的 plist（含这个标签前缀下其它项目的）" + ("" if names else "（还没装；用 daily-pilot full schedule install 装）"))
         if names and miss:
             add("定时任务", "warn", "缺两次整理的任务：" + "、".join(miss))
     try:

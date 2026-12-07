@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""app_watch：盯手机上日知 App 的运行状况（电脑侧看护，定时任务每 10 分钟跑一次，job 名 app-watch），异常按 notify.kind 提醒（飞书 / 写文件 / 只打印）。纯脚本，不花 token。
+"""app_watch：盯手机上 Daily Pilot App 的运行状况（电脑侧看护，定时任务每 10 分钟跑一次，job 名 app-watch），异常按 notify.kind 提醒（飞书 / 写文件 / 只打印）。纯脚本，不花 token。
 
   PHONE_ID=main python3 scripts/app_watch.py             检查一次，异常/恢复发提醒（PHONE_ID 不设就按设备清单的默认设备）
   python3 scripts/app_watch.py --dry-run                 只打印，不发提醒；状态默认不落盘（给了 --state 才写）。没配手机：「[跳过] 没配手机」退出码 0
@@ -323,7 +323,7 @@ def evaluate(r, min_free_gb, parked_override="auto"):
             issues.append(Issue("confirm_backlog", f"手机上 {all_n} 个文件已 {int(od)} 天没被电脑确认",
                                 f"其中录音 {rec_n} 个（{cl.get('rec_unconfirmed_mb', 0)} MB），共 {cl.get('unconfirmed_mb', 0)} MB；满 {cl.get('unconfirmed_days', 7)} 天没确认手机会照删。"
                                 "录音由 capture_pull.py 拉完交 app.py confirm 写 confirmed/files.txt，jsonl 由 app_pull.py 写 confirmed/app_pull.txt；"
-                                "先看 `python3 rizhi.py status` 里 phone-collect、app-pull 两个任务最近跑得怎样（日志在哪、报什么），再看手机连不连得上、数据目录在不在。", label="电脑确认积压"))
+                                "先看 `daily-pilot full status` 里 phone-collect、app-pull 两个任务最近跑得怎样（日志在哪、报什么），再看手机连不连得上、数据目录在不在。", label="电脑确认积压"))
 
     care = mods.get("care")
     if isinstance(care, dict):
@@ -770,7 +770,7 @@ def heal_step(r, args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="手机看护（电脑侧）：读日知 App 的 status/health，异常提醒")
+    ap = argparse.ArgumentParser(description="手机看护（电脑侧）：读 Daily Pilot App 的 status/health，异常提醒")
     ap.add_argument("--dry-run", action="store_true", help="只打印，不发提醒；状态默认不落盘")
     ap.add_argument("--fixture", help="不连手机：从这个目录读 status.json/health.json/df.txt/now.txt")
     ap.add_argument("--via", choices=["usb", "tailscale"], default="usb", help="配合 --fixture：这次是怎么连上手机的")

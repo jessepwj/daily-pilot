@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""smoke：新机器冒烟——空的临时 HOME、空的数据目录、PR_LEGACY=0，把 rizhi.py 的入口都跑一遍，确认：
+"""smoke：新机器冒烟——空的临时 HOME、空的数据目录、PR_LEGACY=0，把 full.py 的入口都跑一遍，确认：
   都能跑完不崩（退出码只能是 0，doctor 可以是 1 = 有红）、不碰作者的真实路径、缺东西时报清楚；
   只 --dry-run，不装任何定时任务，不连手机，不发消息，不调模型。
 CI 的每个系统都跑它，本机也能跑：
@@ -16,18 +16,18 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-RIZHI = os.path.join(REPO, "rizhi.py")
+RIZHI = os.path.join(REPO, "full.py")
 
 
 class Smoke:
     def __init__(self):
-        self.root = tempfile.mkdtemp(prefix="rizhi-smoke-")
+        self.root = tempfile.mkdtemp(prefix="dpfull-smoke-")
         self.home = os.path.join(self.root, "home")
         self.data = os.path.join(self.root, "data")
         os.makedirs(self.home)
         os.makedirs(self.data)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PR_", "PR__", "SKEL_", "PCLINE_", "WXL_", "QUERY_")) and k != "PHONE_ID"}
-        # 故意不设 PYTHONUTF8 / PYTHONIOENCODING：真用户的 Windows 多半是 GBK 之类的默认编码，rizhi.py 自己要能在那种环境里跑完
+        # 故意不设 PYTHONUTF8 / PYTHONIOENCODING：真用户的 Windows 多半是 GBK 之类的默认编码，full.py 自己要能在那种环境里跑完
         # （它启动时会给自己的子进程设 UTF-8 模式）；这里设了就测不出来了
         for k in ("PYTHONUTF8", "PYTHONIOENCODING"):
             env.pop(k, None)
@@ -39,7 +39,7 @@ class Smoke:
         r = subprocess.run([sys.executable, RIZHI, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=env or self.env, input=stdin, timeout=300, cwd=self.root)
         good = r.returncode in ok and all(e in r.stdout + r.stderr for e in expect)
-        print(f"{'ok  ' if good else 'FAIL'} {title}：rizhi.py {' '.join(args)}  （退出码 {r.returncode}）", flush=True)
+        print(f"{'ok  ' if good else 'FAIL'} {title}：full.py {' '.join(args)}  （退出码 {r.returncode}）", flush=True)
         if not good:
             self.failed.append(title)
             print((r.stdout + r.stderr)[-3000:], flush=True)

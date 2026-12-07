@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ts_watchdog：盯 Mac 到手机的 Tailscale 线路，绕海外中继时自动重新找直连，ADB 掉了自动重连。
 
-由定时任务每 3 分钟跑一次（macOS 的 launchd / Windows 的任务计划，由 rizhi.py schedule 装；job 名 phone-ts-watchdog），也可以手动跑：
+由定时任务每 3 分钟跑一次（macOS 的 launchd / Windows 的任务计划，由 daily-pilot full schedule 装；job 名 phone-ts-watchdog），也可以手动跑：
   python3 scripts/ts_watchdog.py          检查一次，必要时修
   python3 scripts/ts_watchdog.py --status 只看现在走哪条路，不修（--dry-run 同）
 

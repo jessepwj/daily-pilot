@@ -224,7 +224,7 @@ understand.py <日期> --mode M --publish [--dry-run] [--force-publish]    等�
     这时即使有定位、通知也停；或者没有录音文字、定位通知短信步数手机使用画面各线摘要也全是空的——没有东西可理解）；plan、compose（没有降级办法）、check、发布失败。
     run_understand 看到理解步骤退出非 0，读 `stop.why`（只认这次 understand 运行期间写的）发飞书：「【个人记录整理】2026-10-16 凌晨整理停下了，没发布：13 块里 8 块没理解成功（超过一半，模型连续 2 次超时），剩下的内容不到一半，做出来会漏掉大半天，没有意义。后面的步骤没跑。04:37 会自动重跑（之后还有 05:37、06:37，最多再试 3 次）。日志：…」；
     没有 stop（外壳或 understand.py 自己崩了）还是「…整理失败：理解（understand.py）：退出码 1，04:37 会自动重跑（…）」。
-- **自动重跑**（`skel/retry_unpublished.py --mode night|noon`，launchd `app.rizhi.phone-understand-night-retry` 04:37、05:37、06:37，`-noon-retry` 14:47、15:17、15:47，plist 的 StartCalendarInterval 是数组，备份在 scripts/launchd/；时刻也在 `run_understand.RETRY_AT`，飞书文案里的「下一次几点」从那里算）：
+- **自动重跑**（`skel/retry_unpublished.py --mode night|noon`，launchd `app.dailypilot.full.phone-understand-night-retry` 04:37、05:37、06:37，`-noon-retry` 14:47、15:17、15:47，plist 的 StartCalendarInterval 是数组，备份在 scripts/launchd/；时刻也在 `run_understand.RETRY_AT`，飞书文案里的「下一次几点」从那里算）：
   该次整理（night=昨天、noon=今天）的 `理解/<日期>/07_published_<mode>.json` 不在、且没有整理在跑（进程里没有 run_understand.py / understand.py / skel/publish.py，run_understand 的 flock 锁没被占）才调一次
   `run_understand.py --mode M --day D --retry`；每个时刻都判断一遍，所以前一次成功（或前一次还在跑）后面的就跳过。成功或失败都用 run_understand.alert 发一句飞书（key `understand-retry-ok|fail-<mode>-<日期>`）：
   失败的一句带停下的原因和下一次几点还会重跑（最后一次说「这是最后一次自动重跑，需要手动看」）；成功但那次是降级发布的，说有几段没理解到。已发布、有人在跑、硬盘没插都只写日志。`--dry-run` 只判断。
@@ -263,7 +263,7 @@ understand.py <日期> --mode M --publish [--dry-run] [--force-publish]    等�
 本人要的（10-15 19:40 语音）：网页上有**一个**地方反馈，一次用语音输入说完（哪些办了、哪些不对、哪些不想看、补充什么），不要每条待办单独填；下次整理时处理掉。有的是本人已经实地办了，有的是「你更新慢了」，待办要能打标签。
 
 ```
-tl/serve.py（launchd app.rizhi.tl-serve，KeepAlive，python3.13；plist 在 scripts/launchd/，复制到 ~/Library/LaunchAgents 并 bootstrap；日志 <state_dir>/tl-serve.log）
+tl/serve.py（launchd app.dailypilot.full.tl-serve，KeepAlive，python3.13；plist 在 scripts/launchd/，复制到 ~/Library/LaunchAgents 并 bootstrap；日志 <state_dir>/tl-serve.log）
   默认只绑 127.0.0.1、端口 8765，只有这台 Mac 能开（本人 10-15 20:50 要求网页不对外）；配置 web.remote=true 才另绑本机 Tailscale 地址（web.tailscale_ip，没配就问 `tailscale ip -4`；没起来每 20 秒重试）；不绑 0.0.0.0。地址在 tl/webcfg.py 一处定义，view.py、publish.py、serve.py 共用
   只读提供 <时间线>/html/（日页、总览页、照片），路径不许越出这个目录；来源要是本机或 Tailscale 段，Host 要是本机或 Tailscale 的名字，POST 要 application/json 且同源，请求体 ≤ 64KB
   GET  /api/status?day=|page=index|page=other   页面打开时读（60 秒一次、切回标签页时再读）：这页的反馈、最近几条反馈（learn 读没读、处理结果）、这页每个条目的账本状态和反馈标记（见下面「页面绑定和实时状态标记」）
@@ -357,7 +357,7 @@ learn   网页反馈附上 page_items（旧记录没有就读当前页面）和�
         scheduled_items：AI 代办和提醒日没到的，不带编号当背景给 edit（材料里又说到同一件事就折叠成「已安排 AI 去办」「到 X 日再提醒」，
         不再列成新待办或「等对方」；10-15 预跑里「称林老师的客户说下周再沟通」就是蒋凤兰那件，有了这节 edit 才问「是蒋凤兰吗」）
         ledger 脚本补条目：「待确认」的折叠待办也记一条（等答案），但不算放到本人面前（last_reported 不记）
-dispatch（run_understand 最后跑；launchd app.rizhi.skel-dispatch 每天 08:33 再跑）
+dispatch（run_understand 最后跑；launchd app.dailypilot.full.skel-dispatch 每天 08:33 再跑）
           转告：按名字在会话名单里找（完整标题 → 去掉 ⏰ 后缀 → 唯一的包含关系 → 字面很像且明显比第二像）；认不准交给「个人记录整理」会话；
                 Claude 用 scripts/claude_send.py，Codex 用 scripts/codex_thread.py send <ID>；00:00–08:00 不发
           AI 代办：日期到了（下午的 13 点后、上午的 9 点后）、今天没交过 → claude_send 交给「个人记录整理」会话起子智能体去办；交不过去就飞书把草稿发给本人

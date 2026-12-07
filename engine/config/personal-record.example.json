@@ -3,8 +3,8 @@
   "_说明": "个人记录整理的本机配置。键的含义见每个键前面的 _说明_xxx；以 _ 开头的键会被忽略。没写的键用内置缺省。检查：python3 scripts/prconfig.py doctor",
   "paths": {
     "_说明": "路径。data_root 是数据盘（录音、转写、产物都在它下面的「个人记录」目录里）；其余多数用缺省就行。",
-    "_说明_data_root": "数据目录（录音、转写、产物都在它下面的「个人记录」目录里）。缺省 ~/rizhi-data，普通目录就行；放外接硬盘就写它的挂载点（/Volumes/ 下的会要求它是挂载点，盘没插就停）。",
-    "data_root": "~/rizhi-data",
+    "_说明_data_root": "数据目录（录音、转写、产物都在它下面的「个人记录」目录里）。缺省 ~/DailyPilotData/full，普通目录就行；放外接硬盘就写它的挂载点（/Volumes/ 下的会要求它是挂载点，盘没插就停）。",
+    "data_root": "~/DailyPilotData/full",
     "_说明_base_dir_name": "数据目录下的总目录名，已有数据都在「个人记录」下，不要改。",
     "base_dir_name": "个人记录",
     "_说明_require_mount": "true/false/null。null=自动：data_root 在 /Volumes/ 下才要求它是挂载点（盘没插就停），普通目录存在（或能建出来）就行。",
@@ -17,8 +17,8 @@
     "vault_skip_dirs": [],
     "_说明_lab_root": "仓库根目录。null=本文件的上一级。",
     "lab_root": null,
-    "_说明_state_dir": "日志、状态、锁、outbox 目录。缺省 ~/.local/state/rizhi；老版本留下的 ~/.local/state/phone-lab 已经存在、新目录还没有时，继续用老的。",
-    "state_dir": "~/.local/state/rizhi",
+    "_说明_state_dir": "日志、状态、锁、outbox 目录。缺省 ~/.local/state/daily-pilot-full；老版本留下的 ~/.local/state/phone-lab 已经存在、新目录还没有时，继续用老的。",
+    "state_dir": "~/.local/state/daily-pilot-full",
     "_说明_pc_state_dir": "电脑线的本机状态目录。",
     "pc_state_dir": "~/.local/state/pc-line",
     "_说明_secrets_file": "密钥文件（KEY=VALUE 每行一个，权限 600），样例见 config/secrets.example.env。",
@@ -121,7 +121,7 @@
   "app": {
     "_说明": "手机上自写 App 的包名（不要改）。",
     "_说明_package": "手机上自写 App 的包名，跟装在手机上的那个 App 一致，不要改。",
-    "package": "app.rizhi.recorder"
+    "package": "app.dailypilot.companion"
   },
   "web": {
     "_说明": "时间线网页服务。",
@@ -212,7 +212,7 @@
   "launchd": {
     "_说明": "定时任务（macOS launchd）。",
     "_说明_label_prefix": "定时任务标签前缀（macOS launchd；改了老任务要先卸载）。",
-    "label_prefix": "app.rizhi",
+    "label_prefix": "app.dailypilot.full",
     "_说明_agents_dir": "plist 安装目录。",
     "agents_dir": "~/Library/LaunchAgents"
   },
@@ -265,7 +265,7 @@
     "_说明": "微信线。mode 留空 = 没装（整理里这条线画灰）；装法见 wechat_line/README.md。",
     "_说明_mode": "微信线跑法：留空=没装；local=本机就是开着 PC 微信的 Windows；remote=电脑是 Mac（或 Windows 上没开微信），经 SSH 读另一台开着 PC 微信的 Windows。",
     "mode": "",
-    "_说明_decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\rizhi\\wechat-decrypt；remote 必填，写 Windows 上的路径。",
+    "_说明_decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\DailyPilot\\wechat-decrypt；remote 必填，写 Windows 上的路径。",
     "decrypt_dir": "",
     "_说明_python": "上面那个目录里 venv 的 python.exe。留空=<decrypt_dir>\\.venv\\Scripts\\python.exe。",
     "python": "",
@@ -503,8 +503,8 @@
   },
   "phone": {
     "_说明": "手机端：App 约定、连接方式、手机控制开关、体检和看门狗。",
-    "_说明_app_package": "日知安卓 App 的包名（命令接口、文件目录、拉起广播都由它推出）。装了自己编译的版本改了包名才需要改。",
-    "app_package": "app.rizhi.recorder",
+    "_说明_app_package": "Daily Pilot 安卓 App 的包名（命令接口、文件目录、拉起广播都由它推出）。装了自己编译的版本改了包名才需要改。",
+    "app_package": "app.dailypilot.companion",
     "_说明_app_authority": "App 命令接口的 authority。空 = <app_package>.ctl。",
     "app_authority": "",
     "_说明_app_files_dir": "App 在手机上的文件目录。空 = /sdcard/Android/data/<app_package>/files。",
@@ -555,10 +555,10 @@
     }
   },
   "update": {
-    "_说明": "自动更新：每天检查有没有新版，有就更新、体检，不对自动退回并通知你。",
-    "_说明_auto": "自动更新：true=每天自动检查并更新日知（缺省）；false=不装这个定时任务，不会自己更新，体检里会提示有新版，要更新手动 rizhi.py update。",
-    "auto": true,
-    "_说明_time": "自动更新每天几点检查（HH:MM，缺省 10:41，避开 13:00 和 02:07 两轮整理；改了要重跑 rizhi.py schedule install）。",
-    "time": "10:41"
+    "_说明": "已不用：完整档是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会自动对齐完整档的定时任务）。",
+    "_说明_auto": "已不用（老配置留下的键，写什么都不起作用）：更新用 daily-pilot update，看有没有新版用 daily-pilot check-update。",
+    "auto": false,
+    "_说明_time": "已不用（老配置留下的键）。",
+    "time": ""
   }
 }

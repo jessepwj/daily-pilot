@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """电脑线·在不在电脑前：每分钟采一次。macOS：launchd StartInterval=60 每分钟起一次（一次一行）；
-Windows：日知装的任务计划同样每分钟起一次（`rizhi.py run pc-presence`，只在用户登录时运行），实现见 presence_win.py；`--loop` 是常驻小循环的写法，日知自己不用，手动前台跑着看可以。
+Windows：Daily Pilot 装的任务计划同样每分钟起一次（`daily-pilot full run pc-presence`，只在用户登录时运行），实现见 presence_win.py；`--loop` 是常驻小循环的写法，Daily Pilot 自己不用，手动前台跑着看可以。
 命令行：presence.py [--print] [--loop [--max-samples N]]    不带参数 = 采一次就退出（两个平台都认）；--loop = 每分钟一次一直采，单实例（已有一个在跑就退出）。
 
 记什么（一分钟一行，不记窗口标题、不截屏）：

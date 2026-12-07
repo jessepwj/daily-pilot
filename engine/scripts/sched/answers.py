@@ -1,7 +1,7 @@
-"""answers：`rizhi.py setup` 的实现——把「AI 问了本人几件事得到的答案」写成配置。
+"""answers：`daily-pilot full setup` 的实现——把「AI 问了本人几件事得到的答案」写成配置。
 
 流程：AI 先问人（怎么称呼、数据放哪、装哪几条线、推送到哪、转文字的 key），把答案写成一个 JSON，再一次性调
-`python rizhi.py setup --answers answers.json`。也可以 `--interactive` 让本人直接在终端里答。
+`daily-pilot full setup --answers answers.json`。也可以 `--interactive` 让本人直接在终端里答。
 
 写哪：
   配置      $PR_CONFIG（设了的话）或 ~/.config/personal-record/config.json   （--config-path 可指定）
@@ -31,7 +31,7 @@ FIELDS = [
     ("owner_name", "可选", "怎么称呼本人，会写进所有发给模型的提示词（例：林知）；不写也没有已配的称呼时，取系统用户名并在结果里告诉你", "系统用户名"),
     ("owner_aliases", "可选", "本人的自称、别名列表，整理时用来把本人从「别人」里剔出来（例：[\"小林\"]）", "[]"),
     ("owner_address", "可选", "对外称谓（例：林老师），只用于 AI 代办替本人联系别人时的自我介绍；空 = 不做 AI 代办", "空"),
-    ("data_dir", "可选", "数据放哪：录音、转写、整理结果、日志都在这个目录下；普通目录即可，不要求是外接硬盘", "~/rizhi-data"),
+    ("data_dir", "可选", "数据放哪：录音、转写、整理结果、日志都在这个目录下；普通目录即可，不要求是外接硬盘", "~/DailyPilotData/full"),
     ("lines", "可选", "装哪几条线：phone 手机、app 手机端 App、glasses 眼镜、pc 电脑、wechat 微信、calls 通话录音总结；没列的关掉", "[\"phone\", \"app\", \"calls\"]"),
     ("notify", "可选", "推送到哪：{\"kind\": \"file\"|\"lark\"|\"none\", \"lark\": {\"profile\", \"chat_id\", \"owner_open_id\"}}；"
                       "file 只存本机不外发，lark 发飞书（三个 lark 字段必填）", "{\"kind\": \"file\"}"),
@@ -45,16 +45,16 @@ FIELDS = [
     ("web_remote", "可选", "true = 本地网页另绑 Tailscale 地址，手机也能打开；false = 只在本机", "false"),
     ("schedule", "可选", "覆盖定时时刻，结构同配置里的 schedule 节（例：{\"noon\": {\"run_at\": \"13:00\"}}）。这些时刻互相咬合，不熟别改，改完跑 doctor 看", "不写"),
     ("python", "可选", "定时任务用的 python 解释器路径；不写 = 运行 setup 的这个（把它的完整路径写进配置 tools.python，定时任务、体检、电脑线用同一个）", "运行 setup 的 python"),
-    ("label_prefix", "可选", "定时任务标签前缀（macOS）和任务文件夹名（Windows）", "app.rizhi"),
+    ("label_prefix", "可选", "定时任务标签前缀（macOS）和任务文件夹名（Windows）", "app.dailypilot.full"),
     ("config", "可选", "直接写进 config.json 的任意键（嵌套或点号写法都行，键必须是 prconfig 认识的），用来覆盖上面没有的设置", "{}"),
 ]
 
 EXAMPLE = {
-    "_说明": "setup --answers 用的答案样例（虚构人物）。字段都可以不写（不写称呼就取系统用户名），其余不写就用缺省。密钥只写进 secrets.env。字段说明：python3 rizhi.py setup --help（Windows 用 py -3 rizhi.py setup --help）",
+    "_说明": "setup --answers 用的答案样例（虚构人物）。字段都可以不写（不写称呼就取系统用户名），其余不写就用缺省。密钥只写进 secrets.env。字段说明：daily-pilot full setup --help（Windows 用 daily-pilot full setup --help）",
     "owner_name": "林知",
     "owner_aliases": ["小林"],
     "owner_address": "",
-    "data_dir": "~/rizhi-data",
+    "data_dir": "~/DailyPilotData/full",
     "lines": ["phone", "app", "calls"],
     "notify": {"kind": "file"},
     "asr_api_key": "REPLACE_ME",
@@ -471,7 +471,7 @@ def _ends_nl(path: str) -> bool:
 def owner_card(cfg_dict: dict) -> dict:
     ow = cfg_dict.get("owner") if isinstance(cfg_dict.get("owner"), dict) else {}
     return {"name": str(ow.get("name") or ""), "role": "本人", "aliases": [x for x in (ow.get("aliases") or []) if isinstance(x, str)],
-            "notes": "本人这张卡由 rizhi.py setup 建；别人的卡之后由整理按反馈补，也可以手改"}
+            "notes": "本人这张卡由 daily-pilot full setup 建；别人的卡之后由整理按反馈补，也可以手改"}
 
 
 def mask(secrets: dict) -> dict:
@@ -499,7 +499,7 @@ def apply(answers: dict, *, config_path: str | None = None, secrets_path: str | 
                   default_owner=system_user(e), default_python=sys.executable)
     new_cfg = built["config"]
     if "_说明" not in new_cfg:
-        new_cfg = {"_说明": "日知的本机配置，由 rizhi.py setup 生成；可以手改。键的含义见 config/personal-record.example.json。以 _ 开头的键会被忽略。", **new_cfg}
+        new_cfg = {"_说明": "Daily Pilot 的本机配置，由 daily-pilot full setup 生成；可以手改。键的含义见 config/personal-record.example.json。以 _ 开头的键会被忽略。", **new_cfg}
     result = {"config_path": config_path, "secrets_path": secrets_path, "secrets": sorted(built["secrets"]), "devices_path": "",
               "notes": built["notes"], "written": [], "dry_run": dry_run}
 
@@ -599,7 +599,7 @@ def interactive(ask=input, ask_secret=None) -> dict:
     ans: dict = {"owner_name": q("1/5 怎么称呼你（会写进提示词）", me)}
     while not ans["owner_name"]:           # 取不到系统用户名、又什么都没输入时才会再问
         ans["owner_name"] = q("1/5 怎么称呼你（会写进提示词）")
-    ans["data_dir"] = q("2/5 数据放哪", "~/rizhi-data")
+    ans["data_dir"] = q("2/5 数据放哪", "~/DailyPilotData/full")
     lines = q("3/5 装哪几条线（phone 手机、app 手机端 App、glasses 眼镜、pc 电脑、wechat 微信、calls 通话，逗号分隔）", "phone,app,calls")
     ans["lines"] = [x.strip() for x in lines.replace("，", ",").split(",") if x.strip()]
     kind = q("4/5 推送到哪（file 只存本机 / lark 飞书 / none 不推）", "file")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""serve：时间线网页的小服务（常驻；macOS 上由 launchd 起，任务名见 rizhi.py jobs）。
+"""serve：时间线网页的小服务（常驻；macOS 上由 launchd 起，任务名见 daily-pilot full jobs）。
 
   python3 tl/serve.py [--port 8765]
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""电脑线·装 launchd 任务（只在 macOS 用；Windows 的计划任务由日知的 `rizhi.py schedule install` 按 jobs.py 的清单装）。
+"""电脑线·装 launchd 任务（只在 macOS 用；Windows 的计划任务由 Daily Pilot 的 `daily-pilot full schedule install` 按 jobs.py 的清单装）。
 从模板生成 plist，幂等：已装的先 bootout 再 bootstrap。全部用配置 tools.python 直接起，不用 sh 外壳。任务清单和时刻在 jobs.py（时刻取配置 schedule.lines.pc.*），标签前缀取配置 launchd.label_prefix。
 
   install.py presence        每分钟采样（已在用，重装不丢数据）
@@ -95,7 +95,7 @@ def install(name, env_extra=None, label_suffix=""):
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd and not plat.is_mac():
-        sys.exit(f"install.py 只装 macOS 的 launchd 任务；{plat.label()} 的任务清单见 jobs.py（jobs.py win 打印），由 rizhi.py schedule install 装")
+        sys.exit(f"install.py 只装 macOS 的 launchd 任务；{plat.label()} 的任务清单见 jobs.py（jobs.py win 打印），由 daily-pilot full schedule install 装")
     if cmd in ("presence", "all"):
         install("presence")
     if cmd in ("schedule", "all"):

@@ -1331,7 +1331,7 @@ check("main：等不到熄屏 → 3，任务置 not_sent、没起 claude", rc ==
 rc, r = run_main(["send", "--chat", "文件传输助手", "--text", "x", "--id", "m-bad", "--avoid-minutes", "9-3"])
 check("main：参数错 → 2", rc == 2)
 
-# ======================= 日知通用化：发送总开关（phone.control.allow_send）、Jev/OCR 可选 =======================
+# ======================= Daily Pilot 通用化：发送总开关（phone.control.allow_send）、Jev/OCR 可选 =======================
 import prconfig, phone_conf as PC, jev
 
 

@@ -1,0 +1,18 @@
+# 手机录音转文字、声纹用的虚拟环境（asr/.venv）的依赖。依赖很重（torch 几个 GB），只有手机线要转文字才需要。
+# 建环境（在仓库根目录）：
+#   macOS / Linux：python3 -m venv asr/.venv && asr/.venv/bin/python -m pip install -r requirements-asr.txt
+#   Windows：      py -m venv asr\.venv && asr\.venv\Scripts\python -m pip install -r requirements-asr.txt
+# 用到它的脚本：scripts/audio_proc.py（切人声、转写）、scripts/speaker_id.py（声纹）、scripts/call_sides.py、scripts/midday.py。
+# 转文字本身调云端接口（密钥 MINIMAX_API_KEY 在 secrets.env），本地只做人声检测和声纹。
+# 下载慢（torch 一个包就上百 MB）时加国内镜像，例如：-i https://mirrors.aliyun.com/pypi/simple/
+# 装完用 asr/.venv/bin/python scripts/speaker_id.py check 自检一次（体检 daily-pilot full doctor 也会跑它）。
+numpy>=1.26
+soundfile>=0.12
+torch>=2.2
+silero-vad>=5
+modelscope>=1.14
+funasr>=1.1,<2
+pyyaml>=6
+# funasr 算声纹特征要一个 fbank 后端：torchaudio 或 kaldi-native-fbank 二选一，两个都没有声纹登记和打分都会 ImportError。
+# 选 kaldi-native-fbank：纯轮子、不绑 torch 的版本号，不会和上面的 torch 互相卡版本。
+kaldi-native-fbank>=1.18

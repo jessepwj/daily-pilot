@@ -2181,7 +2181,7 @@ def test_profile_block():
     lx = prof_block(w.read(LAIXIN))
     mlines = [x for x in lx if x.startswith("  - M2026")]
     check("档案（赵工：很多笔）：只列最近 8 笔、新的在上，多的写「另有 N 笔，用 query.py 查」；超过 90 天已办的不算、没办完的算（共 13 笔）",
-          "共 13 笔）：" in "\n".join(lx) and len(mlines) == 8 and mlines[0].startswith("  - M20261012-01") and mlines[-1].startswith("  - M20261005-01") and "  - 另有 5 笔，用 query.py 查（在日知目录下运行 python3 scripts/skel/query.py --person 赵工）" in lx
+          "共 13 笔）：" in "\n".join(lx) and len(mlines) == 8 and mlines[0].startswith("  - M20261012-01") and mlines[-1].startswith("  - M20261005-01") and "  - 另有 5 笔，用 query.py 查（在 Daily Pilot 目录下运行 python3 scripts/skel/query.py --person 赵工）" in lx
           and not any("M20260501-01" in x for x in lx), lx[3:])
     check("档案：电费户的 13 位户号按表里的写法", any(x.startswith("  - A103") and "标识 5101079954791" in x for x in lx), [x for x in lx if "A103" in x])
     xy = prof_block(w.read(XUYI))

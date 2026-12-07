@@ -1033,9 +1033,9 @@ def lines_cmds(day):
     if prconfig.get("lines.pc", False):
         cmds.append(f"电脑线先交 {day} 的摘要：{py} pcline/run.py day {day}（会调模型；只想看这台电脑能读到什么，加 --dry-run）")
     if prconfig.get("lines.wechat", False):
-        cmds.append(f"微信线先跑完（任务 wxl-night 或 wxl-am-final，{py} rizhi.py jobs 查）")
+        cmds.append(f"微信线先跑完（任务 wxl-night 或 wxl-am-final，daily-pilot full jobs 查）")
     if prconfig.get("lines.phone", False) or prconfig.get("lines.app", False):
-        cmds.append(f"手机线：{py} rizhi.py doctor 看手机连上没有")
+        cmds.append(f"手机线：daily-pilot full doctor 看手机连上没有")
     return "；".join(cmds)
 
 

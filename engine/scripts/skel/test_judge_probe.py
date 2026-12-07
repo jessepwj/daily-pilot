@@ -282,7 +282,7 @@ def t_tail():
 # ---------------------------------------------------------------- 5. 本机配置、密钥
 def t_config():
     setup_world()
-    PB._sh = lambda cmd, timeout=6: "PID\tStatus\tLabel\n123\t0\tapp.rizhi.skel-dispatch\n-\t0\tapp.rizhi.pc-line-midday\n-\t0\tcom.apple.x\n"
+    PB._sh = lambda cmd, timeout=6: "PID\tStatus\tLabel\n123\t0\tapp.dailypilot.full.skel-dispatch\n-\t0\tapp.dailypilot.full.pc-line-midday\n-\t0\tcom.apple.x\n"
     pr = PB.Prober(DAY)
     evs = pr.evidence_for([(DAY, "交给 AI：Claude Code 任务结束时语音提醒")])
     c = [e for e in evs if e["kind"] == "config"]
@@ -292,15 +292,15 @@ def t_config():
     evs = pr.evidence_for([(DAY, "装一个钩子")])
     c = [e for e in evs if e["kind"] == "config"][0]
     check("本机配置：没说哪类事件就全列，脚本不存在的标出来", "Notification：missing_hook.sh（脚本不存在）" in c["text"], c["text"])
-    evs = pr.evidence_for([(DAY, "launchd 任务 app.rizhi.skel-dispatch 和 app.rizhi.nope 在不在")])
+    evs = pr.evidence_for([(DAY, "launchd 任务 app.dailypilot.full.skel-dispatch 和 app.dailypilot.full.nope 在不在")])
     c = [e for e in evs if e["kind"] == "config"][0]
-    check("本机配置：launchd 里有的写已加载，没有的写没有这个任务", "app.rizhi.skel-dispatch：已加载" in c["text"] and "app.rizhi.nope：没有这个任务" in c["text"], c["text"])
+    check("本机配置：launchd 里有的写已加载，没有的写没有这个任务", "app.dailypilot.full.skel-dispatch：已加载" in c["text"] and "app.dailypilot.full.nope：没有这个任务" in c["text"], c["text"])
     check("本机配置：和事项无关的文字不取配置", not [e for e in pr.evidence_for([(DAY, "缴电费")]) if e["kind"] == "config"])
 
     def boom(cmd, timeout=6):
         raise OSError("no launchctl")
     PB._sh = boom
-    evs = PB.Prober(DAY).evidence_for([(DAY, "launchd 任务 app.rizhi.x")])
+    evs = PB.Prober(DAY).evidence_for([(DAY, "launchd 任务 app.dailypilot.full.x")])
     c = [e for e in evs if e["kind"] == "config"][0]
     check("本机配置：launchctl 取不到：写没取到，不抛，其他部分照常", "launchctl list 没取到" in c["text"])
     secret = PB.scrub("连接是 postgres://admin:Sup3rSecretPw@example.com/x ，另外 密码：Abc12345xyz 和 password=hunter2hunter2 、token: ghp_abcdefghijklmnop12345")

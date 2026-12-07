@@ -15,7 +15,7 @@ MiniMax 只做转文字，白天不再有任何 MiniMax 理解：不出日报、
 没有拉到东西就什么都不重出，小时任务 collect_hourly.py 照常更新步数和今天的时间线。
 用法：PHONE_ID=main python3 scripts/midday.py [--force] [--dry-run]
   --force    不管 3 小时限制，现在就拉
-  --dry-run  不拉取、不转写、不连手机，只把今天的时间线重出到 <临时目录>/rizhi-midday-dryrun/（不动正式的事件文件和网页）
+  --dry-run  不拉取、不转写、不连手机，只把今天的时间线重出到 <临时目录>/dpfull-midday-dryrun/（不动正式的事件文件和网页）
 同一台手机同时只跑一个 midday（scratch/remote/midday<后缀>.lock）：定时任务和看门狗叫起的撞上时，后到的直接退出，免得起两个转写。
 """
 import sys as _sys  # noqa: E402
@@ -41,7 +41,7 @@ from tl import core  # noqa: E402
 VENV_PY = PC.python_for("asr")
 force = "--force" in sys.argv
 DRY = "--dry-run" in sys.argv
-DRY_DIR = os.path.join(PC.tmp_dir(), "rizhi-midday-dryrun")
+DRY_DIR = os.path.join(PC.tmp_dir(), "dpfull-midday-dryrun")
 
 
 def log(m):

@@ -73,7 +73,7 @@ def default_lock_dir(lock_dir=None):
 def state_hint():
     """整理日志所在目录（paths.state_dir；提示里写实际路径，不写死某个目录名）。"""
     import prconfig
-    return prconfig.path("paths.state_dir") or "~/.local/state/rizhi"
+    return prconfig.path("paths.state_dir") or "~/.local/state/daily-pilot-full"
 
 
 def env_hint():
@@ -217,7 +217,7 @@ def resume_command(day, mode, py=None):
 
 def record_resumed(mode, lock_dir=None):
     """会话接着跑完、已发布（resume 退出码 0）后，补一条这个整理任务的运行记录：定时任务那次跑到「等模型」停下时记的是退出码 4，
-    rizhi.py status / doctor 不补这一条就会一直显示「失败」。隔离拷贝里跑的（试运行）不记；记不下来不影响 resume。"""
+    daily-pilot full status / doctor 不补这一条就会一直显示「失败」。隔离拷贝里跑的（试运行）不记；记不下来不影响 resume。"""
     if isolated() or lock_dir:
         return
     try:

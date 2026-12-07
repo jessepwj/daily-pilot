@@ -71,7 +71,7 @@ class TestDefaults(unittest.TestCase):
 
     def test_local_defaults_are_under_localappdata(self):
         with Isolated(mode="local", env={"LOCALAPPDATA": r"D:\Users\x\AppData\Local"}):
-            self.assertEqual(wc.decrypt_dir(), r"D:\Users\x\AppData\Local\rizhi\wechat-decrypt")
+            self.assertEqual(wc.decrypt_dir(), r"D:\Users\x\AppData\Local\DailyPilot\wechat-decrypt")
             self.assertTrue(wc.python_exe().endswith(r"\.venv\Scripts\python.exe"))
 
     def test_every_leaf_key_has_a_help_entry(self):

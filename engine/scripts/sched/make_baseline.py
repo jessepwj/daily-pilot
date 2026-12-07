@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make_baseline：从自用版的 launchd plist 目录生成脱敏的基线快照 selfuse_baseline.json（只留名字、脚本相对路径、参数、触发条件）。
 
-给维护日知的人用：自用版的定时任务改了以后重新生成一份，test_sched_jobs.py 就会指出 jobs.py 里哪个任务和自用版对不上。
+给维护 Daily Pilot 的人用：自用版的定时任务改了以后重新生成一份，test_sched_jobs.py 就会指出 jobs.py 里哪个任务和自用版对不上。
   python3 scripts/sched/make_baseline.py --plists <含 *.plist 的目录> --label-prefix <自用版标签前缀> [--extra-json 额外任务.json]
 --extra-json：只装在自用机 LaunchAgents、目录里没有 plist 的任务，格式同输出里的 tasks。
 """

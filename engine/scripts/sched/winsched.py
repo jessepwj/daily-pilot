@@ -3,7 +3,7 @@
 每个任务一份任务 XML，写清：
   触发器      每天固定时刻 → CalendarTrigger（每个时刻一个）；每隔 N 分钟、每小时、常驻 → 重复触发的 TimeTrigger。
               常驻（本地网页）靠「每 5 分钟触发一次 + 已在跑就忽略」保证挂了会被拉起来，不用 LogonTrigger（普通用户装登录触发器常被拒绝）。
-  动作        pythonw.exe（没有就 python.exe）rizhi.py run <任务名>，WorkingDirectory = 仓库根。
+  动作        pythonw.exe（没有就 python.exe）daily-pilot full run <任务名>，WorkingDirectory = 仓库根。
   联网        需要联网的任务写 RunOnlyIfNetworkAvailable；错过的时刻 StartWhenAvailable（开机/醒来后补跑）。
   电池        用电池时也跑：不因为没插电拒绝启动，也不因为拔了电源中途停掉。
   身份        当前用户、「只在登录时运行」（InteractiveToken）、最低权限——不要管理员，也不用存密码；
@@ -136,8 +136,8 @@ def render(job: Job, ctx: P.Context) -> str:
     """渲染任务 XML（str，声明为 UTF-16；写文件时用 xml_bytes）。"""
     exe = portable.windowless_python(ctx.python)
     cfg_arg = ("--config", ctx.env["PR_CONFIG"]) if ctx.env.get("PR_CONFIG") else ()        # 任务计划里放不了环境变量，安装时指定的配置靠命令行带上（launchd 是写进 plist 的环境变量）
-    args = " ".join(quote_arg(a) for a in (ctx.rizhi, *cfg_arg, "run", job.name))
-    desc = f"日知 · {job.desc}（命令 rizhi.py run {job.name}；由 rizhi.py schedule install 生成，请勿手改）"
+    args = " ".join(quote_arg(a) for a in (ctx.entry, *cfg_arg, "run", job.name))
+    desc = f"Daily Pilot · {job.desc}（命令 daily-pilot full run {job.name}；由 daily-pilot full schedule install 生成，请勿手改）"
     principal = "      <UserId>" + escape(ctx.user) + "</UserId>\n" if ctx.user else ""
     limit = "PT0S" if job.service else "PT72H"
     net = "true" if job.net else "false"
@@ -216,7 +216,7 @@ def commands(job: Job, ctx: P.Context, action: str) -> list:
 # ============================================================================ 安装 / 卸载 / 查询
 def install(job: Job, ctx: P.Context, run=run_cmd) -> tuple:
     os.makedirs(ctx.log_dir, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f"rizhi-{job.name}-", suffix=".xml")
+    fd, tmp = tempfile.mkstemp(prefix=f"dpfull-{job.name}-", suffix=".xml")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(xml_bytes(render(job, ctx)))
@@ -376,6 +376,6 @@ def session_problem(ctx: P.Context, users=None) -> str:
     if any(u.rsplit("\\", 1)[-1].lower() == mine for u in users):
         return ""
     who = "、".join(users) if users else "现在没有人"
-    return (f"日知的 Windows 任务以 {ctx.user} 的身份、「只在用户登录时运行」安装，但这台电脑的桌面上登录着的是：{who}，{ctx.user} 不在其中（比如它只是被 SSH 连着）。"
+    return (f"Daily Pilot 的 Windows 任务以 {ctx.user} 的身份、「只在用户登录时运行」安装，但这台电脑的桌面上登录着的是：{who}，{ctx.user} 不在其中（比如它只是被 SSH 连着）。"
             "这样装上的任务状态显示「已装」、手动运行也回「成功」，到点却一次都不会执行，也没有任何报错。"
-            "请换到平时登录桌面的那个账号，在它自己的终端里装（py -3 rizhi.py schedule install），装好后让它保持登录（锁屏没关系，注销、关机不行）。")
+            "请换到平时登录桌面的那个账号，在它自己的终端里装（daily-pilot full schedule install），装好后让它保持登录（锁屏没关系，注销、关机不行）。")

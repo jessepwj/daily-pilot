@@ -1,4 +1,4 @@
-"""电脑线·要装哪些定时任务：平台无关的清单，装任务的人（macOS 的 install.py、Windows 由日知的 `rizhi.py schedule install` 转成计划任务）照它装。
+"""电脑线·要装哪些定时任务：平台无关的清单，装任务的人（macOS 的 install.py、Windows 由 Daily Pilot 的 `daily-pilot full schedule install` 转成计划任务）照它装。
 本模块只描述，不装任何东西。时刻都取自配置 schedule.lines.pc.*（缺省 12:28 / 00:20 / 12:40 / 01:30）。
 
 每个任务：

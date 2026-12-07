@@ -332,6 +332,12 @@ def run_full_update(
                 push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
             report["steps"]["phone_apk"] = push_info
 
+        # 6. New code: the full tier realigns the scheduled jobs it installed (never touches hand-made ones)
+        if code_changed:
+            from daily_pilot.full_tier import after_update
+
+            report["steps"]["full_tier"] = after_update()
+
         # Refresh local version cache
         refresh_cache(manifest_url=manifest_url, timeout=5.0)
         return report

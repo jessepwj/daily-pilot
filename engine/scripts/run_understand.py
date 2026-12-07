@@ -56,7 +56,7 @@ night 发布成功之后（不是 --dry-run）再跑一次 skel/weekly.py --end 
            会话已经答了的直接用，没答的命令行补，从停下的那一步接着跑，不从头拉数据。所以 --runner cli 时脚本自己不加 SKEL_LLM_BACKEND，但外面传进来的原样带给 understand 子进程；
            learn、publish、dispatch、weekly 的子进程里则去掉 file 后端和兜底变量（只有 understand.py 懂得「等回答」，别的脚本遇到 file 后端会当场崩）。
 
-日志：<state_dir>/understand_<mode>.log（试运行是 understand_<mode>.dryrun.log；state_dir 缺省 ~/.local/state/rizhi，老机器上已有 ~/.local/state/phone-lab 的继续用它）。不写在「文稿」下面：launchd 新任务把日志写在 ~/Documents 下会以 78 退出（见 phone_health --morning 的教训）。
+日志：<state_dir>/understand_<mode>.log（试运行是 understand_<mode>.dryrun.log；state_dir 缺省 ~/.local/state/daily-pilot-full，老机器上已有 ~/.local/state/phone-lab 的继续用它）。不写在「文稿」下面：launchd 新任务把日志写在 ~/Documents 下会以 78 退出（见 phone_health --morning 的教训）。
 用 python 不用 sh 当外壳：launchd 起的 /bin/sh 没有「文稿」目录的访问权限。
 """
 import argparse
@@ -525,7 +525,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["noon", "night"], required=True)
     ap.add_argument("--day", help="日期（不给：noon=今天，night=昨天）")
-    ap.add_argument("--dry-run", action="store_true", help="试运行：只是不发布、不推送、不写知识库、不学反馈——前面的拉取、转写、理解（understand.py）照常做，会真调模型、会花钱。想只看会执行什么、不花钱：rizhi.py run --dry-run <任务>")
+    ap.add_argument("--dry-run", action="store_true", help="试运行：只是不发布、不推送、不写知识库、不学反馈——前面的拉取、转写、理解（understand.py）照常做，会真调模型、会花钱。想只看会执行什么、不花钱：daily-pilot full run --dry-run <任务>")
     ap.add_argument("--force", action="store_true", help="已经发布过也重跑重发")
     ap.add_argument("--cutoff", help="只给 noon：截止时刻 HH:MM，不给是 13:00。白天想多整理几次时用（配 --force，先让微信线、电脑线按同一截止补交一次；现成的做法是 skel/extra_round.py）")
     ap.add_argument("--problem", action="append", help="写进飞书「⚠️」行的话，可给多次（手动 --force 补跑时说明为什么重发、补了什么）")
@@ -686,7 +686,7 @@ def main():
             if moved:
                 log(f"_agent/ 已改名成 {moved}（留着备查）")
     if feats["learn"] and "dispatch" not in skip and not dry:
-        # 学反馈得出的转告（本人拍板了别的会话在等的事）和到期的 AI 代办（替本人发微信跟进之类）送出去；夜里的转告留到早上 08:33（app.rizhi.skel-dispatch）
+        # 学反馈得出的转告（本人拍板了别的会话在等的事）和到期的 AI 代办（替本人发微信跟进之类）送出去；夜里的转告留到早上 08:33（app.dailypilot.full.skel-dispatch）
         rc, why = run("dispatch", [py, os.path.join(SCRIPTS, "skel", "dispatch.py")], env=other_env())
         if rc:
             log(f"⚠️ 转告或 AI 代办没送出去（{why}），08:33 和下次整理会再试")

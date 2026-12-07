@@ -16,7 +16,7 @@ from common import FAKE_EXPORT, Isolated
 import fetch_stream  # noqa: E402
 import remote_py as rp  # noqa: E402
 
-WIN_DIR = r"C:\Users\linzhi\AppData\Local\rizhi\wechat-decrypt"
+WIN_DIR = r"C:\Users\linzhi\AppData\Local\DailyPilot\wechat-decrypt"
 WIN_PY = WIN_DIR + r"\.venv\Scripts\python.exe"
 REMOTE = {"mode": "remote", "decrypt_dir": WIN_DIR, "remote.host": "pc.example.invalid", "remote.user": "linzhi"}
 ARGS = {"mode": "export", "start": 1, "end": 2, "voice": True, "self_ids": ["wxid_linzhi"], "note": "中文参数"}
@@ -119,8 +119,8 @@ class TestLocalBuild(unittest.TestCase):
 
     def test_defaults_come_from_localappdata(self):
         with Isolated(mode="local", env={"LOCALAPPDATA": r"C:\Users\linzhi\AppData\Local"}):
-            self.assertEqual(rp.wc.decrypt_dir(), r"C:\Users\linzhi\AppData\Local\rizhi\wechat-decrypt")
-            self.assertEqual(rp.wc.python_exe(), r"C:\Users\linzhi\AppData\Local\rizhi\wechat-decrypt\.venv\Scripts\python.exe")
+            self.assertEqual(rp.wc.decrypt_dir(), r"C:\Users\linzhi\AppData\Local\DailyPilot\wechat-decrypt")
+            self.assertEqual(rp.wc.python_exe(), r"C:\Users\linzhi\AppData\Local\DailyPilot\wechat-decrypt\.venv\Scripts\python.exe")
 
 
 class TestRunRemote(unittest.TestCase):

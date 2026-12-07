@@ -35,8 +35,8 @@ def _feature(name):
         return False
 
 
-# 数据根目录：没配 paths.data_root 时用设计约定的 ~/rizhi-data（普通目录，不要求是外接硬盘挂载点）
-DATA_ROOT = prconfig.path("paths.data_root") or os.path.join(HOME, "rizhi-data")
+# 数据根目录：没配 paths.data_root 时用设计约定的 ~/DailyPilotData/full（普通目录，不要求是外接硬盘挂载点）
+DATA_ROOT = prconfig.path("paths.data_root") or os.path.join(HOME, "DailyPilotData", "full")
 DISK = DATA_ROOT      # 旧名（看门狗等老代码还在用）
 _BASE_DIR = prconfig.get("paths.base_dir_name")
 # 试跑时用环境变量把输出挪到别处（不写数据盘）：PCLINE_BASE 换原料/覆盖/摘要的根，PCLINE_INBOX 换清单目录（prconfig 里 paths.pc_base / pc_inbox 认这两个旧变量名）

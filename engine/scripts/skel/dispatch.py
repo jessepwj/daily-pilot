@@ -220,7 +220,7 @@ def action_text(item):
         lines.append(f"草稿：{a['message']}")
     if a.get("skip_if"):
         lines.append(f"不用发的情况：{a['skip_if']}（先查微信线原料里本人和对方从 {item.get('since', '')} 起的聊天）")
-    lines += ["要发的话（草稿可按查到的新情况改，改了在 --note 里说）：把要发的文字写进一个文件，在日知仓库目录后台运行 "
+    lines += ["要发的话（草稿可按查到的新情况改，改了在 --note 里说）：把要发的文字写进一个文件，在 Daily Pilot 仓库目录后台运行 "
               f"python3 scripts/phone_task.py send --chat \"{a.get('to', '')}\" --text-file 文件 --id {item['id']}-$(date +%m%d%H%M) --wait-screen-off 240"
               "（haiku 自己找会话、等熄屏、只经发送闸门发，发完回桌面熄屏；结果看 stdout 最后一行 JSON）。"
               "status=ok 才算发出；screen_wait_timeout 是本人一直在用手机，晚点再跑；sent_unverified 可能已发出，别重发，看 scratch/phone_tasks/<id>.sent.jpg 再定。",

@@ -249,7 +249,7 @@ def no_window_kwargs() -> dict:
 
 def console_python(exe: str | None = None) -> str:
     """给定 python 路径（默认 sys.executable）；如果是 pythonw.exe 且同目录有 python.exe，换成后者。
-    任务计划里用 pythonw 起 rizhi.py（不弹窗），但 rizhi.py 再起的子进程要有控制台（用 CREATE_NO_WINDOW 隐藏），孙进程（adb、ffmpeg）才不会一个个弹黑窗。"""
+    任务计划里用 pythonw 起 full.py（不弹窗），但 full.py 再起的子进程要有控制台（用 CREATE_NO_WINDOW 隐藏），孙进程（adb、ffmpeg）才不会一个个弹黑窗。"""
     exe = exe or sys.executable
     base = os.path.basename(exe).lower()
     if base == "pythonw.exe":
@@ -311,7 +311,7 @@ _JOB_KEEP: list = []        # 作业对象的句柄要一直拿着，直到本�
 def children_die_with_me() -> bool:
     """Windows：把当前进程放进一个「最后一个句柄关掉就结束里面全部进程」的作业对象，之后它起的子孙进程自动在里面。
     本进程被任务计划程序 /End、被人在任务管理器里结束、崩溃时，系统会关掉这个句柄，子孙进程跟着结束，不留下占着端口的孤儿
-    （任务计划程序的 /End 只结束任务的主进程：真机上常驻的网页服务因此在 rizhi.py schedule remove 之后还活着）。
+    （任务计划程序的 /End 只结束任务的主进程：真机上常驻的网页服务因此在 daily-pilot full schedule remove 之后还活着）。
     只给常驻的任务用：这样起的后台进程（比如 adb 服务）也会随之结束，普通任务不要用。
     成功返回 True；不是 Windows、或系统不让（已在一个不允许嵌套的作业里）返回 False，什么也不改变。POSIX 上有进程组和 SIGTERM 处理，用不着。"""
     if not IS_WINDOWS:

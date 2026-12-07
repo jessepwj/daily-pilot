@@ -31,7 +31,7 @@ def read(path):
 
 
 class StateDirDefault(unittest.TestCase):
-    """缺省状态目录换成 ~/.local/state/rizhi；老机器上已经有 ~/.local/state/phone-lab 的继续用旧的，不换地方。"""
+    """缺省状态目录换成 ~/.local/state/daily-pilot-full；老机器上已经有 ~/.local/state/phone-lab 的继续用旧的，不换地方。"""
 
     def setUp(self):
         self.t = Tmp().__enter__()
@@ -39,15 +39,15 @@ class StateDirDefault(unittest.TestCase):
 
     def test_fresh_machine_uses_new_name(self):
         cfg = mkcfg(self.t.path)
-        self.assertEqual(os.path.normpath(cfg.path("paths.state_dir")), os.path.normpath(os.path.join(cfg.home, ".local", "state", "rizhi")))
+        self.assertEqual(os.path.normpath(cfg.path("paths.state_dir")), os.path.normpath(os.path.join(cfg.home, ".local", "state", "daily-pilot-full")))
 
     def test_old_directory_keeps_being_used_until_new_one_exists(self):
         cfg = mkcfg(self.t.path)
         old = os.path.join(cfg.home, ".local", "state", "phone-lab")
         os.makedirs(old)
         self.assertEqual(os.path.normpath(cfg.path("paths.state_dir")), os.path.normpath(old))
-        os.makedirs(os.path.join(cfg.home, ".local", "state", "rizhi"))
-        self.assertTrue(cfg.path("paths.state_dir").endswith("rizhi"), "两个都有：用新的")
+        os.makedirs(os.path.join(cfg.home, ".local", "state", "daily-pilot-full"))
+        self.assertTrue(cfg.path("paths.state_dir").endswith("daily-pilot-full"), "两个都有：用新的")
 
     def test_explicit_state_dir_wins(self):
         mine = os.path.join(self.t.path, "my-state")

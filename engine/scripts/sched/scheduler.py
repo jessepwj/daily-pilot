@@ -35,7 +35,7 @@ def select(cfg, platform: str, only=None):
         names = set(only)
         unknown = names - {s.job.name for s in states}
         if unknown:
-            raise ValueError(f"没有这些任务：{', '.join(sorted(unknown))}（用 rizhi.py jobs 看全部）")
+            raise ValueError(f"没有这些任务：{', '.join(sorted(unknown))}（用 daily-pilot full jobs 看全部）")
         states = [s for s in states if s.job.name in names]
     return [s for s in states if s.enabled], [s for s in states if not s.enabled]
 
@@ -109,6 +109,29 @@ def remove(cfg, ctx: P.Context, *, only=None, run=None) -> list:
         if msg:
             results.append({"name": "", "action": "cleanup", "ok": True, "message": msg})
     return results
+
+
+def foreign(cfg, ctx: P.Context) -> list:
+    """同名但不是完整档装的任务（macOS：plist 在，ProgramArguments 里不是 <python> full.py run …，也不是老的 rizhi.py run …）。
+    标签前缀撞上了手工装的 launchd 时，装、卸都会把别人的任务换掉或停掉，所以装卸前先看这里（full.py 遇到就停，除非 --take-over）。
+    Windows 的任务都在自己的任务文件夹里，不查。"""
+    if ctx.platform != "macos":
+        return []
+    import plistlib
+    out = []
+    for job in J.build_jobs(cfg):
+        p = launchd.plist_path(job, ctx)
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                args = [str(x) for x in (plistlib.load(f).get("ProgramArguments") or [])]
+        except Exception:      # noqa: BLE001  读不懂的 plist 也当别人的，不碰
+            args = []
+        ours = any(os.path.basename(a) in ("full.py", "rizhi.py") and args[i + 1:i + 2] == ["run"] for i, a in enumerate(args))
+        if not ours:
+            out.append(p)
+    return out
 
 
 def status(cfg, ctx: P.Context, *, run=None) -> list:

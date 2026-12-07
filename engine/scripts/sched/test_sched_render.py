@@ -45,8 +45,8 @@ class LaunchdTest(Base):
         ctx = self.ctx()
         for j in self.by.values():
             d = plistlib.loads(launchd.render(j, ctx))
-            self.assertEqual(d["Label"], f"app.rizhi.{j.name}")
-            self.assertEqual(d["ProgramArguments"], [ctx.python, ctx.rizhi, "run", j.name], "定时任务只能调 rizhi.py run <job>")
+            self.assertEqual(d["Label"], f"app.dailypilot.full.{j.name}")
+            self.assertEqual(d["ProgramArguments"], [ctx.python, ctx.entry, "run", j.name], "定时任务只能调 daily-pilot full run <job>")
             self.assertEqual(d["WorkingDirectory"], ctx.repo)
             self.assertTrue(d["StandardOutPath"].startswith(os.path.join(self.t.path, "data", "logs")), "日志要写在数据目录下")
             self.assertEqual(d["StandardOutPath"], d["StandardErrorPath"])
@@ -72,8 +72,8 @@ class LaunchdTest(Base):
         cfg = mkcfg(self.t.path, {"launchd": {"label_prefix": "org.example.rz"}})
         ctx = mkctx(cfg, "macos")
         self.assertEqual(plistlib.loads(launchd.render(self.by["dispatch"], ctx))["Label"], "org.example.rz.dispatch")
-        # 没显式配时一律用 app.rizhi，不管配置模块的缺省值是什么（免得和别的项目已装的任务撞名）
-        self.assertEqual(mkctx(self.cfg, "macos").prefix, "app.rizhi")
+        # 没显式配时一律用 app.dailypilot.full，不管配置模块的缺省值是什么（免得和别的项目已装的任务撞名）
+        self.assertEqual(mkctx(self.cfg, "macos").prefix, "app.dailypilot.full")
 
     def test_render_is_deterministic(self):
         ctx = self.ctx()
@@ -86,7 +86,7 @@ class LaunchdTest(Base):
     def test_install_remove_status_flow(self):
         ctx = self.ctx()
         ctx.agents_dir = os.path.join(self.t.path, "LaunchAgents")
-        fake = FakeRun({"launchctl list": (0, "PID\tStatus\tLabel\n-\t0\tapp.rizhi.dispatch\n123\t-\tapp.rizhi.tl-serve\n", "")})
+        fake = FakeRun({"launchctl list": (0, "PID\tStatus\tLabel\n-\t0\tapp.dailypilot.full.dispatch\n123\t-\tapp.dailypilot.full.tl-serve\n", "")})
         j = self.by["dispatch"]
         ok, msg = launchd.install(j, ctx, run=fake, uid=501)
         self.assertTrue(ok, msg)
@@ -95,7 +95,7 @@ class LaunchdTest(Base):
         verbs = [c[:2] for c in fake.calls]
         self.assertEqual(verbs, [["plutil", "-lint"], ["launchctl", "bootout"], ["launchctl", "enable"], ["launchctl", "bootstrap"]],
                          "先 bootout 再 bootstrap，分成两条命令")
-        self.assertEqual(fake.calls[1][2], "gui/501/app.rizhi.dispatch")
+        self.assertEqual(fake.calls[1][2], "gui/501/app.dailypilot.full.dispatch")
         st = launchd.status([j, self.by["tl-serve"], self.by["app-pull"]], ctx, run=fake)
         self.assertTrue(st["dispatch"]["installed"] and st["dispatch"]["loaded"] and st["dispatch"]["current"])
         self.assertEqual(st["dispatch"]["last_exit"], "0")
@@ -143,7 +143,7 @@ class WindowsTest(Base):
             self.assertEqual(ex.findtext("t:Command", namespaces=NS), ctxt.python)
             args = ex.findtext("t:Arguments", namespaces=NS)
             self.assertTrue(args.endswith(f"run {j.name}"), args)
-            self.assertIn("rizhi.py", args)
+            self.assertIn("full.py", args)
             self.assertEqual(ex.findtext("t:WorkingDirectory", namespaces=NS), ctxt.repo, "要写清工作目录")
             st = root.find("t:Settings", NS)
             self.assertEqual(st.findtext("t:DisallowStartIfOnBatteries", namespaces=NS), "false", "电池时也要跑")
@@ -151,7 +151,7 @@ class WindowsTest(Base):
             self.assertEqual(st.findtext("t:RunOnlyIfNetworkAvailable", namespaces=NS), "true" if j.net else "false")
             self.assertEqual(st.findtext("t:StartWhenAvailable", namespaces=NS), "true")
             self.assertEqual(st.findtext("t:MultipleInstancesPolicy", namespaces=NS), "IgnoreNew")
-            self.assertEqual(root.findtext("t:RegistrationInfo/t:URI", namespaces=NS), f"\\app.rizhi\\{j.name}")
+            self.assertEqual(root.findtext("t:RegistrationInfo/t:URI", namespaces=NS), f"\\app.dailypilot.full\\{j.name}")
             pr = root.find("t:Principals/t:Principal", NS)
             self.assertEqual(pr.findtext("t:LogonType", namespaces=NS), "InteractiveToken")
             self.assertEqual(pr.findtext("t:RunLevel", namespaces=NS), "LeastPrivilege", "不要管理员权限")
@@ -227,7 +227,7 @@ class WindowsTest(Base):
         ok, _ = winsched.install(self.by["tl-serve"], ctx, run=fake)
         self.assertTrue(ok)
         create = fake.calls[0]
-        self.assertEqual(create[:5], ["schtasks", "/Create", "/TN", "\\app.rizhi\\tl-serve", "/XML"])
+        self.assertEqual(create[:5], ["schtasks", "/Create", "/TN", "\\app.dailypilot.full\\tl-serve", "/XML"])
         self.assertEqual(create[-1], "/F")
         self.assertEqual(fake.calls[1][:2], ["schtasks", "/Run"], "常驻任务装完立刻拉起来")
         fake2 = FakeRun()
@@ -240,16 +240,16 @@ class WindowsTest(Base):
         fake4 = FakeRun()
         ok, _ = winsched.remove(self.by["dispatch"], ctx, run=fake4)
         self.assertTrue(ok)
-        self.assertEqual(fake4.calls[0], ["schtasks", "/End", "/TN", "\\app.rizhi\\dispatch"], "先结束正在跑的实例，不然删了任务它还在（常驻网页服务会变成孤儿进程）")
-        self.assertEqual(fake4.calls[1], ["schtasks", "/Delete", "/TN", "\\app.rizhi\\dispatch", "/F"])
+        self.assertEqual(fake4.calls[0], ["schtasks", "/End", "/TN", "\\app.dailypilot.full\\dispatch"], "先结束正在跑的实例，不然删了任务它还在（常驻网页服务会变成孤儿进程）")
+        self.assertEqual(fake4.calls[1], ["schtasks", "/Delete", "/TN", "\\app.dailypilot.full\\dispatch", "/F"])
 
     def test_parse_query_csv(self):
         ctx = self.ctx()
-        csv_text = ('"PC","\\app.rizhi\\dispatch","2026/10/22 8:33:00","Ready","Interactive only","2026/10/21 8:33:00","0","me","cmd","N/A"\n'
+        csv_text = ('"PC","\\app.dailypilot.full\\dispatch","2026/10/22 8:33:00","Ready","Interactive only","2026/10/21 8:33:00","0","me","cmd","N/A"\n'
                     '"PC","\\Microsoft\\Windows\\Foo","N/A","Ready","x","N/A","0","me","cmd","N/A"\n'
-                    '"PC","\\app.rizhi\\tl-serve","N/A","Running","Interactive only","2026/10/21 8:30:00","267009","me","cmd","N/A"\n')
+                    '"PC","\\app.dailypilot.full\\tl-serve","N/A","Running","Interactive only","2026/10/21 8:30:00","267009","me","cmd","N/A"\n')
         q = winsched.parse_query_csv(csv_text, ctx)
-        self.assertEqual(set(q), {"dispatch", "tl-serve"}, "只认 \\app.rizhi\\ 文件夹下的")
+        self.assertEqual(set(q), {"dispatch", "tl-serve"}, "只认 \\app.dailypilot.full\\ 文件夹下的")
         self.assertEqual(q["dispatch"]["last_result"], "0")
         self.assertEqual(q["tl-serve"]["status"], "Running")
         fake = FakeRun({"schtasks /Query": (0, csv_text, "")})
@@ -277,8 +277,8 @@ class CronAndSchedulerTest(Base):
         self.assertTrue(any(r["action"] == "install" for r in rows))
         out = os.path.join(self.t.path, "out")
         rows = scheduler.preview(self.cfg, ctx, only=["dispatch"], out_dir=out)
-        self.assertEqual(os.listdir(out), ["app.rizhi.dispatch.plist"])
-        with open(os.path.join(out, "app.rizhi.dispatch.plist"), "rb") as f:
+        self.assertEqual(os.listdir(out), ["app.dailypilot.full.dispatch.plist"])
+        with open(os.path.join(out, "app.dailypilot.full.dispatch.plist"), "rb") as f:
             plistlib.loads(f.read())
 
     def test_preview_all_platforms_cover_enabled_jobs(self):
@@ -295,11 +295,11 @@ class CronAndSchedulerTest(Base):
         fake = FakeRun({"launchctl list": (0, "", "")})
         res = scheduler.install(self.cfg, ctx, run=fake)
         self.assertTrue(all(r["ok"] for r in res), res)
-        self.assertTrue(os.path.isfile(os.path.join(ctx.agents_dir, "app.rizhi.pc-midday.plist")))
+        self.assertTrue(os.path.isfile(os.path.join(ctx.agents_dir, "app.dailypilot.full.pc-midday.plist")))
         # 把电脑线关掉再装：它的 plist 要被卸掉
         cfg2 = mkcfg(self.t.path, {"lines": {"phone": True, "app": True, "pc": False}})
         res2 = scheduler.install(cfg2, ctx, run=fake)
-        self.assertFalse(os.path.exists(os.path.join(ctx.agents_dir, "app.rizhi.pc-midday.plist")))
+        self.assertFalse(os.path.exists(os.path.join(ctx.agents_dir, "app.dailypilot.full.pc-midday.plist")))
         self.assertTrue(any(r["name"] == "pc-midday" and r["action"] == "remove" for r in res2))
         rows = scheduler.status(cfg2, ctx, run=fake)
         self.assertTrue(all(r["state"] != "未装" for r in rows if r["enabled"] and r["name"] != "glasses-pull"), rows)
@@ -325,8 +325,8 @@ class CronAndSchedulerTest(Base):
         scheduler.install(self.cfg, ctx, run=fake)
         scheduler.remove(self.cfg, ctx, run=fake)
         self.assertTrue(os.path.exists(foreign))
-        self.assertEqual([n for n in os.listdir(ctx.agents_dir) if n.startswith("app.rizhi.")], [])
-        self.assertTrue(all(not " ".join(c).startswith("launchctl bootout") or "app.rizhi." in " ".join(c) for c in fake.calls))
+        self.assertEqual([n for n in os.listdir(ctx.agents_dir) if n.startswith("app.dailypilot.full.")], [])
+        self.assertTrue(all(not " ".join(c).startswith("launchctl bootout") or "app.dailypilot.full." in " ".join(c) for c in fake.calls))
 
 
 if __name__ == "__main__":

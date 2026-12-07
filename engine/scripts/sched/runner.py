@@ -1,7 +1,7 @@
-"""runner：`rizhi.py run <job>`——定时任务唯一调用的入口，手动也能跑。
+"""runner：`daily-pilot full run <job>`——定时任务唯一调用的入口，手动也能跑。
 
 做的事：找到任务 → 看它启用了没有 → 拿一把「同一个任务只跑一份」的锁 → 配好环境变量 → 起脚本 → 输出写进日志 →
-记一笔运行记录（rizhi.py status 看）→ 把脚本的退出码原样交回去。平台差异（Windows 不弹窗、UTF-8、PATH）都收在这里，
+记一笔运行记录（daily-pilot full status 看）→ 把脚本的退出码原样交回去。平台差异（Windows 不弹窗、UTF-8、PATH）都收在这里，
 脚本本身不用关心是谁、怎么调起它的。
 
 日志：<数据目录>/logs/<任务名>.log（追加，超过 5MB 滚成 .log.1）；运行记录：<数据目录>/logs/runs/<任务名>.jsonl（只留最近 100 条）。
@@ -32,7 +32,7 @@ def now_text() -> str:
 
 # ============================================================================ 环境
 def child_env(cfg, job: J.Job, base: dict | None = None, platform: str | None = None) -> dict:
-    """子进程的环境变量：当前环境 + 配置里的 PATH 目录 + 日知需要的几个固定变量。
+    """子进程的环境变量：当前环境 + 配置里的 PATH 目录 + Daily Pilot 需要的几个固定变量。
     PYTHONUTF8 / PYTHONIOENCODING 让脚本在 Windows 上也用 UTF-8 读写文件和输出（脚本里很多 open() 没写 encoding）。"""
     env = dict(os.environ if base is None else base)
     env["PATH"] = P.build_path(cfg, base=env.get("PATH", ""))
@@ -167,7 +167,7 @@ def run_job(cfg, job: J.Job, *, extra: tuple = (), dry_run: bool = False, force:
     timed_out = False
     try:
         with open(log_path, "a", encoding="utf-8", errors="replace") as lf:
-            lf.write(f"\n=== {start} rizhi run {job.name}：{' '.join(_q(a) for a in argv)} ===\n")
+            lf.write(f"\n=== {start} full run {job.name}：{' '.join(_q(a) for a in argv)} ===\n")
             lf.flush()
             proc = subprocess.Popen(argv, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
             restore = _install_term_handler(proc)

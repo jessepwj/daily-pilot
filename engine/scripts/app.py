@@ -14,7 +14,7 @@
   PHONE_ID=main python3 scripts/app.py ping                   连通性检查，带往返耗时和手机/Mac 时钟差
   PHONE_ID=main python3 scripts/app.py install [--build]      装最新 apk（<App 源码目录>/deploy.sh；--build 先编译；App 源码目录 = 配置 phone.app_source_dir）
 
-  PHONE_ID=main python3 scripts/app.py update --apk <路径> [--wait 秒] [--dry-run]   手机上的日知比 apk 旧才更新：推到 App 自己的目录叫它装自己（老版本退回 adb install -r）；
+  PHONE_ID=main python3 scripts/app.py update --apk <路径> [--wait 秒] [--dry-run]   手机上的 Daily Pilot 比 apk 旧才更新：推到 App 自己的目录叫它装自己（老版本退回 adb install -r）；
                                                               退出码 0 = 装好了或本来就是新的，10 = 已推到手机、要主人在手机上点一下（App 已发通知），其他 = 失败；stdout 是 JSON 结果
 
   PHONE_ID=main python3 scripts/app.py report [--text]        状态报告（首页同一份数据：灯、眼镜、手机、记录、同步、模块、问题）；--text 给人看的几行
@@ -446,7 +446,7 @@ def adb_online():
 
 
 def phone_version():
-    """手机上已装的日知版本 {"code", "name", "installer"}；没装返回 None。"""
+    """手机上已装的 Daily Pilot 版本 {"code", "name", "installer"}；没装返回 None。"""
     rc, out, err = adb_shell(f"dumpsys package {PKG}")
     m = re.search(r"^\s+versionCode=(\d+)", out, re.M)
     if not m:
@@ -467,7 +467,7 @@ def adb_push(local, remote, timeout=180):
 
 
 def adb_install(apk, timeout):
-    """adb install -r（先带 -i 让日知成为安装来源，系统不认再退回普通装）。小米会弹「USB 安装提示」等人点，所以超时给得长。返回 (是否成功, 输出)。"""
+    """adb install -r（先带 -i 让 Daily Pilot 成为安装来源，系统不认再退回普通装）。小米会弹「USB 安装提示」等人点，所以超时给得长。返回 (是否成功, 输出)。"""
     out = ""
     for extra in (["-i", PKG], []):
         try:
@@ -497,20 +497,20 @@ def fail_obj(state, **kw):
 
 
 def cmd_update(a):
-    """app.py update --apk <路径>：手机上的日知比 apk 旧才更新。退出码：0 = 装好了或本来就是新的；10 = 已推到手机、要主人点一下（App 已发通知）；其他 = 失败。"""
+    """app.py update --apk <路径>：手机上的 Daily Pilot 比 apk 旧才更新。退出码：0 = 装好了或本来就是新的；10 = 已推到手机、要主人点一下（App 已发通知）；其他 = 失败。"""
     apk = os.path.abspath(os.path.expanduser(a.apk))
     if not os.path.isfile(apk):
         raise AppError(f"找不到 apk：{a.apk}", 2)
     new = apk_version(apk)
     if new["package"] and new["package"] != PKG:
-        raise AppError(f"这个 apk 的包名是 {new['package']}，不是日知（{PKG}），不装", 1)
+        raise AppError(f"这个 apk 的包名是 {new['package']}，不是 Daily Pilot（{PKG}），不装", 1)
     if not isinstance(new["code"], int) and not new["name"]:
         raise AppError("读不出 apk 的版本：apk 里的清单读不了，文件名也不是 rizhi-recorder-<版本号>.apk", 2)
     adb_online()
     cur = phone_version()
     new_txt = f"{new['name'] or '?'}（{new['code']}）" if isinstance(new["code"], int) else str(new["name"])
     if cur is None:
-        raise AppError(f"手机 {dev()} 上还没装日知。首次安装请用 python3 scripts/app.py install（它会装好并授权）；这次没有更新。", 1)
+        raise AppError(f"手机 {dev()} 上还没装 Daily Pilot。首次安装请用 python3 scripts/app.py install（它会装好并授权）；这次没有更新。", 1)
     cur_txt = f"{cur['name'] or '?'}（{cur['code']}）"
     base = {"package": PKG, "installed": cur, "apk": {k: new[k] for k in ("code", "name", "source")}}
     if not is_newer(new, cur):
@@ -522,7 +522,7 @@ def cmd_update(a):
     except AppError:
         self_update = False
     if a.dry_run:
-        say(f"手机 {cur_txt} → apk {new_txt}：会{'推到手机并叫日知自己装' if self_update else '用 adb install -r 装（手机上日知太老，没有自更新能力）'}（--dry-run，没动手机）")
+        say(f"手机 {cur_txt} → apk {new_txt}：会{'推到手机并叫 Daily Pilot 自己装' if self_update else '用 adb install -r 装（手机上 Daily Pilot 太老，没有自更新能力）'}（--dry-run，没动手机）")
         update_result("would_update", True, via="self" if self_update else "adb_install", **base)
         return 0
     if not self_update:
@@ -531,14 +531,14 @@ def cmd_update(a):
 
 
 def update_by_adb(a, apk, new, cur, base):
-    """手机上的日知没有 install_update（0.1.0 这种老版本）：电脑用 adb install -r 装；小米会弹「USB 安装提示」，只提示、不替主人点。"""
-    say(f"手机上的日知 {cur['name']}（{cur['code']}）还没有自更新能力，改用 adb install -r。")
+    """手机上的 Daily Pilot 没有 install_update（0.1.0 这种老版本）：电脑用 adb install -r 装；小米会弹「USB 安装提示」，只提示、不替主人点。"""
+    say(f"手机上的 Daily Pilot {cur['name']}（{cur['code']}）还没有自更新能力，改用 adb install -r。")
     say("手机上会弹「USB 安装提示」（小米/HyperOS 带 7 秒倒计时），请主人在手机上点「继续安装」；电脑不替你点。")
     ok, out = adb_install(apk, max(a.wait, 120))
     if not ok:
         raise AppError(f"adb install 没装上：{out}（装包要在手机上点「继续安装」；这次作废，下次更新会再弹一次）", 1,
                        fail_obj("install_failed", via="adb_install", error=out, needs_tap=True, **base))
-    run_quiet(f"appops set {PKG} REQUEST_INSTALL_PACKAGES allow")      # 以后日知自己装新版要这个开关
+    run_quiet(f"appops set {PKG} REQUEST_INSTALL_PACKAGES allow")      # 以后 Daily Pilot 自己装新版要这个开关
     now = phone_version()
     if not now or not is_newer(now, cur):
         raise AppError("adb 说装好了，但读回的版本没变，请看 adb shell dumpsys package " + PKG, 1,
@@ -595,8 +595,8 @@ def update_by_app(a, apk, new, cur, base):
         r = push_and_install(apk)
         if not r.get("ok"):
             run_quiet(f"rm -f {PD}/update/*.apk")
-            raise AppError(f"日知拒绝了这个 apk：{r.get('error', '未知原因')}", 1, fail_obj("rejected", via="app", error=r.get("error"), app=r, **base))
-        say(f"已推到手机，日知核对过了，交给系统安装{'（第 %d 次）' % (attempt + 1) if attempt else ''}……")
+            raise AppError(f"Daily Pilot 拒绝了这个 apk：{r.get('error', '未知原因')}", 1, fail_obj("rejected", via="app", error=r.get("error"), app=r, **base))
+        say(f"已推到手机，Daily Pilot 核对过了，交给系统安装{'（第 %d 次）' % (attempt + 1) if attempt else ''}……")
         retry = False
         steps = max(1, int(a.wait / UPDATE_POLL))
         for i in range(steps + 1):
@@ -620,7 +620,7 @@ def update_by_app(a, apk, new, cur, base):
                 raise AppError(f"系统没装上：{st.get('reason') or state}", 1, fail_obj("failed", via="app", error=st.get("reason"), app=st, **base))
             if state == "pending_user" and not pending:
                 pending = True
-                say("系统要主人点一下确认：手机上已发通知「日知新版已准备好，点一下安装」，点它再点「继续」。")
+                say("系统要主人点一下确认：手机上已发通知「Daily Pilot 新版已准备好，点一下安装」，点它再点「继续」。")
             if time.time() - t0 > a.wait * (attempt + 1) + 30:
                 break
         if not retry:
@@ -1751,7 +1751,7 @@ def build_parser():
     s = sub.add_parser("install", help="装最新 apk")
     s.add_argument("--build", action="store_true", help="先编译")
     s.set_defaults(fn=cmd_install)
-    s = sub.add_parser("update", help="手机上的日知比 apk 旧就更新（退出码 0 装好/本来就新，10 等主人点一下，其他失败）")
+    s = sub.add_parser("update", help="手机上的 Daily Pilot 比 apk 旧就更新（退出码 0 装好/本来就新，10 等主人点一下，其他失败）")
     s.add_argument("--apk", required=True, help="新版 apk 路径（版本号从 apk 里读，读不了按文件名 rizhi-recorder-<版本>.apk）")
     s.add_argument("--wait", type=int, default=UPDATE_WAIT, help=f"最多等几秒读回已装版本（缺省 {UPDATE_WAIT}）")
     s.add_argument("--dry-run", action="store_true", help="只比版本、说会怎么做，不动手机")

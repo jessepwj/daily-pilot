@@ -11,7 +11,7 @@
 
 ## 1. 先问用户的几件事（别的都自己决定）
 
-1. 开着 PC 微信的 Windows 就是装日知的这台，还是另一台？前者选 `local`，后者选 `remote`（日知装在 Mac 上时只能 `remote`）。
+1. 开着 PC 微信的 Windows 就是装 Daily Pilot 的这台，还是另一台？前者选 `local`，后者选 `remote`（Daily Pilot 装在 Mac 上时只能 `remote`）。
 2. 那台 Windows 上的 PC 微信现在登录着吗？能保持常开吗（睡眠改成「从不」，至少覆盖整理前的时段）？
 3. `remote` 才问：那台 Windows 的地址（或 ssh 别名）、登录用户；是否已经能用密钥 ssh 进去（见 §4）。
 4. 可选：用户的微信昵称、微信号（`owner.wechat.nick`、`owner.wechat.wxids`）；有没有不想收的群（`wechat.group.exclude`）。
@@ -20,7 +20,7 @@
 ## 2. 先把仓库放到 Windows 上
 
 `local`：整个仓库就在这台 Windows 上，不用再拷。
-`remote`：只需要把 `wechat_line/windows/`、`wechat_line/remote_export.py`、`third_party/wechat-decrypt/` 带到那台 Windows 上（目录结构保持不变），`prepare.py` 要用；日常每天的导出是日知这边把 `remote_export.py` 通过 ssh 送过去执行的，那台 Windows 上不会常驻任何进程、不开端口。
+`remote`：只需要把 `wechat_line/windows/`、`wechat_line/remote_export.py`、`third_party/wechat-decrypt/` 带到那台 Windows 上（目录结构保持不变），`prepare.py` 要用；日常每天的导出是 Daily Pilot 这边把 `remote_export.py` 通过 ssh 送过去执行的，那台 Windows 上不会常驻任何进程、不开端口。
 
 ## 3. 在 Windows 上一步准备好
 
@@ -30,15 +30,15 @@
 py -3 wechat_line\windows\prepare.py            # remote 的那台 Windows 加 --remote
 ```
 
-它依次做：把需要的三个上游文件复制到运行目录（缺省 `%LOCALAPPDATA%\rizhi\wechat-decrypt`，在仓库之外，凭据和配置不会进仓库）、建 venv 装三个依赖（`pycryptodome`、`zstandard`、`silk-python`）、找到微信数据目录写进运行目录的 `config.json`、取一次数据库访问凭据、用 `probe` 自检（只数联系人和库文件，不读聊天内容），最后打印要合并进日知配置的 `wechat` 节。每一步幂等，可以重复跑。
+它依次做：把需要的三个上游文件复制到运行目录（缺省 `%LOCALAPPDATA%\DailyPilot\wechat-decrypt`，在仓库之外，凭据和配置不会进仓库）、建 venv 装三个依赖（`pycryptodome`、`zstandard`、`silk-python`）、找到微信数据目录写进运行目录的 `config.json`、取一次数据库访问凭据、用 `probe` 自检（只数联系人和库文件，不读聊天内容），最后打印要合并进 Daily Pilot 配置的 `wechat` 节。每一步幂等，可以重复跑。
 
 - 找到不止一个微信账号目录时它会列出来，加 `--db-dir <...\xwechat_files\账号\db_storage>` 指定。
 - 网络慢加 `--pip-index <镜像地址>`；只想看现状加 `--check`。
 - **管理员**：只有「取一次凭据」这一步可能要管理员窗口。脚本先用当前权限试；被拦了会明说，这时让用户右键 PowerShell →「以管理员身份运行」，再跑一次并加 `--force-keys`。以后每天的导出只读文件，不需要管理员。微信升级、换号、重新登录后凭据可能失效，同样重跑 `--force-keys`。
 - 退出码：0 好了；2 前提不满足（不是 Windows、Python 太旧、微信没开、找不到数据目录、依赖装不上）；3 没取全凭据或自检没过。报错原文照实转告用户，不要猜。
-- 没有放进运行目录、也不会安装的上游部分（常驻监听、网页、对话接口等）见 `third_party/wechat-decrypt/README-日知.md`。
+- 没有放进运行目录、也不会安装的上游部分（常驻监听、网页、对话接口等）见 `third_party/wechat-decrypt/README-Daily Pilot.md`。
 
-## 4. remote 才要：让日知能 ssh 进那台 Windows
+## 4. remote 才要：让 Daily Pilot 能 ssh 进那台 Windows
 
 在那台 Windows 上（管理员 PowerShell，一次）：
 
@@ -47,7 +47,7 @@ Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
 Set-Service sshd -StartupType Automatic; Start-Service sshd
 ```
 
-再把日知所在电脑的公钥放进该用户的 `%USERPROFILE%\.ssh\authorized_keys`（管理员账号则是 `C:\ProgramData\ssh\administrators_authorized_keys`，文件权限只留 SYSTEM 和 Administrators）。登录用户必须就是能读微信数据目录的那个，最省事是开着微信的同一个账号。日知这边用 `BatchMode`，缺密钥时直接失败而不是卡着等密码，所以先在终端里手动 `ssh <用户>@<地址> echo ok` 确认通了。
+再把 Daily Pilot 所在电脑的公钥放进该用户的 `%USERPROFILE%\.ssh\authorized_keys`（管理员账号则是 `C:\ProgramData\ssh\administrators_authorized_keys`，文件权限只留 SYSTEM 和 Administrators）。登录用户必须就是能读微信数据目录的那个，最省事是开着微信的同一个账号。Daily Pilot 这边用 `BatchMode`，缺密钥时直接失败而不是卡着等密码，所以先在终端里手动 `ssh <用户>@<地址> echo ok` 确认通了。
 
 ## 5. 写配置
 
@@ -65,7 +65,7 @@ Set-Service sshd -StartupType Automatic; Start-Service sshd
 ```json
 { "lines": {"wechat": true},
   "wechat": {"mode": "remote",
-             "decrypt_dir": "C:\\Users\\<用户>\\AppData\\Local\\rizhi\\wechat-decrypt",
+             "decrypt_dir": "C:\\Users\\<用户>\\AppData\\Local\\DailyPilot\\wechat-decrypt",
              "remote": {"host": "<地址或 ssh 别名>", "user": "<用户>"}} }
 ```
 
@@ -74,7 +74,7 @@ Set-Service sshd -StartupType Automatic; Start-Service sshd
 | 键 | 缺省 | 含义 |
 |---|---|---|
 | `wechat.mode` | `""` | `""` 没装；`local` 本机就是开着微信的 Windows；`remote` 经 SSH 读另一台 |
-| `wechat.decrypt_dir` | `""` | Windows 上 `prepare.py` 的运行目录；local 缺省 `%LOCALAPPDATA%\rizhi\wechat-decrypt`，remote 必填 |
+| `wechat.decrypt_dir` | `""` | Windows 上 `prepare.py` 的运行目录；local 缺省 `%LOCALAPPDATA%\DailyPilot\wechat-decrypt`，remote 必填 |
 | `wechat.python` | `""` | 上面目录里 venv 的 python；空 = `<decrypt_dir>\.venv\Scripts\python.exe` |
 | `wechat.remote.host/user/port/key/ssh` | 空/空/0/空/`ssh` | remote 的 SSH 参数；`key` 空 = ssh 默认；`user` 可留给 `~/.ssh/config` |
 | `wechat.group.mode` | `involved` | `involved` 只收本人发的、@本人的、回复本人的，加前后文；`none` 不收群聊 |
@@ -109,10 +109,10 @@ python3 wechat_line/run_line.py --date <昨天，YYYY-MM-DD>
 
 ## 7. 定时任务
 
-不要自己写 launchd 或任务计划。`lines.wechat` 设为 `true` 后，用日知的安装入口生成：
+不要自己写 launchd 或任务计划。`lines.wechat` 设为 `true` 后，用 Daily Pilot 的安装入口生成：
 
 ```
-python3 rizhi.py schedule install
+daily-pilot full schedule install
 ```
 
 微信线的任务（时刻都在 `schedule.lines.wechat.*` 里改，缺省如下；它们和整理起跑 `schedule.noon.run_at`=13:00、`schedule.night.run_at`=02:07 咬合，不要随便改）：
@@ -126,9 +126,9 @@ python3 rizhi.py schedule install
 | `night-retry` | 01:10 / 03:10 / 06:10 | 昨天没交齐才补跑 |
 | `guard-night` | 01:40 | 看门 |
 
-任务调用的都是 `python3 wechat_line/run_line.py --auto <名字>`；同一时刻只跑一轮，上一轮没跑完会排队，等不到截止就放弃本轮。**跑任务的那台电脑要在这些时刻醒着**：local 是那台 Windows，remote 是装日知的 Mac（Windows 那台也得醒着并开着微信）。
+任务调用的都是 `python3 wechat_line/run_line.py --auto <名字>`；同一时刻只跑一轮，上一轮没跑完会排队，等不到截止就放弃本轮。**跑任务的那台电脑要在这些时刻醒着**：local 是那台 Windows，remote 是装 Daily Pilot 的 Mac（Windows 那台也得醒着并开着微信）。
 
-`wechat_line/jobs.py` 是这些任务的平台无关清单，`install_launchd.py` 是只装微信线这几个任务的 macOS 备用入口（`rizhi.py schedule` 能用时不需要它）。
+`wechat_line/jobs.py` 是这些任务的平台无关清单，`install_launchd.py` 是只装微信线这几个任务的 macOS 备用入口（`daily-pilot full schedule` 能用时不需要它）。
 
 ## 8. 出了问题
 
@@ -138,11 +138,11 @@ python3 rizhi.py schedule install
 | 联系人表读不出来、消息库缺密钥 | 微信升级、换号、重新登录 | Windows 上 `prepare.py --force-keys`（可能要管理员窗口） |
 | 缺口「PC 微信没在运行 / 才启动 / 休眠」 | 那台电脑夜里睡了 | 改电源设置；缺口是真实的，补不回来 |
 | 语音没转写 | 没配转写 key，或 `silk-python` 装不上（缺 VC++ 运行库） | 配 key；装 Microsoft Visual C++ Redistributable 后重跑 `prepare.py` |
-| ssh 报 `Permission denied` / 卡住 | 密钥没放对，或密码登录 | §4；日知用 `BatchMode`，不会等输入 |
+| ssh 报 `Permission denied` / 卡住 | 密钥没放对，或密码登录 | §4；Daily Pilot 用 `BatchMode`，不会等输入 |
 | 摘要里很多「规则版」 | 模型没调通（`claude` 没登录、额度） | `claude -p` 手动试；下一轮会补，不用手动重跑 |
 | 想重做某一天 | | `run_line.py --date <日期> --force`（会重新调模型） |
 
-各任务的日志位置看 `python3 rizhi.py status`（用 `install_launchd.py` 装的在 `<state_dir>/wechat-line/logs/`）；出事时通知用户的内容只写缺口原因，不含聊天内容。
+各任务的日志位置看 `daily-pilot full status`（用 `install_launchd.py` 装的在 `<state_dir>/wechat-line/logs/`）；出事时通知用户的内容只写缺口原因，不含聊天内容。
 
 ## 9. 自己改动后
 

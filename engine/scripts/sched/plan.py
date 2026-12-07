@@ -1,6 +1,6 @@
 """plan：渲染定时任务要用的「上下文」——仓库在哪、用哪个 python、标签前缀、日志写哪、PATH 是什么。
 
-渲染器（launchd.py、winsched.py、cron.py）和 `rizhi.py run`（runner.py）都从这里取同一份，免得安装时一套、运行时又一套。
+渲染器（launchd.py、winsched.py、cron.py）和 `daily-pilot full run`（runner.py）都从这里取同一份，免得安装时一套、运行时又一套。
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import portable
 
-DEFAULT_LABEL_PREFIX = "app.rizhi"
+DEFAULT_LABEL_PREFIX = "app.dailypilot.full"
 SYSTEM_DIRS_MAC = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
@@ -19,9 +19,9 @@ SYSTEM_DIRS_MAC = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 class Context:
     platform: str                       # macos / windows / linux
     repo: str                           # 仓库根（绝对路径）
-    rizhi: str                          # rizhi.py 的绝对路径
+    entry: str                          # 入口 full.py 的绝对路径
     python: str                         # 定时任务里调用的解释器
-    prefix: str                         # 标签前缀（缺省 app.rizhi）
+    prefix: str                         # 标签前缀（缺省 app.dailypilot.full）
     log_dir: str                        # 日志和运行记录目录（在数据目录下）
     agents_dir: str = ""                # macOS：plist 安装目录
     path_env: str = ""                  # macOS：烤进 plist 的 PATH（launchd 默认的 PATH 很短，找不到 node、claude）
@@ -36,7 +36,7 @@ def explicitly_set(cfg, key: str) -> bool:
 
 
 def label_prefix(cfg) -> str:
-    """标签前缀：显式配了 launchd.label_prefix 才用，否则 app.rizhi。
+    """标签前缀：显式配了 launchd.label_prefix 才用，否则 app.dailypilot.full。
     不直接用配置里的缺省值：自用版的缺省前缀会和作者本机已装的任务撞名，装/卸时会误碰它们。"""
     if explicitly_set(cfg, "launchd.label_prefix"):
         v = str(cfg.get("launchd.label_prefix", "") or "").strip().strip(".")
@@ -46,7 +46,7 @@ def label_prefix(cfg) -> str:
 
 
 def pick_python(cfg) -> str:
-    """定时任务调用的解释器：显式配了 tools.python 且存在就用它，否则用当前正在跑 rizhi.py 的解释器（sys.executable）。"""
+    """定时任务调用的解释器：显式配了 tools.python 且存在就用它，否则用当前正在跑 full.py 的解释器（sys.executable）。"""
     if explicitly_set(cfg, "tools.python"):
         p = cfg.path("tools.python")
         if p and os.path.exists(p):
@@ -55,11 +55,11 @@ def pick_python(cfg) -> str:
 
 
 def log_dir(cfg) -> str:
-    """日志写在数据目录下：<data_root>/logs。数据目录没配时退到 state_dir，再退到 ~/rizhi-data。"""
+    """日志写在数据目录下：<data_root>/logs。数据目录没配时退到 state_dir，再退到 ~/DailyPilotData/full。"""
     root = cfg.path("paths.data_root") or ""
     if not root or "REPLACE_ME" in root:
         st = cfg.path("paths.state_dir") or ""
-        return os.path.join(st, "logs") if st else os.path.join(portable.home_dir(cfg.env), "rizhi-data", "logs")
+        return os.path.join(st, "logs") if st else os.path.join(portable.home_dir(cfg.env), "DailyPilotData", "full", "logs")
     return os.path.join(root, "logs")
 
 
@@ -132,7 +132,7 @@ def make_context(cfg, *, platform: str | None = None, python: str | None = None,
     if pc:
         env["PR_CONFIG"] = os.path.abspath(os.path.expanduser(pc))      # 安装时指定了另一份配置，定时任务也要读它
     ctx = Context(
-        platform=plat, repo=repo, rizhi=os.path.join(repo, "rizhi.py"), python=python or pick_python(cfg),
+        platform=plat, repo=repo, entry=os.path.join(repo, "full.py"), python=python or pick_python(cfg),
         prefix=label_prefix(cfg), log_dir=log_dir(cfg), env=env,
         lang=str(cfg.get("locale.lang", "zh_CN.UTF-8") or "zh_CN.UTF-8"),
     )

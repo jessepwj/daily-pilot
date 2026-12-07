@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""微信线 · 要装哪些定时任务（给 rizhi.py schedule / jobs 用的清单，和平台无关）。
+"""微信线 · 要装哪些定时任务（给 daily-pilot full schedule / jobs 用的清单，和平台无关）。
 
 时刻读 schedule.lines.wechat（缺省见 wxl_config.SCHED_DEFAULT）；没装微信线（wechat.mode 留空）时 enabled 全是 False，一个都不用装。
 每一条：name（任务名）、argv（接在 run_line.py 后面的参数）、at（HH:MM）、enabled、what。

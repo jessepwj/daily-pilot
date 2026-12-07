@@ -100,7 +100,7 @@ def main():
             post(T + 50, "com.tencent.mm", "", "", private=True, count=2, key="0|com.tencent.mm|1"),   # 微信只有条数 → 丢
             post(T + 60, "com.tencent.wework", "", "", private=True, count=1),                   # 企业微信同
             post(T + 70, "com.mendhak.gpslogger", "30° 41'", "精确度 30 米", ongoing=True),       # 常驻/系统类 → 丢
-            post(T + 80, "app.rizhi.recorder", "运行中", "x", ongoing=True),                   # App 自己 → 丢
+            post(T + 80, "app.dailypilot.companion", "运行中", "x", ongoing=True),                   # App 自己 → 丢
             post(T + 90, "com.b", "短信正在运行", "点按", ongoing=True, key="0|com.b|9"),         # 常驻通知一闪而过（10 秒内被撤）→ 丢
             {"ts": int((D0 + T + 100) * 1000), "ev": "remove", "pkg": "com.b", "key": "0|com.b|9", "reason": 8},
             post(T + 200, "com.b", "下载中", "30%", ongoing=True, key="0|com.b|10"),              # 常驻通知，没被撤 → 留
@@ -122,7 +122,7 @@ def main():
         check("通知：同标题但正文不同的另一条消息要留", ("com.a", "张三", "在吗") in titles)
         check("通知：5 分钟后的同内容算新的一条", sum(1 for r in rows if r["pkg"] == "com.a" and r["text"] == "吃饭了吗") == 2)
         check("通知：微信、企业微信（只有条数）丢", not any(r["pkg"].startswith("com.tencent") for r in rows))
-        check("通知：GPSLogger 等常驻/系统类和 App 自己丢", not any(r["pkg"] in ("com.mendhak.gpslogger", "app.rizhi.recorder") for r in rows))
+        check("通知：GPSLogger 等常驻/系统类和 App 自己丢", not any(r["pkg"] in ("com.mendhak.gpslogger", "app.dailypilot.companion") for r in rows))
         check("通知：常驻通知一闪而过（10 秒内被撤）丢，没被撤的留", ("com.b", "短信正在运行", "点按") not in titles and ("com.b", "下载中", "30%") in titles)
         check("通知：remove 不当新通知", sum(1 for r in rows if r["title"] == "张三") == 3)
         check("通知：没标题没正文、空组摘要丢", not any(r["pkg"] == "com.c" and not (r["title"] or r["text"]) for r in rows))

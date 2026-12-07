@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-# prconfig（集中配置）所在的 scripts 目录：日知仓库里是 <仓库>/scripts；作者的知识库里微信线在 <知识库>/scripts/wechat_line（REPO 是 <知识库>/scripts），prconfig 在 <知识库>/phone-lab/scripts。
+# prconfig（集中配置）所在的 scripts 目录：Daily Pilot 仓库里是 <仓库>/scripts；作者的知识库里微信线在 <知识库>/scripts/wechat_line（REPO 是 <知识库>/scripts），prconfig 在 <知识库>/phone-lab/scripts。
 # 放在 sys.path 末尾：scripts 里有同名的 understand.py 等，不能盖掉本线自己的模块
 SCRIPTS = next((p for p in (REPO / "scripts", REPO.parent / "phone-lab" / "scripts") if (p / "prconfig.py").is_file()), REPO / "scripts")
 sys.path.append(str(SCRIPTS))
@@ -86,7 +86,7 @@ def decrypt_dir() -> str:
         return d
     if mode() == "local":
         base = os.environ.get("LOCALAPPDATA") or ntpath.join(os.path.expanduser("~"), "AppData", "Local")
-        return ntpath.join(base, "rizhi", "wechat-decrypt")
+        return ntpath.join(base, "DailyPilot", "wechat-decrypt")
     return ""
 
 
@@ -143,7 +143,7 @@ def state_dir() -> Path:
     if p:
         return Path(p)
     import tempfile
-    return Path(tempfile.gettempdir()) / "rizhi-state"
+    return Path(tempfile.gettempdir()) / "daily-pilot-full-state"
 
 
 def log_dir() -> Path:

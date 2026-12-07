@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """可选功能：每一轮整理由「整理会话」主导——会话的定时唤醒到点叫醒它，它用本脚本开跑、等跑完，再按 skill 查、修、报告。
 缺省不启用：没配 bridge.organizer_session / bridge.claude_send（找不到会话）时，guard 只做保底——这一轮没发布就直接用命令行开跑。
-系统定时（rizhi.py schedule 装的 understand-noon / understand-night）照样按点启动整理；本脚本是在它们前面加一道「会话是不是醒了」的检查。
+系统定时（daily-pilot full schedule 装的 understand-noon / understand-night）照样按点启动整理；本脚本是在它们前面加一道「会话是不是醒了」的检查。
 
   python3 takeover_guard.py start --mode night|noon      # 定时唤醒的第一步：写接手记号，开跑（已发布或正在跑就不重复开）
   python3 takeover_guard.py wait  --mode night|noon      # 等这一轮跑完（放后台命令里等，跑完会叫醒会话），打印结果摘要
@@ -108,10 +108,12 @@ def start_cli(mode, day):
 
 
 def kickstart(mode):
-    """开跑这一轮：和系统定时走同一条路（rizhi.py run understand-<mode>），在后台起，不等它跑完。
-    代码目录里没有 rizhi.py（代码放进别的仓库用、只带了 scripts/）就直接起 run_understand.py，和定时任务跑的是同一个脚本。"""
-    entry = os.path.join(REPO, "rizhi.py")
-    cmd = ([portable.console_python(), entry, "run", f"understand-{mode}"] if os.path.exists(entry)
+    """开跑这一轮：和系统定时走同一条路，在后台起，不等它跑完。
+    定时任务是完整档装的（有 prconfig.full_schedule_marker 的标记）→ full.py run understand-<mode>；
+    否则（手工装的 launchd、代码只带了 scripts/）直接起 run_understand.py，和那种定时任务跑的是同一个脚本。"""
+    entry = os.path.join(REPO, "full.py")
+    via_full = os.path.exists(entry) and os.path.exists(prconfig.full_schedule_marker())
+    cmd = ([portable.console_python(), entry, "run", f"understand-{mode}"] if via_full
            else [portable.console_python(), os.path.join(SCRIPTS, "run_understand.py"), "--mode", mode])
     try:
         portable.spawn_detached(cmd, log_path=os.path.join(RU.LOG_DIR, f"understand_{mode}.takeover.log"), cwd=REPO)

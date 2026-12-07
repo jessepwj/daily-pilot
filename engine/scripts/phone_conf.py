@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""phone_conf：手机端脚本（拉取、转写、看门狗、手机控制）共用的配置读取和跨平台小工具（日知通用化加的，只用标准库）。
+"""phone_conf：手机端脚本（拉取、转写、看门狗、手机控制）共用的配置读取和跨平台小工具（Daily Pilot 通用化加的，只用标准库）。
 
 这些脚本原来各自写死包名、数据盘、飞书 ID、作息时刻、锁和进程命令。现在都从这里取，缺省值是给新用户的（prconfig.DEFAULTS["phone"] 和 quiet.*）；
 作者自用版的值写在他本机的配置里，不在代码里。import 本身不读配置、不碰手机。
@@ -38,7 +38,7 @@ NO_PHONE_EXIT = 0               # 没配手机：这条线没开，不算故障�
 
 # ============================================================================ App 约定（电脑端依赖的 App 侧约定都从这里出）
 def app_package():
-    """日知安卓 App 的包名。"""
+    """Daily Pilot 安卓 App 的包名。"""
     return prconfig.get("phone.app_package")
 
 
@@ -74,7 +74,7 @@ class NoPhone(Exception):
 
 
 NO_PHONE_MSG = ("没配手机：还没有手机清单。照 config/devices.example.json 写一份，在配置里用 devices.file 指过去（见 docs/安装.md），"
-                "再跑 python3 rizhi.py doctor 看。手机线先当没开，不报错。")
+                "再跑 daily-pilot full doctor 看。手机线先当没开，不报错。")
 
 
 def _placeholder(v):
@@ -276,7 +276,7 @@ def need_disk():
 
 
 def state_dir():
-    return prconfig.path("paths.state_dir") or os.path.expanduser("~/.local/state/rizhi")
+    return prconfig.path("paths.state_dir") or os.path.expanduser("~/.local/state/daily-pilot-full")
 
 
 def tmp_dir():

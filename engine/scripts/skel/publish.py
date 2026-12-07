@@ -771,7 +771,7 @@ def wiki_body_edit(day, mode, cutoff, data, ed, html_path, ledger=None):
 
 def wiki_skel_edit(day, mode, cutoff, data, ed, html_path, ledger=None):
     sk = data.get("skel") or {}
-    intro = ("> 由日知 `understand.py` 和 `skel/publish.py` 每天凌晨自动生成：手机全天录音（MiniMax 只做转文字）、定位、应用使用、通知，"
+    intro = ("> 由 Daily Pilot `understand.py` 和 `skel/publish.py` 每天凌晨自动生成：手机全天录音（MiniMax 只做转文字）、定位、应用使用、通知，"
              "加微信线、电脑线、眼镜线交来的摘要，由 Claude 命令行按总分总整理（分块理解、串联、回原文核对、收口成稿），最后「综合判断」一步把一天串成几件事、"
              "决定放出什么、折叠什么（折叠的在「折叠的细节」里，记录是全的）。转写有错字，说话人身份是推测；以「本人补充」为准。"
              "每条决定和待办带出处和原话，原话「✓ 原文找到」= 在原文里逐字找到，「✗ 原文没找到」= 没找到，要核对。"
@@ -784,7 +784,7 @@ def wiki_skel_edit(day, mode, cutoff, data, ed, html_path, ledger=None):
 
 def wiki_skel(day, mode, cutoff, data, chk, html_path):
     sk = data.get("skel") or {}
-    intro = ("> 由日知 `understand.py` 和 `skel/publish.py` 每天凌晨自动生成：手机全天录音（MiniMax 只做转文字）、定位、应用使用、通知，"
+    intro = ("> 由 Daily Pilot `understand.py` 和 `skel/publish.py` 每天凌晨自动生成：手机全天录音（MiniMax 只做转文字）、定位、应用使用、通知，"
              "加微信线、电脑线、眼镜线交来的摘要，由 Claude 命令行按总分总整理（分块理解、串联、回原文核对、收口成稿）。"
              "转写有错字，说话人身份是推测；以「本人补充」为准。每条决定和待办带出处和原话，原话「✓ 原文找到」= 在原文里逐字找到，「✗ 原文没找到」= 没找到，要核对。"
              f"（{data.get('narrated_by')}；成稿于 {sk.get('composed_at', '')}）")

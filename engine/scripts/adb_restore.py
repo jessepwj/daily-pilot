@@ -2,7 +2,7 @@
 """adb_restore：手机重启或没电关机后 adb 的 5555 端口丢了，这里经手机的「无线调试」端口把它重新打开。
 
 流程（在小米 Android 16 上实测）：
-  1. 手机日知 App 后台看护（Care.tick → RemoteCtl.autoRestoreAsync）发现 5555 丢失且连着 Wi-Fi 时，自动用 WRITE_SECURE_SETTINGS 打开无线调试（adb_wifi_enabled=1）；App 首页也保留「恢复远程控制」按钮可手动立即重试；
+  1. 手机 Daily Pilot App 后台看护（Care.tick → RemoteCtl.autoRestoreAsync）发现 5555 丢失且连着 Wi-Fi 时，自动用 WRITE_SECURE_SETTINGS 打开无线调试（adb_wifi_enabled=1）；App 首页也保留「恢复远程控制」按钮可手动立即重试；
   2. 本脚本在手机的网络地址（设备清单的私网地址 ts_ip，没有就用局域网地址 lan）上扫 32768–60999 的开放端口，找到无线调试端口（每次开启端口都不同）；
   3. adb connect 该端口（电脑的密钥已被手机信任，不用配对），执行 `adb tcpip 5555`（端口取 phone.connect.adb_port），等它起来后连上；
   4. 经 5555 把无线调试关掉（adb_wifi_enabled=0，不留多余的口），断开临时连接。

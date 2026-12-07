@@ -35,7 +35,7 @@ STUB_TOOLS = ("adb", "codex")      # 测试期间用桩顶替的外部命令：�
 
 
 def needs_repo_level(args, cwd) -> bool:
-    """这组测试要不要日知仓库根的东西：sched、smoke 包里的，或源码里用到 rizhi.py / sched 包的。"""
+    """这组测试要不要 Daily Pilot 仓库根的东西：sched、smoke 包里的，或源码里用到 full.py / sched 包的。"""
     mod = next((a for a in args if a != "-m" and not a.startswith("-")), "")
     if mod.startswith(("sched.", "smoke.")):
         return True
@@ -46,7 +46,7 @@ def needs_repo_level(args, cwd) -> bool:
         text = open(path, encoding="utf-8", errors="replace").read()
     except OSError:
         return False
-    return bool(re.search(r"rizhi\.py|from sched|import sched|from sched\.|sched\.testkit", text))
+    return bool(re.search(r"full\.py|from sched|import sched|from sched\.|sched\.testkit", text))
 
 
 def make_stubs(bin_dir):
@@ -70,8 +70,8 @@ def main(argv):
             st.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    # 各测试组都当 UTF-8 模式跑（和 rizhi.py run 起脚本时一样：runner 会设 PYTHONUTF8=1）；测试里有中文输出、中文文件。
-    # rizhi.py 自己在默认编码下能不能跑，由 python scripts/sched/smoke.py 单独测（它不设这个变量）
+    # 各测试组都当 UTF-8 模式跑（和 daily-pilot full run 起脚本时一样：runner 会设 PYTHONUTF8=1）；测试里有中文输出、中文文件。
+    # full.py 自己在默认编码下能不能跑，由 python scripts/sched/smoke.py 单独测（它不设这个变量）
     os.environ["PYTHONUTF8"] = "1"
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     real = "--real-env" in argv
@@ -88,23 +88,23 @@ def main(argv):
             mods += [(f"pcline.{os.path.basename(p)[:-3]}", ["-m", "unittest", "-q", os.path.basename(p)[:-3]], os.path.join(ROOT, "pcline"))
                      for p in sorted(glob.glob(os.path.join(ROOT, "pcline", "test_*.py")))]
         elif g == "wechat":
-            # 日知仓库里微信线在 <根>/wechat_line；作者的知识库里在 <知识库>/scripts/wechat_line（phone-lab 的上一级的 scripts 下）
+            # Daily Pilot 仓库里微信线在 <根>/wechat_line；作者的知识库里在 <知识库>/scripts/wechat_line（phone-lab 的上一级的 scripts 下）
             line = next((d for d in (os.path.join(ROOT, "wechat_line"), os.path.join(os.path.dirname(ROOT), "scripts", "wechat_line"))
                          if os.path.isfile(os.path.join(d, "tests", "run_tests.py"))), None)
             if line:
                 mods.append(("wechat.tests", [os.path.join(line, "tests", "run_tests.py")], os.path.dirname(line)))
     bad = []
-    stubs = tempfile.mkdtemp(prefix="rizhi-stubs-")
+    stubs = tempfile.mkdtemp(prefix="dpfull-stubs-")
     make_stubs(stubs)
-    repo_level = os.path.isfile(os.path.join(ROOT, "rizhi.py"))       # 日知仓库根有 rizhi.py；作者知识库里的 phone-lab 没有
+    repo_level = os.path.isfile(os.path.join(ROOT, "full.py"))       # Daily Pilot 仓库根有 full.py；作者知识库里的 phone-lab 没有
     skipped = 0
     for m, args, cwd in mods:
         if not repo_level and needs_repo_level(args, cwd):
             skipped += 1
-            print(f"- {m}（跳过：要日知仓库根的 rizhi.py，这个目录里没有，只在日知仓库里跑）", flush=True)
+            print(f"- {m}（跳过：要 Daily Pilot 仓库根的 full.py，这个目录里没有，只在 Daily Pilot 仓库里跑）", flush=True)
             continue
         t0 = time.time()
-        tmp = tempfile.mkdtemp(prefix="rizhi-test-")
+        tmp = tempfile.mkdtemp(prefix="dpfull-test-")
         try:
             if real:
                 env = None

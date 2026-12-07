@@ -7,7 +7,7 @@
 import os as _os
 _os.environ["PR__OWNER__NAME"] = "林知"          # 测试用的虚构主人，不依赖这台机器上的配置
 import tempfile as _tf0
-_os.environ.setdefault("PR__PATHS__DATA_ROOT", _tf0.mkdtemp(prefix="rizhi-test-data-"))      # 数据目录用临时的（直接跑这个测试时别在 ~ 下建目录）
+_os.environ.setdefault("PR__PATHS__DATA_ROOT", _tf0.mkdtemp(prefix="dpfull-test-data-"))      # 数据目录用临时的（直接跑这个测试时别在 ~ 下建目录）
 import datetime as dt
 import json
 import os
@@ -498,7 +498,7 @@ def plist_times(path):
 
 
 for mode in ("night", "noon"):
-    name = f"app.rizhi.phone-understand-{mode}-retry.plist"
+    name = f"app.dailypilot.full.phone-understand-{mode}-retry.plist"
     for where, path in (("scripts/launchd 备份副本", os.path.join(SCRIPTS, "launchd", name)), ("~/Library/LaunchAgents", os.path.expanduser(f"~/Library/LaunchAgents/{name}"))):
         if os.path.exists(path):
             times, d = plist_times(path)

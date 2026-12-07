@@ -153,7 +153,7 @@ def fake_block_env(fail_ids, why=("timeout", 2)):
 
 def canon_calls(calls):
     """block 和 other 是同一阶段并行跑的，谁先被记进 calls 取决于线程调度（PYTHONUNBUFFERED=1 的 launchd 环境下 other 常排在 block 前面，
-    2026-11-12 日知每周同步在这里停过）。比较执行过的步骤时按固定顺序（block 在前）归一，不让测试依赖线程谁先跑。"""
+    2026-11-12 Daily Pilot 每周同步在这里停过）。比较执行过的步骤时按固定顺序（block 在前）归一，不让测试依赖线程谁先跑。"""
     c = list(calls)
     if "block" in c and "other" in c and c.index("other") < c.index("block"):
         i, j = c.index("other"), c.index("block")

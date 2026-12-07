@@ -13,7 +13,7 @@
               停完 120 秒内正常的 --resume、看门狗不会抢着重开，免得和测试撞车
 
 查什么：
-- 录音：全天录音由日知 App 主录时（scratch/remote/app_rec_primary<后缀> 文件在，10-15 19:30 起）查 App 的录音状态（App 命令接口 rec status：state、should_record、down_ms、svc_alive，
+- 录音：全天录音由 Daily Pilot App 主录时（scratch/remote/app_rec_primary<后缀> 文件在，10-15 19:30 起）查 App 的录音状态（App 命令接口 rec status：state、should_record、down_ms、svc_alive，
   正在录时再看当前段文件有没有在长），只有 App 真没在录才提醒：该录而没在录（down/error）超过 10 分钟、模块被关、被占麦暂停超过 60 分钟、说在录但文件 5 分钟没长。
   夜间在家按规则不录（state=night）、人工停（stopped）、刚起（starting）、短暂暂停都不算问题。小米录音机这时只是兜底，在不在录只记进信息，不再单独触发提醒
   （11-10 因此对着正常的手机反复发「录音机没在录」又「恢复正常」，把本人吓到）。
@@ -21,7 +21,7 @@
 - 读不到手机（链路差、手机在外面、adb 命令超时）不是故障：这一轮记为「读不到」，上次的提醒状态原样保留，不提醒、也不算「恢复正常」。手机外出时的断线归 ts_watchdog / app_watch 管。
 - 提醒的去重：问题文字里的数字不参与比较（「最新点 4 分钟前」变成「5 分钟前」还是同一个问题）；连续两次都在才提醒；连续两次都没了才发「恢复正常」；
   quiet.alerts 配的时段里不发，过了时段还在的照发。
-- 定位：手机上日知 App 的最新定位点 25 分钟内有新的就没事。phone.gpslogger=true 时，App 没在出点才轮到老的 GPSLogger 当后备：服务在、最新记录 20 分钟内有新点；
+- 定位：手机上 Daily Pilot App 的最新定位点 25 分钟内有新的就没事。phone.gpslogger=true 时，App 没在出点才轮到老的 GPSLogger 当后备：服务在、最新记录 20 分钟内有新点；
   服务没了、或服务在但没出点，都发广播重启（不用 logonce，它会把常驻记录停掉）。GPSLogger 退役后，建一个 scratch/remote/gpslogger_retired_<机器后缀> 文件（touch 即可），
   体检就彻底不管它、也不再重启它，定位只看 App。
 - 空间少于 phone.health.free_gb_alert GB、电量低于 phone.health.battery_alert_pct% 且没充电（设 0 = 不提醒）。
@@ -51,7 +51,7 @@ STATE = os.path.join(ROOT, "scratch", "remote", f"health_state{_D['suffix']}.jso
 REC_DIR = "/sdcard/Android/data/com.android.soundrecorder/files"
 GPS_DIR = "/storage/emulated/0/Android/data/com.mendhak.gpslogger/files"
 GPS_CMD = "am broadcast -a com.mendhak.gpslogger.TASKER_COMMAND -n com.mendhak.gpslogger/.TaskerReceiver"
-APP_AUTH = PC.app_authority()                     # 手机上日知 App 的命令接口（和 app.py 同一个）
+APP_AUTH = PC.app_authority()                     # 手机上 Daily Pilot App 的命令接口（和 app.py 同一个）
 APP_LOC_MAX_AGE = 25 * 60                         # 体检：App 最新定位点超过 25 分钟没出新的就算没在记（静止时它 15 分钟取一次点）
 INTERVAL = 15 * 60
 # 夜间在家就停（可选，quiet.phone_rec 留空 = 不启用）

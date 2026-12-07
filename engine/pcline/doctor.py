@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """电脑线·体检：这台电脑上电脑线的各个来源拿不拿得到、采样器在不在跑。只读，不写文件、不调模型、不联网。
-  python3 doctor.py            按 [绿]/[黄]/[红] 列出；有红退出码 1（加 --json 输出 JSON，rizhi.py doctor 就是这样并进来的）
-  from doctor import check     给 rizhi.py doctor 用：返回 [{"item", "status", "detail", "fix"}]，status 是 ok / warn / red / skip
+  python3 doctor.py            按 [绿]/[黄]/[红] 列出；有红退出码 1（加 --json 输出 JSON，daily-pilot full doctor 就是这样并进来的）
+  from doctor import check     给 daily-pilot full doctor 用：返回 [{"item", "status", "detail", "fix"}]，status 是 ok / warn / red / skip
 红 = 这条线现在跑不起来或交不了，要先修；黄 = 能跑但有缺口，或需要确认；跳过 = 配置里没开。
 """
 import datetime as dt
@@ -88,7 +88,7 @@ def check():
         out.append(_r("在不在电脑前的采样", "skip", "Linux 没有实现"))
     elif r is None:
         out.append(_r("在不在电脑前的采样", "warn", "还没有任何采样（采样器没装或没跑）；键鼠闲置、锁屏、前台软件会画灰",
-                      "装好 pc-presence 任务：" + ("py -3" if plat.is_win() else "python3") + " rizhi.py schedule install（每分钟采一次 presence.py" + ("，只在你登录时跑" if plat.is_win() else "") + "）"))
+                      "装好 pc-presence 任务：daily-pilot full schedule install（每分钟采一次 presence.py" + ("，只在你登录时跑" if plat.is_win() else "") + "）"))
     elif age > 600:
         out.append(_r("在不在电脑前的采样", "warn", f"最后一条采样是 {int(age // 60)} 分钟前（电脑睡眠/关机，或采样器停了）", "确认 pc-presence 任务在跑"))
     else:

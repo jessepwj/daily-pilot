@@ -37,7 +37,7 @@ REPO = os.path.dirname(SCRIPTS)
 
 
 def wechat_script():
-    """微信线的 run_line.py：日知仓库里在 <根>/wechat_line，作者的知识库里在 <知识库>/scripts/wechat_line（同 run_tests.py）。
+    """微信线的 run_line.py：Daily Pilot 仓库里在 <根>/wechat_line，作者的知识库里在 <知识库>/scripts/wechat_line（同 run_tests.py）。
     按真实路径找：定时任务经软链路径启动时，软链的上一级不是知识库。"""
     real = os.path.dirname(os.path.realpath(SCRIPTS))
     for d in (os.path.join(REPO, "wechat_line"), os.path.join(real, "wechat_line"), os.path.join(os.path.dirname(real), "scripts", "wechat_line")):

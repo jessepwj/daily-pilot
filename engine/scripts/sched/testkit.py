@@ -13,7 +13,7 @@ from . import plan as P
 
 os.environ.setdefault("RIZHI_SKIP_SESSION_CHECK", "1")        # 同上；进程内直接调体检的测试读的是这里
 REPO = J.repo_root()
-RIZHI = os.path.join(REPO, "rizhi.py")
+RIZHI = os.path.join(REPO, "full.py")
 
 
 def clean_env(home: str, **extra) -> dict:
@@ -55,7 +55,7 @@ class Tmp:
     """with Tmp() as t: t.path ——临时目录，用完删掉（Windows 上忽略删不掉的情况）。"""
 
     def __enter__(self):
-        self._d = tempfile.TemporaryDirectory(prefix="rizhi-test-", ignore_cleanup_errors=True) if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory(prefix="rizhi-test-")
+        self._d = tempfile.TemporaryDirectory(prefix="dpfull-test-", ignore_cleanup_errors=True) if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory(prefix="dpfull-test-")
         self.path = os.path.realpath(self._d.name)
         return self
 

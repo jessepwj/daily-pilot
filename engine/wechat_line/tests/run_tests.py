@@ -25,7 +25,7 @@ def main(argv):
         if names and not any(n in f.stem for n in names):
             continue
         if f.stem == "test_prepare" and not (HERE.parent.parent / "third_party" / "wechat-decrypt").is_dir():
-            print("跳过 test_prepare：Windows 准备脚本要仓库根的 third_party/wechat-decrypt，这个目录布局里没有（只在日知仓库里跑）")
+            print("跳过 test_prepare：Windows 准备脚本要仓库根的 third_party/wechat-decrypt，这个目录布局里没有（只在 Daily Pilot 仓库里跑）")
             continue
         suite.addTests(unittest.defaultTestLoader.loadTestsFromName(f.stem))
     res = unittest.TextTestRunner(verbosity=2 if verbose else 1).run(suite)

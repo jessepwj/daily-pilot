@@ -66,10 +66,10 @@ def quiet(fn, *a, **k):
 
 # ---------- 1. App 约定：缺省值和覆盖 ----------
 prconfig.reload()
-check("包名缺省 app.rizhi.recorder", PC.app_package() == "app.rizhi.recorder", PC.app_package())
-check("authority 缺省 = 包名 + .ctl", PC.app_authority() == "app.rizhi.recorder.ctl", PC.app_authority())
-check("手机上文件目录缺省", PC.app_files_dir() == "/sdcard/Android/data/app.rizhi.recorder/files", PC.app_files_dir())
-check("拉起广播 action = 包名 + .RELAUNCH", PC.app_action("RELAUNCH") == "app.rizhi.recorder.RELAUNCH", PC.app_action("RELAUNCH"))
+check("包名缺省 app.dailypilot.companion", PC.app_package() == "app.dailypilot.companion", PC.app_package())
+check("authority 缺省 = 包名 + .ctl", PC.app_authority() == "app.dailypilot.companion.ctl", PC.app_authority())
+check("手机上文件目录缺省", PC.app_files_dir() == "/sdcard/Android/data/app.dailypilot.companion/files", PC.app_files_dir())
+check("拉起广播 action = 包名 + .RELAUNCH", PC.app_action("RELAUNCH") == "app.dailypilot.companion.RELAUNCH", PC.app_action("RELAUNCH"))
 check("日志文件名缺省 glasscam.log（App 沿用旧名）", PC.app_log_name() == "glasscam.log")
 check("App 源码目录是仓库里的 android/glasscam（绝对路径）", os.path.isabs(PC.app_source_dir()) and PC.app_source_dir().replace("\\", "/").endswith("android/glasscam"), PC.app_source_dir())
 o = lambda: (PC.app_package(), PC.app_authority(), PC.app_files_dir(), PC.app_action("Tick"))

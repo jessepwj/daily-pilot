@@ -695,14 +695,14 @@ def profile_block(p, tables, today):
             out.append(f"- 钱（和本人之间近 {PROFILE_DAYS} 天，没办完的不限天数，共 {len(rows)} 笔）：")
             out += ["  - " + money_tables.money_line(d, full=True) for d in rows[:PROFILE_MONEY_MAX]]
             if len(rows) > PROFILE_MONEY_MAX:
-                out.append(f"  - 另有 {len(rows) - PROFILE_MONEY_MAX} 笔，用 query.py 查（在日知目录下运行 python3 scripts/skel/query.py --person {name}）")
+                out.append(f"  - 另有 {len(rows) - PROFILE_MONEY_MAX} 笔，用 query.py 查（在 Daily Pilot 目录下运行 python3 scripts/skel/query.py --person {name}）")
         mine = [a for a in accts if profile_roles(a, pid)]
         stat["accts"] = len(mine)
         if mine:
             out.append(f"- 账户（他是户主、使用者或出钱的，共 {len(mine)} 个）：")
             out += ["  - " + money_tables.account_line(a, profile_roles(a, pid), full=True) for a in mine[:PROFILE_ACCT_MAX]]
             if len(mine) > PROFILE_ACCT_MAX:
-                out.append(f"  - 另有 {len(mine) - PROFILE_ACCT_MAX} 个，用 query.py 查（在日知目录下运行 python3 scripts/skel/query.py --person {name}）")
+                out.append(f"  - 另有 {len(mine) - PROFILE_ACCT_MAX} 个，用 query.py 查（在 Daily Pilot 目录下运行 python3 scripts/skel/query.py --person {name}）")
     return ([marker(PROFILE_NAME, "start"), "## 档案（个人记录）",
              "> 个人记录整理每晚按正本表自动生成，手改会被覆盖。正本：人物名册 data/people/registry.jsonl、钱 data/money/money.jsonl、账户 data/accounts/accounts.jsonl。",
              *out, marker(PROFILE_NAME, "end")], stat)
@@ -958,7 +958,7 @@ def edit_decision_page(text, spec):
 def page_lock(root, relative, wait=20.0):
     """照 scripts/wiki_save.py 的 page_lock：用 wiki_lock 的单页锁，被别人占着就等一会儿。"""
     wl = vault_module("wiki_lock")
-    if wl is None:                       # 知识库里没有 wiki_lock.py：用自带的简单锁（只防日知自己的两个写回同时写同一页）
+    if wl is None:                       # 知识库里没有 wiki_lock.py：用自带的简单锁（只防 Daily Pilot 自己的两个写回同时写同一页）
         with _simple_page_lock(root, relative, wait):
             yield
         return

@@ -34,7 +34,7 @@ def row(pkg, title, text):
 def test_classify():
     ad = notify.classify(row("com.taobao.taobao", "限时优惠", "领取红包"))
     check("广告词：丢弃（i=0）", ad["i"] == 0)
-    st = notify.classify(row("app.rizhi.recorder", "眼镜拍照运行中", ""))
+    st = notify.classify(row("app.dailypilot.companion", "眼镜拍照运行中", ""))
     check("App 状态通知（运行中）：丢弃", st["i"] == 0)
     bot = notify.classify(row(notify.BOT_PKG, "林知的飞书 CLI", "值班: Mac 内存 90%"))
     check("本人机器人汇报：丢弃", bot["i"] == 0)

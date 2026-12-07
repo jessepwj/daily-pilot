@@ -1,4 +1,4 @@
-"""doctor：`rizhi.py doctor`——包住 prconfig 的体检，再加上安装相关的几项，输出绿/黄/红，红的写清怎么修。
+"""doctor：`daily-pilot full doctor`——包住 prconfig 的体检，再加上安装相关的几项，输出绿/黄/红，红的写清怎么修。
 
 prconfig.doctor 管：配置、个人类键、数据盘、各条线要的外部工具和密钥、大模型、通知、知识库。
 这里补：Python 版本和系统、仓库放的位置（macOS 的隐私保护）、node 和调度命令、定时任务装了没有（装了几个、有没有漂移）、
@@ -19,14 +19,14 @@ import portable
 from . import jobs as J
 from . import plan as P
 from . import runner, scheduler, winsched
-from . import update as U
+from . import product
 from . import web as W
 
 PY = J.cli_python()          # 提示里的解释器名：macOS 写 python3（没有 python 命令），Windows 写 py -3
 
 LEVELS = {"ok": "绿", "warn": "黄", "bad": "红", "skip": "略"}
 ORDER = ["运行环境", "配置", "个人类键", "数据盘", "手机线", "录音转写", "大模型", "消息通知", "网页", "知识库", "电脑线", "微信线", "眼镜线", "通话线",
-         "外部工具", "自动更新", "定时任务", "各条线运行"]
+         "外部工具", "版本与更新", "定时任务", "各条线运行"]
 
 # 各外部工具在 macOS 和 Windows 上怎么装（doctor 发现缺了就把这一行贴出来）
 TOOL_HINTS = {
@@ -76,7 +76,7 @@ class Report:
         lines.append("")
         lines.append(f"合计：红 {c['bad']}、黄 {c['warn']}、绿 {c['ok']}、略过 {c['skip']}")
         if c["bad"]:
-            lines.append(f"有红：按上面每条红的说明修好，再跑一遍 {PY} rizhi.py doctor。")
+            lines.append(f"有红：按上面每条红的说明修好，再跑一遍 daily-pilot full doctor。")
         return "\n".join(lines)
 
     def to_json(self, platform: str) -> dict:
@@ -106,29 +106,29 @@ def _env(rep: Report, cfg, platform: str, ctx: P.Context) -> None:
     g = "运行环境"
     v = sys.version_info
     rep.add(g, "ok" if v >= (3, 10) else "bad", f"Python {v.major}.{v.minor}.{v.micro}（{sys.executable}）" +
-            ("" if v >= (3, 10) else "：日知要 Python 3.10 以上，请装新版并用它运行 rizhi.py"))
+            ("" if v >= (3, 10) else "：Daily Pilot 要 Python 3.10 以上，请装新版并用它运行 full.py"))
     if platform in ("macos", "windows"):
         rep.add(g, "ok", f"系统：{platform}（正式支持）")
     else:
-        rep.add(g, "warn", f"系统：{platform}——日知正式支持 macOS 和 Windows；这里只能体检和预览定时任务（schedule install --dry-run）")
+        rep.add(g, "warn", f"系统：{platform}——Daily Pilot 正式支持 macOS 和 Windows；这里只能体检和预览定时任务（schedule install --dry-run）")
     repo = ctx.repo
     home = portable.home_dir(cfg.env)
     if platform == "macos":
         bad = next((d for d in PROTECTED_MAC_DIRS if repo.startswith(os.path.join(home, d) + os.sep)), "")
         if bad:
             rep.add(g, "warn", f"仓库放在「{bad}」目录里（{repo}）：macOS 的隐私保护会静默拦下定时任务读这个目录里的脚本。"
-                               f"请把仓库挪到别处（例如 ~/rizhi），再重新 schedule install")
+                               f"请把仓库挪到别处（例如 ~/daily-pilot），再重新 schedule install")
         elif "Mobile Documents" in repo or "CloudStorage" in repo:
-            rep.add(g, "warn", f"仓库在云盘同步目录里（{repo}）：同步可能锁文件或延迟，建议挪到 ~/rizhi")
+            rep.add(g, "warn", f"仓库在云盘同步目录里（{repo}）：同步可能锁文件或延迟，建议挪到 ~/daily-pilot")
         else:
             rep.add(g, "ok", f"仓库位置 {repo}（不在文稿、桌面、下载目录里）")
     elif platform == "windows":
         if "onedrive" in repo.lower():
-            rep.add(g, "warn", f"仓库在 OneDrive 目录里（{repo}）：同步可能锁文件，建议放 C:\\rizhi 之类的本地目录")
+            rep.add(g, "warn", f"仓库在 OneDrive 目录里（{repo}）：同步可能锁文件，建议放 C:\\daily-pilot 之类的本地目录")
         else:
             rep.add(g, "ok", f"仓库位置 {repo}")
-    rp = os.path.join(repo, "rizhi.py")
-    rep.add(g, "ok" if os.path.isfile(rp) else "bad", f"rizhi.py {'在' if os.path.isfile(rp) else '不在'}：{rp}")
+    rp = os.path.join(repo, "full.py")
+    rep.add(g, "ok" if os.path.isfile(rp) else "bad", f"full.py {'在' if os.path.isfile(rp) else '不在'}：{rp}")
 
 
 def claude_needs_node(path: str):
@@ -151,7 +151,7 @@ def _tools(rep: Report, cfg, platform: str) -> None:
     node = shutil.which("node", path=P.build_path(cfg, base=os.environ.get("PATH", "")))
     needs = claude_needs_node(cfg.tool("claude"))
     if node:
-        rep.add(g, "ok", f"node：{node}（npm 装的 claude 命令行是 node 程序，定时任务的 PATH 里要有它所在的目录；rizhi.py 会自动带上）")
+        rep.add(g, "ok", f"node：{node}（npm 装的 claude 命令行是 node 程序，定时任务的 PATH 里要有它所在的目录；full.py 会自动带上）")
     elif needs is False:
         rep.add(g, "ok", "node 不在 PATH 里，但这台机器上的 claude 是原生程序，不需要 node")
     elif needs is None:
@@ -175,66 +175,19 @@ def _tools(rep: Report, cfg, platform: str) -> None:
 
 
 def _update(rep: Report, cfg, ctx: P.Context) -> None:
-    """自动更新一节：版本、定时任务开没开、有没有新版、有没有被挡住 / 失败 / 连续拉不到。只读本地状态（update 每次跑完记的），不联网；
-    只有 update.auto 关着时才用 git ls-remote 问一下有没有新版（没有定时任务替你查，这是体检里唯一提示新版的办法）。"""
-    g = "自动更新"
-    ver = U.read_version(ctx.repo) or "（VERSION 文件不在）"
-    auto = bool(cfg.get("update.auto", True))
-    st = U.load_state(cfg)
-    git = U.Git(ctx.repo)
-    top = git.out("rev-parse", "--show-toplevel")
-    is_clone = bool(top) and os.path.realpath(top) == os.path.realpath(ctx.repo)
-    last = f"上次检查 {st['last_check']}（{st.get('last_message') or st.get('last_result', '')}）" if st.get("last_check") else "还没检查过（刚装好是正常的，到点自动跑；想马上看：" + f"{PY} rizhi.py update --check）"
-    if auto:
-        t = cfg.get("update.time", "")
-        rep.add(g, "ok", f"日知 {ver}；自动更新开着：每天 {t} 检查，有新版就更新；{last}")
-    else:
-        rep.add(g, "ok", f"日知 {ver}；自动更新关着（update.auto=false，不会自己更新）；{last}")
-    if not is_clone:
-        if auto:
-            rep.add(g, "warn", "这份日知不是 git 克隆（压缩包解开的？），不能自动更新。改用 git clone 取一份，数据和配置不在仓库里，不受影响")
+    """版本与更新一节：完整档跟着 Daily Pilot 一起更新，这里只报版本、有没有新版（读 Daily Pilot 上次查更新的缓存，不联网）。"""
+    g = "版本与更新"
+    ver = product.version(ctx.repo)
+    if not ver:
+        rep.add(g, "warn", f"读不到 Daily Pilot 的版本（{os.path.join(product.root(ctx.repo), 'VERSION')} 不在）：完整档应该在 Daily Pilot 仓库的 engine/ 里")
         return
-    origin = git.out("remote", "get-url", "origin") or ""
-    if not origin:
-        rep.add(g, "warn", "仓库没有 origin 远程，不知道去哪拉新版。git remote add origin <日知私有仓库的地址>")
-    elif origin.startswith("https://") and not git.out("config", "--get-regexp", "credential.*helper"):
-        rep.add(g, "warn", "git 还没配凭据助手：私有仓库拉不动，自动更新会一直失败。运行 gh auth login（没登录的话），再 gh auth setup-git")
-    ff = st.get("fetch_fail") or {}
-    if len(ff.get("days") or []) >= U.FAIL_DAYS_WARN:
-        rep.add(g, "warn", f"已经连续 {len(ff['days'])} 天没连上更新源（最近一次 {ff.get('last', '')}）：{ff.get('reason', '')}")
-    bl = st.get("blocked") or {}
-    if bl:
-        files = "、".join((bl.get("files") or [])[:5])
-        why = {"dirty": f"代码被改过（{files}）", "diverged": f"有本地提交（{bl.get('detail', '')}；{files}）", "in-progress": f"仓库停在{bl.get('detail', '')}的半路上",
-               "untracked": f"同名的未跟踪文件挡着（{files}）"}.get(bl.get("kind"), "被挡住了")
-        rep.add(g, "warn", f"新版 {bl.get('target')} 没法自动更新：{why}。让你的 AI 把仓库弄干净（保住要的改动），再运行 {PY} rizhi.py update")
-    fl = st.get("failed") or {}
-    if fl:
-        rep.add(g, "warn", f"上次更新到 {fl.get('target')} 没成功（{fl.get('at', '')}）" + ("，已退回" if fl.get("rolled_back") else "，而且没能退回，请让你的 AI 检查仓库状态") + f"：{fl.get('reason', '')}")
-    pin = st.get("pinned") or {}
-    if pin:
-        rep.add(g, "warn", f"手动停在 {pin.get('tag')}，自动更新暂停。想恢复：{PY} rizhi.py update")
-    if int(st.get("busy_skips") or 0) >= 3:
-        rep.add(g, "warn", f"连续 {st['busy_skips']} 次因为别的任务一直在跑没能更新（自动更新要等没有任务在跑的时候换代码）")
-    if st.get("last_result") == "error":
-        rep.add(g, "warn", f"上次更新出错了：{st.get('last_message', '')}。看 {os.path.join(ctx.log_dir, 'update.log')}")
-    if not auto:
-        try:
-            latest = U.remote_latest_tag(ctx.repo)
-            cur = (U.parse_ver(ver) or (0, 0, 0))
-            if latest and latest[0] > cur:
-                rep.add(g, "warn", f"有新版 {latest[1]}（现在是 {ver}）。更新：{PY} rizhi.py update；看更新说明：{PY} rizhi.py update --check")
-            elif latest:
-                rep.add(g, "ok", f"已是最新（更新源最高是 {latest[1]}）")
-        except Exception:      # noqa: BLE001  问不到（没网、没凭据）就不提示，体检不联网也不该因此变慢或报错
-            pass
-    elif st.get("latest") and (U.parse_ver(st["latest"]) or (0,)) > (U.parse_ver(ver) or (0, 0, 0)) and not (bl or fl or pin):
-        rep.add(g, "warn", f"更新源上有新版 {st['latest']}，还没更新上（现在 {ver}）：下次定时任务会更新，想马上更新：{PY} rizhi.py update")
-    if cfg.get("lines.app", False) and J.phone_registered(cfg) and not shutil.which("gh", path=P.build_path(cfg, base=os.environ.get("PATH", ""))):
-        rep.add(g, "warn", "没找到 gh：自动更新没法取手机 App 的新安装包。安装：macOS brew install gh；Windows winget install GitHub.cli")
-    app = st.get("app") or {}
-    if app.get("note") and app.get("release"):
-        rep.add(g, "ok", f"手机 App：Release 里是 {app['release']}，手机上是 {app.get('phone') or '没核对到'}；{app['note']}")
+    latest = product.cached_latest(getattr(cfg, "env", None))
+    if latest and (product.parse_ver(latest) or (0,)) > (product.parse_ver(ver) or (0, 0, 0)):
+        rep.add(g, "warn", f"Daily Pilot {ver}，有新版 {latest}。更新：daily-pilot update（完整档一起更新，更新完会对齐定时任务）")
+    else:
+        rep.add(g, "ok", f"Daily Pilot {ver}；完整档跟着 Daily Pilot 一起更新：daily-pilot check-update 看有没有新版，daily-pilot update 更新")
+    if cfg.get("update.auto", False):
+        rep.add(g, "ok", "配置里的 update.auto 已不用：完整档不再每天自己更新，更新用 daily-pilot update")
 
 
 def _python(rep: Report, cfg, ctx: P.Context) -> None:
@@ -243,13 +196,13 @@ def _python(rep: Report, cfg, ctx: P.Context) -> None:
     cfgd = cfg.tool("python")
     if P.explicitly_set(cfg, "tools.python"):
         if not cfgd or not os.path.exists(cfgd):
-            rep.add(g, "bad", f"tools.python 指向的 {cfgd} 不存在，定时任务会改用当前这个 python（{ctx.python}）。重新跑 {PY} rizhi.py setup（会把运行它的 python 写进配置），再 schedule install")
+            rep.add(g, "bad", f"tools.python 指向的 {cfgd} 不存在，定时任务会改用当前这个 python（{ctx.python}）。重新跑 daily-pilot full setup（会把运行它的 python 写进配置），再 schedule install")
         elif os.path.realpath(cfgd) != os.path.realpath(ctx.python):
             rep.add(g, "warn", f"tools.python 是 {cfgd}，但定时任务用的是 {ctx.python}（两个不一样，重装定时任务会对齐）")
         else:
             rep.add(g, "ok", f"定时任务用的 python：{ctx.python}（配置 tools.python；定时任务、电脑线给模型的允许命令、体检都用它）")
     else:
-        rep.add(g, "warn", f"配置里还没有 tools.python：定时任务先用当前这个 python（{ctx.python}）。{PY} rizhi.py setup 会把它写进配置固定下来，换了 python 也不会悄悄变")
+        rep.add(g, "warn", f"配置里还没有 tools.python：定时任务先用当前这个 python（{ctx.python}）。daily-pilot full setup 会把它写进配置固定下来，换了 python 也不会悄悄变")
     if os.path.realpath(ctx.python) != os.path.realpath(sys.executable):
         try:
             r = subprocess.run([ctx.python, "-c", "import sys;print(sys.version_info[0]*100+sys.version_info[1])"], capture_output=True, text=True, timeout=20)
@@ -257,7 +210,7 @@ def _python(rep: Report, cfg, ctx: P.Context) -> None:
         except (OSError, ValueError, subprocess.SubprocessError):
             ver = 0
         if ver < 310:
-            rep.add(g, "bad", f"定时任务的 python（{ctx.python}）读不出版本或低于 3.10：日知要 Python 3.10 以上，装新版后重新跑 setup")
+            rep.add(g, "bad", f"定时任务的 python（{ctx.python}）读不出版本或低于 3.10：Daily Pilot 要 Python 3.10 以上，装新版后重新跑 setup")
 
 
 def _web(rep: Report, cfg) -> None:
@@ -267,11 +220,11 @@ def _web(rep: Report, cfg) -> None:
     state, why = W.probe(host, port, cfg.path("paths.data_root"))
     if state == "other":
         rep.add(g, "bad", f"{why}。在配置里把 web.port 改成别的空闲端口（~/.config/personal-record/config.json 里写 \"web\": {{\"port\": 18765}}），"
-                          f"改完重跑 {PY} rizhi.py schedule install")
+                          f"改完重跑 daily-pilot full schedule install")
     elif state == "mine":
         rep.add(g, "ok", f"本地网页服务在跑：http://{host}:{port}/")
     else:
-        rep.add(g, "ok", f"端口 {host}:{port} 空闲（服务没起，{PY} rizhi.py page 会拉起来；装了定时任务它会自己常驻）")
+        rep.add(g, "ok", f"端口 {host}:{port} 空闲（服务没起，daily-pilot full page 会拉起来；装了定时任务它会自己常驻）")
 
 
 PC_DUP_ITEMS = ("数据目录", "本人姓名", "claude 命令行")        # pcline/doctor.py 里和上面基础体检重复的项（数据目录、个人类键、大模型各有一条），不重复列
@@ -332,17 +285,17 @@ def _schedule(rep: Report, cfg, platform: str, ctx: P.Context, run, users=None) 
     if not want:
         rep.add(g, "warn", "没有任何启用的任务（lines 都关了？）")
     elif not installed:
-        rep.add(g, "bad", f"定时任务还没装（需要 {len(want)} 个）。装：{PY} rizhi.py schedule install")
+        rep.add(g, "bad", f"定时任务还没装（需要 {len(want)} 个）。装：daily-pilot full schedule install")
     else:
         rep.add(g, "ok" if len(installed) == len(want) else "bad", f"已装 {len(installed)}/{len(want)} 个启用的任务")
         if missing:
-            rep.add(g, "bad", f"还没装：{', '.join(missing[:8])}{' 等' if len(missing) > 8 else ''}。装：{PY} rizhi.py schedule install")
+            rep.add(g, "bad", f"还没装：{', '.join(missing[:8])}{' 等' if len(missing) > 8 else ''}。装：daily-pilot full schedule install")
         if unloaded:
-            rep.add(g, "bad", f"装了文件但没加载（launchd/任务计划里查不到）：{', '.join(unloaded[:8])}。重装：{PY} rizhi.py schedule install")
+            rep.add(g, "bad", f"装了文件但没加载（launchd/任务计划里查不到）：{', '.join(unloaded[:8])}。重装：daily-pilot full schedule install")
         if drift:
-            rep.add(g, "warn", f"这些任务装的内容和按现在配置渲染出来的不一致（配置改过、仓库挪过位置、换过 python？）：{', '.join(drift[:8])}。重装：{PY} rizhi.py schedule install")
+            rep.add(g, "warn", f"这些任务装的内容和按现在配置渲染出来的不一致（配置改过、仓库挪过位置、换过 python？）：{', '.join(drift[:8])}。重装：daily-pilot full schedule install")
     if stale:
-        rep.add(g, "warn", f"这些任务现在没启用却还装着：{', '.join(stale)}。{PY} rizhi.py schedule install 会把它们卸掉")
+        rep.add(g, "warn", f"这些任务现在没启用却还装着：{', '.join(stale)}。daily-pilot full schedule install 会把它们卸掉")
     if platform == "windows":
         problem = winsched.session_problem(ctx, users)
         if problem:
@@ -403,13 +356,13 @@ def _lines(rep: Report, cfg, platform: str, ctx: P.Context) -> None:
             if last.get("rc") == 0:
                 last_ok.append((last["end"], s.job.name))
             elif last.get("stopped"):         # 常驻服务被人停掉（SIGTERM / Ctrl-C）：不是它自己出的错，不记红
-                waits.append(f"{s.job.name} 被停掉了（rc={last.get('rc')}，是被结束进程，不是出错；{PY} rizhi.py page 或下次登录会重新拉起来）")
+                waits.append(f"{s.job.name} 被停掉了（rc={last.get('rc')}，是被结束进程，不是出错；daily-pilot full page 或下次登录会重新拉起来）")
             elif last.get("waiting"):         # 心跳会话跑法停在「等模型回答」（退出码 4）：不是失败
                 waits.append(f"{s.job.name} 在等心跳会话回答模型的那一步（rc=4，不是失败；会话答完用 skel/agent_step.py resume 接着做，自动重跑也会接）")
             else:
                 fails.append(f"{s.job.name} 上次失败 rc={last.get('rc')}（{last.get('end', '')}，日志 {os.path.join(ctx.log_dir, s.job.name + '.log')}）")
         if fails:
-            hint = f"。这几条线都要调模型，失败最常见的原因是定时任务里 claude 没登录或认证不对：{PY} rizhi.py doctor --live 试一次" if any(s.job.line in ("core", "pc", "wechat") for s in on) else ""
+            hint = f"。这几条线都要调模型，失败最常见的原因是定时任务里 claude 没登录或认证不对：daily-pilot full doctor --live 试一次" if any(s.job.line in ("core", "pc", "wechat") for s in on) else ""
             rep.add(g, "bad", f"{title}：" + "；".join(fails[:3]) + hint)
         elif waits:
             rep.add(g, "warn", f"{title}：" + "；".join(waits[:3]))
@@ -450,7 +403,7 @@ def run_doctor(cfg, *, platform: str | None = None, live: bool = False, skip=(),
     try:
         _update(rep, cfg, ctx)
     except Exception as e:      # noqa: BLE001  更新一节出错不能拦住后面的
-        rep.add("自动更新", "warn", f"自动更新一节没查成：{type(e).__name__}: {e}")
+        rep.add("版本与更新", "warn", f"版本一节没查成：{type(e).__name__}: {e}")
     _schedule(rep, cfg, platform, ctx, run, users)
     _own_checks(rep, cfg)
     _lines(rep, cfg, platform, ctx)

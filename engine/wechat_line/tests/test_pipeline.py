@@ -248,7 +248,7 @@ class TestDisabledSmoke(unittest.TestCase):
 
 class TestDryRunEnabled(unittest.TestCase):
     def test_remote_dry_run_prints_plan_without_connecting(self):
-        with Isolated(mode="remote", decrypt_dir=r"C:\rizhi\wechat-decrypt", **{"remote.host": "pc.example.invalid", "remote.user": "linzhi"}):
+        with Isolated(mode="remote", decrypt_dir=r"C:\DailyPilot\wechat-decrypt", **{"remote.host": "pc.example.invalid", "remote.user": "linzhi"}):
             with mock.patch("subprocess.run", side_effect=AssertionError("dry-run 不能起任何进程")):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):

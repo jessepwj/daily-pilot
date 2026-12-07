@@ -32,19 +32,19 @@
   让模型一次挑出来（prompts/writeback_facts.md，llm_config.json 的 writeback_facts 一步，每天 1 次；材料 = 综合 + 微信逐人摘要 + 微信原始消息 + 录音转写），代码先在原话里核 quote，只在摘要里有的标「据整理摘要」，写进那个人的人物页事件账本块（行编号 F<YYYYMMDD>-<序号>，状态列「近况」），
   「现在」块多一段「近况」（最近 30 天最多 3 条）；② 日页「## 人」标题下面一个 <!-- personal-record:people-links --> 块，一行链到这天出现的人物页。
   不依赖 edit 等别的开关；--dry-run 照常只算不写。false（或文件里没有这个键）= 写回的页面、state、报告和没有这个功能时逐字节一样。
-  同样不进 load() 的返回，也不算进 any_on()；读它用 person_facts_on()。日知的 features.json 缺省关（新用户用不着：要先开 features.writeback、配好知识库和人物页，再改成 true）。
+  同样不进 load() 的返回，也不算进 any_on()；读它用 person_facts_on()。Daily Pilot 的 features.json 缺省关（新用户用不着：要先开 features.writeback、配好知识库和人物页，再改成 true）。
 - person_profile（2026-10-22 加）：写回（skel/writeback.py）给人物页多写一块「档案」<!-- personal-record:profile:start/end -->，紧接在「现在」块后面（页上没有「现在」块就放在「现在」块本来的位置）：
   把正本表里关于这个人的固定信息摆在页上，别的会话打开人物页不用另查——名册（编号、名字、别名≤5、和本人的关系）、钱（和本人之间近 90 天的往来，每笔一行，最多 8 行）、账户（归他、他使用、他出钱的）。
   对象 = 已经有我们写回块的人物页 + 名册里有、钱表或账户表里有他的行的人（页要已经存在，不新建）。没有数据的项不写，整块没有内容就不加块（已有的块会被删掉）。
   不依赖 edit 等别的开关，也不依赖 person_facts；--dry-run 照常只算不写。false（或文件里没有这个键）= 写回的页面、state、报告和没有这个功能时逐字节一样（页上已有的档案块不动，也不删）。
-  同样不进 load() 的返回，也不算进 any_on()；读它用 person_profile_on()。日知的 features.json 缺省关（要先有名册、钱表、账户表和人物页，再改成 true）。
+  同样不进 load() 的返回，也不算进 any_on()；读它用 person_profile_on()。Daily Pilot 的 features.json 缺省关（要先有名册、钱表、账户表和人物页，再改成 true）。
 - ledger_dream（2026-11-12 加）：夜里核对账本（skel/ledger_dream.py，prompts/ledger_dream.md）：夜里那轮发布、写回之后，账本里还挂着的事（含交给 AI 办的、提醒日没到的，这两类平时研判、综合判断、学反馈都看不见）
   对一遍建账之后的记录（本人对电脑 AI 说的话、AI 回复、微信、网页和飞书回复、之后几天整理定下的事、知识库做梦摘出的本人原话），按亲口说的话关掉已办、不用办的，记进展；
   关掉的写进下一次飞书「账本核对」一节（这一节只在新格式发布里有，也就是 edit 开着时）。核对本身不依赖 edit 等别的开关；只在 night 且不是 --dry-run 时跑。false（或文件里没有这个键）= 不跑、不读、不改账本、飞书和没有这个功能时逐字一样。
-  同样不进 load() 的返回，也不算进 any_on()；读它用 ledger_dream_on() 或 on("ledger_dream")。日知的 features.json 缺省关。
+  同样不进 load() 的返回，也不算进 any_on()；读它用 ledger_dream_on() 或 on("ledger_dream")。Daily Pilot 的 features.json 缺省关。
 - quick（2026-11-12 加）：白天快报（skel/quick.py，prompts/quick.md，定时任务 quick，时刻在配置 schedule.quick.times）：白天每隔一两个小时看刚过去这一段的录音、
   电脑会话、微信、网页回复，有新定下的事、新待办、账本里办掉的，就当场记账本、推一条短消息；没有新东西不推。false（或文件里没有这个键）= 定时叫起来也直接退出，什么都不读不改。
-  同样不进 load() 的返回，也不算进 any_on()；读它用 quick_on() 或 on("quick")。日知的 features.json 缺省关，schedule.quick.times 缺省空（不排这个定时任务）。
+  同样不进 load() 的返回，也不算进 any_on()；读它用 quick_on() 或 on("quick")。Daily Pilot 的 features.json 缺省关，schedule.quick.times 缺省空（不排这个定时任务）。
 - close_review（2026-12-06 加）：待办自动关账（skel/close_review.py）。研判、事项归并、夜里核对判了「已了结 / 该关」却被「涉及钱、承诺、账号」或「靠会话记录判的」压成继续挂的，不再只是挂着：
   记成待确认关账（账本条目的 close_proposal），推送里多一节「我看已经办完了」（飞书、日页、网页），一行一条写依据；普通事连续两晚（night 那一轮）都在这一节、本人没说「还没」就自动关
   （条目历史写「自动关了（两轮没说还没）：依据」，网页上点「撤销」能改回来）；钱、对外承诺、账号类永远不自动关，等本人回「都对」或「N 还没」（learn 的确定性前置解析，不调模型）。

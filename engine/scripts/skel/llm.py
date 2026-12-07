@@ -139,7 +139,7 @@ def split_shared(prompt):
 
 def child_path_with_node():
     """子进程的 PATH：tools.path_dirs（去掉 npm-global/bin），再接上 node 所在的目录。claude、codex 的命令行有的是 node 脚本，子进程里要找得到 node——
-    node 装在哪都行（brew、nvm、官方安装包）：取当前进程 PATH 里找得到的那个（定时任务的 PATH 是 rizhi.py 装任务时按这台机器带上的，里面有 node 所在目录）。"""
+    node 装在哪都行（brew、nvm、官方安装包）：取当前进程 PATH 里找得到的那个（定时任务的 PATH 是 full.py 装任务时按这台机器带上的，里面有 node 所在目录）。"""
     dirs = [d for d in prconfig.child_path(skip=("~/.local/npm-global/bin",)).split(os.pathsep) if d]
     node = shutil.which("node")
     if node and os.path.dirname(node) not in dirs and os.path.dirname(node) != os.path.expanduser("~/.local/npm-global/bin"):

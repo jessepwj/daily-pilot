@@ -767,7 +767,7 @@ class Prober:
             parts = ln.split("\t")
             if len(parts) >= 3:
                 rows.append((parts[2].strip(), parts[0].strip(), parts[1].strip()))
-        pre = (prconfig.get("launchd.label_prefix", "") or "app.rizhi").strip(".")           # 日知自己装的定时任务的标签前缀
+        pre = (prconfig.get("launchd.label_prefix", "") or "app.dailypilot.full").strip(".")           # Daily Pilot 自己装的定时任务的标签前缀
         named = set(re.findall(r"(?:com|app)\.[A-Za-z0-9._\-]+", blob))
         toks = {t.lower() for t in re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}", blob)} - {"claude", "code", "codex", "launchd", "launchctl", "plist", "cron", "hook", "hooks"}
         mine = [r for r in rows if r[0].startswith(pre + ".") or r[0] in named]

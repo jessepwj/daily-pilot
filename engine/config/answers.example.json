@@ -1,0 +1,36 @@
+{
+  "_说明": "setup --answers 用的答案样例（虚构人物）。字段都可以不写（不写称呼就取系统用户名），其余不写就用缺省。密钥只写进 secrets.env。字段说明：daily-pilot full setup --help（Windows 用 daily-pilot full setup --help）",
+  "owner_name": "林知",
+  "owner_aliases": [
+    "小林"
+  ],
+  "owner_address": "",
+  "data_dir": "~/DailyPilotData/full",
+  "lines": [
+    "phone",
+    "app",
+    "calls"
+  ],
+  "notify": {
+    "kind": "file"
+  },
+  "asr_api_key": "REPLACE_ME",
+  "llm_auth": "login",
+  "devices": {
+    "main": {
+      "name": "我的手机",
+      "label": "REPLACE_ME-机型名",
+      "usb": "REPLACE_ME",
+      "ts_ip": "",
+      "lan": null,
+      "size": [
+        1080,
+        2400
+      ],
+      "suffix": "_main"
+    }
+  },
+  "default_device": "main",
+  "vault": "",
+  "web_remote": false
+}

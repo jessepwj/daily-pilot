@@ -1,9 +1,9 @@
-"""jobs：日知全部定时任务的清单（名字、属于哪条线、时刻或间隔、实际命令、互相的先后）。
+"""jobs：完整档全部定时任务的清单（名字、属于哪条线、时刻或间隔、实际命令、互相的先后）。
 
-定时任务只调 `python rizhi.py run <job>`（给人看的提示里按系统写 python3 / py -3，见 cli_python），这里的清单是唯一来源：
+定时任务只调 `<python> full.py run <job>`（人手动跑写 `daily-pilot full run <job>`），这里的清单是唯一来源：
   - macOS 的 launchd plist、Windows 的任务计划 XML 都从它渲染（见 launchd.py、winsched.py）；
-  - `rizhi.py run <job>` 靠它找到要执行的脚本和参数；
-  - `rizhi.py jobs`、`rizhi.py doctor` 靠它列任务、查先后关系。
+  - `daily-pilot full run <job>` 靠它找到要执行的脚本和参数；
+  - `daily-pilot full jobs`、`daily-pilot full doctor` 靠它列任务、查先后关系。
 
 时刻都从配置的 schedule 节读（缺省值 = 自用版现在的时刻，见 prconfig.DEFAULTS["schedule"]）。
 任务按配置里启用了哪几条线（lines.*）开关；某条线在这个系统上还不能跑（platforms 里没有当前系统）也算没启用，页面上画灰。
@@ -27,10 +27,10 @@ ALL_OS = ("macos", "windows", "linux")      # linux 不是正式支持的系统�
 PC_LINE_OS = ("macos", "windows")
 WECHAT_LINE_OS = ("macos", "windows")
 
-LINES = ("core", "web", "phone", "app", "glasses", "pc", "wechat", "update")
+LINES = ("core", "web", "phone", "app", "glasses", "pc", "wechat")
 PHONE_LINES = ("phone", "app", "glasses")        # 要有一台登记过的手机才有事可做的线
 LINE_TITLE = {"core": "整理（中午/凌晨两次）", "web": "本地网页", "phone": "手机线", "app": "手机端 App 线", "glasses": "眼镜线",
-              "pc": "电脑线", "wechat": "微信线", "update": "自动更新"}
+              "pc": "电脑线", "wechat": "微信线"}
 # 线名 → 配置里的开关键；core 和 web 没有开关，永远开着
 LINE_FLAG = {"phone": "lines.phone", "app": "lines.app", "glasses": "lines.glasses", "pc": "lines.pc", "wechat": "lines.wechat"}
 
@@ -52,7 +52,7 @@ class Trigger:
 
 @dataclass(frozen=True)
 class Job:
-    name: str                         # 唯一名字，也是 `rizhi.py run <name>` 的参数
+    name: str                         # 唯一名字，也是 `daily-pilot full run <name>` 的参数
     line: str                         # 属于哪条线（LINES）
     desc: str                         # 一句话说明
     script: str                       # 相对仓库根的脚本路径
@@ -232,9 +232,7 @@ def build_jobs(cfg) -> list:
             _cal(_hm(cfg, wx_s + "guard_night")), platforms=WECHAT_LINE_OS, role="watch", cycle="night", needs=("wxl-night",),
             selfuse="wxl-guard-night"))
 
-    # ---------------------------------------------------------------- 自动更新（update.auto 关着时不启用，见 job_state）
-    add(Job("update", "update", "每天检查日知有没有新版，有就更新、体检，不对自动退回并通知（rizhi.py update）", "rizhi.py", ("update", "--scheduled"),
-            _cal(_hm(cfg, "update.time"))))
+    # 完整档不自己更新：它是 Daily Pilot 的一部分，跟着 daily-pilot update 一起更新（更新完会对齐这里的定时任务，见 full.py after-update）
     return jobs
 
 
@@ -243,8 +241,6 @@ def job_state(cfg, job: Job, platform: str) -> JobState:
     flag = LINE_FLAG.get(job.line)
     if flag and not cfg.get(flag, False):
         return JobState(job, False, f"{flag} 没开")
-    if job.line == "update" and not cfg.get("update.auto", True):
-        return JobState(job, False, "update.auto 关着（自动更新已关；有新版时体检会提示，要更新手动 rizhi.py update）")
     if platform not in job.platforms:
         return JobState(job, False, f"{LINE_TITLE.get(job.line, job.line)}暂时不能在 {platform} 上跑（页面上画灰）")
     return JobState(job, True)
@@ -301,7 +297,7 @@ def cli_python() -> str:
 
 def command_text(job: Job, shown_python: str = "") -> str:
     """定时任务实际调用的命令，以及它最终执行的脚本命令。"""
-    return f"{shown_python or cli_python()} rizhi.py run {job.name}"
+    return f"{shown_python or cli_python()} full.py run {job.name}"
 
 
 def script_command_text(job: Job, shown_python: str = "") -> str:
@@ -356,7 +352,7 @@ def check_order(cfg, platform: str) -> list:
     return out
 
 
-# ============================================================================ 给 `rizhi.py jobs` 用的字典
+# ============================================================================ 给 `daily-pilot full jobs` 用的字典
 def job_record(st: JobState, shown_python: str = "") -> dict:
     j = st.job
     return {

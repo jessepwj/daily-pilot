@@ -326,7 +326,7 @@ def main():
             except Exception as e:  # noqa: BLE001
                 log(f"清理失败：{e}")
         if not rec.get("ok"):       # 任何一步没成（模型调用失败、摘要退成「未理解」、来源读失败）都不能让定时任务显示成功：status 和 doctor 看的就是退出码
-            log("本次没有全部成功（摘要不完整或来源读失败），退出码 1；原因看上面几行和 电脑/摘要 里的说明。模型调用失败多半是 claude 没登录：python3 rizhi.py doctor --live")
+            log("本次没有全部成功（摘要不完整或来源读失败），退出码 1；原因看上面几行和 电脑/摘要 里的说明。模型调用失败多半是 claude 没登录：daily-pilot full doctor --live")
             return 1
     return 0
 

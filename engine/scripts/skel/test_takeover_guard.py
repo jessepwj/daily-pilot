@@ -7,7 +7,7 @@
   3 第二个时刻（04:37）还没记号 → 不再送消息干等，直接保底开跑
   4 停在等会话回答、第二个时刻、送到后答题没进展 → 命令行从停下的那一步接着跑
   5 start：上一轮是保底代跑的（会话当时不在）→ 提醒先补查那一轮（10-24 加）
-  6 start 真开跑：代码目录有 rizhi.py 走 rizhi.py run，没有（只带了 scripts/ 的拷贝）直接起 run_understand.py；开跑后打印不报错（10-27 加：只带 scripts/ 的拷贝里 start 找不到 rizhi.py、又因 LABEL 没定义崩掉）
+  6 start 真开跑：有 full.py 且定时任务是完整档装的（有标记）走 full.py run，否则（手工装的 launchd、只带了 scripts/ 的拷贝）直接起 run_understand.py；开跑后打印不报错（10-27 加：只带 scripts/ 的拷贝里 start 找不到 full.py、又因 LABEL 没定义崩掉）
 全部在临时目录里跑；送消息、开跑、飞书、launchctl 都换成假的，不碰真会话和真时间线。
 """
 import datetime as dt
@@ -162,25 +162,30 @@ def main():
         out = buf.getvalue()
         check("start 打印提醒、照常写这一轮的接手记号", rc == 0 and "上一轮 2026-10-23 night 是保底代跑的" in out and os.path.exists(G.mark_path("2026-10-24", "noon")), out)
         check("start 连续多轮保底代跑时多打一行：连续几轮、要逐轮补查、agent_todo 积压要对照最新状态", "连续 3 轮都是保底代跑的" in out and "agent_todo" in out, out)
-        saved = (G.published, G.running, G.REPO, G.portable.spawn_detached)
+        saved = (G.published, G.running, G.REPO, G.portable.spawn_detached, G.prconfig.full_schedule_marker)
         cmds = []
         G.published, G.running = (lambda d, m: False), (lambda m: False)
         G.portable.spawn_detached = lambda cmd, **kw: cmds.append(cmd)
         try:
-            for has_entry in (True, False):
-                repo = os.path.join(tmp, f"repo{int(has_entry)}")
+            # 12-07：有 full.py 还不够，定时任务得是完整档装的（有标记）才走 full.py run；手工装 launchd 的机器照旧直接起 run_understand.py
+            for has_entry, has_mark in ((True, True), (True, False), (False, False)):
+                repo = os.path.join(tmp, f"repo{int(has_entry)}{int(has_mark)}")
                 os.makedirs(repo, exist_ok=True)
                 if has_entry:
-                    open(os.path.join(repo, "rizhi.py"), "w").close()
+                    open(os.path.join(repo, "full.py"), "w").close()
+                mark = os.path.join(repo, "full-schedule.json")
+                if has_mark:
+                    open(mark, "w").close()
+                G.prconfig.full_schedule_marker = lambda cfg=None, m=mark: m
                 G.REPO = repo
                 buf = io.StringIO()
                 with redirect_stdout(buf):
                     rc = G.cmd_start("2026-10-25", "noon")
-                want = "rizhi.py" if has_entry else "run_understand.py"
-                check(f"start 开跑：{'有' if has_entry else '没有'} rizhi.py → 起 {want}",
+                want = "full.py" if has_entry and has_mark else "run_understand.py"
+                check(f"start 开跑：{'有' if has_entry else '没有'} full.py、{'有' if has_mark else '没有'}完整档装任务的标记 → 起 {want}",
                       rc == 0 and cmds and os.path.basename(cmds[-1][1]) == want and "已开跑" in buf.getvalue(), (cmds[-1:], buf.getvalue()))
         finally:
-            G.published, G.running, G.REPO, G.portable.spawn_detached = saved
+            G.published, G.running, G.REPO, G.portable.spawn_detached, G.prconfig.full_schedule_marker = saved
 
         print("\n== 7 送消息超时（10-31 加：会话被停时 claude_send 挂满 180 秒，guard 崩掉、02:35 没保底开跑）")
         saved = (G.SEND, G.SESSION, G.subprocess.run)

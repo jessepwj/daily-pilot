@@ -105,7 +105,7 @@ class CommandsAndPaths(unittest.TestCase):
         ex = json.loads(read(_os.path.join(REPO, "config", "answers.example.json")))
         self.assertEqual(ex["_说明"], A.EXAMPLE["_说明"], "config/answers.example.json 和 setup --print-example 的说明保持一致")
         self.assertNotRegex(ex["_说明"], r"(?<![\w-])python rizhi\.py")
-        self.assertIn("python3 rizhi.py setup --help", ex["_说明"])
+        self.assertIn("daily-pilot full setup --help", ex["_说明"])
 
     def test_pcline_doctor_hint_uses_python3_or_py(self):
         src = read(_os.path.join(REPO, "pcline", "doctor.py"))

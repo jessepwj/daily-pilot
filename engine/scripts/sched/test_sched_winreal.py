@@ -41,7 +41,7 @@ class ConfigCarriedToTask(Base):
             args = root.findtext("t:Actions/t:Exec/t:Arguments", namespaces=NS)
             self.assertIn("--config " + winsched.quote_arg(cfg_path), args, j.name)
             self.assertTrue(args.endswith(f"run {j.name}"), args)
-            self.assertLess(args.index("--config"), args.index(" run "), "--config 是 rizhi.py 的全局选项，要写在子命令 run 前面")
+            self.assertLess(args.index("--config"), args.index(" run "), "--config 是 full.py 的全局选项，要写在子命令 run 前面")
 
     def test_no_config_option_when_none_given(self):
         ctx = mkctx(self.cfg, "windows")
@@ -70,10 +70,10 @@ class RemoveEndsRunningAndTidiesFolder(Base):
     def test_empty_folder_deleted_but_not_one_with_tasks_or_when_query_fails(self):
         empty = FakeRun({"schtasks /Query": (0, row("\\Microsoft\\Windows\\Foo"), "")})
         self.assertIn("已删除", winsched.after_remove(self.ctx, run=empty))
-        self.assertEqual(empty.calls[-1], ["schtasks", "/Delete", "/TN", "\\app.rizhi", "/F"])
-        busy = FakeRun({"schtasks /Query": (0, row("\\app.rizhi\\someone-elses-task"), "")})
+        self.assertEqual(empty.calls[-1], ["schtasks", "/Delete", "/TN", "\\app.dailypilot.full", "/F"])
+        busy = FakeRun({"schtasks /Query": (0, row("\\app.dailypilot.full\\someone-elses-task"), "")})
         self.assertEqual(winsched.after_remove(self.ctx, run=busy), "")
-        self.assertEqual([c[1] for c in busy.calls], ["/Query"], "里面还有任务（哪怕不是日知的）就不能删文件夹")
+        self.assertEqual([c[1] for c in busy.calls], ["/Query"], "里面还有任务（哪怕不是 Daily Pilot 的）就不能删文件夹")
         broken = FakeRun({"schtasks /Query": (1, "", "ERROR")})
         self.assertEqual(winsched.after_remove(self.ctx, run=broken), "")
         self.assertEqual([c[1] for c in broken.calls], ["/Query"], "查不出来里面有什么，也不删")
@@ -84,16 +84,16 @@ class RemoveEndsRunningAndTidiesFolder(Base):
 
         def query(argv):
             state["n"] += 1
-            return 0, (row("\\app.rizhi\\dispatch") + row("\\app.rizhi\\tl-serve") if state["n"] == 1 else ""), ""
+            return 0, (row("\\app.dailypilot.full\\dispatch") + row("\\app.dailypilot.full\\tl-serve") if state["n"] == 1 else ""), ""
         fake = FakeRun({"schtasks /Query": query})
         res = scheduler.remove(self.cfg, self.ctx, run=fake)
         self.assertEqual([r["action"] for r in res], ["remove", "remove", "cleanup"], res)
         self.assertTrue(all(r["ok"] for r in res))
-        self.assertEqual(fake.calls[-1], ["schtasks", "/Delete", "/TN", "\\app.rizhi", "/F"])
-        left = FakeRun({"schtasks /Query": (0, row("\\app.rizhi\\dispatch") + row("\\app.rizhi\\tl-serve"), "")})
+        self.assertEqual(fake.calls[-1], ["schtasks", "/Delete", "/TN", "\\app.dailypilot.full", "/F"])
+        left = FakeRun({"schtasks /Query": (0, row("\\app.dailypilot.full\\dispatch") + row("\\app.dailypilot.full\\tl-serve"), "")})
         res = scheduler.remove(self.cfg, self.ctx, only=["dispatch"], run=left)
         self.assertEqual([r["action"] for r in res], ["remove"])
-        self.assertFalse(any(c[:3] == ["schtasks", "/Delete", "/TN"] and c[3] == "\\app.rizhi" for c in left.calls))
+        self.assertFalse(any(c[:3] == ["schtasks", "/Delete", "/TN"] and c[3] == "\\app.dailypilot.full" for c in left.calls))
 
 
 class ResultText(Base):
@@ -109,7 +109,7 @@ class ResultText(Base):
         self.assertEqual(d(""), "")
 
     def test_status_marks_running(self):
-        fake = FakeRun({"schtasks /Query": (0, row("\\app.rizhi\\tl-serve", "Running", "267009") + row("\\app.rizhi\\dispatch"), "")})
+        fake = FakeRun({"schtasks /Query": (0, row("\\app.dailypilot.full\\tl-serve", "Running", "267009") + row("\\app.dailypilot.full\\dispatch"), "")})
         st = winsched.status([self.by["tl-serve"], self.by["dispatch"]], self.ctx, run=fake)
         self.assertTrue(st["tl-serve"]["running"])
         self.assertFalse(st["dispatch"]["running"])

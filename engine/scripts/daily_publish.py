@@ -180,7 +180,7 @@ def write_wiki(day, llm_md, stats_lines, base, answers, timeline_md="", skel=Non
             m = re.search(r"^created:\s*(\S+)", open(src, encoding="utf-8").read(), re.M)
             created = m.group(1) if m else now
             break
-    intro = ("> 由日知旧版 `daily.py` 生成（已退役）：手机全天录音转写（声纹标本人）、定位、应用类别时长、知识库里的微信账本。"
+    intro = ("> 由 Daily Pilot 旧版 `daily.py` 生成（已退役）：手机全天录音转写（声纹标本人）、定位、应用类别时长、知识库里的微信账本。"
              "转写有错字，说话人身份是推测；以「本人补充」为准。")
     if skel:
         intro = skel["intro"]

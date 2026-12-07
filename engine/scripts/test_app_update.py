@@ -1,7 +1,7 @@
-"""app.py update（电脑把新版 apk 推给手机、叫日知自己装）和 doctor 里「App 自检」那一行的离线测试：python3 scripts/test_app_update.py
+"""app.py update（电脑把新版 apk 推给手机、叫 Daily Pilot 自己装）和 doctor 里「App 自检」那一行的离线测试：python3 scripts/test_app_update.py
 不连手机：用一个假的 adb（状态存在临时 json 里），临时 HOME 和数据目录。有一项不对退出码 1。
 覆盖：从 apk 读版本（UTF-8 / UTF-16 两种字符串池、读不了退回文件名）、不比手机新就什么都不做、静默装上(0)、要主人点一下(10)、
-点了之后装上、日知拒绝(1)、系统失败(1)、小米偶发 Permission denied 重试、老版本退回 adb install -r、手机不在线、没装日知、--dry-run、包名不对。"""
+点了之后装上、Daily Pilot 拒绝(1)、系统失败(1)、小米偶发 Permission denied 重试、老版本退回 adb install -r、手机不在线、没装 Daily Pilot、--dry-run、包名不对。"""
 import contextlib
 import io
 import json
@@ -58,7 +58,7 @@ if cmd == "install":
     st.setdefault("installs", []).append(args[1:])
     if st.get("adb_install") == "fail":
         print("Performing Streamed Install\nFailure [INSTALL_FAILED_VERSION_DOWNGRADE]"); done(1)
-    st["installed"] = dict(apk_ver(), installer="app.rizhi.recorder"); print("Success"); done()
+    st["installed"] = dict(apk_ver(), installer="app.dailypilot.companion"); print("Success"); done()
 if cmd == "shell":
     sh = " ".join(args[1:])
     if sh.startswith("pm path"):
@@ -68,7 +68,7 @@ if cmd == "shell":
         print("Packages:")
         if st.get("installed"):
             i = st["installed"]
-            print("  Package [app.rizhi.recorder] (abc):\n    versionCode=%s minSdk=31 targetSdk=34\n    versionName=%s\n    installerPackageName=%s" % (i["code"], i["name"], i.get("installer") or "null"))
+            print("  Package [app.dailypilot.companion] (abc):\n    versionCode=%s minSdk=31 targetSdk=34\n    versionName=%s\n    installerPackageName=%s" % (i["code"], i["name"], i.get("installer") or "null"))
         done()
     if sh.startswith("rm -f"):
         st["files"] = {}; done()
@@ -89,7 +89,7 @@ if cmd == "shell":
         if method == "update_status":
             st["polls"] = st.get("polls", 0) + 1
             if st.get("mode") == "pending_tap" and st["polls"] >= 3 and (st.get("update_state") or {}).get("state") == "pending_user":
-                st["installed"] = dict(apk_ver(), installer="app.rizhi.recorder"); st["update_state"] = {"state": "installed"}
+                st["installed"] = dict(apk_ver(), installer="app.dailypilot.companion"); st["update_state"] = {"state": "installed"}
             bundle({"ok": True, "update": st.get("update_state")}); done()
         if method == "install_update":
             st.setdefault("calls", []).append(arg)
@@ -100,7 +100,7 @@ if cmd == "shell":
             if mode == "reject":
                 bundle({"ok": False, "error": "签名和现在装的不一致，不装"}); done()
             if mode == "silent":
-                st["installed"] = dict(apk_ver(), installer="app.rizhi.recorder"); st["update_state"] = {"state": "installed"}
+                st["installed"] = dict(apk_ver(), installer="app.dailypilot.companion"); st["update_state"] = {"state": "installed"}
             elif mode in ("pending", "pending_tap"):
                 st["update_state"] = {"state": "pending_user"}
             elif mode == "denied_once":
@@ -173,7 +173,7 @@ def make_axml(package, code, name, utf8=False):
     return struct.pack("<HHI", 3, 8, 8 + len(pool) + len(elem)) + pool + elem
 
 
-def make_apk(path, package="app.rizhi.recorder", code=3, name="0.2.1", utf8=False):
+def make_apk(path, package="app.dailypilot.companion", code=3, name="0.2.1", utf8=False):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("AndroidManifest.xml", make_axml(package, code, name, utf8))
         z.writestr("classes.dex", b"x" * 100)
@@ -194,7 +194,7 @@ with open(JUNK, "wb") as f:
 
 # ---------- 1. 从 apk 读版本 ----------
 v = app.apk_version(A3)
-check("读 apk：UTF-16 字符串池", (v["package"], v["code"], v["name"], v["source"]) == ("app.rizhi.recorder", 3, "0.2.1", "manifest"), v)
+check("读 apk：UTF-16 字符串池", (v["package"], v["code"], v["name"], v["source"]) == ("app.dailypilot.companion", 3, "0.2.1", "manifest"), v)
 v = app.apk_version(A2)
 check("读 apk：UTF-8 字符串池", (v["code"], v["name"], v["source"]) == (2, "0.2.0", "manifest"), v)
 v = app.apk_version(NAMED)
@@ -246,18 +246,18 @@ check("读不出版本：失败退出码 2，说清原因", code == 2 and "读�
 code, js, err, after = scenario(["--apk", os.path.join(APKS, "不存在.apk")])
 check("apk 不存在：失败", code == 2 and "找不到 apk" in err, (code, err))
 code, js, err, after = scenario(["--apk", OTHER])
-check("包名不是日知：失败退出码 1，不推", code == 1 and "不是日知" in err and not after.get("files"), (code, err))
+check("包名不是 Daily Pilot：失败退出码 1，不推", code == 1 and "不是 Daily Pilot" in err and not after.get("files"), (code, err))
 
 code, js, err, after = scenario(["--apk", A3], offline=True)
 check("手机不在线：失败退出码 2，说清楚，没推没装", code == 2 and "不在线" in err and "push" not in verbs(after), (code, err))
 code, js, err, after = scenario(["--apk", A3], installed=None)
-check("手机上没装日知：失败退出码 1，提示先 install", code == 1 and "还没装日知" in err, (code, err))
+check("手机上没装 Daily Pilot：失败退出码 1，提示先 install", code == 1 and "还没装 Daily Pilot" in err, (code, err))
 
 code, js, err, after = scenario(["--apk", A3])
 check("静默装上：退出码 0、silent=true", code == 0 and js.get("state") == "installed" and js.get("silent") is True and js["now"]["code"] == 3, (code, js, err))
 check("静默装上：apk 推到 App 自己的 files/update/，Ctl install_update 收到文件名", any(k.endswith("/files/update/update.apk") for k in (after.get("files") or {"x": 0})) or after.get("calls") == ["update.apk"], after.get("calls"))
 pushes = [a for a in after["log"] if a[:1] == ["push"] or a[2:3] == ["push"]]
-check("推送目标在 <包名>/files/update/ 下", pushes and "/app.rizhi.recorder/files/update/" in pushes[0][-1], pushes)
+check("推送目标在 <包名>/files/update/ 下", pushes and "/app.dailypilot.companion/files/update/" in pushes[0][-1], pushes)
 check("没有用 adb install（走 App 自己装）", not after.get("installs"))
 
 code, js, err, after = scenario(["--apk", A3, "--wait", "9"], mode="pending")
@@ -265,7 +265,7 @@ check("要主人点一下：退出码 10、waiting_user", code == 10 and js.get(
 code, js, err, after = scenario(["--apk", A3, "--wait", "30"], mode="pending_tap")
 check("要点、主人点了之后装上：退出码 0、silent=false", code == 0 and js.get("state") == "installed" and js.get("silent") is False, (code, js, err))
 code, js, err, after = scenario(["--apk", A3], mode="reject")
-check("日知拒绝（签名不同等）：退出码 1，原因带出来，推过去的文件被清掉", code == 1 and "签名和现在装的不一致" in err and js.get("state") == "rejected" and not after.get("files"), (code, js, err))
+check("Daily Pilot 拒绝（签名不同等）：退出码 1，原因带出来，推过去的文件被清掉", code == 1 and "签名和现在装的不一致" in err and js.get("state") == "rejected" and not after.get("files"), (code, js, err))
 code, js, err, after = scenario(["--apk", A3], mode="failed")
 check("系统安装失败：退出码 1，原因带出来", code == 1 and "INSUFFICIENT_STORAGE" in err and js.get("state") == "failed", (code, js, err))
 code, js, err, after = scenario(["--apk", A3, "--wait", "9"], mode="denied_once")
@@ -280,13 +280,13 @@ check("--dry-run：只说怎么做，不推不装", code == 0 and js.get("state"
 code, js, err, after = scenario(["--apk", A3], installed={"code": 1, "name": "0.1.0", "installer": None}, has_update=False)
 inst = after.get("installs") or []
 check("老版本退回 adb install -r：退出码 0、via=adb_install", code == 0 and js.get("via") == "adb_install" and js.get("state") == "installed", (code, js, err))
-check("退回路径带 -i 让日知成为安装来源", inst and inst[0][:3] == ["-r", "-i", "app.rizhi.recorder"], inst)
+check("退回路径带 -i 让 Daily Pilot 成为安装来源", inst and inst[0][:3] == ["-r", "-i", "app.dailypilot.companion"], inst)
 check("退回路径只提示主人在手机上点「继续安装」，电脑不替他点", "继续安装" in err and "电脑不替你点" in err and not any("input" in " ".join(map(str, a)) for a in after["log"]), err)
 check("没有往 App 的 update/ 里推文件", not after.get("calls") and "push" not in verbs(after))
 code, js, err, after = scenario(["--apk", A3], installed={"code": 1, "name": "0.1.0", "installer": None}, has_update=False, adb_install="fail")
 check("adb install 失败：退出码 1，带出系统原话", code == 1 and "INSTALL_FAILED_VERSION_DOWNGRADE" in err, (code, err))
 code, js, err, after = scenario(["--apk", A3], installed={"code": 1, "name": "0.1.0", "installer": None}, has_update=False,
-                                problems=[{"id": "perm_x", "level": "yellow", "text": "t", "fix_adb": "pm grant app.rizhi.recorder android.permission.RECORD_AUDIO"}])
+                                problems=[{"id": "perm_x", "level": "yellow", "text": "t", "fix_adb": "pm grant app.dailypilot.companion android.permission.RECORD_AUDIO"}])
 check("装完系统收走权限：自动跑 fix 补授，更新结果仍是 0 且 stdout 还是一份干净的 JSON",
       code == 0 and any(a[-1].startswith("pm grant") for a in after["log"] if a[:1] == ["shell"] or a[2:3] == ["shell"]) and js.get("state") == "installed", (code, err))
 

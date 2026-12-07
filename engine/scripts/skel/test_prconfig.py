@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_prconfig：集中配置模块 prconfig.py 的离线测试。全在临时目录和子进程里，不碰真实的数据目录、不写 ~/.config、不发消息。
-  一、缺省值是给新用户的：个人类的键为空/关，数据目录缺省 ~/rizhi-data，推送缺省 file，没有遗留主机逻辑，DEFAULTS 里没有任何人的路径/地址/ID，例子配置和骨架一致。
+  一、缺省值是给新用户的：个人类的键为空/关，数据目录缺省 ~/DailyPilotData/full，推送缺省 file，没有遗留主机逻辑，DEFAULTS 里没有任何人的路径/地址/ID，例子配置和骨架一致。
   二、合并顺序（缺省 < 仓库共享 < 本机 < PR_CONFIG < PR__ 环境变量 < 旧别名）、旧环境变量别名全部生效且名字真的在现有代码里出现。
   三、个人类键没配时 require() 抛 ConfigMissing（子进程里改 HOME）；数据目录和硬盘守卫（/Volumes/ 下才要求挂载点，普通目录存在或能建出来就行）。
   四、import prconfig 不碰网络、adb、磁盘，也不 import 本仓库别的模块。
@@ -91,13 +91,13 @@ def scrub_env(**extra):
 nh = mkcfg()
 check("一、没有遗留主机逻辑：prconfig 里没有 legacy_host，PR_LEGACY 设什么都不起作用",
       not hasattr(prconfig, "legacy_host") and mkcfg(env={"PR_LEGACY": "1"}).get("owner.name") == "" and mkcfg(env={"PR_LEGACY": "1"}).get("notify.kind") == "file")
-check("一、数据目录缺省 ~/rizhi-data（普通目录），不要求是挂载点", nh.get("paths.data_root") == "~/rizhi-data" and nh.path("paths.data_root") == os.path.join(nh.home, "rizhi-data") and nh.need_mount() is False)
+check("一、数据目录缺省 ~/DailyPilotData/full（普通目录），不要求是挂载点", nh.get("paths.data_root") == "~/DailyPilotData/full" and nh.path("paths.data_root") == os.path.join(nh.home, "DailyPilotData", "full") and nh.need_mount() is False)
 check("一、知识库缺省空，写回、日页、AI 代办这些依赖知识库或本人称谓的功能缺省关",
       nh.get("paths.vault") == "" and nh.get("features.writeback") is False and nh.get("features.wiki_daypage") is False and nh.get("features.ai_followup") is False and nh.get("features.vault_digest") is False)
 check("一、推送缺省 file（落在数据目录、网页看），飞书那几个键为空；网页缺省只在本机", nh.get("notify.kind") == "file" and nh.get("notify.lark.chat_id") == "" and nh.get("notify.lark.owner_open_id") == "" and nh.get("web.remote") is False)
 check("一、手机、电脑、微信、眼镜各线的缺省：只有手机线（含 App 和通话）开，其余关；没有手机清单时手机线画灰", nh.get("lines.phone") is True and nh.get("lines.pc") is False and nh.get("lines.wechat") is False and nh.get("lines.glasses") is False)
 empty_ok = all(prconfig._is_empty(nh.get(k)) or nh.get(k) is False or nh.get(k) == 0 for k in prconfig.PERSONAL if k != "paths.data_root")
-check("一、PERSONAL（个人类键）缺省都是同类型的空值（str '' / list [] / bool False / int 0）；数据目录除外（缺省 ~/rizhi-data，不是个人信息）",
+check("一、PERSONAL（个人类键）缺省都是同类型的空值（str '' / list [] / bool False / int 0）；数据目录除外（缺省 ~/DailyPilotData/full，不是个人信息）",
       empty_ok and all(nh.get(k) == prconfig._empty_like(prconfig._get_in(prconfig.DEFAULTS, k.split("."))) for k in prconfig.PERSONAL if k != "paths.data_root"))
 check("一、新用户 voice.others 缺省是 []（没有别人，句子行里只有本人分），算个人类键、show 里打码", nh.get("voice.others") == [] and nh.voice_slots() == [] and "voice.others" in prconfig.PERSONAL and "voice.others" in prconfig.MASK_ON_SHOW)
 blob_def = json.dumps(prconfig.DEFAULTS, ensure_ascii=False)
@@ -307,7 +307,7 @@ DEFAULTS_TOOLS = prconfig.DEFAULTS["tools"]
 home = os.path.join(TMP, "apihome")
 os.makedirs(os.path.join(home, "bin"), exist_ok=True)
 c = mkcfg(home=home, env={"PATH": os.path.join(home, "bin")})
-check("五、path() 展开 ~（用 Config 的 home，不是进程的）", c.path("tools.adb") == "" and N(c.path("paths.state_dir")) == N(home + "/.local/state/rizhi")
+check("五、path() 展开 ~（用 Config 的 home，不是进程的）", c.path("tools.adb") == "" and N(c.path("paths.state_dir")) == N(home + "/.local/state/daily-pilot-full")
       and N(mkcfg(home=home, files={"user": {"tools": {"adb": "~/mybin/adb"}}}).path("tools.adb")) == N(home + "/mybin/adb"))
 check("五、path() 的 {vault} 占位：vault 为空整个值作废返回 ''；设了就替换", mkcfg(home=home, env={"PR__BRIDGE__CLAUDE_SEND": "{vault}/scripts/claude_send.py"}).path("bridge.claude_send") == ""
       and N(mkcfg(home=home, env={"PR__BRIDGE__CLAUDE_SEND": "{vault}/scripts/claude_send.py", "PR__PATHS__VAULT": "/tmp/v"}).path("bridge.claude_send")) == N("/tmp/v/scripts/claude_send.py"))
@@ -435,8 +435,8 @@ dest = os.path.join(TMP, "init-out", "sub", "config.json")
 rc, out, err = cli("doctor", "--init", dest)
 ok_init = rc == 0 and os.path.isfile(dest)
 js = json.load(open(dest, encoding="utf-8")) if ok_init else {}
-check("五、doctor --init <路径>：写到指定路径（建父目录）、权限 600、JSON 合法、必填项（owner.name）是 REPLACE_ME、数据目录缺省 ~/rizhi-data、每个键带 _说明、里面没有林知的值",
-      ok_init and (os.name == "nt" or stat.S_IMODE(os.stat(dest).st_mode) == 0o600) and js["paths"]["data_root"] == "~/rizhi-data" and js["owner"]["name"] == "REPLACE_ME" and "_说明_data_root" in js["paths"]
+check("五、doctor --init <路径>：写到指定路径（建父目录）、权限 600、JSON 合法、必填项（owner.name）是 REPLACE_ME、数据目录缺省 ~/DailyPilotData/full、每个键带 _说明、里面没有林知的值",
+      ok_init and (os.name == "nt" or stat.S_IMODE(os.stat(dest).st_mode) == 0o600) and js["paths"]["data_root"] == "~/DailyPilotData/full" and js["owner"]["name"] == "REPLACE_ME" and "_说明_data_root" in js["paths"]
       and js["notify"]["kind"] == "file" and "林知" not in open(dest, encoding="utf-8").read() and "oc_" not in open(dest, encoding="utf-8").read(), f"rc={rc} {err[-300:]}")
 check("五、doctor --init 默认只写新人最小配置（没有 schedule、tools 这些段）", "schedule" not in js and "tools" not in js and "data_root" in js["paths"] and "owner" in js and "notify" in js and "lines" in js)
 check("五、doctor --init 没写到 HOME 下的 ~/.config", not os.path.exists(os.path.join(FAKE, ".config")))

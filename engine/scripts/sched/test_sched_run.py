@@ -67,7 +67,7 @@ class RunTest(unittest.TestCase):
         self.assertIn("参数: ['a', 'b']", out, "手动跑时输出回显到终端")
         log = self.log_text()
         self.assertIn("参数: ['a', 'b']", log)
-        self.assertIn("rizhi run t-hello", log)
+        self.assertIn("full run t-hello", log)
         self.assertIn("结束 rc=0", log)
         self.assertIn("PHONE_ID=main", log, "设备来自配置 devices.default")
         self.assertIn("UTF8=1", log)

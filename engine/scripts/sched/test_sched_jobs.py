@@ -9,7 +9,7 @@ from . import jobs as J
 from .testkit import REPO, Tmp, mkcfg
 
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selfuse_baseline.json")
-RIZHI_ONLY = {"update"}             # 日知才有的任务（自用版没有）：自动更新
+RIZHI_ONLY = set()                    # 完整档才有、自用版没有的任务（以前的自动更新 update 已去掉：跟着 Daily Pilot 更新）
 
 
 def trig_sig(tr):
@@ -69,7 +69,7 @@ class JobsTest(unittest.TestCase):
                 continue
             covered.add(j.name)
             if j.script != e["script"] or list(j.args) != e["args"]:
-                problems.append(f"{name}: 命令不同 自用版 {e['script']} {e['args']} / 日知 {j.script} {list(j.args)}")
+                problems.append(f"{name}: 命令不同 自用版 {e['script']} {e['args']} / Daily Pilot {j.script} {list(j.args)}")
             sig = trig_sig(j.trigger)
             want = base_sig(e)
             if name.startswith("wxl-night-retry"):                  # 自用版三个补跑（各一个时刻）合成了一个任务
@@ -81,7 +81,7 @@ class JobsTest(unittest.TestCase):
             if j.trigger.kind == "service":
                 want = {"keep_alive": True, "run_at_load": True}
             if sig != want:
-                problems.append(f"{name}: 触发不同 自用版 {want} / 日知 {sig}")
+                problems.append(f"{name}: 触发不同 自用版 {want} / Daily Pilot {sig}")
         extra = [j.name for j in self.jobs if j.name not in covered and j.name not in RIZHI_ONLY]
         self.assertEqual(problems, [], "\n".join(problems))
         self.assertEqual(extra, [], f"这些任务自用版没有（要么是新增的，要么基线过期）：{extra}")

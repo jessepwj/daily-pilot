@@ -5,7 +5,7 @@
   install_launchd.py uninstall              bootout 并删 plist
   install_launchd.py status
 
-任务清单和时刻来自 jobs.py（读 schedule.lines.wechat）。整套日知的定时任务统一由 `rizhi.py schedule install` 按配置生成，
+任务清单和时刻来自 jobs.py（读 schedule.lines.wechat）。整套 Daily Pilot 的定时任务统一由 `daily-pilot full schedule install` 按配置生成，
 这个文件是微信线单独装的备用入口（只在 macOS 上有用；没装微信线 wechat.mode 留空时拒绝安装）。
 
 launchd 的坑：直接用 python 起 py 脚本，不经 sh 外壳（文稿目录里的脚本经 /bin/bash 会被 macOS 隐私保护静默拦下）；PATH 里要有 node（claude 是 node 脚本）；
@@ -29,7 +29,7 @@ def agents_dir():
 
 
 def label(n):
-    return f"{prconfig.get('launchd.label_prefix', 'com.rizhi')}.wxl-{n}"
+    return f"{prconfig.get('launchd.label_prefix', 'app.dailypilot.full')}.wxl-{n}"
 
 
 def plist(job):
@@ -73,7 +73,7 @@ def main():
         print("微信线没装（wechat.mode 留空），不装定时任务。")
         return 2
     if sys.platform != "darwin" and not dry:
-        print("launchd 只有 macOS 有；别的平台用 rizhi.py schedule install。")
+        print("launchd 只有 macOS 有；别的平台用 daily-pilot full schedule install。")
         return 2
     uid = os.getuid() if hasattr(os, "getuid") else 0
     jobs = jobs_mod.jobs()

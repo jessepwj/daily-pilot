@@ -35,7 +35,7 @@ def _place_name(base, lat, lon, cache):
         url = "https://nominatim.openstreetmap.org/reverse?" + urllib.parse.urlencode(
             {"format": "jsonv2", "lat": lat, "lon": lon, "zoom": 17, "accept-language": "zh-CN"})
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "rizhi-personal-record/1.0 (self-hosted)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "daily-pilot-full/1.0 (self-hosted)"})
             d = json.loads(urllib.request.urlopen(req, timeout=20).read())
             a = d.get("address", {})
             parts = [a.get(k) for k in ("city", "district", "suburb", "road") if a.get(k)]

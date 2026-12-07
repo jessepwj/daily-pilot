@@ -7,16 +7,16 @@
     py -3 wechat_line\\windows\\prepare.py [--dir 运行目录] [--db-dir 微信数据目录\\db_storage]
 
 做了什么（每一步幂等，可重复跑）：
-  1. 把日知需要的三个上游文件（third_party\\wechat-decrypt 里的 config.py、key_scan_common.py、find_all_keys_windows.py）复制到运行目录；
-     缺省运行目录 %LOCALAPPDATA%\\rizhi\\wechat-decrypt。运行目录在仓库之外：密钥和配置不会混进仓库、不会被提交。
+  1. 把 Daily Pilot 需要的三个上游文件（third_party\\wechat-decrypt 里的 config.py、key_scan_common.py、find_all_keys_windows.py）复制到运行目录；
+     缺省运行目录 %LOCALAPPDATA%\\DailyPilot\\wechat-decrypt。运行目录在仓库之外：密钥和配置不会混进仓库、不会被提交。
   2. 在运行目录里建 .venv，装 requirements.txt 里的三个包（pycryptodome、zstandard、silk-python）。
   3. 找到微信账号的数据目录（...\\xwechat_files\\<账号>\\db_storage）写进运行目录的 config.json；找到多个账号时请用 --db-dir 指定。
   4. 取密钥（要求 Weixin.exe 正在运行并已登录），结果存成运行目录里的 all_keys.json。
   5. 自检：用 wechat_line\\remote_export.py 的 probe 模式数一遍联系人、密钥和库文件（不读聊天内容）。
-  6. 打印要写进日知配置的 wechat 节。
+  6. 打印要写进 Daily Pilot 配置的 wechat 节。
 
 没装的上游部分及原因：常驻服务（main.py、monitor.py、monitor_web.py：实时监听、网页和端口）、mcp_server.py（对话工具接口，要 mcp 包）、
-图片/语音转写/导出的各个脚本、macOS 和 Linux 的取密钥脚本——日知每天只读一次当天的聊天，不需要任何常驻进程或对外端口，装得越少越安全。
+图片/语音转写/导出的各个脚本、macOS 和 Linux 的取密钥脚本——Daily Pilot 每天只读一次当天的聊天，不需要任何常驻进程或对外端口，装得越少越安全。
 
 管理员权限：只有第 4 步（取密钥）要读 Weixin.exe 的进程内存。上游和原交付包都要求管理员 PowerShell；实际上同一个用户、同等权限的进程在不少机器上不用管理员也读得了。
 所以本脚本先用当前权限试，被拦（输出里有 Access denied / 无法打开进程，或一个密钥都没取到）再用「以管理员身份运行」的 PowerShell 重跑一次加 --force-keys。
@@ -57,7 +57,7 @@ def say(msg=""):
 def default_dir(env=None) -> str:
     env = env if env is not None else os.environ
     base = env.get("LOCALAPPDATA") or ntpath.join(os.path.expanduser("~"), "AppData", "Local")
-    return ntpath.join(base, "rizhi", "wechat-decrypt")
+    return ntpath.join(base, "DailyPilot", "wechat-decrypt")
 
 
 def is_windows() -> bool:
@@ -270,7 +270,7 @@ def main(argv=None) -> int:
         except Exception:  # noqa: BLE001
             pass
     ap = argparse.ArgumentParser(description="微信线 · Windows 上一步准备好（详见文件头）")
-    ap.add_argument("--dir", help="运行目录（缺省 %%LOCALAPPDATA%%\\rizhi\\wechat-decrypt）")
+    ap.add_argument("--dir", help="运行目录（缺省 %%LOCALAPPDATA%%\\DailyPilot\\wechat-decrypt）")
     ap.add_argument("--db-dir", help="微信账号的 db_storage 目录（找到多个账号时必须指定）")
     ap.add_argument("--remote", action="store_true", help="这台 Windows 是给 Mac 用 SSH 连的（只影响最后打印的配置片段）")
     ap.add_argument("--force-keys", action="store_true", help="已有 all_keys.json 也重新取密钥（微信升级、换号、重新登录后用）")
@@ -373,9 +373,9 @@ def main(argv=None) -> int:
             return 3
         say(f"自检通过：联系人 {p.get('contacts')} 个，会话 {p.get('sessions')} 个，消息库 {p.get('message_dbs')} 个，微信{'在' if p.get('weixin_running') else '没'}运行。")
 
-    say("\n准备好了。把下面这段合并进日知的配置（~/.config/personal-record/config.json；Windows 上在 %USERPROFILE%\\.config\\personal-record\\config.json）：")
+    say("\n准备好了。把下面这段合并进 Daily Pilot 的配置（~/.config/personal-record/config.json；Windows 上在 %USERPROFILE%\\.config\\personal-record\\config.json）：")
     say(config_snippet(dst, a.remote))
-    say("\n然后在日知那边跑：python wechat_line/run_line.py --check --live")
+    say("\n然后在 Daily Pilot 那边跑：python wechat_line/run_line.py --check --live")
     return 0
 
 

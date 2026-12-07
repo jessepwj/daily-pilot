@@ -142,7 +142,7 @@ class SetupTest(unittest.TestCase):
         scripted = iter(["林知", "", "phone, app", "lark", "default", "oc_demo", "ou_demo"])
         ans = A.interactive(ask=lambda prompt: next(scripted), ask_secret=lambda prompt: "sk-typed")
         self.assertEqual(ans["owner_name"], "林知")
-        self.assertEqual(ans["data_dir"], "~/rizhi-data")
+        self.assertEqual(ans["data_dir"], "~/DailyPilotData/full")
         self.assertEqual(ans["lines"], ["phone", "app"])
         self.assertEqual(ans["notify"]["lark"]["chat_id"], "oc_demo")
         self.assertEqual(ans["asr_api_key"], "sk-typed")
@@ -153,7 +153,7 @@ class SetupTest(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             ex = json.load(f)
         self.assertEqual({k: v for k, v in ex.items() if k != "_说明"}, {k: v for k, v in A.EXAMPLE.items() if k != "_说明"},
-                         "config/answers.example.json 要和 python rizhi.py setup --print-example 一致（改 answers.py 的 EXAMPLE 后重新生成）")
+                         "config/answers.example.json 要和 daily-pilot full setup --print-example 一致（改 answers.py 的 EXAMPLE 后重新生成）")
         ex = {k: v for k, v in ex.items() if k != "_说明"}
         ex["asr_api_key"] = "sk-x"
         ex["devices"]["main"]["label"] = "demo-phone"

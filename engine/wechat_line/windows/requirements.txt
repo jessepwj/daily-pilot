@@ -1,4 +1,4 @@
-# 微信线在 Windows 上只需要这三个包（上游 requirements.txt 里的 mcp 日知用不到，不装）。
+# 微信线在 Windows 上只需要这三个包（上游 requirements.txt 里的 mcp Daily Pilot 用不到，不装）。
 # silk-python 的 import 名是 pysilk；PyPI 上直接叫 pysilk 的是一个空包，不要装。
 pycryptodome>=3.19,<4
 zstandard>=0.22,<1
