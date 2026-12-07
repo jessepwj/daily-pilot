@@ -18,7 +18,7 @@ description: 每天把用户的一天整理成一篇连环画，并记下待办�
 
 ## 一、每天整理（四步）
 
-先看一眼这台电脑用的是哪一档：`daily-pilot tier --json`。`current` 是 `full`（完整档）的电脑，每天中午和凌晨由完整档自己整理、写回知识库，**你不用做下面四步**，用户问起就看 `daily-pilot full status --json`，查过去的事照第三节。`current` 是 `simple` 才照下面做。
+先看一眼这台电脑用的是哪一档：`daily-pilot tier --json`。`current` 是 `full`（完整档）的电脑，每天中午和凌晨由完整档自己整理、写回知识库，**你不用做下面四步**：接手那两轮、查过去的事、重出某一天、处理反馈，照同目录 `references/full/organizing.md`（完整档的整理手册，细节在同目录其他几页）；用户随口问一句就看 `daily-pilot full status --json`。`current` 是 `simple` 才照下面做。
 
 ### 第 1 步：把今天的内容收齐
 ```bash
