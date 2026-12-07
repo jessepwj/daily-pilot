@@ -18,13 +18,13 @@ from daily_pilot import REPO_ROOT
 
 ENGINE = REPO_ROOT / "engine"
 ENTRY = ENGINE / "full.py"
-NOT_HERE = ("这份 Daily Pilot 用不了完整档：完整档要用 git 克隆装的 Daily Pilot（压缩包装的更新时会整个换掉程序目录，完整档自己的文件留不住）。"
+NOT_HERE = ("这份 Daily Pilot 用不了完整档：完整档要用 git 克隆装的 Daily Pilot（压缩包装的只更新简单档的程序，完整档那份 engine/ 跟不上）。"
             "简单档照常能用；要完整档，按 README「两档」一节用 git clone 重新装一份。")
 
 
 def available() -> bool:
-    """Only in a git clone: a zip install's update replaces the program folders wholesale, and the full tier keeps
-    files of its own under engine/ that must not be wiped (see docs/full/README.md)."""
+    """Only in a git clone: a zip install's update replaces only the simple tier's folders, so engine/ would fall
+    behind the rest (and the full tier keeps files of its own there that a wholesale replace would wipe)."""
     return ENTRY.is_file() and (REPO_ROOT / ".git").exists()
 
 

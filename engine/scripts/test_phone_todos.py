@@ -109,6 +109,19 @@ check("……手机下一份单子里它回到「我要做」", next(t for t in 
 rows = [json.loads(x) for x in open(found[0], encoding="utf-8")]
 check("反馈记成网页标签同款（source=web、via=phone），learn 不再调模型", all(r["source"] == "web" and r.get("via") == "phone" for r in rows), rows[-1])
 
+# 复核第三轮：「在等别人」点错了撤回；关掉之后又追加的说明行不改「谁关的」；坏了的小账本也不当空账本
+T.apply([{"mark": "m11", "id": "L1", "action": "wait", "at": now_ms + 25}, {"mark": "m12", "id": "L1", "action": "open", "at": now_ms + 26}])
+check("「在等别人」撤回：回到 open", {x["id"]: x for x in L.load(LEDGER)["items"]}["L1"]["status"] == "open")
+led = L.load(LEDGER)
+for x in led["items"]:
+    if x["id"] == "L6":
+        x["status"], x["closed"] = "done", today.isoformat()
+        x["history"] += [{"status": "done", "mode": "web", "by": "本人（网页）", "note": "本人标了已办"},
+                         {"status": "done", "mode": "close_review", "note": "待确认关账撤回：已经不是挂着的了"}]
+L.save(led, LEDGER)
+rc = {t["id"]: t for t in T.export()["recent_closed"]}
+check("关掉以后追加的说明行不改「谁关的」", rc["L6"]["how"] == "user" and "已办" in rc["L6"]["why"], rc["L6"])
+
 mt = os.path.getmtime(LEDGER)
 T.apply([{"mark": "m9", "id": "NOPE2", "action": "done", "at": now_ms + 30}])
 check("什么都没改：账本不重写", os.path.getmtime(LEDGER) == mt)
@@ -122,9 +135,11 @@ except T.LedgerUnreadable:
     check("账本不见了：不导出（免得把手机上的单子清空）", True)
 r = T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])
 check("账本不见了：勾选不写、不算用过（下次再用）", r.get("ok") is False and "m10" not in T._load_state()["applied"] and not os.path.exists(LEDGER), r)
-open(LEDGER, "w", encoding="utf-8").write(json.dumps({"items": [], "pad": "x" * 3000}))
+open(LEDGER, "w", encoding="utf-8").write(good[:len(good) // 3])
 r = T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])
-check("账本读出来是空的、文件却不小：不动", r.get("ok") is False and json.load(open(LEDGER, encoding="utf-8"))["pad"], r)
+check("账本坏了（截断）：读出来是空的也不当空账本，不动", r.get("ok") is False and open(LEDGER, encoding="utf-8").read() == good[:len(good) // 3], r)
+open(LEDGER, "w", encoding="utf-8").write(json.dumps({"items": []}))
+check("真的是一本空账：照常导出（空单）", T.export()["items"] == [])
 open(LEDGER, "w", encoding="utf-8").write(good)
 check("账本回来以后那一下照用", T.apply([{"mark": "m10", "id": "L1", "action": "done", "at": now_ms + 40}])["applied"] == ["m10"])
 

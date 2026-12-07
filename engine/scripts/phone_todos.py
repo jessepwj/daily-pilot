@@ -32,7 +32,7 @@ MARKS_REL = "todo/marks.jsonl"
 KEEP_MARKS = 2000              # 记住多少个用过的勾选编号（手机那边看见自己的编号在 marks_applied 里才删）
 STATE_ORDER = {"maybe": 0, "open": 1, "waiting": 2, "ai": 3}
 TAGS = {"done": "已办", "drop": "不用做了", "wait": "还在等"}
-ACTION_CN = {"done": "办了", "drop": "不用做了", "wait": "还在等", "open": "重新打开", "undo": "撤销"}
+ACTION_CN = {"done": "办了", "drop": "不用做了", "wait": "还在等", "open": "还没 / 放回单子", "undo": "撤销"}
 
 
 def enabled():
@@ -89,14 +89,13 @@ def _how(h):
 
 
 def _closing(item):
-    """关掉它的那笔历史，和关之前是什么状态（撤销回到它；没有记录就当 open）。"""
+    """关掉它的那笔历史（末尾连着的「已关」那几行里最早的一行：后面追加的说明不算谁关的），和关之前是什么状态（撤销回到它；没有记录就当 open）。"""
     hist = [h for h in item.get("history") or [] if isinstance(h, dict)]
-    last = next((h for h in reversed(hist) if h.get("status") in ("done", "dropped")), hist[-1] if hist else {})
-    before = "open"
-    for h in reversed(hist[:hist.index(last)] if last in hist else hist):
-        if h.get("status") in ("open", "waiting"):
-            before = h["status"]
-            break
+    i = len(hist)
+    while i and hist[i - 1].get("status") in ("done", "dropped"):
+        i -= 1
+    last = hist[i] if i < len(hist) else (hist[-1] if hist else {})
+    before = next((h["status"] for h in reversed(hist[:i]) if h.get("status") in ("open", "waiting")), "open")
     return last, before
 
 
@@ -124,9 +123,28 @@ def _load_ledger():
         led = L.load()
     except Exception as e:  # noqa: BLE001
         raise LedgerUnreadable(f"账本读不出来：{type(e).__name__}: {e}")
-    if not led.get("items") and os.path.getsize(p) > 2000:
-        raise LedgerUnreadable(f"账本读出来是空的，文件却不小（{p}），先不动")
+    if not led.get("items") and not _really_empty(p):
+        raise LedgerUnreadable(f"账本读出来是空的，文件里却不是一本空账（{p}，坏了？），先不动")
     return led
+
+
+def _really_empty(p):
+    """读出来没有条目时，看文件本身：旧格式是一个带 items 列表的 JSON，新格式（.jsonl）除了第一行 _meta 没有别的行。"""
+    try:
+        text = open(p, encoding="utf-8").read()
+    except OSError:
+        return False
+    if p.endswith(".jsonl"):
+        rows = [ln for ln in text.splitlines() if ln.strip()]
+        try:
+            return all("_meta" in json.loads(ln) for ln in rows)
+        except (ValueError, TypeError):
+            return False
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(d, dict) and d.get("items") == []
 
 
 def export(today=None, ledger=None):
@@ -226,14 +244,17 @@ def _plan(item, action, before_by_phone):
     if action in TAGS:
         return TAGS[action], None, ""
     if action == "undo":
-        if before_by_phone:
-            return "撤销", before_by_phone, ""
-        return ("撤销", _closing(item)[1], "") if closed else None        # 整理、自动收起、网页关的，手机上「撤销」= 放回单子
-    if action == "open":
         if closed:
-            return "撤销", "open", ""
+            last, before = _closing(item)
+            if before_by_phone and str(last.get("id") or "").startswith("phone-"):
+                before = before_by_phone                   # 是手机上关的：回到手机上点之前
+            return "撤销", before, ""                        # 谁关的都行：手机上「撤销」= 放回单子
+        return ("撤销", before_by_phone, "") if before_by_phone and before_by_phone != st else None
+    if action == "open":
+        if closed or st == "waiting":
+            return "撤销", "open", ""                        # 放回单子；「在等别人」点错了撤回 = 回到我要做
         if isinstance(item.get("close_proposal"), dict):
-            return "写一句", None, "还没办完（手机上点了「还没」）"           # 「看起来办完了」本人说还没
+            return "写一句", None, "还没办完"                 # 「看起来办完了」本人说还没
         return None
     return None
 
@@ -276,7 +297,7 @@ def apply(marks):
             rec = {"id": f"phone-{mark}", "at": at, "day": day, "tag": tag, "ledger_id": lid, "text": item.get("text", ""),
                    "who": "", "note": note, "created": False, "prev_status": before, "src": "phone"}
             if tag == "撤销":
-                rec.update(restore_status=restore, undo_tag="手机上点的")
+                rec.update(restore_status=restore, undo_tag="已办" if before == "done" else "不用做了" if before == "dropped" else "还在等" if before == "waiting" else "")
             L.append_web_tag(rec)                           # 先记标签（发布前 reapply_web 照它补），再改账本
             L.web_apply(led, rec)
             if tag == "写一句" and isinstance(item.get("close_proposal"), dict):
@@ -338,6 +359,15 @@ def _push():
                "print(json.dumps(push_todos(get_vault_dir(), allow_adb=True), ensure_ascii=False, default=str))")
 
 
+def _adb_device():
+    """有没有一部手机挂在 adb 上（数据线或无线调试）：局域网通道不通时，送待办还能走它。"""
+    try:
+        p = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(ln.strip().endswith("\tdevice") for ln in p.stdout.splitlines()[1:])
+
+
 def sync():
     if not enabled():
         return {"ok": True, "skipped": "phone_todos.enabled 关着"}
@@ -356,8 +386,8 @@ def sync():
     if res["applied"]:
         rev = export()["rev"]
     out = {"ok": True, "marks": pulled, "applied": len(res["applied"]), "changed": res["changed"], "not_found": res["not_found"]}
-    if pulled == "failed" and not res["applied"]:
-        out["pushed"] = {"ok": False, "skipped": "手机这会儿连不上，下次再送"}     # 连不上就不白试一遍送
+    if pulled == "failed" and not res["applied"] and not _adb_device():
+        out["pushed"] = {"ok": False, "skipped": "手机这会儿连不上，下次再送"}     # 局域网通道和数据线都没有：不白试一遍送
         return out
     if res["applied"] or res["already_known"] or rev != st.get("pushed_rev") or st.get("push_pending"):
         out["pushed"] = _push()

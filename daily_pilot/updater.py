@@ -65,15 +65,37 @@ def _is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
-def _run_git(args: list[str], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
+def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:     # a slow network or no git: a failed step, not a crash
+        return subprocess.CompletedProcess(["git", *args], 124, "", f"git {' '.join(args[:2])} 没完成：{exc}")
+
+
+def _fetch() -> subprocess.CompletedProcess[str]:
+    """origin first; a GitHub origin that cannot be reached is tried again through the mirrors (as downloads are)."""
+    res = _run_git(["fetch", "--tags", "origin"], timeout=120)
+    if res.returncode == 0:
+        return res
+    url = _run_git(["remote", "get-url", "origin"]).stdout.strip()
+    if url.startswith("git@github.com:"):
+        url = "https://github.com/" + url.split(":", 1)[1]
+    if not url.startswith("https://github.com/"):
+        return res
+    from daily_pilot.net import github_mirrors
+
+    for m in github_mirrors():
+        alt = _run_git(["fetch", m + url, "+refs/tags/*:refs/tags/*"], timeout=120)
+        if alt.returncode == 0:
+            return alt
+    return res
 
 
 def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
@@ -87,21 +109,32 @@ def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
     paths = []
     for ln in lines:
         code, path = ln[:2], ln[3:].strip().strip('"')
-        if not path or "->" in path or code.strip() not in ("M", "??"):
+        if not path or "->" in path or code.strip() not in ("M", "??", "D"):
             return None
         want = _run_git(["rev-parse", "-q", "--verify", f"{tag}:{path}"])
-        have = _run_git(["hash-object", "--", path])
-        if want.returncode != 0 or have.returncode != 0 or want.stdout.strip() != have.stdout.strip():
-            return None
+        if code.strip() == "D":            # gone here and not in that release either: the update removed it
+            if want.returncode == 0:
+                return None
+        else:
+            have = _run_git(["hash-object", "--", path])
+            if want.returncode != 0 or have.returncode != 0 or want.stdout.strip() != have.stdout.strip():
+                return None
         paths.append(path)
     return paths
 
 
 def _update_code_git(target_tag: str = "") -> dict[str, Any]:
     head_before = _run_git(["rev-parse", "HEAD"]).stdout.strip()
-    fetch = _run_git(["fetch", "--tags", "origin"])
+    fetch = _fetch()
     if fetch.returncode != 0:
         return {"ok": False, "method": "git", "error": fetch.stderr.strip(), "head_before": head_before}
+    ref = target_tag or "origin/main"
+    # nothing is touched unless the move is a plain step forward to something that is here
+    if _run_git(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]).returncode != 0:
+        return {"ok": False, "method": "git", "error": f"取不到 {ref}（网络或仓库地址的问题），这次没更新", "head_before": head_before}
+    if _run_git(["merge-base", "--is-ancestor", "HEAD", ref]).returncode != 0:
+        return {"ok": False, "method": "git", "blocked": True, "head_before": head_before,
+                "error": f"这份代码不在 {ref} 的来路上（自己提交过东西或换过分支），没法直接往前走，已停下。"}
     status = _run_git(["status", "--porcelain", "--untracked-files=all"])
     if status.returncode != 0:
         return {"ok": False, "method": "git", "error": status.stderr.strip()}
@@ -115,7 +148,7 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
                 "blocked": True,
                 "error": "工作区存在未提交改动，已阻止覆盖。请先提交/暂存或使用干净安装目录。",
             }
-        tracked = [p for ln, p in zip(lines, ours) if ln[:2].strip() == "M"]
+        tracked = [p for ln, p in zip(lines, ours) if ln[:2].strip() in ("M", "D")]
         if tracked:
             _run_git(["checkout", "--", *tracked])
         for ln, p in zip(lines, ours):
@@ -125,10 +158,6 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
                 except OSError:
                     pass
 
-    if target_tag:
-        ref = target_tag
-    else:
-        ref = "origin/main"
     merge = _run_git(["merge", "--ff-only", ref])
     if merge.returncode != 0:
         return {

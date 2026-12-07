@@ -182,12 +182,14 @@ def test_a_clone_left_behind_by_the_old_tarball_update_moves_on_with_git(tmp_pat
     (clone / "a.py").write_text("two\n"); (clone / "new.py").write_text("new\n")       # what the tarball update to 1.7.0 left
 
     orig = updater._run_git
-    monkeypatch.setattr(updater, "_run_git", lambda args, cwd=clone: orig(args, cwd=clone))
+    monkeypatch.setattr(updater, "_run_git", lambda args, cwd=clone, timeout=60: orig(args, cwd=clone, timeout=timeout))
     monkeypatch.setattr(updater, "REPO_ROOT", clone)
     monkeypatch.setattr(updater, "__version__", "1.7.0")
     (clone / "mine.txt").write_text("my own note\n")
     assert updater._update_code_git("v1.7.1").get("blocked")                            # something of the person's: stop
     (clone / "mine.txt").unlink()
+    res = updater._update_code_git("v9.9.9")                                          # a release that is not there: nothing touched
+    assert not res["ok"] and (clone / "new.py").is_file() and (clone / "a.py").read_text() == "two\n"
     res = updater._update_code_git("v1.7.1")
     assert res["ok"] and res["changed"] and (clone / "a.py").read_text() == "three\n"
     assert _git(clone, "status", "--porcelain") == ""
