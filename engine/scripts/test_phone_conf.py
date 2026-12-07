@@ -71,7 +71,7 @@ check("authority 缺省 = 包名 + .ctl", PC.app_authority() == "app.dailypilot.
 check("手机上文件目录缺省", PC.app_files_dir() == "/sdcard/Android/data/app.dailypilot.companion/files", PC.app_files_dir())
 check("拉起广播 action = 包名 + .RELAUNCH", PC.app_action("RELAUNCH") == "app.dailypilot.companion.RELAUNCH", PC.app_action("RELAUNCH"))
 check("日志文件名缺省 glasscam.log（App 沿用旧名）", PC.app_log_name() == "glasscam.log")
-check("App 源码目录是仓库里的 android/glasscam（绝对路径）", os.path.isabs(PC.app_source_dir()) and PC.app_source_dir().replace("\\", "/").endswith("android/glasscam"), PC.app_source_dir())
+check("App 源码目录缺省是 Daily Pilot 的伴侣 App（绝对路径）", os.path.isabs(PC.app_source_dir()) and PC.app_source_dir().replace("\\", "/").endswith("apps/android-companion"), PC.app_source_dir())
 o = lambda: (PC.app_package(), PC.app_authority(), PC.app_files_dir(), PC.app_action("Tick"))
 check("包名改配置后，authority、目录、action 跟着变", with_cfg({"PR__PHONE__APP_PACKAGE": "com.example.rec"}, o) ==
       ("com.example.rec", "com.example.rec.ctl", "/sdcard/Android/data/com.example.rec/files", "com.example.rec.Tick"), with_cfg({"PR__PHONE__APP_PACKAGE": "com.example.rec"}, o))
