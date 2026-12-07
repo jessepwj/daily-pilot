@@ -75,13 +75,15 @@ def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 300) -> su
             encoding="utf-8",          # paths come back as UTF-8 (quotepath off), whatever the system's code page
             errors="replace",
             timeout=timeout,
+            env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},     # messages in English: _UNREACHABLE reads them
         )
     except (subprocess.TimeoutExpired, OSError) as exc:     # a slow network or no git: a failed step, not a crash
         return subprocess.CompletedProcess(["git", *args], 124, "", f"git {' '.join(args[:2])} 没完成：{exc}")
 
 
-_UNREACHABLE = ("could not resolve host", "unable to access", "timed out", "没完成", "failed to connect", "connection reset",
-                "connection refused", "could not read from remote", "ssl", "early eof")
+# GitHub could not be reached at all (not: it answered with an error, or its certificate looked wrong)
+_UNREACHABLE = ("could not resolve host", "failed to connect", "could not connect", "timed out", "没完成", "connection reset",
+                "connection refused", "connection closed", "recv failure", "ssl_error_syscall", "early eof", "operation too slow")
 
 
 def _fetch(target_tag: str = "") -> tuple[subprocess.CompletedProcess[str], str]:
@@ -102,6 +104,11 @@ def _fetch(target_tag: str = "") -> tuple[subprocess.CompletedProcess[str], str]
         _run_git(["update-ref", "-d", local])
         alt = _run_git(["fetch", "--no-tags", m + url, f"refs/tags/{target_tag}:{local}"], timeout=120)
         if alt.returncode == 0:
+            # the release running now as well, if this clone does not have its tag (only created, never overwritten):
+            # telling apart what an old tarball update left needs it
+            cur = f"v{__version__}"
+            if _run_git(["rev-parse", "-q", "--verify", f"refs/tags/{cur}"]).returncode != 0:
+                _run_git(["fetch", "--no-tags", m + url, f"refs/tags/{cur}:refs/tags/{cur}"], timeout=120)
             return alt, local
     return res, ""
 
@@ -119,11 +126,12 @@ def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
         code, path = ln[:2], ln[3:].strip().strip('"')
         if not path or "->" in path or code not in (" M", "??", " D"):
             return None
-        want = _run_git(["rev-parse", "-q", "--verify", f"{tag}:{path}"])
         if code == " D":                   # gone here (not staged) and not in that release either: the update removed it
-            if want.returncode != 1:       # 1 = "no such path in that release"; anything else is not sure enough
+            listed = _run_git(["ls-tree", "--name-only", tag, "--", path])
+            if listed.returncode != 0 or listed.stdout.strip():      # in that release, or cannot tell: not ours
                 return None
         else:
+            want = _run_git(["rev-parse", "-q", "--verify", f"{tag}:{path}"])
             have = _run_git(["hash-object", "--", path])
             if want.returncode != 0 or have.returncode != 0 or want.stdout.strip() != have.stdout.strip():
                 return None
@@ -180,6 +188,11 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
             "head_before": head_before,
         }
     head_after = _run_git(["rev-parse", "HEAD"]).stdout.strip()
+    if mirrored:                       # keep the release's tag like a normal fetch would (created only, never moved)
+        sha = _run_git(["rev-parse", f"{mirrored}^{{commit}}"]).stdout.strip()
+        if sha and target_tag:
+            _run_git(["update-ref", f"refs/tags/{target_tag}", sha, ""])
+        _run_git(["update-ref", "-d", mirrored])
     return {
         "ok": True,
         "method": "git",
