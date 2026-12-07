@@ -462,7 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
     tier_set.add_argument("value", choices=["auto", "simple", "full"])
 
     # --- full tier (engine/full.py; main() hands everything after "full" to it untouched) ---
-    sub.add_parser("full", help="完整档：手机全天录音、电脑、微信、通话每天整理两次（daily-pilot full --help 看它的命令）", add_help=False)
+    sp_full = sub.add_parser("full", help="完整档：手机全天录音、电脑、微信、通话每天整理两次（daily-pilot full --help 看它的命令）", add_help=False)
+    sp_full.add_argument("rest", nargs=argparse.REMAINDER)
 
     # --- check-update (fast Ego-style check shortcut) ---
     sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本，不自动更新")

@@ -511,8 +511,8 @@
     "app_files_dir": "",
     "_说明_app_log_name": "App 在 files/ 下写的运行日志文件名。",
     "app_log_name": "glasscam.log",
-    "_说明_app_source_dir": "仓库里 App 源码目录（相对仓库根），app.py install 编译安装用。",
-    "app_source_dir": "android/glasscam",
+    "_说明_app_source_dir": "App 源码目录（相对 engine/）。里面有 deploy.sh 时 app.py install 用它编译安装；没有（Daily Pilot 自带的伴侣 App）就交给 daily-pilot phone setup。",
+    "app_source_dir": "../apps/android-companion",
     "connect": {
       "_说明_order": "连手机的方式和先后：usb（插线）、lan（同一局域网的无线调试）、tailscale（私网）。缺省 usb 然后 lan。",
       "order": [

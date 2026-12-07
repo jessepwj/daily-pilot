@@ -48,3 +48,7 @@ Thumbs.db
 /engine/scripts/skel/writeback_map.json
 /engine/scripts/skel/rules_learned.md
 /engine/config/personal-record.json
+# Not shipped: the upstream WeChat decryption tool (its repository was taken down by a DMCA notice) and the
+# author's own Windows kit. The full tier's WeChat line takes its three key files from daily_pilot/wechat/_keyscan.
+/engine/third_party/wechat-decrypt/
+/engine/third_party/wechat-kit-scripts/

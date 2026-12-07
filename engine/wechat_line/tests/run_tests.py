@@ -24,8 +24,8 @@ def main(argv):
     for f in sorted(HERE.glob("test_*.py")):
         if names and not any(n in f.stem for n in names):
             continue
-        if f.stem == "test_prepare" and not (HERE.parent.parent / "third_party" / "wechat-decrypt").is_dir():
-            print("跳过 test_prepare：Windows 准备脚本要仓库根的 third_party/wechat-decrypt，这个目录布局里没有（只在 Daily Pilot 仓库里跑）")
+        if f.stem == "test_prepare" and not any((d / "find_all_keys_windows.py").is_file() for d in (HERE.parent.parent.parent / "daily_pilot" / "wechat" / "_keyscan", HERE.parent.parent / "third_party" / "wechat-decrypt")):
+            print("跳过 test_prepare：Windows 准备脚本要 Daily Pilot 自带的取密钥文件（daily_pilot/wechat/_keyscan），这个目录布局里没有")
             continue
         suite.addTests(unittest.defaultTestLoader.loadTestsFromName(f.stem))
     res = unittest.TextTestRunner(verbosity=2 if verbose else 1).run(suite)

@@ -7,7 +7,7 @@
     py -3 wechat_line\\windows\\prepare.py [--dir 运行目录] [--db-dir 微信数据目录\\db_storage]
 
 做了什么（每一步幂等，可重复跑）：
-  1. 把 Daily Pilot 需要的三个上游文件（third_party\\wechat-decrypt 里的 config.py、key_scan_common.py、find_all_keys_windows.py）复制到运行目录；
+  1. 把取密钥要用的三个文件（Daily Pilot 自带的 daily_pilot\\wechat\\_keyscan 里的 config.py、key_scan_common.py、find_all_keys_windows.py）复制到运行目录；
      缺省运行目录 %LOCALAPPDATA%\\DailyPilot\\wechat-decrypt。运行目录在仓库之外：密钥和配置不会混进仓库、不会被提交。
   2. 在运行目录里建 .venv，装 requirements.txt 里的三个包（pycryptodome、zstandard、silk-python）。
   3. 找到微信账号的数据目录（...\\xwechat_files\\<账号>\\db_storage）写进运行目录的 config.json；找到多个账号时请用 --db-dir 指定。
@@ -42,7 +42,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent                      # 仓库根（wechat_line 的上一级）
-UPSTREAM = REPO / "third_party" / "wechat-decrypt"
+# 取密钥的三个文件：Daily Pilot 自带的那份（daily_pilot/wechat/_keyscan，简单档读微信也用它）；老布局里在 third_party/wechat-decrypt
+UPSTREAM = next((p for p in (REPO.parent / "daily_pilot" / "wechat" / "_keyscan", REPO / "third_party" / "wechat-decrypt")
+                 if (p / "find_all_keys_windows.py").is_file()), REPO.parent / "daily_pilot" / "wechat" / "_keyscan")
 EXPORTER = REPO / "wechat_line" / "remote_export.py"
 REQUIREMENTS = HERE / "requirements.txt"
 NEEDED_FILES = ("config.py", "key_scan_common.py", "find_all_keys_windows.py")   # 取密钥只用到这三个
@@ -96,7 +98,7 @@ def copy_upstream(dst: str, src: Path = UPSTREAM) -> list:
     for fn in NEEDED_FILES:
         s = src / fn
         if not s.is_file():
-            raise FileNotFoundError(f"找不到 {s}：要把仓库里的 third_party\\wechat-decrypt 文件夹一起拷到这台电脑（目录结构保持不变）")
+            raise FileNotFoundError(f"找不到 {s}：要把整个 Daily Pilot 仓库拷到这台电脑（目录结构保持不变；取密钥的文件在 daily_pilot\\wechat\\_keyscan，老布局在 third_party\\wechat-decrypt）")
         d = os.path.join(dst, fn)
         if not os.path.isfile(d) or Path(d).read_bytes() != s.read_bytes():
             shutil.copyfile(s, d)

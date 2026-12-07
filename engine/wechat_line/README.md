@@ -20,7 +20,7 @@
 ## 2. 先把仓库放到 Windows 上
 
 `local`：整个仓库就在这台 Windows 上，不用再拷。
-`remote`：只需要把 `wechat_line/windows/`、`wechat_line/remote_export.py`、`third_party/wechat-decrypt/` 带到那台 Windows 上（目录结构保持不变），`prepare.py` 要用；日常每天的导出是 Daily Pilot 这边把 `remote_export.py` 通过 ssh 送过去执行的，那台 Windows 上不会常驻任何进程、不开端口。
+`remote`：只需要把 `engine/wechat_line/windows/`、`engine/wechat_line/remote_export.py`、`daily_pilot/wechat/_keyscan/` 带到那台 Windows 上（目录结构保持不变），`prepare.py` 要用；日常每天的导出是 Daily Pilot 这边把 `remote_export.py` 通过 ssh 送过去执行的，那台 Windows 上不会常驻任何进程、不开端口。
 
 ## 3. 在 Windows 上一步准备好
 
@@ -36,7 +36,6 @@ py -3 wechat_line\windows\prepare.py            # remote 的那台 Windows 加 -
 - 网络慢加 `--pip-index <镜像地址>`；只想看现状加 `--check`。
 - **管理员**：只有「取一次凭据」这一步可能要管理员窗口。脚本先用当前权限试；被拦了会明说，这时让用户右键 PowerShell →「以管理员身份运行」，再跑一次并加 `--force-keys`。以后每天的导出只读文件，不需要管理员。微信升级、换号、重新登录后凭据可能失效，同样重跑 `--force-keys`。
 - 退出码：0 好了；2 前提不满足（不是 Windows、Python 太旧、微信没开、找不到数据目录、依赖装不上）；3 没取全凭据或自检没过。报错原文照实转告用户，不要猜。
-- 没有放进运行目录、也不会安装的上游部分（常驻监听、网页、对话接口等）见 `third_party/wechat-decrypt/README-Daily Pilot.md`。
 
 ## 4. remote 才要：让 Daily Pilot 能 ssh 进那台 Windows
 

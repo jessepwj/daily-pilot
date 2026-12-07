@@ -30,6 +30,8 @@ Daily Pilot 是什么：每天自动收集用户手机、微信、电脑上发�
 
 打开并照着 `skills/daily-pilot-setup/SKILL.md` 往下做：先给用户看演示，再接手机、配微信、定好每天自动整理，最后整理出第一篇连环画给他看。**做到用户亲眼看到自己的第一篇连环画才算装完。**
 
+默认装的是简单档。用户想要更细（全天录音、每天自动整理两次、写回知识库）时，先跑 `daily-pilot tier --json` 看这台电脑缺什么，`full_ready` 为真再照 `docs/full/安装.md` 升到完整档（`daily-pilot full …`）；缺东西就用一句人话告诉他缺什么，留在简单档。没问到就不主动上完整档：它每天要花模型费用，电脑要常开。
+
 ## 三、和用户说话的规矩
 
 - **说人话。** 不要对用户说 ADB、venv、PATH、Skill、JSON、API、OCR、端口、DPAPI 这类词，也不要把命令贴给他看。需要他在手机上点的东西，照屏幕上的原文说（比如「点一下『允许 USB 调试』」）。
@@ -45,3 +47,4 @@ Daily Pilot 是什么：每天自动收集用户手机、微信、电脑上发�
 - `skills/`：四份给 AI 助手的使用说明，`daily-pilot skill install` 会把它们同步到本机各个 AI 的目录。
 - `apps/android-companion/`：安卓伴侣 App 源码；编好的安装包在 `prebuilt/`，安装时直接用，不需要联网下载。
 - `tests/`：`python -m pytest -q`。改了技能里的命令或样式字段，测试会检查它们是否真的存在。
+- `engine/`：完整档（`daily-pilot full …` 转到 `engine/full.py`），开发约定在 `docs/full/dev/设计.md`，测试 `cd engine/scripts && python3 run_tests.py`。代码里不写任何人的名字、路径、ID，提交前跑 `python3 scripts/privacy_lint.py`。

@@ -140,6 +140,7 @@ daily-pilot verify --module wechat --json
 | 让你帮他读短信验证码 | 默认关着；他明确要了再开，做法见 `daily-pilot-phone` 技能 |
 | 手机锁着也能让你操作 | 默认关着；先讲清楚风险，做法见 `daily-pilot-phone` 技能的解锁一节 |
 | 每天默认看详细版 / 换连环画样式 | 见 `daily-pilot-record` 技能第四节 |
+| 想要更细：全天录音、每天自己整理两次、写回知识库（完整档） | `daily-pilot tier --json`：`full_ready` 为真就讲清楚要常开电脑、每天会花模型费用，他同意再照仓库里 `docs/full/安装.md` 升上去；为假就用一句人话说缺什么（`missing_for_full`），留在简单档 |
 
 ## 检查和修理（用户说「坏了」「不整理了」「手机连不上」时）
 
@@ -148,4 +149,4 @@ daily-pilot doctor --json                 # 哪里红了、怎么修
 daily-pilot record schedule show --json   # 上次什么时候整理的、落了哪几天、定时还在不在
 daily-pilot verify --json                 # 逐项实测
 ```
-按结果修好，落下的日子按 `daily-pilot-record` 技能补上。命令输出里出现 `[daily-pilot:update]` 说明有新版本：先把手上的事做完，再告诉用户新版本改进了什么，他同意后运行 `daily-pilot update`（手机 App 也会跟着更新，手机上弹出的安装确认由你来点）。
+按结果修好，落下的日子按 `daily-pilot-record` 技能补上。`daily-pilot tier --json` 显示 `current` 是 `full` 的电脑，整理归完整档管：再看 `daily-pilot full doctor --json` 和 `daily-pilot full status --json`。命令输出里出现 `[daily-pilot:update]` 说明有新版本：先把手上的事做完，再告诉用户新版本改进了什么，他同意后运行 `daily-pilot update`（手机 App 也会跟着更新，手机上弹出的安装确认由你来点）。

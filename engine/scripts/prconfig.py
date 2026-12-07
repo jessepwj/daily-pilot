@@ -229,7 +229,7 @@ DEFAULTS = {
         "app_authority": "",                                      # 空 = <app_package>.ctl
         "app_files_dir": "",                                      # 空 = /sdcard/Android/data/<app_package>/files
         "app_log_name": "glasscam.log",                           # App 在 files/ 下写的运行日志文件名
-        "app_source_dir": "android/glasscam",                     # 仓库里 App 源码目录（app.py install 编译安装用）
+        "app_source_dir": "../apps/android-companion",            # App 源码目录（相对 engine/；有 deploy.sh 时 app.py install 用它，没有就走 daily-pilot phone setup）
         "connect": {
             "order": ["usb", "lan"],                              # 连手机的方式和先后：usb（插线）、lan（同一局域网的无线调试）、tailscale（私网）
             "adb_port": 5555,                                     # 局域网和私网地址没写端口时补的 adb 端口
@@ -502,7 +502,7 @@ HELP = {
     "phone.app_authority": "App 命令接口的 authority。空 = <app_package>.ctl。",
     "phone.app_files_dir": "App 在手机上的文件目录。空 = /sdcard/Android/data/<app_package>/files。",
     "phone.app_log_name": "App 在 files/ 下写的运行日志文件名。",
-    "phone.app_source_dir": "仓库里 App 源码目录（相对仓库根），app.py install 编译安装用。",
+    "phone.app_source_dir": "App 源码目录（相对 engine/）。里面有 deploy.sh 时 app.py install 用它编译安装；没有（Daily Pilot 自带的伴侣 App）就交给 daily-pilot phone setup。",
     "phone.connect.order": "连手机的方式和先后：usb（插线）、lan（同一局域网的无线调试）、tailscale（私网）。缺省 usb 然后 lan。",
     "phone.connect.adb_port": "局域网和私网地址没写端口时补的 adb 端口（adb tcpip 开的 5555）。",
     "phone.control.allow_send": "允许替主人给真人发消息（phone_send.py 闸门、phone_task.py send、wx send/say）。缺省 false；打开后仍然只经 phone_send.py 的闸门发。",

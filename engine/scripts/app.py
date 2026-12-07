@@ -12,7 +12,8 @@
   PHONE_ID=main python3 scripts/app.py log [N] [--json]       手机上 App 运行日志（files/ 下，文件名见 phone.app_log_name）最后 N 行（默认 200，去掉 <- 73 噪声）
   PHONE_ID=main python3 scripts/app.py timeline [日期] [N] [--text]   时间轴尾部（日期 20261015 / 2026-10-15 / yesterday，默认今天；N 默认 50）
   PHONE_ID=main python3 scripts/app.py ping                   连通性检查，带往返耗时和手机/Mac 时钟差
-  PHONE_ID=main python3 scripts/app.py install [--build]      装最新 apk（<App 源码目录>/deploy.sh；--build 先编译；App 源码目录 = 配置 phone.app_source_dir）
+  PHONE_ID=main python3 scripts/app.py install [--build]      装 App：App 源码目录（配置 phone.app_source_dir）里有 deploy.sh 就用它（--build 先编译），
+                                                              没有就交给 daily-pilot phone setup（Daily Pilot 自带的伴侣 App，装好并授全权限）
 
   PHONE_ID=main python3 scripts/app.py update --apk <路径> [--wait 秒] [--dry-run]   手机上的 Daily Pilot 比 apk 旧才更新：推到 App 自己的目录叫它装自己（老版本退回 adb install -r）；
                                                               退出码 0 = 装好了或本来就是新的，10 = 已推到手机、要主人在手机上点一下（App 已发通知），其他 = 失败；stdout 是 JSON 结果
@@ -315,7 +316,21 @@ def cmd_ping(a):
     return finish(obj)
 
 
+def _install_via_daily_pilot():
+    """App 源码目录里没有 deploy.sh（Daily Pilot 自带的是预编译好的伴侣 App）：交给 daily-pilot phone setup——装好、授全权限、拉起服务。"""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))      # <Daily Pilot 仓库>/engine/scripts/app.py → 仓库根
+    if not os.path.isfile(os.path.join(repo, "daily_pilot", "__init__.py")):
+        raise AppError("这里不是 Daily Pilot 仓库，也没有 deploy.sh：装 App 请用 daily-pilot phone setup", 2)
+    env = dict(os.environ, PYTHONPATH=repo + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+    r = subprocess.run([sys.executable, "-m", "daily_pilot", "phone", "setup", "--serial", dev(), "--json"], cwd=repo, env=env)
+    if r.returncode != 0:
+        raise AppError("daily-pilot phone setup 没装成（输出见上面）", 1)
+
+
 def cmd_install(a):
+    if not a.build and not os.path.isfile(os.path.join(GLASSCAM_DIR, "deploy.sh")):
+        _install_via_daily_pilot()
+        return 0
     bash = shutil.which("bash")
     if not bash:
         raise AppError("找不到 bash：build.sh、deploy.sh 是 bash 脚本。Windows 上先装 Git for Windows（自带 Git Bash）再试，或者自己 adb install 编好的 apk。", 2)

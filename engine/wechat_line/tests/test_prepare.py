@@ -184,7 +184,7 @@ class TestHelpers(Tmp):
     def test_copy_upstream_tells_what_to_copy_when_missing(self):
         with self.assertRaises(FileNotFoundError) as cm:
             p.copy_upstream(str(self.tmp / "run"), src=self.tmp / "none")
-        self.assertIn("third_party", str(cm.exception))
+        self.assertIn("_keyscan", str(cm.exception))
 
     def test_snippets(self):
         loc = json.loads(p.config_snippet(p.default_dir(), remote=False))
