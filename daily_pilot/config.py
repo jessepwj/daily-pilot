@@ -154,6 +154,16 @@ def default_config() -> dict[str, Any]:
             # no longer needed (saying why; the person can undo), otherwise leaves it on the list without asking
             "stale_days": 7,
         },
+        "voice_commands": {
+            # Keyword-triggered tasks inside recordings: scanned deterministically during organization,
+            # then vetted with full-day context by the organizing AI (off by default).
+            "enabled": False,
+            "triggers": [],
+            "aliases": [],
+            "pre_seconds": 60,
+            "post_seconds": 240,
+            "silence_gap_seconds": 30,
+        },
         "retention": {
             "auto_cleanup_on_publish": True,
             "auto_cleanup_on_tick": True,

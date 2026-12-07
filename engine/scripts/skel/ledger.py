@@ -45,7 +45,7 @@ from skel import todos
 from tl import core
 
 OPEN = ("open", "waiting")
-AGENT_DIRECT = ("查资料", "起草", "准备", "提醒", "代办")      # AI 代办里不对外、AI 直接做的几类（skel/agent_todo.py，开关 agent_todo）；对外的是 发消息（旧叫法 微信跟进）。代办 = 本人亲口交给 AI 的事（learn 的 assign_ai），研判不产生
+AGENT_DIRECT = ("查资料", "起草", "准备", "提醒", "代办", "语音指令")      # AI 代办里不对外、AI 直接做的几类（skel/agent_todo.py，开关 agent_todo）；对外的是 发消息（旧叫法 微信跟进）。代办 = 本人亲口交给 AI 的事；语音指令 = 录音关键词预扫并经整理裁决的任务
 STATUSES = ("open", "waiting", "done", "dropped")
 SIM_NEW = 0.75          # 新条目和已有挂着的条目文字这么像，就当同一件事（防止中午报过的事凌晨又被当成新的）
 SIM_TODO = 0.55         # 账本条目和 todo 配对的最低相似度（第一轮）
@@ -53,7 +53,7 @@ SIM_TODO_LOOSE = 0.3    # 第二轮：剩下没配上的，edit 常把账本条�
 HIDDEN_SIM = 0.6        # 在页面上隐藏的挂着的条目（提醒日没到的、AI 代办的）：文字像到这个程度就当同一件事（比 SIM_NEW 低——这类条目本人和研判都看不见它，
                         # 新的说法认不出就会再建一条；真实账本里不同的事最高 0.52，同一件事 0.64~0.73）
 HIDDEN_SIM_ANCHOR = 0.5  # 另有旁证（同一个提醒日，或同一个所属事件 + 同一个人）时放宽到这个
-GENERIC_THREADS = ("", "AI 代办", "本人顺带交代", "零散", "T0", "白天快报")      # 这几个「所属事件」是脚本给的统称，同名不说明是同一件事
+GENERIC_THREADS = ("", "AI 代办", "本人顺带交代", "零散", "T0", "白天快报", "语音指令")      # 这几个「所属事件」是脚本给的统称，同名不说明是同一件事
 
 
 
@@ -431,7 +431,7 @@ def _hist(item, day, mode, change, note, status):
         h.append(row)
 
 
-KIND_LABEL = {"handoff": "交给 AI", "ai_wait": "等本人", "ai_promise": "AI承诺"}      # 条目的 kind 字段：本人交给 AI 的、AI 在等本人的、AI 答应了要做的（谁欠谁）
+KIND_LABEL = {"handoff": "交给 AI", "ai_wait": "等本人", "ai_promise": "AI承诺", "voice_cmd": "语音指令"}      # 条目的 kind 字段：本人交给 AI 的、AI 在等本人的、AI 答应了要做的、录音关键词指令
 
 
 def _gate_of(*objs):
@@ -449,7 +449,7 @@ def _origin_note(g):
 
 
 def _apply_gate_new(item, g, day):
-    """把 gate 的决定落在刚建的条目上：出处、kind；done 建成已办（证据写进 history），promise 记成 AI 欠本人的事（不是本人的待办）。"""
+    """把 gate 的决定落在刚建的条目上：出处、kind；done 建成已办（证据写进 history），promise 记成 AI 欠本人的事（不是本人的待办）；voice_cmd 设为 owner=AI 待执行。"""
     o = g.get("origin")
     if isinstance(o, dict) and o:
         item["origin"] = copy.deepcopy(o)
@@ -464,6 +464,25 @@ def _apply_gate_new(item, g, day):
         item["who"] = ("AI（" + o["session"] + "）") if o.get("session") else "AI"
         if not item["text"].startswith("AI"):
             item["text"] = "AI 答应：" + item["text"]
+    elif g.get("kind") == "voice_cmd" and act == "create":
+        o = item.get("origin") or {}
+        cid = str(o.get("cmd_id") or "")
+        item["owner"] = "AI"
+        item["who"] = "AI"
+        if cid:
+            item["voice_cmd_id"] = cid
+        if g.get("owner_decides"):
+            item["owner_decides"] = True
+        item["action"] = {
+            "kind": "语音指令",
+            "what": item.get("text", ""),
+            "quote": str(o.get("quote") or ""),
+            "cmd_id": cid,
+            "at": str(o.get("at") or ""),
+            "model": "sonnet",
+        }
+        if not item["text"].startswith("【语音指令】"):
+            item["text"] = "【语音指令】" + item["text"]
     h = item.get("history") or []
     if h:
         h[-1]["status"] = item["status"]

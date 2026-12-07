@@ -261,6 +261,20 @@
     "_说明_dream_candidates": "知识库做梦交来的候选账（知识库里的相对路径，如 .vault-meta/dream/candidates.jsonl）：夜里核对账本当本人原话证据读。空 = 不读。",
     "dream_candidates": ""
   },
+  "voice_commands": {
+    "_说明_enabled": "是否启用录音语音关键词扫描与任务承接。缺省关。",
+    "enabled": false,
+    "_说明_triggers": "触发语音任务的关键词列表（建议 3–4 字日常极少说的词）。空 = 不触发。",
+    "triggers": [],
+    "_说明_aliases": "可选：常见 ASR 同音错字白名单。",
+    "aliases": [],
+    "_说明_pre_seconds": "命中关键词前截取的上下文秒数（缺省 60）。",
+    "pre_seconds": 60,
+    "_说明_post_seconds": "命中关键词后最多截取的上下文秒数（缺省 240）。",
+    "post_seconds": 240,
+    "_说明_silence_gap_seconds": "命中后相邻句静默超过多少秒提前截断（缺省 30）。",
+    "silence_gap_seconds": 30
+  },
   "wechat": {
     "_说明": "微信线。mode 留空 = 没装（整理里这条线画灰）；装法见 wechat_line/README.md。",
     "_说明_mode": "微信线跑法：留空=没装；local=本机就是开着 PC 微信的 Windows；remote=电脑是 Mac（或 Windows 上没开微信），经 SSH 读另一台开着 PC 微信的 Windows。",

@@ -1046,6 +1046,19 @@ def publish(day, mode, dry_run=False, force=False, problems=()):
                 for c in led_changes:          # 自动关掉的，记进网页标签记录：网页上点「撤销」走原来的撤销
                     if c.get("auto_close"):
                         L.append_web_tag(c["auto_close"])
+                try:
+                    from skel import voice_cmd as VC
+                    by_id_after = {x.get("id"): x for x in led_after.get("items") or []}
+                    for c in led_changes:
+                        if c.get("op") != "add":
+                            continue
+                        it = by_id_after.get(c.get("id"))
+                        cid = (it or {}).get("voice_cmd_id") or ((it or {}).get("action") or {}).get("cmd_id")
+                        if cid:
+                            VC.record_verdict(cid, day=day, status="accepted", by_round=f"{'中午' if mode == 'noon' else '凌晨'}整理",
+                                              todo_id=it.get("id", ""), task=it.get("text", ""), quote=(it.get("origin") or {}).get("quote", ""))
+                except Exception:  # noqa: BLE001
+                    pass
             log(f"账本已更新：{L.store_path()}（{len(led_changes)} 处变更，共 {len(led_after['items'])} 条" + (f"；补回发布期间网页上的标签 {n_web} 条" if n_web else "") + "）")
         except Exception as e:  # noqa: BLE001  发布已经成功，账本写失败只记日志
             log(f"账本写失败（发布已成功）：{type(e).__name__}: {e}")

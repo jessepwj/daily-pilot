@@ -162,7 +162,7 @@ def detail(act):
         return f"{act.get('question', '')}" + (f"（范围：{act['scope']}）" if act.get("scope") else "")
     if k == "起草":
         return f"{act.get('what', '')}" + (f"（给{act['for_whom']}）" if act.get("for_whom") else "")
-    if k in ("准备", "代办"):
+    if k in ("准备", "代办", "语音指令"):
         return s(act.get("what"))
     return describe(act)
 
@@ -172,7 +172,7 @@ def describe(act):
     k = s(act.get("kind"))
     if k in OUT_KINDS:
         return f"给{act.get('to', '')}发{act.get('channel') or '微信'}：{act.get('message', '')}（{act.get('when', '')}）"
-    if k in ("查资料", "起草", "准备", "代办"):
+    if k in ("查资料", "起草", "准备", "代办", "语音指令"):
         return f"{k}：{detail(act)}"
     if k == "提醒":
         return f"{act.get('when', '')} 提醒你：{act.get('text', '')}"
@@ -180,14 +180,14 @@ def describe(act):
 
 
 def model_for(act, owner_decides=False):
-    """建议起什么模型的子智能体：查资料和简单起草 haiku，要判断的起草（涉及钱、承诺这类，或说明长、带方案对比这类词）和准备 sonnet；提醒脚本自己办。"""
+    """建议起什么模型的子智能体：查资料和简单起草 haiku，要判断的起草（涉及钱、承诺这类，或说明长、带方案对比这类词）和准备、代办、语音指令 sonnet；提醒脚本自己办。"""
     k = s(act.get("kind"))
     if k == "查资料":
         return "haiku"
     if k == "起草":
         text = s(act.get("what")) + s(act.get("brief"))
         return "sonnet" if owner_decides or len(text) > SIMPLE_DRAFT or HARD_MODEL.search(text) else "haiku"
-    if k in ("准备", "代办"):
+    if k in ("准备", "代办", "语音指令"):
         return "sonnet"
     return ""
 
@@ -445,6 +445,8 @@ def render_list(doc):
         out.append(f"      参数：{args}" + ("　〔涉及钱、承诺、账号、上线发布或删除：只准备，不动手，不对外发〕" if p["owner_decides"] else ""))
         if p["kind"] == "代办":
             out.append("      〔本人亲口交给 AI 的，照他原话办：通知本人、公司内部的人（飞书）可以直接发，开头写明是 AI 助理代发；外部的人只备草稿等本人同意；不动钱，不替本人答应钱和新条件；不办发布、删除、账号安全〕")
+        elif p["kind"] == "语音指令":
+            out.append("      〔录音关键词明确派发的任务：先按需补查同时段上下文（录音/照片/手机/电脑记录），再由你按当前环境灵活安排执行——长任务或需后续交互的优先新开独立会话，简单一次性任务可直接派子智能体；涉及花钱/对外发/删除/账号/上线发布只准备不动手〕")
         out.append(f"      办完：python3 skel/agent_todo.py done {p['id']} --file 结果文件 --summary \"一句话\"　没办成：fail {p['id']} --note \"原因\"")
     out.append(f"二、对外的、在等本人同意：{len(doc['awaiting'])} 条" + ("（AI 不会自己发；本人在网页点「同意建议」或飞书回「N 同意」后才排上）" if doc["awaiting"] else "（没有）"))
     for r in doc["awaiting"]:
@@ -476,7 +478,14 @@ def cmd_done(item_id, file, summary, keep_open=False):
         if kind == "查资料" and not keep_open and not x.get("owner_decides"):
             x["status"], x["closed"] = "done", today
         _hist(x, today, "agent", "done" if x["status"] == "done" else "progress", f"AI 办好了（{kind}）：{summary}")
+        vc_id = x.get("voice_cmd_id") or (x.get("action") or {}).get("cmd_id")
         L.save(led)
+    if vc_id:
+        try:
+            from skel import voice_cmd as VC
+            VC.record_verdict(vc_id, day=x.get("since") or today, status="done", todo_id=item_id, task=x.get("text", ""), summary=summary)
+        except Exception:  # noqa: BLE001
+            pass
     print(f"{item_id} 已挂上结果：{summary}（{dest}）→ 状态 {x['status']}")
 
 

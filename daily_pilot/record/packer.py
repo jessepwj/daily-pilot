@@ -354,6 +354,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
 
     # 2. Phone transcripts & notifications
     transcripts: list[dict[str, Any]] = []
+    raw_transcripts: list[dict[str, Any]] = []
     trans_dir = data_dir / "phone" / "transcripts"
     if trans_dir.is_dir():
         for fp in sorted(trans_dir.glob("*.json")):
@@ -361,6 +362,12 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 try:
                     t = json.loads(fp.read_text(encoding="utf-8"))
                     if t.get("text"):
+                        raw_transcripts.append({
+                            "file": fp.stem,
+                            "source_kind": t.get("source_kind", "rec"),
+                            "text": str(t["text"]),
+                            "file_mtime": t.get("file_mtime", ""),
+                        })
                         transcripts.append({
                             "file": fp.stem,
                             "source_kind": t.get("source_kind", "rec"),
@@ -445,10 +452,28 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     except Exception:
         follow = {}
 
+    vc_candidates: list[dict[str, Any]] = []
+    vc_cfg = cfg.get("voice_commands") if isinstance(cfg.get("voice_commands"), dict) else {}
+    if vc_cfg.get("enabled") and vc_cfg.get("triggers") and raw_transcripts:
+        try:
+            from daily_pilot.record import voice_commands as VC
+
+            vc_state = VC.load_state(data_dir / "voice_commands_state.json")
+            found = VC.scan_transcripts(
+                raw_transcripts,
+                day,
+                vc_cfg.get("triggers") or [],
+                vc_cfg.get("aliases") or [],
+            )
+            vc_candidates = VC.annotate_candidates(found, state=vc_state, ledger_items=ctx.get("open_todos") or [])
+        except Exception:
+            vc_candidates = []
+
     bundle = {
         "date": day,
         "context": ctx,
         "todo_followups": follow,
+        "voice_commands": vc_candidates,
         "coverage": coverage,
         "pc_top_apps": pc_apps.most_common(12),
         "pc_day": pc_day_lines(pc_samples),
@@ -476,6 +501,13 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.extend(said.bundle_lines(data_dir, day))
     except Exception:
         pass
+    if vc_candidates:
+        try:
+            from daily_pilot.record import voice_commands as VC
+
+            md_lines.extend(VC.render_section_md(vc_candidates))
+        except Exception:
+            pass
     if follow:
         texts = {str(t.get("id")): str(t.get("text", "")) for t in ctx.get("open_todos") or []}
         md_lines.append(f"## 待办的后续（挂着的事里提到的人，从记下那天起最多 {FOLLOW_DAYS} 天的往来，按时间；每件最多 {FOLLOW_LINES} 条）")
@@ -544,6 +576,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         "coverage": coverage,
         "optimization_hints": hints,
         "open_todos": len(ctx.get("open_todos") or []),
+        "voice_commands_pending": sum(1 for c in vc_candidates if c.get("state") == "pending"),
         "bundle_json": str(json_path),
         "bundle_md": str(md_path),
     }

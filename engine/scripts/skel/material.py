@@ -789,6 +789,17 @@ def skeleton_md(day, cutoff=None, out=None):
     pend = PH.pending_lines(day, ctx.cut)      # 眼镜拍了没传回的（有才加，没有时材料和以前一字不差）
     if ctx.scenes or pend:      # 眼镜画面（看图）：放在「各线交来的东西」之后、「没数据的时段」之前
         parts.insert(len(parts) - 1, (PH.skeleton_lines(ctx.scenes) or ["## 画面（眼镜照片）"]) + pend)
+    try:
+        from skel import ledger as L
+        from skel import voice_cmd as VC
+        if VC.enabled():
+            vc_cands = VC.scan_day(ctx, end_sec=ctx.cut, ledger=L.load())
+            if vc_cands:
+                parts.insert(1, VC.render_section(vc_cands))
+                if out:
+                    core.save_json(os.path.join(out, "00_voice_cmds.json"), {"day": day, "cutoff": hhmm(ctx.cut), "items": vc_cands}, indent=1)
+    except Exception:  # noqa: BLE001
+        pass
     text = "\n\n".join("\n".join(p) for p in parts) + "\n"
     if out:
         write(os.path.join(out, "00_骨架.md"), text)
@@ -984,8 +995,18 @@ def block_material(day, ranges, block_id, cutoff=None, out=None, own=None):
         part = "" if len(mine) == sg["n"] else f"；本块取其中 {hms(mine[0]['t'])}–{hms(max(r['e'] for r in mine))} 的 {len(mine)} 句 {c_in[sg['id']]} 字"
         items.append((mine[0]["t"], 0, f"══ 段 {sg['id']} 开始 {sg['start_hms']}–{sg['end_hms']} {what}，{sg['place']}，全段 {sg['n']} 句 {sg['chars']} 字{part}"))
         items.append((max(r["e"] for r in mine) + 0.5, 3, f"══ 段 {sg['id']} 结束"))
+    vc_hits = {}
+    try:
+        from skel import voice_cmd as VC
+        if VC.enabled():
+            for c in VC.scan_day(ctx, start_sec=sents[0]["t"], end_sec=max(r["e"] for r in sents) + 1):
+                vc_hits[round(float(c["hit_sec"]), 1)] = c
+    except Exception:  # noqa: BLE001
+        vc_hits = {}
     for r in sents:
-        items.append((r["t"], 2, f"{hms(r['t'])} " + (f"〔{seg_of[r['i']]['id']}〕" if mixed else "") + f"{sent_tag(r, slots)} {r['text']}"))
+        vc_c = vc_hits.get(round(float(r["t"]), 1))
+        vc_mark = f" ◀语音关键词[{vc_c['cmd_id']}·{vc_c['state']}]" if vc_c else ""
+        items.append((r["t"], 2, f"{hms(r['t'])} " + (f"〔{seg_of[r['i']]['id']}〕" if mixed else "") + f"{sent_tag(r, slots)} {r['text']}{vc_mark}"))
     # 手机、位置、通话变化：每一小段连续的语音（相邻句间隔 ≤ 3 分钟）一个区间；区间之间的间隔写「无语音」
     spans, reach = [], None
     for r in sents:

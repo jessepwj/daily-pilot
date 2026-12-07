@@ -304,11 +304,22 @@ def ledger_lines(ledger):
     return rows[-LEDGER_MAX:]
 
 
-def build_prompt(day, start, end, docs, ledger):
+def build_prompt(day, start, end, docs, ledger, vc_cands=None):
     with open(PROMPT, encoding="utf-8") as f:
         head = prconfig.fill_owner(f.read()).replace("{start}", R.hm(start)).replace("{end}", R.hm(end))
     mats = [f"[E{n}] {D.doc_label(d)}：{d['text']}" for n, d in enumerate(docs, 1)]
-    return (head + "\n\n===== 账本里挂着的事 =====\n" + ("\n".join(ledger_lines(ledger)) or "（没有）") + "\n\n===== 材料 =====\n\n" + "\n\n".join(mats))
+    vc_block = ""
+    if vc_cands:
+        from skel import voice_cmd as VC
+        vc_lines = VC.render_section(vc_cands, heading="===== 语音关键词预扫（程序检出，需逐条裁决） =====")
+        vc_lines.append(
+            "对上面每条「待裁决」的 VC-... 片段，请结合全段材料在 JSON 里增加 \"voice_commands\" 数组（每条一项）：\n"
+            "  - 确认为本人正式下达的语音任务：{\"cmd_id\": \"VC-...\", \"verdict\": \"accept\", \"text\": \"不超过40字的任务简述\", \"what\": \"完整具体要求与上下文\", \"quote\": \"原话\"}\n"
+            "  - 误触/视频外放/非本人/闲聊举例/讨论此功能或已改口取消：{\"cmd_id\": \"VC-...\", \"verdict\": \"ignore\", \"reason\": \"一句原因\"}\n"
+            "已处理过的 VC-... 不要重复写进 todos 或 voice_commands。"
+        )
+        vc_block = "\n\n" + "\n".join(vc_lines)
+    return (head + "\n\n===== 账本里挂着的事 =====\n" + ("\n".join(ledger_lines(ledger)) or "（没有）") + vc_block + "\n\n===== 材料 =====\n\n" + "\n\n".join(mats))
 
 
 # ---------------------------------------------------------------- 3 核对
@@ -339,11 +350,11 @@ def norm_who(w):
     return R.tidy(w, 16)
 
 
-def norm_answer(raw, docs, day):
-    """模型的回答 → {decisions, todos, ledger, dropped}。原话核不上的、文字空的丢掉，计数。"""
+def norm_answer(raw, docs, day, vc_cands=None):
+    """模型的回答 → {decisions, todos, ledger, voice_commands, dropped}。原话核不上的、文字空的丢掉，计数。"""
     raw = raw if isinstance(raw, dict) else {}
     by_e = {f"E{n}": d for n, d in enumerate(docs, 1)}
-    out, dropped = {"decisions": [], "todos": [], "ledger": []}, []
+    out, dropped = {"decisions": [], "todos": [], "ledger": [], "voice_commands": []}, []
     for x in raw.get("decisions") or []:
         if not isinstance(x, dict) or not _s(x.get("text")):
             continue
@@ -371,6 +382,35 @@ def norm_answer(raw, docs, day):
             out["ledger"].append((_s(x["id"]), row))
         elif row.get("note"):
             dropped.append(("账本", _s(x.get("id")), row["note"][:40]))
+    pending_vc = {c["cmd_id"]: c for c in (vc_cands or []) if isinstance(c, dict) and c.get("state") == "pending" and c.get("cmd_id")}
+    seen_vc = set()
+    for x in raw.get("voice_commands") or []:
+        if not isinstance(x, dict):
+            continue
+        cid = _s(x.get("cmd_id") or x.get("id"))
+        verdict = _s(x.get("verdict")).lower()
+        if cid not in pending_vc or cid in seen_vc or verdict not in ("accept", "ignore"):
+            continue
+        seen_vc.add(cid)
+        cand = pending_vc[cid]
+        if verdict == "ignore":
+            out["voice_commands"].append({"cmd_id": cid, "verdict": "ignore", "reason": R.tidy(x.get("reason") or "快报判定忽略", 80), "quote": _s(cand.get("hit_text"))})
+            continue
+        txt = R.tidy(x.get("text") or x.get("task"), 60)
+        if not txt:
+            continue
+        q = _s(x.get("quote"))
+        if not q or R.norm(q) not in R.norm(cand.get("snippet") or cand.get("hit_text") or ""):
+            q = _s(cand.get("hit_text"))
+        out["voice_commands"].append({
+            "cmd_id": cid,
+            "verdict": "accept",
+            "text": txt,
+            "what": _s(x.get("what")) or txt,
+            "quote": q,
+            "at": _s(cand.get("hm") or cand.get("at")),
+            "anchors": list(cand.get("anchors") or []),
+        })
     out["dropped"] = dropped
     return out
 
@@ -423,6 +463,29 @@ def plan(ledger, ans, day, at):
         it = new_item(items, t, day, at)
         items.append(it)
         adds.append(it)
+    for vc in ans.get("voice_commands") or []:
+        if vc.get("verdict") != "accept":
+            continue
+        from skel import voice_cmd as VC
+        dup = VC.find_existing_cmd(items, vc["cmd_id"], vc["text"])
+        if dup is not None:
+            dups.append({"text": vc["text"], "id": dup["id"], "status": dup.get("status"), "quote": vc["quote"], "basis": f"语音指令 {vc['cmd_id']}"})
+            continue
+        it = VC.build_ledger_item(
+            items,
+            day=day,
+            cmd_id=vc["cmd_id"],
+            text=vc["text"],
+            what=vc["what"],
+            quote=vc["quote"],
+            at_hm=vc.get("at", ""),
+            anchors=vc.get("anchors") or [],
+            source_label="白天快报",
+            mode="quick",
+            now_at=at,
+        )
+        items.append(it)
+        adds.append(it)
     for lid, row in ans["ledger"]:
         x = L.find_item(ledger, lid)
         if x is None or x.get("id") != lid or x.get("status") not in L.OPEN:
@@ -453,7 +516,11 @@ def apply(adds, dups, rows, day, at, busy_fn=busy):
         led = L.load()
         added, touched = [], 0
         for it in adds:
-            if find_open_dup(led["items"], {"text": it["text"], "who": it["who"]}) is not None:
+            if it.get("voice_cmd_id"):
+                from skel import voice_cmd as VC
+                if VC.find_existing_cmd(led["items"], it["voice_cmd_id"], it["text"]) is not None:
+                    continue
+            elif find_open_dup(led["items"], {"text": it["text"], "who": it["who"]}) is not None:
                 continue
             it["id"] = L._new_id(led["items"], day)
             led["items"].append(it)
@@ -483,13 +550,14 @@ def apply(adds, dups, rows, day, at, busy_fn=busy):
 
 # ---------------------------------------------------------------- 5 消息、收据
 def message(start, end, ans, added, changes, rows, note=""):
-    """推给本人的短消息；没有值得推的（只有交给 AI 的新条目也不推）返回 ""。"""
+    """推给本人的短消息；没有值得推的（只有普通交给 AI 的新条目也不推；语音关键词任务要推）返回 ""。"""
     by_id = {r["id"]: r for r in rows}
     closed = [c for c in changes if c["action"] == "close"]
     confirm = [c for c in changes if c["action"] == "confirm"]
+    vc_new = [it for it in added if it.get("voice_cmd_id")]
     mine = [it for it in added if it["who"] != "AI"]
-    ai = [it for it in added if it["who"] == "AI"]
-    if not (ans["decisions"] or mine or closed or confirm):
+    ai = [it for it in added if it["who"] == "AI" and not it.get("voice_cmd_id")]
+    if not (ans["decisions"] or mine or vc_new or closed or confirm):
         return ""
     out = [f"**白天快报 {R.hm(start)}–{R.hm(end)}**"]
 
@@ -504,6 +572,7 @@ def message(start, end, ans, added, changes, rows, note=""):
     def done_line(c):
         r = by_id.get(c["id"]) or {}
         return f"- {D.label(c['text'])}：{D.verdict_zh(r.get('verdict'))}" + (f"（{R.tidy(r['answer'], 36)}）" if r.get("answer") else "")
+    sect("语音关键词任务（已记账并通知整理会话处理）", [f"- [{it['id']}] {it['text']}" + ("（涉及红线，只准备等你确认）" if it.get("owner_decides") else "") for it in vc_new], MSG_MAX["todos"])
     sect("定下的事", [f"- {d['text']}" for d in ans["decisions"]], MSG_MAX["decisions"])
     tl = []
     for it in mine:
@@ -544,7 +613,8 @@ def render_md(doc, dry=False):
 def jsonable(ans):
     def strip(x):
         return {k: v for k, v in x.items() if k != "doc"} | ({"from": D.doc_label(x["doc"])} if "doc" in x else {})
-    return {"decisions": [strip(x) for x in ans["decisions"]], "todos": [strip(x) for x in ans["todos"]], "dropped": ans["dropped"], "repeat": ans.get("repeat", 0)}
+    return {"decisions": [strip(x) for x in ans["decisions"]], "todos": [strip(x) for x in ans["todos"]],
+            "voice_commands": list(ans.get("voice_commands") or []), "dropped": ans["dropped"], "repeat": ans.get("repeat", 0)}
 
 
 def send(msg, key, fn=None):
@@ -574,10 +644,26 @@ def model_failed(st, day, why, dry, say, alert_fn=None):
     return None
 
 
+def scan_voice_cmds(day, start, end, ledger, say=log, vc_fn=None):
+    """扫窗口内的语音关键词命中片段（含跨轮去重状态）。没开开关或出错返回 []。"""
+    if vc_fn is not None:
+        return list(vc_fn(day, start, end, ledger) or [])
+    try:
+        from skel import material as M
+        from skel import voice_cmd as VC
+        if not VC.enabled():
+            return []
+        ctx = M.get_day(day, time.strftime("%H:%M", time.localtime(end)))
+        return VC.scan_day(ctx, start_sec=max(0.0, start - ctx.d0), end_sec=max(0.0, end - ctx.d0), ledger=ledger)
+    except Exception as e:  # noqa: BLE001
+        say(f"  快报：语音关键词预扫出错（{type(e).__name__}: {e}），跳过")
+        return []
+
+
 # ---------------------------------------------------------------- 一轮
 def run(at=None, dry=False, pull=True, say=log, **inject):
     """跑一轮。返回收据 doc；这轮不做（窗口太短、整理正在跑、模型没答成）返回 None。
-    inject：测试替换件（judge_fn、rec_fn/pc_fn/wx_fn/ans_fn、refresh_fn、busy_fn、pulled_fn、send_fn、alert_fn）。"""
+    inject：测试替换件（judge_fn、rec_fn/pc_fn/wx_fn/ans_fn、vc_fn、wake_fn、refresh_fn、busy_fn、pulled_fn、send_fn、alert_fn）。"""
     busy_fn = inject.get("busy_fn", busy)
     end = float(R.asof_ts(at)) // 60 * 60
     day = time.strftime("%Y-%m-%d", time.localtime(end - 1))
@@ -602,10 +688,15 @@ def run(at=None, dry=False, pull=True, say=log, **inject):
     docs, pool = gather(day, start, end, say=say, **inject)
     led = L.load()
     docs, pool["echo"] = drop_echo(docs, led, day)
+    vc_cands = scan_voice_cmds(day, start, end, led, say=say, vc_fn=inject.get("vc_fn"))
+    pending_vc = [c for c in vc_cands if c.get("state") == "pending"]
+    if vc_cands:
+        pool["voice_cmds"] = len(vc_cands)
+        pool["voice_cmds_pending"] = len(pending_vc)
     say(f"快报：材料 {json.dumps(pool, ensure_ascii=False)}")
     usage = {}
-    if docs:
-        prompt = build_prompt(day, start, end, docs, led)
+    if docs or pending_vc:
+        prompt = build_prompt(day, start, end, docs, led, vc_cands=vc_cands)
         out_dir = os.path.join(core.understand_root(), day)
         try:
             raw, usage = (inject.get("judge_fn") or (lambda p: D.ask_json(p, cwd=out_dir if os.path.isdir(out_dir) else None, step=STEP)))(prompt)
@@ -614,7 +705,7 @@ def run(at=None, dry=False, pull=True, say=log, **inject):
     else:
         raw = {}
     at_s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(end))
-    ans = norm_answer(raw, docs, day)
+    ans = norm_answer(raw, docs, day, vc_cands=vc_cands)
     seen = set((st.get(day) or {}).get("refs") or [])
     fresh_dec = [d for d in ans["decisions"] if D.ref_of(d["quote"]) not in seen]          # 重看的一段里之前报过的决定不再报
     ans["repeat"], ans["decisions"] = len(ans["decisions"]) - len(fresh_dec), fresh_dec
@@ -633,6 +724,21 @@ def run(at=None, dry=False, pull=True, say=log, **inject):
            "answer": jsonable(ans), "added": added, "dups": dups, "rows": rows, "changes": changes, "message": msg,
            "counts": {"close": sum(1 for c in changes if c["action"] == "close"), "confirm": sum(1 for c in changes if c["action"] == "confirm")}}
     if not dry:
+        vc_verdicts = ans.get("voice_commands") or []
+        if vc_verdicts:
+            from skel import voice_cmd as VC
+            by_vc_id = {it.get("voice_cmd_id"): it for it in added if it.get("voice_cmd_id")}
+            for vc in vc_verdicts:
+                if vc.get("verdict") == "ignore":
+                    VC.record_verdict(vc["cmd_id"], day=day, status="ignored", by_round="白天快报", reason=vc.get("reason", ""), quote=vc.get("quote", ""))
+                elif vc.get("verdict") == "accept":
+                    it = by_vc_id.get(vc["cmd_id"])
+                    if it is not None:
+                        VC.record_verdict(vc["cmd_id"], day=day, status="accepted", by_round="白天快报", todo_id=it["id"], task=it["text"], quote=vc.get("quote", ""))
+            new_vc_items = [it for it in added if it.get("voice_cmd_id")]
+            if new_vc_items:
+                doc["voice_cmd_wake"] = VC.notify_organizer(new_vc_items, source_label="白天快报", dry=False, send_fn=inject.get("wake_fn"), alert_fn=inject.get("send_fn"))
+                say(f"快报：语音指令唤醒结果 {json.dumps(doc['voice_cmd_wake'], ensure_ascii=False)}")
         st = load_state()
         pend = st.pop("pending", None)
         out_msg = "\n\n".join(x for x in ((f"（{pend['day'][5:]} 没推出去的快报）\n" + pend["msg"]) if pend and pend.get("msg") else "", msg) if x)
@@ -685,7 +791,8 @@ def main(argv=None):
         start, end = window(day, end, load_state())
         led = L.load()
         docs, _ = gather(day, start, end)
-        print(build_prompt(day, start, end, drop_echo(docs, led, day)[0], led))
+        vc_cands = scan_voice_cmds(day, start, end, led)
+        print(build_prompt(day, start, end, drop_echo(docs, led, day)[0], led, vc_cands=vc_cands))
         return 0
     lock = run_lock()
     if lock is None:

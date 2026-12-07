@@ -47,6 +47,22 @@ def _day_bundle(day: str) -> tuple[str, list[str] | None]:
     return md, shown
 
 
+def _day_voice_commands(day: str) -> tuple[list[dict[str, Any]], Path | None]:
+    """Pending voice-keyword candidates packed for `day`, plus the cross-round state file path."""
+    try:
+        from daily_pilot.config import load_config
+
+        data_dir = Path(load_config()["paths"]["data_dir"]).expanduser()
+        f = data_dir / "bundles" / f"{day}.json"
+        if not f.is_file():
+            return [], data_dir / "voice_commands_state.json"
+        raw = json.loads(f.read_text(encoding="utf-8")).get("voice_commands") or []
+        pending = [c for c in raw if isinstance(c, dict) and c.get("cmd_id") and c.get("state") == "pending"]
+        return pending, data_dir / "voice_commands_state.json"
+    except Exception:
+        return [], None
+
+
 def _safe_filename(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", name).strip() or "未命名"
 
@@ -139,6 +155,72 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
     todos_already: list[str] = []
     if todo_entries:
         todos_new, todos_already = followup.add_todos(root, payload.get("todos") or [], day)
+
+    # 2c. Voice-keyword commands: record verdicts so later rounds never repeat, and surface accepted tasks for execution
+    vc_pending, vc_state_path = _day_voice_commands(day)
+    vc_reviews = payload.get("voice_commands_review") if isinstance(payload.get("voice_commands_review"), list) else []
+    vc_accepted: list[dict[str, Any]] = []
+    vc_seen_ids: set[str] = set()
+    if vc_reviews and vc_state_path is not None:
+        from daily_pilot.record import voice_commands as VC
+
+        vc_by_id = {str(c.get("cmd_id")): c for c in vc_pending}
+        for rev in vc_reviews:
+            if not isinstance(rev, dict):
+                continue
+            cid = str(rev.get("id") or rev.get("cmd_id") or "").strip()
+            verdict = str(rev.get("verdict") or "").strip().lower()
+            if not cid or verdict not in ("accept", "ignore"):
+                continue
+            vc_seen_ids.add(cid)
+            cand = vc_by_id.get(cid) or {}
+            quote = str(rev.get("quote") or cand.get("hit_text") or "").strip()
+            if verdict == "ignore":
+                VC.record_command(
+                    vc_state_path,
+                    cid,
+                    day=day,
+                    status="ignored",
+                    by_round="每日整理",
+                    reason=str(rev.get("reason") or "整理判定忽略").strip(),
+                    quote=quote,
+                )
+                continue
+            task_text = str(rev.get("task") or rev.get("text") or "").strip()
+            if not task_text:
+                continue
+            label_text = task_text if task_text.startswith("【语音指令】") else f"【语音指令】{task_text}"
+            added_vc, _ = followup.add_todos(
+                root,
+                [{"text": label_text, "type": "交给AI", "money_or_promise": bool(rev.get("risk"))}],
+                day,
+            )
+            todo_id = str(added_vc[0]["id"]) if added_vc else ""
+            if added_vc:
+                todos_new.extend(added_vc)
+            VC.record_command(
+                vc_state_path,
+                cid,
+                day=day,
+                status="accepted",
+                by_round="每日整理",
+                todo_id=todo_id,
+                task=task_text,
+                quote=quote,
+            )
+            vc_accepted.append({
+                "cmd_id": cid,
+                "todo_id": todo_id,
+                "task": task_text,
+                "quote": quote,
+                "risk": bool(rev.get("risk")),
+                "at": str(cand.get("at") or ""),
+            })
+    vc_unreviewed = [
+        {"cmd_id": c["cmd_id"], "at": c.get("at", ""), "hit_text": c.get("hit_text", "")}
+        for c in vc_pending
+        if c["cmd_id"] not in vc_seen_ids
+    ]
 
     # 2b. "Looks done" nobody tapped for long enough is put away; what was shown to the organizer but got no verdict is named
     auto_closed: list[dict[str, Any]] = []
@@ -272,6 +354,10 @@ def publish_daily_record(payload: dict[str, Any], vault_dir: str | None = None) 
         **({"todos_review_unknown": review["unknown"]} if review.get("unknown") else {}),
         "todos_open": _open_summary(root, day),
         "todos_counts": followup.counts(list(still.values())),
+        **({"voice_commands_accepted": vc_accepted} if vc_accepted else {}),
+        **({"voice_commands_unreviewed": vc_unreviewed,
+            "voice_commands_hint": f"有 {len(vc_unreviewed)} 条预扫到的语音关键词指令未裁决（见 voice_commands_unreviewed）：请在 voice_commands_review 里逐条给 accept 或 ignore 后重新发布。"}
+           if vc_unreviewed else {}),
         "decisions_added": len(decisions),
         "people_updated": updated_people,
         "retention": retention_res,

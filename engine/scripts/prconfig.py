@@ -173,6 +173,14 @@ DEFAULTS = {
         "full_agent": False,                                        # 核对、研判这几步让模型带全部工具、不用批准地在知识库里查（见下面的说明），缺省关
     },
     "ledger_dream": {"dream_candidates": ""},                       # 夜里核对账本（skel/ledger_dream.py）读的知识库做梦候选：知识库里的相对路径；空 = 不读
+    "voice_commands": {                                             # 录音里的语音关键词任务（skel/voice_cmd.py，与简单档共用）：整理时预扫命中片段，由整理 AI 结合全天上下文裁决并安排执行；缺省关
+        "enabled": False,
+        "triggers": [],                                             # 主关键词列表，如 ["助理派活"]
+        "aliases": [],                                              # 可选：常见 ASR 同音错字白名单
+        "pre_seconds": 60,                                          # 命中前截取秒数
+        "post_seconds": 240,                                        # 命中后最多截取秒数
+        "silence_gap_seconds": 30,                                  # 命中后静默超过这么多秒提前截断
+    },
     "skel_features": {},                                            # 整理新功能开关的本机覆盖（键同 scripts/skel/features.json，如 {"money_write": true}）；空 = 照 features.json
     "wechat": {                                                     # 微信线（wechat_line/）；缺省 mode 为空 = 没装，整理里这条线画灰
         "mode": "",                                                 # "" 没装 | "local" 本机就是开着 PC 微信的 Windows | "remote" 经 SSH 读另一台开着 PC 微信的 Windows
@@ -423,6 +431,13 @@ HELP = {
     "features.vault_digest": "电脑线读知识库当天的变化（要 paths.vault）。缺省关。",
     "skel_features": "整理新功能开关的本机覆盖：键和 scripts/skel/features.json 一样（edit、learn、judge、agent_todo、selfcheck、reconcile、auto_person、money_write、money_llm、person_facts、person_profile、ledger_dream、quick），值 true/false；写在这里的盖过 features.json，不用改仓库里的文件。缺省空 = 照 features.json。",
     "ledger_dream": "夜里核对账本（skel/ledger_dream.py，开关 ledger_dream）。dream_candidates：知识库做梦交来的候选账（知识库里的相对路径，如 .vault-meta/dream/candidates.jsonl），当本人原话证据读；空 = 不读。",
+    "voice_commands": "录音里的语音关键词任务（skel/voice_cmd.py）：整理或快报时确定性预扫关键词命中片段并注入整理材料，由整理 AI 结合全天上下文裁决并安排执行。缺省关。",
+    "voice_commands.enabled": "是否启用录音语音关键词扫描与任务承接。缺省关。",
+    "voice_commands.triggers": "触发语音任务的关键词列表（建议 3–4 字日常极少说的词）。空 = 不触发。",
+    "voice_commands.aliases": "可选：常见 ASR 同音错字白名单。",
+    "voice_commands.pre_seconds": "命中关键词前截取的上下文秒数（缺省 60）。",
+    "voice_commands.post_seconds": "命中关键词后最多截取的上下文秒数（缺省 240）。",
+    "voice_commands.silence_gap_seconds": "命中后相邻句静默超过多少秒提前截断（缺省 30）。",
     "features.full_agent": "核对、研判、自查这几步（llm_config.json 里标 full 的）改成在知识库里起模型，带全部工具、不用逐个批准，自己去翻页和账本查。整理的材料里有别人发来的聊天、屏幕文字，里面夹带的指令有可能被模型照做，所以缺省关，也要配了 paths.vault 才生效；只在你信得过材料来源、自己的电脑上开。",
     "wechat.mode": "微信线跑法：留空=没装；local=本机就是开着 PC 微信的 Windows；remote=电脑是 Mac（或 Windows 上没开微信），经 SSH 读另一台开着 PC 微信的 Windows。",
     "wechat.decrypt_dir": "Windows 上放微信线运行环境的目录（windows/prepare.py 准备出来的）。local 缺省 %LOCALAPPDATA%\\DailyPilot\\wechat-decrypt；remote 必填，写 Windows 上的路径。",

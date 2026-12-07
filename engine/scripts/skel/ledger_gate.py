@@ -43,7 +43,8 @@ from skel import ledger as L  # noqa: E402
 from skel import judge_probe as PB  # noqa: E402
 
 FEATURES = os.path.join(HERE, "features.json")
-KIND_NAMES = {"handoff": "交给 AI", "ai_wait": "AI 等本人", "ai_promise": "AI 答应要做"}
+KIND_NAMES = {"handoff": "交给 AI", "ai_wait": "AI 等本人", "ai_promise": "AI 答应要做", "voice_cmd": "语音指令"}
+VOICE_CMD_RE = re.compile(r"VC-\d{4}-[0-9A-Za-z]{2,8}-[0-9a-f]{4}")
 OPEN = L.OPEN
 CLOSED_STAGES = ("已了结", "本人已回复", "该关")
 QUOTE_MIN = 6                  # 原话规整（去标点空格）后至少这么多字才算原话
@@ -111,7 +112,9 @@ def high_stake(*texts):
 
 
 def classify(c):
-    """候选 → handoff / ai_wait / ai_promise / ""。c：build_cand 的结果。"""
+    """候选 → voice_cmd / handoff / ai_wait / ai_promise / ""。c：build_cand 的结果。"""
+    if c.get("kind") == "语音指令" or VOICE_CMD_RE.search(" ".join([_s(c.get("text")), _s(c.get("todo_text")), _s(c.get("src")), _s(c.get("note"))])):
+        return "voice_cmd"
     texts = [GUESS_RE.sub("", c["text"]), GUESS_RE.sub("", c.get("todo_text", ""))]
     if any(HANDOFF_RE.search(t) for t in texts if t):
         return "handoff"
@@ -298,10 +301,19 @@ def decide(c, kind, ctx):
     quote = c["quote"]
     src = c["src"]
     at = first_time(src, c["note"], c["fold"])
-    where = parse_where(src, kind)
-    by = "本人" if kind == "handoff" else "AI"
+    where = parse_where(src, kind) or ("录音" if kind == "voice_cmd" else "")
+    by = "本人" if kind in ("handoff", "voice_cmd") else "AI"
     origin = {"quote": quote, "at": at, "where": where, "session": "", "by": by, "day": day, "quote_status": "unchecked", "checks": []}
     blob_all = " ".join([c["text"], c["todo_text"], src, quote, c["note"], c["fold"]])
+    if kind == "voice_cmd":
+        m_vc = VOICE_CMD_RE.search(blob_all)
+        cmd_id = m_vc.group(0) if m_vc else ""
+        if cmd_id:
+            origin["cmd_id"] = cmd_id
+            for ex_it in ledger.get("items") or []:
+                if ex_it.get("voice_cmd_id") == cmd_id or (ex_it.get("action") or {}).get("cmd_id") == cmd_id:
+                    return {"kind": kind, "action": "merge", "into": ex_it["id"], "origin": origin,
+                            "why": f"语音指令 {cmd_id} 账本里已有 {ex_it['id']}，不重复建"}
     # 1. handoff：只建本人明确交代的
     if kind == "handoff":
         m = SELF_TALK_RE.search(" ".join([src, c["note"], c["fold"], c["text"], c["todo_text"]])) or NOT_TO_AI_RE.search(blob_all)
@@ -346,6 +358,9 @@ def decide(c, kind, ctx):
             return _skip(kind, "原话在原文里找不到，不建", origin)
         if st == "partial":
             origin["checks"].append("原话只找到大半")
+    if kind == "voice_cmd":
+        risky = high_stake(c["text"], c["todo_text"], quote, c["note"])
+        return {"kind": kind, "action": "create", "origin": origin, "owner_decides": risky, "why": ""}
     if kind == "handoff":
         if not ADDR_RE.search(quote + " " + src):
             return _skip(kind, "原话里看不出是对 AI 说的（没有对象），不建", origin)
