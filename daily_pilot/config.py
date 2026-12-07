@@ -72,6 +72,7 @@ def default_config() -> dict[str, Any]:
     is_win = platform.system() == "Windows"
     return {
         "schema_version": CONFIG_SCHEMA_VERSION,
+        "tier": "auto",  # auto / simple / full: which tier runs on this computer (see daily_pilot/tiers.py)
         "user": {
             "name": "",
             "timezone": "Asia/Shanghai",

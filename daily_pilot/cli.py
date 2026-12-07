@@ -455,6 +455,12 @@ def build_parser() -> argparse.ArgumentParser:
     ret_sp = ret_sub.add_parser("sync-phone", help="立即把保留/清理配置同步到手机伴侣 App")
     ret_sp.add_argument("--serial", default=None)
 
+    # --- tier ---
+    sp_tier = sub.add_parser("tier", help="看这台电脑适合简单档还是完整档、现在用的是哪档；tier set auto|simple|full 切换")
+    tier_sub = sp_tier.add_subparsers(dest="tier_cmd")
+    tier_set = tier_sub.add_parser("set", help="指定档位（auto：装过完整档就用完整档，否则简单档）")
+    tier_set.add_argument("value", choices=["auto", "simple", "full"])
+
     # --- full tier (engine/full.py; main() hands everything after "full" to it untouched) ---
     sub.add_parser("full", help="完整档：手机全天录音、电脑、微信、通话每天整理两次（daily-pilot full --help 看它的命令）", add_help=False)
 
@@ -714,6 +720,13 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(setup_voiceprint(), as_json)
         if args.vp_cmd == "enroll":
             return _emit(enroll_voiceprint(args.file, name=args.name, append=args.append), as_json)
+
+    if args.cmd == "tier":
+        from daily_pilot import tiers
+
+        if args.tier_cmd == "set":
+            return _emit(tiers.set_tier(args.value), as_json)
+        return _emit(tiers.assess(), as_json)
 
     if args.cmd == "collect":
         if args.install_schedule:

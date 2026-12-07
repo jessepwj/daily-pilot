@@ -251,6 +251,19 @@ def run_doctor() -> dict[str, Any]:
         checks.append(_item("phone_permissions", "yellow", f"这些权限在手机上被关掉了，对应的功能不会工作：{_cn(off)}",
                             fix="要用就在手机「设置 → 应用 → Daily Pilot → 权限」里打开；是有意关的就不用管。"))
 
+    # 8. Tier: which one runs here, and whether the full tier would work on this computer
+    try:
+        from daily_pilot import tiers
+
+        ta = tiers.assess()
+        if ta["current"] == "full":
+            checks.append(_item("tier", "green" if ta["full_ready"] else "yellow", "完整档：" + ta["advice"],
+                                fix="完整档自己的体检：`daily-pilot full doctor`" + ("" if ta["full_ready"] else "；缺的按 `daily-pilot tier` 列的补上")))
+        else:
+            checks.append(_item("tier", "green", "简单档：" + ta["advice"], extra={"full_ready": ta["full_ready"]}))
+    except Exception as exc:
+        checks.append(_item("tier", "yellow", f"档位没查成：{type(exc).__name__}: {exc}"))
+
     notice = get_update_notice(allow_bg_refresh=True)
     if notice:
         checks.append(_item("update", "yellow", notice["message"], fix="运行 `daily-pilot update` 整体一键更新。"))

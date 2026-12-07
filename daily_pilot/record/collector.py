@@ -17,6 +17,13 @@ from daily_pilot.wechat.exporter import pull_wechat
 
 def run_collect_tick() -> dict[str, Any]:
     cfg = load_config()
+    from daily_pilot.tiers import full_active
+
+    if full_active(cfg):
+        # The full tier pulls the phone (and confirms its files for deletion), WeChat and the computer, and organizes
+        # on its own schedule; a second puller would race it for the same files
+        update_state(last_tick_at=datetime.now().isoformat())
+        return {"ok": True, "skipped": "这台电脑用的是完整档：手机、电脑、微信和整理都由它管，简单档的后台收集不重复做（daily-pilot full status 看它的情况）"}
     rec_cfg = cfg.get("record", {})
     data_dir = Path(cfg["paths"]["data_dir"]).expanduser()
     day = datetime.now().strftime("%Y-%m-%d")
