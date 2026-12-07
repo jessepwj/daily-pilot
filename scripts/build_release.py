@@ -29,6 +29,11 @@ def main() -> int:
     args = ap.parse_args()
 
     version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    # The phone app has its own version (it does not change in every release): the one in its manifest
+    import re
+
+    m = re.search(r'android:versionName="([^"]+)"', (REPO_ROOT / "apps" / "android-companion" / "AndroidManifest.xml").read_text(encoding="utf-8"))
+    app_version = m.group(1) if m else version
     tag = f"v{version}"
     base_url = f"https://github.com/{args.repo}/releases/download/{tag}"
     dist = Path(args.dist_dir)
@@ -44,7 +49,7 @@ def main() -> int:
     apk = dist / "daily-pilot-companion.apk"
     if apk.is_file():
         artifacts["companion_apk"] = {
-            "version": version,
+            "version": app_version,
             "filename": apk.name,
             "url": f"{base_url}/{apk.name}",
             "sha256": sha256_file(apk),
@@ -52,7 +57,7 @@ def main() -> int:
     plfd = dist / "plfd.jar"
     if plfd.is_file():
         artifacts["plfd_jar"] = {
-            "version": version,
+            "version": app_version,
             "filename": plfd.name,
             "url": f"{base_url}/{plfd.name}",
             "sha256": sha256_file(plfd),
@@ -68,8 +73,8 @@ def main() -> int:
         "components": {
             "cli_version": version,
             "skills_version": version,
-            "android_apk_version": version,
-            "plfd_jar_version": version,
+            "android_apk_version": app_version,
+            "plfd_jar_version": app_version,
             "config_schema_version": 1,
         },
         "artifacts": artifacts,

@@ -304,6 +304,13 @@ def run_full_update(
             update_state(downloaded_apk_version=apk_ver)
             pushed = False
             push_info: dict[str, Any] = {"pushed": False}
+            already = str(load_state().get("installed_apk_version") or "")
+            if apk_ver and already == apk_ver:
+                # The app did not change in this release: reinstalling the same one only costs a prompt on some
+                # phones and the permissions they take back after an install
+                push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，这次没变，不重装"}
+                push_phone = False
+                pushed = True
             if push_phone:
                 try:
                     from daily_pilot.phone.adb import connected_registered_serial, list_connected_devices
@@ -314,8 +321,15 @@ def run_full_update(
                     if devs:
                         mine = connected_registered_serial()      # several devices connected: the app goes to the phone this computer was set up with
                         pick = next((d for d in devs if d["serial"] == mine), devs[0])
-                        push_info = install_apk(apk_path, serial=pick["serial"])
-                        pushed = bool(push_info.get("ok"))
+                        from daily_pilot.phone.companion import installed_app_version
+
+                        on_phone = installed_app_version(pick["serial"])
+                        if on_phone and on_phone == apk_ver:
+                            push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
+                            pushed = True
+                        else:
+                            push_info = install_apk(apk_path, serial=pick["serial"])
+                            pushed = bool(push_info.get("ok"))
                     else:
                         # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
                         br = bridge_push_apk(apk_path)

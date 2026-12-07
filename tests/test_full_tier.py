@@ -84,3 +84,39 @@ def test_update_asks_the_full_tier_to_realign_only_when_code_changed(monkeypatch
     monkeypatch.setattr(updater, "_update_code_git", lambda tag: {"ok": True, "changed": False})
     updater.run_full_update(push_phone=False)
     assert calls == []
+
+
+def test_an_unchanged_phone_app_is_not_reinstalled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A release that does not change the app must not reinstall it (some phones ask again and take permissions back)."""
+    from daily_pilot import updater
+    from daily_pilot.config import update_state
+    from daily_pilot.phone import adb, companion
+
+    _isolated(tmp_path, monkeypatch)
+    apk = tmp_path / "app.apk"
+    apk.write_bytes(b"apk")
+    monkeypatch.setattr(updater, "fetch_remote_manifest", lambda **kw: {"version": "1.7.0"})
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda include_wechat=False: {"ok": True})
+    monkeypatch.setattr(updater, "migrate_config", lambda: {"ok": True})
+    monkeypatch.setattr(updater, "install_skills", lambda: {"ok": True})
+    monkeypatch.setattr(updater, "refresh_cache", lambda **kw: {})
+    monkeypatch.setattr(updater, "_download_android_artifacts",
+                        lambda m: {"companion_apk": {"path": str(apk), "version": "1.6.1", "sha256": "x"}})
+    installs: list[str] = []
+    monkeypatch.setattr(companion, "install_apk", lambda path, serial=None: installs.append(serial) or {"ok": True})
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [{"serial": "S1", "state": "device"}])
+    monkeypatch.setattr(adb, "connected_registered_serial", lambda: "S1")
+
+    update_state(installed_apk_version="1.6.1")
+    rep = updater.run_full_update(skip_code=True)
+    assert installs == [] and rep["steps"]["phone_apk"]["skipped"]           # the state already says so
+
+    update_state(installed_apk_version="")
+    monkeypatch.setattr(companion, "installed_app_version", lambda serial: "1.6.1")
+    updater.run_full_update(skip_code=True)
+    assert installs == []                                                       # the phone says so
+
+    monkeypatch.setattr(companion, "installed_app_version", lambda serial: "1.6.0")
+    update_state(installed_apk_version="1.6.0")
+    updater.run_full_update(skip_code=True)
+    assert installs == ["S1"]                                                   # an older app is updated

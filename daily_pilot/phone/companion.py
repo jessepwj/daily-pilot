@@ -104,6 +104,19 @@ def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
         }
 
 
+def installed_app_version(serial: str) -> str:
+    """The companion app's versionName on the phone ("" when it is not installed or the phone does not answer)."""
+    try:
+        proc = run_adb(["shell", "dumpsys", "package", APP_PACKAGE], serial=serial, timeout=20)
+    except Exception:
+        return ""
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("versionName="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
 def install_apk(apk_path: str | None = None, serial: str | None = None, chat_preview: bool | None = None) -> dict[str, Any]:
     """Install the companion app and grant what it needs. `chat_preview=False`: the user said beforehand that
     chat notices should be counted only, so that is written before the app is allowed to read notifications."""
@@ -141,7 +154,7 @@ def install_apk(apk_path: str | None = None, serial: str | None = None, chat_pre
 
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
     cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
-    update_state(installed_apk_version=__version__, pending_phone_apk_update="")
+    update_state(installed_apk_version=installed_app_version(dev_serial) or __version__, pending_phone_apk_update="")
     if chat_preview is False:
         try:   # they said no before it was installed: the organizer is not to suggest it again
             from daily_pilot.record.packer import dismiss_optimization_hint
