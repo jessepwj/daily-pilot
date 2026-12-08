@@ -1,0 +1,149 @@
+/* Daily Pilot 统一轻导航壳（13 套连环画共用：单行吸顶导航 + 固定分组样式抽屉 + 非悬浮轻操作条） */
+.dp-shell-nav{
+  position:sticky;top:0;z-index:80;
+  display:grid;grid-template-columns:minmax(64px,auto) minmax(0,1fr) minmax(64px,auto);
+  align-items:center;gap:6px;
+  height:44px;padding:0 10px;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+  font-size:13px;font-weight:600;line-height:1;letter-spacing:0;text-shadow:none;
+  -webkit-font-smoothing:antialiased;image-rendering:auto;
+  border-bottom:1px solid var(--dp-s-line);
+  background:var(--dp-s-bg);color:var(--dp-s-ink);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  box-sizing:border-box;width:100%;
+}
+.dp-shell-nav *{box-sizing:border-box;text-shadow:none;letter-spacing:0}
+.dp-shell-nav[data-tone="light"],.dp-sheet-bg[data-tone="light"]{
+  --dp-s-bg:rgba(252,249,243,.94);--dp-s-ink:#241c16;--dp-s-sub:#6f6256;--dp-s-line:rgba(36,28,22,.14);
+  --dp-s-chip:rgba(36,28,22,.07);--dp-s-act:#241c16;--dp-s-act-ink:#fff;
+  --dp-s-sheet:#fffdf9;--dp-s-card:#f4ede1;
+}
+.dp-shell-nav[data-tone="dark"],.dp-sheet-bg[data-tone="dark"]{
+  --dp-s-bg:rgba(13,12,24,.92);--dp-s-ink:#f2f5ff;--dp-s-sub:rgba(220,230,255,.72);--dp-s-line:rgba(255,255,255,.16);
+  --dp-s-chip:rgba(255,255,255,.10);--dp-s-act:#64e8ff;--dp-s-act-ink:#07131d;
+  --dp-s-sheet:#151428;--dp-s-card:rgba(255,255,255,.09);
+}
+.dp-s-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:3px;
+  min-height:36px;padding:0 8px;border:0;border-radius:999px;
+  background:transparent;color:var(--dp-s-ink);
+  font-family:inherit;font-size:13px;font-weight:600;line-height:1;text-decoration:none;white-space:nowrap;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+.dp-s-btn:active{background:var(--dp-s-chip)}
+.dp-s-left{justify-self:start;padding-left:4px}
+.dp-s-right{justify-self:end;background:var(--dp-s-chip);padding:0 10px;min-height:30px;font-size:12.5px}
+.dp-s-mid{
+  justify-self:center;display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:100%;
+}
+.dp-s-day{
+  font-size:13.5px;font-weight:700;padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-variant-numeric:tabular-nums;
+}
+.dp-s-arrow{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:32px;height:36px;border-radius:999px;color:var(--dp-s-ink);text-decoration:none;font-size:18px;line-height:1;
+}
+.dp-s-arrow:active{background:var(--dp-s-chip)}
+.dp-s-arrow.is-off{opacity:.28;pointer-events:none}
+
+/* 页首非悬浮轻操作条（自然流式，不挡正文与插画） */
+.dp-top-acts{
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  padding:8px 12px 2px;margin:0 auto;max-width:720px;
+  font:600 12.5px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+}
+.dp-top-acts[data-tone="light"]{
+  --dp-a-bg:rgba(36,28,22,.06);--dp-a-pri:#241c16;--dp-a-pri-ink:#fff;--dp-a-ink:#241c16;--dp-a-line:rgba(36,28,22,.14);
+}
+.dp-top-acts[data-tone="dark"]{
+  --dp-a-bg:rgba(255,255,255,.08);--dp-a-pri:rgba(100,232,255,.18);--dp-a-pri-ink:#e8faff;--dp-a-ink:rgba(240,245,255,.92);--dp-a-line:rgba(255,255,255,.18);
+}
+.dp-act-pill{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:34px;padding:0 14px;border-radius:999px;
+  text-decoration:none;white-space:nowrap;
+  background:var(--dp-a-bg);color:var(--dp-a-ink);border:1px solid var(--dp-a-line);
+}
+.dp-act-pill.is-pri{
+  background:var(--dp-a-pri);color:var(--dp-a-pri-ink);border-color:transparent;
+}
+
+/* 样式抽屉（固定 4 组顺序，永不乱排） */
+.dp-sheet-bg{
+  position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.52);
+  display:flex;align-items:flex-end;justify-content:center;
+  opacity:0;pointer-events:none;transition:opacity .18s ease;
+}
+.dp-sheet-bg.is-open{opacity:1;pointer-events:auto}
+.dp-sheet{
+  width:100%;max-width:480px;max-height:80vh;overflow:auto;
+  border-radius:20px 20px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));
+  background:var(--dp-s-sheet,#fffdf9);color:var(--dp-s-ink,#241c16);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+  font-size:14px;line-height:1.5;letter-spacing:0;text-shadow:none;
+  box-shadow:0 -12px 40px rgba(0,0,0,.38);
+  transform:translateY(24px);transition:transform .2s ease;
+}
+.dp-sheet *{box-sizing:border-box;text-shadow:none;letter-spacing:0}
+.dp-sheet-bg.is-open .dp-sheet{transform:none}
+.dp-sheet-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.dp-sheet-hd b{font-size:15.5px;font-weight:700}
+.dp-sheet-x{
+  display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;
+  border:0;border-radius:999px;background:var(--dp-s-chip);color:var(--dp-s-ink);font-size:16px;cursor:pointer;
+}
+.dp-sg{margin-top:10px}
+.dp-sg-t{font-size:11.5px;font-weight:700;color:var(--dp-s-sub);letter-spacing:.06em;margin-bottom:6px}
+.dp-sg-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.dp-sg-item{
+  display:flex;align-items:center;justify-content:center;min-height:38px;padding:4px 8px;
+  border-radius:10px;background:var(--dp-s-card);color:var(--dp-s-ink);
+  text-decoration:none;font-size:13px;font-weight:600;border:1px solid var(--dp-s-line);
+  text-align:center;white-space:nowrap;
+}
+.dp-sg-item.is-on{background:var(--dp-s-act);color:var(--dp-s-act-ink);border-color:transparent;font-weight:700}
+.dp-sheet-ft{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  margin-top:14px;padding-top:12px;border-top:1px solid var(--dp-s-line);
+}
+.dp-pin-btn{
+  display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:0 12px;border-radius:999px;
+  border:1px solid var(--dp-s-line);background:var(--dp-s-card);color:var(--dp-s-ink);
+  font-size:12.5px;font-weight:600;cursor:pointer;
+}
+.dp-pin-btn.is-on{background:var(--dp-s-act);color:var(--dp-s-act-ink);border-color:transparent}
+.dp-gal-link{
+  display:inline-flex;align-items:center;min-height:36px;padding:0 10px;
+  font-size:13px;font-weight:700;color:var(--dp-s-ink);text-decoration:none;
+}
+
+/* 有统一轻导航壳（或 gallery iframe 预览）时，收起各主题重复的旧顶栏横滚样式条与旧顶部画册按钮（保留各自品牌报头！） */
+html.dp-has-shell .looks,html.dp-in-frame .looks,
+html.dp-has-shell .switch,html.dp-in-frame .switch,
+html.dp-has-shell .themes,html.dp-in-frame .themes,
+html.dp-has-shell .channels,html.dp-in-frame .channels,
+html.dp-has-shell .editions,html.dp-in-frame .editions,
+html.dp-has-shell .theme-bar,html.dp-in-frame .theme-bar,
+html.dp-has-shell .theme-switch,html.dp-in-frame .theme-switch,
+html.dp-has-shell .style-bar,html.dp-in-frame .style-bar,
+html.dp-has-shell .theme-jarvis .top,html.dp-in-frame .theme-jarvis .top,
+html.dp-has-shell .theme-pixel .top,html.dp-in-frame .theme-pixel .top,
+html.dp-has-shell .top-link,html.dp-in-frame .top-link,
+html.dp-has-shell .collection-link,html.dp-in-frame .collection-link,
+html.dp-has-shell .index-link,html.dp-in-frame .index-link,
+html.dp-has-shell .album-link,html.dp-in-frame .album-link,
+html.dp-has-shell .desk>a,html.dp-in-frame .desk>a,
+html.dp-has-shell .station-head .album,html.dp-in-frame .station-head .album{display:none!important}
+html.dp-has-shell.enhanced .relay{top:44px}
+html.dp-has-shell .record{scroll-margin-top:98px}
+/* iframe 缩略预览（gallery.html）与静态导出/打印态自动隐藏壳与操作条 */
+html.dp-in-frame .dp-shell-nav,
+html.dp-in-frame .dp-top-acts,
+html.dp-in-frame .dp-sheet-bg,
+html[data-motion="off"] .dp-shell-nav,
+html[data-motion="off"] .dp-top-acts,
+html[data-motion="off"] .dp-sheet-bg{display:none!important}
+@media print{
+  .dp-shell-nav,.dp-top-acts,.dp-sheet-bg{display:none!important}
+}

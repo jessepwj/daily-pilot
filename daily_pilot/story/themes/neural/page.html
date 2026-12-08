@@ -28,7 +28,7 @@
     <div class="reader">
       <a class="relay" href="#atlas" aria-label="回看完整神经网络"><svg aria-hidden="true" viewBox="0 0 104 44"></svg><span class="relay-text"></span><b>回看全图 ↑</b></a>
       <section class="memories" aria-labelledby="memories-title"><header class="section-head"><div class="eyebrow"><i>01</i> MEMORY SEQUENCE</div><h2 id="memories-title">记忆切片<span> / {{panel_count}}</span></h2></header>
-        {{#summary}}<details class="summary"><summary>这一天的概览</summary><p>{{summary}}</p></details>{{/summary}}
+        {{#summary}}<details class="summary" open><summary>这一天的概览</summary><p>{{summary}}</p></details>{{/summary}}
         <div class="stack">{{#panels}}<article id="memory-{{n}}" class="memory record" data-kind="event" data-who="{{who}}" data-time="{{time}}" data-day-pct="{{day_pct}}" tabindex="-1">
           <header class="memory-head"><h3>{{#time}}<time>{{time}}</time>{{/time}}{{^time}}记忆片段{{/time}}</h3><span>记忆节点 <b class="ordinal">{{n}}</b></span></header>
           <div class="imprint"><img src="{{{img}}}" alt="{{scene_label}}" style="object-position:{{focus}}" decoding="sync"></div>
@@ -44,6 +44,6 @@
       <footer class="closing"><div class="eyebrow"><i>◉</i> 今日结语</div><p>{{{closing_html}}}</p><span>END OF TRACE</span></footer>
     </div>
   </main>
-  <footer class="colophon">{{^standalone}}<nav aria-label="画册导航">{{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{#album_href}}<a href="{{album_href}}">全部画册</a>{{/album_href}}{{#detail_href}}<a href="{{detail_href}}">详细记录 ↗</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}</nav>{{/standalone}}<span>DAILY PILOT　/　神经网络</span></footer>
+  <footer class="colophon">{{^standalone}}<nav aria-label="画册导航">{{#prev_href}}<a href="{{prev_href}}">← {{prev_label}}</a>{{/prev_href}}{{#album_href}}<a href="{{album_href}}">全部画册</a>{{/album_href}}{{#detail_href}}<a href="{{detail_href}}">飞行日志版 ↗</a>{{/detail_href}}{{#next_href}}<a href="{{next_href}}">{{next_label}} →</a>{{/next_href}}</nav>{{/standalone}}<span>DAILY PILOT　/　神经网络</span></footer>
 </div>
 <script>{{{js}}}</script></body></html>

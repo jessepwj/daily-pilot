@@ -25,22 +25,41 @@
   <p class="empty">还没有画好的一天。等第一次整理完成，这里就会出现第一篇。</p>
   {{/has_days}}
 
+  {{#has_latest_day}}
+  {{#latest_day}}
+  <section class="latest-wrap" aria-label="最新一篇">
+    <a class="latest-card" href="{{href}}" data-dp-day="1">
+      <div class="latest-art">{{#thumb}}<img src="{{{thumb}}}" alt="">{{/thumb}}</div>
+      <div class="latest-body">
+        <span class="latest-k">最新一篇 · {{date_cn}} {{weekday}}</span>
+        <strong>{{title}}</strong>
+        <small>{{panel_count}} 格{{#mood}} · {{mood}}{{/mood}}</small>
+      </div>
+      <i aria-hidden="true">›</i>
+    </a>
+  </section>
+  {{/latest_day}}
+  {{/has_latest_day}}
+
+  {{#has_days}}
+  <nav class="quick-bar" aria-label="快速切换">
+    {{#latest_week_href}}<a href="{{latest_week_href}}">周回顾</a>{{/latest_week_href}}
+    {{#latest_month_href}}<a href="{{latest_month_href}}">月日历</a>{{/latest_month_href}}
+    {{#people_href}}<a href="{{people_href}}">人物 {{people_count}} 位</a>{{/people_href}}
+    {{#gallery_href}}<a href="{{gallery_href}}">{{look_count}} 种画法</a>{{/gallery_href}}
+  </nav>
+  {{/has_days}}
+
   {{#play_href}}
-  <a class="gal go" href="{{play_href}}"><b>▶ 放映 {{play_label}}</b><span>自己播一遍，一分钟看完</span><i aria-hidden="true">›</i></a>
+  <a class="gal go" href="{{play_href}}" data-dp-from="album"><b>▶ 放映 {{play_label}}</b><span>自己播一遍，一分钟看完</span><i aria-hidden="true">›</i></a>
   {{/play_href}}
-  {{#gallery_href}}
-  <a class="gal" href="{{gallery_href}}"><b>换个画法看看</b><span>同一天，{{look_count}} 种画法，点进去挑一种</span><i aria-hidden="true">›</i></a>
-  {{/gallery_href}}
-  {{#people_href}}
-  <a class="gal" href="{{people_href}}"><b>这些日子里的人</b><span>{{people_count}} 位，谁来往最多、谁好久不见</span><i aria-hidden="true">›</i></a>
-  {{/people_href}}
 
   {{#has_weeks}}
   <section class="month weeks">
     <h2><span>每周回顾</span></h2>
     <div class="wks">
       {{#weeks}}
-      <a class="wkc" href="{{href}}"><small>{{label}} · {{days}} 天</small><strong>{{tag}}</strong><span>{{range}}</span></a>
+      <a class="wkc" href="{{href}}"><small>{{label}} · {{days}} 天 · {{panels}} 格</small><strong>{{tag}}</strong><span>{{range}}</span></a>
       {{/weeks}}
     </div>
   </section>
@@ -51,7 +70,7 @@
     <h2><span>{{month}}</span>{{#recap_href}}<a class="recap" href="{{recap_href}}">这个月的回顾 ›</a>{{/recap_href}}</h2>
     <div class="days">
       {{#days}}
-      <a class="day" href="{{href}}">
+      <a class="day" href="{{href}}" data-dp-day="1">
         <span class="day-tag"><b>{{day_num}}</b>{{weekday}}</span>
         <div class="day-art">{{#thumb}}<img src="{{{thumb}}}" alt="" loading="lazy">{{/thumb}}</div>
         <div class="day-text">
@@ -66,5 +85,24 @@
 
   <footer class="foot">这些内容只保存在你自己的设备上 · Daily Pilot</footer>
 </div>
+<script>
+(function(){
+  var safe={neural:1,jarvis:1,aurora:1,starmap:1,comic:1,journal:1,picturebook:1,kawaii:1,newspaper:1,film:1,minimal:1,tech:1,pixel:1};
+  document.addEventListener('click',function(e){
+    var a=e.target&&e.target.closest?e.target.closest('a'):null;
+    if(!a||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    var from=a.getAttribute('data-dp-from');
+    if(from){
+      var h=a.getAttribute('href')||'';
+      if(h&&h.indexOf('from=')<0){e.preventDefault();location.href=h+(h.indexOf('?')>=0?'&':'?')+'from='+encodeURIComponent(from);return;}
+    }
+    if(a.getAttribute('data-dp-day')==='1'){
+      var pin='';try{pin=localStorage.getItem('dp_story_pin_theme')||'';}catch(err){}
+      var href=a.getAttribute('href')||'';
+      if(pin&&safe[pin]&&/^\d{4}-\d{2}-\d{2}\.html$/.test(href)){e.preventDefault();location.href=pin+'/'+href;}
+    }
+  });
+})();
+</script>
 </body>
 </html>

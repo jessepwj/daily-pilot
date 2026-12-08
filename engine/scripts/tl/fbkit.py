@@ -57,6 +57,10 @@ CSS = r"""
 .pgl{display:inline-block;padding:1px 8px;border-radius:999px;background:var(--bg2,var(--bg));color:var(--ink2);font-size:11.5px}
 /* 顶部「我的反馈」小条 */
 .fbbar{margin:0 0 12px;padding:11px 14px 9px;border:var(--cbw,1px) solid var(--line);border-radius:var(--r,14px);background:var(--card)}
+.fbbar.is-compact{padding:7px 12px;margin:0 0 10px;background:var(--bg2,var(--card));box-shadow:none;border-style:dashed}
+.fbbar.is-compact .fbbar-h{align-items:center;gap:6px}
+.fbbar.is-compact .fbbar-h b{font-size:12.5px;color:var(--ink2)}
+.fbbar.is-compact .fb-more{margin-top:4px;padding:2px 10px;font-size:11.5px}
 .fbbar-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 .fbbar-h b{font-size:13.5px;font-weight:800}
 .fbbar-h .sm{font-size:12px;color:var(--ink2)}
@@ -212,7 +216,7 @@ function renderBar(){
   /* 这一页自己的反馈（在这个页面交的）；会话里说的、飞书回复、别的页面交的单列在「别处来的反馈」里折叠着，不混在一起（本人 10-17），也不丢 */
   var all=S.recent||[],rows=S.barAll?all:all.slice(0,3),np=all.filter(function(f){return f.state!=="processed";}).length,ex=S.elsewhere||[];
   var sm=!all.length?"这一页还没说过什么。":(np?'<span class="sm pend">'+np+' 条已收到，等下次整理处理（不用重复交，要补充直接再交一条）</span>':'<span class="sm">这一页 '+all.length+' 条都已处理</span>');
-  el.innerHTML='<div class="card fbbar"><div class="fbbar-h"><b>我说过的</b>'+(all.length?sm:'<span class="sm">'+sm+'</span>')+'</div>'+
+  el.innerHTML='<div class="card fbbar'+(!all.length?' is-compact':'')+'"><div class="fbbar-h"><b>我说过的</b>'+(all.length?sm:'<span class="sm">'+sm+'</span>')+'</div>'+
     (rows.length?'<div class="fbbar-l">'+rows.map(barRow).join("")+'</div>':"")+
     (!S.barAll&&all.length>3?'<button type="button" class="fb-more" data-barmore="1">再看 '+(all.length-3)+' 条</button>':"")+
     (ex.length?'<button type="button" class="fb-more" data-elsemore="1">'+(S.elseOpen?'收起在别处说的':'在别处说的 '+ex.length+' 条（会话、飞书、别的页面）')+'</button>':"")+

@@ -296,8 +296,13 @@
     if(best&&best!==active)select(best);
   }
   function onScroll(){if(window.scrollY>3)grown=true;hover=null;if(!scrollFrame)scrollFrame=requestAnimationFrame(track);}
-  function jump(node){locked=node;grown=true;hover=null;select(node);node.card.focus({preventScroll:true});node.card.scrollIntoView({block:'start',behavior:motion.matches?'auto':'smooth'});
+  function jump(node){locked=node;grown=true;hover=null;select(node);node.card.focus({preventScroll:true});
+    const topOff=Math.max(0,node.card.getBoundingClientRect().top+window.scrollY-102);
+    try{window.scrollTo({top:topOff,behavior:motion.matches?'auto':'smooth'});}catch(e){node.card.scrollIntoView({block:'start'});}
     node.card.classList.remove('flash');void node.card.offsetWidth;node.card.classList.add('flash');}
+  nodes.forEach(node=>{
+    node.link.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();jump(node);});
+  });
   document.addEventListener('click',event=>{const link=event.target.closest('a');if(!link||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
     if(link===rail){event.preventDefault();locked=active;grown=true;active.link.focus({preventScroll:true});get('#atlas').scrollIntoView({behavior:motion.matches?'auto':'smooth'});return;}
     const href=link.getAttribute('href')||'';if(href.startsWith('#')&&byId.has(href.slice(1))){event.preventDefault();jump(byId.get(href.slice(1)));}});

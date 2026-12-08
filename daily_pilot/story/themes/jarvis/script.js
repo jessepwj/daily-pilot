@@ -44,12 +44,13 @@
     }, 4000);
   }
 
-  /* 数字滚动 */
+  /* 数字滚动：仅在非 iframe 全动效下短促过渡，绝不在 gallery 预览或导出中停在 0 */
+  var inFrame = false;
+  try { inFrame = window.self !== window.top; } catch (e) {}
   function countUp(el, delay) {
     var raw = el.getAttribute('data-count') || '', target = parseInt(raw, 10);
     if (isNaN(target) || String(target) !== raw.trim() || target <= 0 || target > 9999) return;
-    var t0 = null, dur = 900 + Math.min(600, target * 30);
-    el.textContent = '0';
+    var t0 = null, dur = 360 + Math.min(200, target * 15);
     function step(ts) {
       if (t0 === null) t0 = ts + delay;
       var k = Math.min(1, Math.max(0, (ts - t0) / dur));
@@ -58,8 +59,10 @@
     }
     requestAnimationFrame(step);
   }
-  var counts = doc.querySelectorAll('[data-count]');
-  for (var c = 0; c < counts.length; c++) countUp(counts[c], (full ? 1900 : 250) + c * 120);
+  if (full && !inFrame) {
+    var counts = doc.querySelectorAll('[data-count]');
+    for (var c = 0; c < counts.length; c++) countUp(counts[c], c * 40);
+  }
 
   /* 粒子背景：慢慢上浮的光点，偶尔一道横向的数据流光。数量按屏幕面积封顶，页面不可见时停。 */
   var cv = doc.getElementById('fx');

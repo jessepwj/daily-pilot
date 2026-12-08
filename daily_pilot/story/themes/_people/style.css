@@ -1,4 +1,15 @@
 
+/* 人物搜索与吸顶分组跳转 */
+.p-filter{position:sticky;top:51px;z-index:20;margin:16px -16px 6px;padding:10px 16px;background:color-mix(in srgb,var(--bg) 94%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.p-search{display:block;width:100%;height:38px;padding:0 13px;border-radius:999px;border:1.5px solid var(--bc);background:var(--card);color:var(--ink);font:14px/1 var(--zh);outline:none}
+.p-search:focus{border-color:var(--brand)}
+.p-jumps{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin-top:8px}
+.p-jumps::-webkit-scrollbar{display:none}
+.p-jumps:empty{display:none}
+.p-jumps a{flex:none;display:inline-flex;align-items:center;min-height:30px;padding:0 11px;border-radius:999px;font-size:12.5px;font-weight:700;background:var(--card);border:1px solid var(--bc);color:var(--ink)}
+.p-sec{scroll-margin-top:150px}
+.p-empty{margin:28px 0;text-align:center;color:var(--sub);font-size:14.5px}
+
 /* ---------- 人物页多出来的部分：一人一张卡片。颜色和边框全用「这一周」那套变量，四种皮肤自动跟着换 ---------- */
 .gnote{margin:-6px 0 12px;font-size:13px;color:var(--sub)}
 .persons{display:grid;gap:14px}

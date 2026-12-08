@@ -404,17 +404,14 @@ def build_context(
             "say_html": no_orphan_html(p.get("say", ""), keep=5) if p.get("say") else "",
         })
     themes = [
-        {"id": t["id"], "name": t["name"], "active": t["id"] == theme_id, "href": (nav or {}).get("theme_hrefs", {}).get(t["id"], "")}
+        {"id": t["id"], "name": t["name"], "taste": str(t.get("taste") or "cute"), "active": t["id"] == theme_id, "href": (nav or {}).get("theme_hrefs", {}).get(t["id"], "")}
         for t in list_themes()
     ]
-    # the row of looks starts with the one on screen, then its own family, then the other families;
-    # the last chip opens the page where every look is shown side by side
-    family = {t["id"]: str(t.get("taste") or "cute") for t in list_themes()}
-    mine = family.get(theme_id, "cute")
-    rank = {f: i for i, f in enumerate([mine] + [f for f in FAMILIES if f != mine])}
-    themes.sort(key=lambda t: (not t["active"], rank.get(family.get(t["id"], "cute"), len(rank))))
+    # 固定顺序按口味分组排列，不再因切换样式而每次重排打乱肌肉记忆
+    _fam_rank = {f: i for i, f in enumerate(("scifi", "cute", "clean", "pixel"))}
+    themes.sort(key=lambda t: (_fam_rank.get(t["taste"], 99),))
     if (nav or {}).get("gallery_href"):
-        themes.append({"id": "", "name": "全部画法 ›", "active": False, "href": nav["gallery_href"]})
+        themes.append({"id": "", "name": "全部画法 ›", "taste": "", "active": False, "href": nav["gallery_href"]})
     timed = [p for p in panels if p["has_time"]]
     ctx: dict[str, Any] = {
         **{k: v for k, v in story.items() if k != "panels"},
@@ -512,37 +509,114 @@ def with_motion(page: str, mode: str | None = None) -> str:
     return page if i < 0 else page[: i + 6] + motion_boot(mode) + page[i + 6 :]
 
 
-PLAY_ENTRY = (
-    # 底部居中统一极简悬浮胶囊（整合放映 + 海报），替代旧版左下黑+右下蓝左右打架遮挡画面
-    '<div aria-hidden="true" style="height:74px"></div>'
-    '<div class="dp-float-dock" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:55;display:inline-flex;'
-    'align-items:center;gap:4px;padding:4px;border-radius:999px;background:rgba(15,17,24,.84);color:#fff;'
-    'box-shadow:0 12px 30px -6px rgba(0,0,0,.38),0 0 0 1px rgba(255,255,255,.14) inset;'
-    '-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)">'
-    '<a href="{href}" aria-label="把这一天放映一遍" style="display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 15px 0 13px;'
-    "border-radius:999px;background:rgba(255,255,255,.14);color:#fff;font:700 13px/1 -apple-system,BlinkMacSystemFont,'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',sans-serif;"
-    'text-decoration:none;letter-spacing:.03em;white-space:nowrap">'
-    '<svg width="11" height="12" viewBox="0 0 13 14" aria-hidden="true"><path d="M1.5 1.2v11.6L12 7z" fill="#fff"/></svg>放映</a>'
-    '{poster_btn}</div>'
-    # a page shown as a small live preview (the gallery) does not need the button
-    "<script>if(window.self!==window.top)for(var a=document.currentScript.previousElementSibling,i=0;i<2&&a;i++,a=a.previousElementSibling)"
-    "a.style.display='none'</script>"
-)
+DARK_THEMES = frozenset({"neural", "jarvis", "aurora", "starmap", "film", "tech", "pixel"})
+SHELL_GROUP_ORDER = (("scifi", "科幻"), ("cute", "可爱"), ("clean", "清爽"), ("pixel", "像素"))
 
-POSTER_BTN_TMPL = (
-    '<a href="{poster_href}" aria-label="生成今日海报" style="display:inline-flex;align-items:center;height:36px;padding:0 14px;'
-    "border-radius:999px;color:rgba(255,255,255,.92);font:700 13px/1 -apple-system,BlinkMacSystemFont,'PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',sans-serif;"
-    'text-decoration:none;letter-spacing:.02em;white-space:nowrap">海报</a>'
-)
+
+def with_shell_nav(
+    page: str,
+    theme_id: str,
+    date_cn: str,
+    nav: dict[str, Any],
+    plays_itself: bool = False,
+) -> str:
+    """Inject the unified mobile-first top navigation bar, non-blocking play/poster strip, and fixed-order style sheet."""
+    m = re.search(r"<body\b[^>]*>", page, re.IGNORECASE)
+    end = page.rfind("</body>")
+    if not m or end < 0:
+        return page
+    tone = "dark" if theme_id in DARK_THEMES else "light"
+    album_href = str(nav.get("album_href") or "")
+    prev_href = str(nav.get("prev_href") or "")
+    next_href = str(nav.get("next_href") or "")
+    play_href = str(nav.get("play_href") or "")
+    poster_href = str(nav.get("poster_href") or "")
+    gallery_href = str(nav.get("gallery_href") or "")
+    theme_hrefs = nav.get("theme_hrefs") or {}
+
+    left_html = (
+        f'<a class="dp-s-btn dp-s-left" href="{html.escape(album_href, quote=True)}">‹ 画册</a>'
+        if album_href else '<span></span>'
+    )
+    prev_html = (
+        f'<a class="dp-s-arrow" href="{html.escape(prev_href, quote=True)}" aria-label="前一天">‹</a>'
+        if prev_href else '<span class="dp-s-arrow is-off" aria-hidden="true">‹</span>'
+    )
+    next_html = (
+        f'<a class="dp-s-arrow" href="{html.escape(next_href, quote=True)}" aria-label="后一天">›</a>'
+        if next_href else '<span class="dp-s-arrow is-off" aria-hidden="true">›</span>'
+    )
+    has_styles = len([h for h in theme_hrefs.values() if h]) > 1
+    right_html = (
+        '<button type="button" class="dp-s-btn dp-s-right" id="dp-open-styles" aria-haspopup="dialog">样式 ▾</button>'
+        if has_styles else '<span></span>'
+    )
+
+    top_html = (
+        f'<nav class="dp-shell-nav" id="dp-shell-nav" data-tone="{tone}" data-theme="{html.escape(theme_id, quote=True)}" aria-label="页面导航">'
+        f'{left_html}<div class="dp-s-mid">{prev_html}<span class="dp-s-day">{html.escape(date_cn)}</span>{next_html}</div>{right_html}</nav>'
+    )
+    acts: list[str] = []
+    if play_href:
+        p_label = "▶ 故事放映" if plays_itself else "▶ 放映这一天"
+        p_aria = "打开故事放映" if plays_itself else "把这一天放映一遍"
+        acts.append(
+            f'<a class="dp-act-pill is-pri" href="{html.escape(play_href, quote=True)}" '
+            f'data-dp-from="{html.escape(theme_id, quote=True)}" aria-label="{p_aria}">{p_label}</a>'
+        )
+    if poster_href:
+        acts.append(
+            f'<a class="dp-act-pill" href="{html.escape(poster_href, quote=True)}" '
+            f'data-dp-from="{html.escape(theme_id, quote=True)}" aria-label="生成今日海报">今日海报</a>'
+        )
+    if acts:
+        top_html += f'<div class="dp-top-acts" data-tone="{tone}">{"".join(acts)}</div>'
+
+    sheet_html = ""
+    if has_styles:
+        by_fam: dict[str, list[dict[str, Any]]] = {}
+        for t in list_themes():
+            href = theme_hrefs.get(t["id"], "")
+            if not href:
+                continue
+            fam = str(t.get("taste") or "cute")
+            by_fam.setdefault(fam if fam in TASTE_NAMES else "cute", []).append({
+                "id": t["id"], "name": t["name"], "href": href, "active": t["id"] == theme_id,
+            })
+        groups_html = []
+        for fam_key, fam_label in SHELL_GROUP_ORDER:
+            items = by_fam.get(fam_key) or []
+            if not items:
+                continue
+            links = "".join(
+                f'<a class="dp-sg-item{" is-on" if it["active"] else ""}" href="{html.escape(it["href"], quote=True)}"'
+                f'{" aria-current=\"page\"" if it["active"] else ""}>{html.escape(it["name"])}</a>'
+                for it in items
+            )
+            groups_html.append(f'<div class="dp-sg"><div class="dp-sg-t">{fam_label}</div><div class="dp-sg-grid">{links}</div></div>')
+        gal_html = (
+            f'<a class="dp-gal-link" href="{html.escape(gallery_href, quote=True)}">全部画法对比 ›</a>'
+            if gallery_href else ""
+        )
+        sheet_html = (
+            f'<div class="dp-sheet-bg" id="dp-sheet-bg" data-tone="{tone}" aria-hidden="true">'
+            '<div class="dp-sheet" role="dialog" aria-label="切换样式">'
+            '<div class="dp-sheet-hd"><b>切换样式</b><button type="button" class="dp-sheet-x" id="dp-close-styles" aria-label="关闭">✕</button></div>'
+            + "".join(groups_html)
+            + f'<div class="dp-sheet-ft"><button type="button" class="dp-pin-btn" id="dp-pin-theme">记住并固定此风格</button>{gal_html}</div>'
+            + '</div></div>'
+        )
+
+    shell_css = (SHARED_DIR / "shell.css").read_text(encoding="utf-8")
+    shell_js = (SHARED_DIR / "shell.js").read_text(encoding="utf-8")
+    insert_top = f"<style>{shell_css}</style>{top_html}"
+    insert_bot = f"{sheet_html}<script>{shell_js}</script>"
+    return page[: m.end()] + insert_top + page[m.end() : end] + insert_bot + page[end:]
 
 
 def with_play_entry(page: str, href: str, poster_href: str = "") -> str:
-    """Every look gets one centered floating glass pill for play + poster (no more clashing left/right buttons)."""
-    i = page.rfind("</body>")
-    if i < 0 or not href:
-        return page
-    pbtn = POSTER_BTN_TMPL.format(poster_href=html.escape(poster_href, quote=True)) if poster_href else ""
-    return page[:i] + PLAY_ENTRY.format(href=html.escape(href, quote=True), poster_btn=pbtn) + page[i:]
+    """Kept for backwards compatibility; day pages now use `with_shell_nav` (non-blocking top action strip)."""
+    return page
 
 
 SHARED_DIR = BUILTIN_THEMES_DIR / "_shared"
@@ -582,9 +656,7 @@ def render_day_html(
     page = with_reveal(page, str(meta.get("reveal") or ""))
     if (nav or {}).get("standalone"):
         return with_credit(page)
-    if meta.get("plays_itself"):  # the pixel town replays the day on its own map: a second "play" button only confuses
-        return page
-    return with_play_entry(page, (nav or {}).get("play_href", ""), (nav or {}).get("poster_href", ""))
+    return with_shell_nav(page, theme_id, str(ctx.get("date_cn") or story.get("date") or ""), nav or {}, plays_itself=bool(meta.get("plays_itself")))
 
 
 # ---------------------------------------------------------------------------------------
@@ -1129,12 +1201,19 @@ def render_album(root: Path, pack: Pack) -> Path:
         from daily_pilot.story import people as pp
 
         people_n = len(pp.collect(loaded))
+    latest_day = months[0]["days"][0] if months and months[0]["days"] else None
+    latest_month_href = next((m["recap_href"] for m in months if m.get("recap_href")), "")
+    latest_week_href = weeks[0]["href"] if weeks else ""
     ctx = {
         "skin": skin,
         "people_href": "people.html" if people_n else "",
         "people_count": people_n,
         "play_href": f"play/{play_day}.html" if play_day else "",
         "play_label": date_labels(play_day)["date_cn"] if play_day else "",
+        "latest_day": latest_day,
+        "has_latest_day": bool(latest_day),
+        "latest_week_href": latest_week_href,
+        "latest_month_href": latest_month_href,
         "look_count": len(list_themes()),
         "gallery_href": "gallery.html" if gallery else "",
         "weeks": weeks[:8],

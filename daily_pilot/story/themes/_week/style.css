@@ -46,12 +46,15 @@ ol,ul{list-style:none}
 .page{max-width:720px;margin:0 auto;padding:14px 16px 44px}
 
 /* 顶部 */
-.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 2px 18px;font-size:13.5px;color:var(--sub)}
-.back{display:inline-flex;align-items:center;gap:6px;padding:6px 14px 6px 10px;border-radius:999px;background:var(--card);border:var(--bw) solid var(--bc);font-weight:700;color:var(--ink)}
+.top{position:sticky;top:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -16px 14px;padding:8px 16px;font-size:13.5px;color:var(--sub);background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.back{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:4px 12px 4px 8px;border-radius:999px;background:var(--card);border:var(--bw) solid var(--bc);font-weight:700;color:var(--ink);white-space:nowrap}
 .back::before{content:"‹";font-size:18px;line-height:1;margin-top:-2px}
 [data-skin="paper"] .back{box-shadow:2px 2px 0 var(--ink)}
-.wk{letter-spacing:.06em}
-[data-skin="holo"] .wk{font-family:var(--num);letter-spacing:.14em;color:var(--brand)}
+.top-nav-mid{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.top-arr{display:inline-flex;align-items:center;justify-content:center;width:30px;height:34px;border-radius:999px;font-size:18px;font-weight:700;color:var(--ink)}
+.top-arr.is-off{opacity:.28;pointer-events:none}
+.wk{letter-spacing:.04em;white-space:nowrap}
+[data-skin="holo"] .wk{font-family:var(--num);letter-spacing:.08em;color:var(--brand)}
 
 /* 标题 */
 .head{padding:2px 2px 6px}
@@ -64,8 +67,8 @@ ol,ul{list-style:none}
 .lede{margin-top:14px;font-size:15.5px;color:var(--sub)}
 
 /* 一句话的结论，和「放映这一周」的入口 */
-.verdict{display:inline-flex;align-items:baseline;gap:8px;margin-top:14px;padding:6px 14px 7px;background:var(--note);border:var(--bw) solid var(--bc);border-radius:12px;transform:rotate(-1deg)}
-.verdict small{font-size:12.5px;color:var(--sub)}
+.verdict{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin-top:14px;padding:7px 14px 8px;background:var(--note);border:var(--bw) solid var(--bc);border-radius:12px;transform:rotate(-1deg);max-width:100%}
+.verdict small{font-size:12.5px;color:var(--sub);white-space:nowrap}
 .verdict b{font-size:17px;font-weight:900;letter-spacing:.02em}
 [data-skin="clean"] .verdict{transform:none;border-radius:10px;background:var(--card)}
 [data-skin="clean"] .verdict b{font-weight:800;color:var(--brand)}

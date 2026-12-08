@@ -67,7 +67,8 @@ p,h1,h2,h3,ul,figure{margin:0;padding:0} ul{list-style:none}
 .hud-l img{width:26px;height:26px;border-radius:50%;object-fit:cover;border:var(--line2);background:var(--card)}
 [data-skin="pixel"] .hud-l img{border-radius:0;box-shadow:0 0 0 2px #0a0c1c}
 .hud-r{display:flex;gap:6px;transition:opacity .3s}
-.hud-r button,.hud-r a{display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--rp);font-size:12px;font-weight:700;color:var(--ink);background:var(--card);box-shadow:0 0 0 1.5px var(--ink2) inset}
+.hud-r button,.hud-r a{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 10px;border-radius:var(--rp);font-size:12px;font-weight:700;color:var(--ink);background:var(--card);box-shadow:0 0 0 1.5px var(--ink2) inset;text-decoration:none}
+.stage.is-wait #b-pause{display:none}
 
 .card{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;padding:66px 20px 58px;opacity:0;visibility:hidden;transition:opacity .32s ease,visibility 0s .32s}
 .c-cover,.c-wcover{justify-content:flex-start}
@@ -429,7 +430,7 @@ p,h1,h2,h3,ul,figure{margin:0;padding:0} ul{list-style:none}
 .open li::before{content:"";position:absolute;left:2px;top:13px;width:14px;height:14px;border-radius:4px;box-shadow:0 0 0 2px var(--a) inset;opacity:.8}
 [data-skin="pixel"] .open li::before{border-radius:0}
 
-.hint{position:absolute;z-index:7;left:0;right:0;bottom:4px;text-align:center;font-size:10.5px;color:var(--ink2);opacity:.55;pointer-events:none;transition:opacity .3s}
+.hint{position:absolute;z-index:7;left:0;right:0;bottom:8px;text-align:center;font-size:11.5px;color:var(--ink2);opacity:.85;pointer-events:none;transition:opacity .3s}
 .stage.is-run .hint{opacity:0}
 .stage.is-run:not(.is-paused):not(.is-end) .hud-r{opacity:.42}
 /* 减少动态效果时不自动往下播：停在封面等人点 */

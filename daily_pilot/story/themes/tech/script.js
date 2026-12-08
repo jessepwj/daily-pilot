@@ -4,7 +4,28 @@
     var track = document.getElementById('route-track'), peek = document.getElementById('route-peek');
     if (track) {
       var dots = Array.prototype.slice.call(track.querySelectorAll('.dot'));
-      dots.forEach(function (d, i) { if (i % 2 === 1) d.classList.add('is-dn'); });
+      function layoutDots() {
+        var narrow = track.clientWidth < 460;
+        var n = dots.length;
+        var orig = dots.map(function (d) {
+          if (!d.hasAttribute('data-orig-left')) d.setAttribute('data-orig-left', d.style.left || '50%');
+          return parseFloat(d.getAttribute('data-orig-left')) || 0;
+        });
+        var crowded = false;
+        for (var i = 1; i < n; i++) if (Math.abs(orig[i] - orig[i - 1]) < (narrow ? 14 : 7)) { crowded = true; break; }
+        dots.forEach(function (d, i) {
+          d.classList.toggle('is-dn', i % 2 === 1);
+          if (narrow && crowded && n > 1) {
+            var pad = 8;
+            var pos = pad + (100 - pad * 2) * (i / (n - 1));
+            d.style.left = pos.toFixed(2) + '%';
+          } else {
+            d.style.left = d.getAttribute('data-orig-left');
+          }
+        });
+      }
+      layoutDots();
+      window.addEventListener('resize', layoutDots);
       function pick(dot) {
         dots.forEach(function (x) { x.classList.toggle('is-on', x === dot); });
         if (!peek || !dot) return;

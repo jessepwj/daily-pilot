@@ -51,12 +51,31 @@
   }
   var TICK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="M6.5 12.5l3.6 3.6 7.2-7.6"/></svg>';
   var BRAND = '<p class="brand"><svg viewBox="0 0 48 48"><path class="w1" d="M44 5 6 20.5l13.8 7.1z"/><path class="w2" d="M44 5 19.8 27.6 25 42z"/></svg><b>Daily Pilot</b><span>' + esc(D.credit || '每天把你的一天画成连环画') + '</span></p>';
+  /* 来源参数解析（白名单 + 兜底 D.back，file:// 与无历史栈直开均可靠） */
+  var SAFE_THEMES = { neural: 1, jarvis: 1, aurora: 1, starmap: 1, comic: 1, journal: 1, picturebook: 1, kawaii: 1, newspaper: 1, film: 1, minimal: 1, tech: 1, pixel: 1 };
+  var FROM = '';
+  try { FROM = new URLSearchParams(location.search).get('from') || ''; } catch (e) {}
+  var RESOLVED_BACK = D.back || '';
+  var RESOLVED_BACK_LABEL = '';
+  if (FROM === 'album') {
+    RESOLVED_BACK = '../index.html';
+    RESOLVED_BACK_LABEL = '回画册';
+  } else if (/^week:\d{4}-W\d{2}$/.test(FROM)) {
+    RESOLVED_BACK = '../week/' + FROM.slice(5) + '.html';
+    RESOLVED_BACK_LABEL = '回这一周';
+  } else if (SAFE_THEMES[FROM] && D.back && /^\.\.\/\d{4}-\d{2}-\d{2}\.html$/.test(D.back)) {
+    RESOLVED_BACK = '../' + FROM + '/' + D.back.slice(3);
+  }
+  var RESOLVED_POSTER = D.poster ? (D.poster + (FROM ? '?from=' + encodeURIComponent(FROM) : '')) : '';
+
   var cards = [], durs = [];
   function add(cls, ms, html) { cards.push('<section class="card ' + cls + '">' + html + '</section>'); durs.push(ms); }
   function endButtons(backLabel) {
+    var bHref = RESOLVED_BACK || D.back || '';
+    var bLab = RESOLVED_BACK_LABEL || backLabel;
     return '<div class="end-btns a-up" style="--d:1.8"><button type="button" data-act="replay">再放一遍</button>' +
-      (D.poster ? '<a class="btn pri" href="' + esc(D.poster) + '">存成海报</a>' : '') +
-      (D.back ? '<a class="btn' + (D.poster ? '' : ' pri') + '" href="' + esc(D.back) + '">' + backLabel + '</a>' : '') + '</div>';
+      (RESOLVED_POSTER ? '<a class="btn pri" href="' + esc(RESOLVED_POSTER) + '">存成海报</a>' : '') +
+      (bHref ? '<a class="btn' + (RESOLVED_POSTER ? '' : ' pri') + '" href="' + esc(bHref) + '">' + bLab + '</a>' : '') + '</div>';
   }
 
   if (KIND === 'day') {
@@ -284,9 +303,13 @@
   });
   bPause.addEventListener('click', function () { if (waiting) go(); else setPaused(!paused); });
   bTap.addEventListener('click', go);
-  /* 右上角的关闭：从别的页面点进来的就退回去（不然再按返回又回到放映页），直接打开的才走链接 */
+  /* 右上角关闭：优先精准回到 ?from= 来源页（保留风格/画册）；无来源参数再兜底 D.back */
   var bClose = stage.querySelector('.hud-r a');
-  if (bClose) bClose.addEventListener('click', function (e) { if (history.length > 1) { e.preventDefault(); history.back(); } });
+  if (bClose && RESOLVED_BACK) bClose.setAttribute('href', RESOLVED_BACK);
+  if (bClose) bClose.addEventListener('click', function (e) {
+    if (FROM && RESOLVED_BACK) return;
+    if (history.length > 1 && document.referrer) { e.preventDefault(); history.back(); }
+  });
   box.addEventListener('click', function (e) {
     var b = e.target.closest('[data-act]');
     if (b && b.getAttribute('data-act') === 'replay') { setPaused(false); go(); show(0); }
@@ -298,7 +321,8 @@
   var q = {}; (location.hash || '').replace(/^#/, '').split('&').forEach(function (kv) { var a = kv.split('='); if (a[0]) q[a[0]] = a[1] === undefined ? '1' : a[1]; });
   still = !!q.still || motion === 'off';
   if (still) stage.classList.add('is-still');
-  if (motion === 'calm' && !still && !q.c) { waiting = true; bTap.hidden = false; stage.classList.add('is-wait'); }      /* 减少动态效果：不自己往下播，等人点 */
+  /* 用户主动点进放映页即自动播放，不再二次点击「播放」；仅明确要求 #wait 时待机（且待机时隐藏暂停键） */
+  if (q.wait && !still && !q.c) { waiting = true; bTap.hidden = false; stage.classList.add('is-wait'); }
   show(q.c ? parseInt(q.c, 10) || 0 : 0);
   if (still) for (var k = 0; k <= idx; k++) fills[k].style.width = k < idx ? '100%' : '60%';
   kick();

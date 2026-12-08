@@ -25,13 +25,18 @@
     {{#tiles}}<div class="tile"><b>{{value}}</b><span>{{label}}</span></div>{{/tiles}}
   </section>
 
+  <div class="p-filter" id="p-filter">
+    <input type="search" id="p-q" class="p-search" placeholder="搜索人名（共 {{total}} 位）" aria-label="搜索人名">
+    <div class="p-jumps" id="p-jumps"></div>
+  </div>
+
   {{#groups}}
-  <section class="block">
+  <section class="block p-sec" data-group="{{label}}">
     <h2><span>{{label}}</span></h2>
     {{#note}}<p class="gnote">{{note}}</p>{{/note}}
     <ul class="persons">
       {{#people}}
-      <li class="person">
+      <li class="person" data-name="{{name}}">
         <a class="p-head" href="{{last_href}}">
           <i style="background:{{color}}">{{initial}}</i>
           <span class="p-name"><strong>{{name}}</strong><small>{{count_text}} · {{last_text}}</small></span>
@@ -53,13 +58,15 @@
   {{/groups}}
 
   {{#has_once}}
-  <section class="block">
+  <section class="block p-sec" data-group="{{once_label}}">
     <h2><span>{{once_label}}</span></h2>
     <ul class="people">
-      {{#once}}<li><a class="chip" href="{{href}}"><i style="background:{{color}}">{{initial}}</i><span>{{name}}<small>{{days_text}}</small></span></a></li>{{/once}}
+      {{#once}}<li data-name="{{name}}"><a class="chip" href="{{href}}"><i style="background:{{color}}">{{initial}}</i><span>{{name}}<small>{{days_text}}</small></span></a></li>{{/once}}
     </ul>
   </section>
   {{/has_once}}
+
+  <p class="p-empty" id="p-empty" hidden>没找到匹配的人物。</p>
 
   <nav class="pager">
     <span></span>
@@ -68,5 +75,33 @@
   </nav>
   <footer class="foot">每次整理后自动更新 · 这些内容只保存在你自己的设备上 · Daily Pilot</footer>
 </main>
+<script>
+(function(){
+  var q=document.getElementById('p-q'),jumps=document.getElementById('p-jumps'),empty=document.getElementById('p-empty');
+  var secs=[].slice.call(document.querySelectorAll('.p-sec'));
+  if(jumps&&secs.length>1){
+    secs.forEach(function(s,i){
+      var id='pg-'+i; s.id=id;
+      var a=document.createElement('a'); a.href='#'+id; a.textContent=s.getAttribute('data-group')||'';
+      jumps.appendChild(a);
+    });
+  }
+  if(!q)return;
+  q.addEventListener('input',function(){
+    var kw=(q.value||'').trim().toLowerCase(),shown=0;
+    secs.forEach(function(s){
+      var items=[].slice.call(s.querySelectorAll('[data-name]')),hit=0;
+      items.forEach(function(it){
+        var ok=!kw||(it.getAttribute('data-name')||'').toLowerCase().indexOf(kw)>=0;
+        it.style.display=ok?'':'none';
+        if(ok)hit++;
+      });
+      s.style.display=hit?'':'none';
+      shown+=hit;
+    });
+    if(empty)empty.hidden=shown>0;
+  });
+})();
+</script>
 </body>
 </html>

@@ -12,7 +12,11 @@
 
   <nav class="top">
     <a class="back" href="{{album_href}}">全部画册</a>
-    <span class="wk">{{week_label}}</span>
+    <span class="top-nav-mid">
+      {{#prev_href}}<a class="top-arr" href="{{prev_href}}" aria-label="上一周">‹</a>{{/prev_href}}{{^prev_href}}<span class="top-arr is-off" aria-hidden="true">‹</span>{{/prev_href}}
+      <span class="wk">{{week_label}}</span>
+      {{#next_href}}<a class="top-arr" href="{{next_href}}" aria-label="下一周">›</a>{{/next_href}}{{^next_href}}<span class="top-arr is-off" aria-hidden="true">›</span>{{/next_href}}
+    </span>
   </nav>
 
   <header class="head">

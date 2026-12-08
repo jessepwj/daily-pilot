@@ -404,18 +404,36 @@
     ctx.globalAlpha = 1;
   }
   function drawPins(z, ox, oy) {
-    var total = lengthOf(route.slice(1), route[0]) || 1, run = 0, seen = {}, pos = homePos, r = Math.round(9 * dpr);
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "bold " + Math.round(11 * dpr) + "px sans-serif";
+    var total = lengthOf(route.slice(1), route[0]) || 1, run = 0, groups = {}, order = [], pos = homePos, r = Math.round(9 * dpr);
     stops.forEach(function (s, i) {
       run += lengthOf(legs[i], pos); pos = stopPos[i];
       if (run / total > routeT + .001) return;
-      var key = Math.round(pos[0]) + "," + Math.round(pos[1]), k = seen[key] || 0; seen[key] = k + 1;
-      var sx = Math.round(pos[0] * z + ox + k * r * 1.9), sy = Math.round((pos[1] - 26) * z + oy);
+      var key = Math.round(pos[0]) + "," + Math.round(pos[1]);
+      if (!groups[key]) { groups[key] = { pos: pos, nums: [] }; order.push(key); }
+      groups[key].nums.push(s.n || i + 1);
+    });
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    order.forEach(function (key) {
+      var g = groups[key], nums = g.nums, sx = Math.round(g.pos[0] * z + ox), sy = Math.round((g.pos[1] - 26) * z + oy);
       ctx.globalAlpha = routeA;
-      ctx.fillStyle = "#1a1c2c"; ctx.beginPath(); ctx.arc(sx, sy, r + 2 * dpr, 0, 7); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(sx - 4 * dpr, sy + r); ctx.lineTo(sx + 4 * dpr, sy + r); ctx.lineTo(sx, sy + r + 6 * dpr); ctx.fill();
-      ctx.fillStyle = "#ffd866"; ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
-      ctx.fillStyle = "#1a1c2c"; ctx.fillText(String(s.n || i + 1), sx, sy + dpr);
+      if (nums.length === 1) {
+        ctx.font = "bold " + Math.round(11 * dpr) + "px sans-serif";
+        ctx.fillStyle = "#1a1c2c"; ctx.beginPath(); ctx.arc(sx, sy, r + 2 * dpr, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(sx - 4 * dpr, sy + r); ctx.lineTo(sx + 4 * dpr, sy + r); ctx.lineTo(sx, sy + r + 6 * dpr); ctx.fill();
+        ctx.fillStyle = "#ffd866"; ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
+        ctx.fillStyle = "#1a1c2c"; ctx.fillText(String(nums[0]), sx, sy + dpr);
+      } else {
+        /* 同一建筑多站聚合成一枚清晰胶囊徽章（如 ×7），不再叠成一串盖住周围建筑 */
+        var label = "×" + nums.length, pw = Math.round(28 * dpr), ph = Math.round(18 * dpr), rad = Math.round(9 * dpr);
+        var x0 = sx - pw / 2, y0 = sy - ph / 2;
+        ctx.fillStyle = "#1a1c2c";
+        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x0 - 2 * dpr, y0 - 2 * dpr, pw + 4 * dpr, ph + 4 * dpr, rad + 2 * dpr) : ctx.rect(x0 - 2 * dpr, y0 - 2 * dpr, pw + 4 * dpr, ph + 4 * dpr); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(sx - 4 * dpr, y0 + ph); ctx.lineTo(sx + 4 * dpr, y0 + ph); ctx.lineTo(sx, y0 + ph + 6 * dpr); ctx.fill();
+        ctx.fillStyle = "#ffd866";
+        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x0, y0, pw, ph, rad) : ctx.rect(x0, y0, pw, ph); ctx.fill();
+        ctx.font = "bold " + Math.round(10.5 * dpr) + "px sans-serif";
+        ctx.fillStyle = "#1a1c2c"; ctx.fillText(label, sx, sy + dpr * .5);
+      }
     });
     ctx.globalAlpha = 1;
   }
