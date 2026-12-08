@@ -17,7 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
-REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPTS))
+# The repository root (where daily_pilot/ lives) from the real location of this file: the scripts folder may be
+# reached through a symlink (an older install keeps its own path pointing at engine/scripts), and going up from that
+# path does not land in the repository. SCRIPTS above stays as given, so the modules imported next keep their paths.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 if os.path.isdir(os.path.join(REPO_ROOT, "daily_pilot")) and REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 

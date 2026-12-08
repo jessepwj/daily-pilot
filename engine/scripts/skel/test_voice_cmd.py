@@ -200,5 +200,23 @@ class TestVoiceCmdFullTier(unittest.TestCase):
         self.assertEqual(stat2["counts"].get("merge"), 1)
 
 
+class TestVoiceCmdThroughSymlink(unittest.TestCase):
+    def test_imports_daily_pilot_when_scripts_is_reached_through_a_symlink(self):
+        # An older install runs the engine as <old place>/scripts/skel/quick.py with scripts -> engine/scripts.
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, "old-place", "scripts")
+            os.makedirs(os.path.dirname(link))
+            os.symlink(SCRIPTS, link)
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            code = ("import sys; sys.path.insert(0, %r)\n"
+                    "from skel import voice_cmd\n"
+                    "import daily_pilot.record.voice_commands\n"
+                    "print(voice_cmd.SCRIPTS)\n") % link
+            r = subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            self.assertEqual(r.stdout.strip(), link)    # the scripts path stays the one it was reached by
+
+
 if __name__ == "__main__":
     unittest.main()
