@@ -42,6 +42,7 @@ version = { file = "VERSION" }
 daily_pilot = [
     "phone/*.ps1",
     "phone/*.swift",
+    "wechat/inbox_assets/*",
     "story/*.json",
     "story/themes/*/*",
     "story/packs/*/*.json",

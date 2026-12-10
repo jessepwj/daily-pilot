@@ -273,6 +273,7 @@ class LocalWeChatReader:
         end_ts: int,
         chat_filter: str = "",
         limit_per_chat: int = 0,
+        include_media: bool = False,
     ) -> dict[str, Any]:
         """Every message of every chat between start_ts and end_ts, oldest first. limit_per_chat > 0 caps each chat
         (quick checks only); a capped chat says so ("truncated"), it is never cut without a word: a busy chat used to
@@ -378,7 +379,7 @@ class LocalWeChatReader:
                         sender_uid = name2id.get(int(rsid), "") if rsid is not None else ""
                         from_me = bool(sender_uid and sender_uid == self_user)
                         sender_name = "我" if from_me else (contacts.get(sender_uid, sender_uid) if sender_uid else "")
-                        entry["messages"].append({
+                        message = {
                             "id": local_id,
                             "ts": cts,
                             "time": datetime.fromtimestamp(cts).strftime("%Y-%m-%d %H:%M:%S"),
@@ -386,7 +387,20 @@ class LocalWeChatReader:
                             "sender": sender_name,
                             "kind": kind,
                             "text": text,
-                        })
+                        }
+                        if include_media and kind in {"image", "file", "forward"}:
+                            from daily_pilot.wechat.inbox_media import forwarded_references, references
+
+                            root = _xml_root(decoded)
+                            if root is not None:
+                                if kind == "forward":
+                                    record = root.find(".//recorditem")
+                                    nested = _xml_root(record.text or "") if record is not None else None
+                                    if nested is not None:
+                                        message["media_refs"] = forwarded_references(nested)
+                                else:
+                                    message["media_refs"] = references(kind, root)
+                        entry["messages"].append(message)
             finally:
                 conn.close()
 
