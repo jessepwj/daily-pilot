@@ -395,16 +395,26 @@ def push_story(root: Path, notify: bool = True, allow_adb: bool = True, demo: bo
     return res
 
 
-def push_after_publish(root: Path, notify: bool = True) -> dict[str, Any]:
-    """Called right after a day is published or redrawn. Quiet about phones that were never connected."""
+def _skip_auto_push() -> dict[str, Any] | None:
+    """A queued push is not permission to ignore a later change to the settings."""
     from daily_pilot.config import load_devices
 
-    cfg = load_config().get("story", {})
-    if not cfg.get("phone_sync", True):
+    try:
+        story = load_config(strict=True)["story"]
+    except Exception:
+        return {"ok": False, "skipped": True, "reason": "读不到手机同步设置"}
+    if not isinstance(story, dict) or story.get("phone_sync") is not True:
         return {"ok": False, "skipped": True, "reason": "story.phone_sync 关着"}
     devs = load_devices().get("devices", {})
     if not isinstance(devs, dict) or not devs:
         return {"ok": False, "skipped": True, "reason": "还没有连接过手机"}
+    return None
+
+
+def push_after_publish(root: Path, notify: bool = True) -> dict[str, Any]:
+    """Called right after a day is published or redrawn. Quiet about phones that were never connected."""
+    if skip := _skip_auto_push():
+        return skip
     try:
         return push_story(root, notify=notify, allow_adb=False)  # never hold up the publish on a cable hunt
     except Exception as exc:
@@ -418,6 +428,7 @@ def push_after_publish(root: Path, notify: bool = True) -> dict[str, Any]:
 def _todos_file(root: Path, folder: Path, demo: bool = False) -> Path | None:
     """`todos.json` written into `folder` (see followup.todos_json for what is in it). On a full-tier computer the
     list is the full tier's ledger; when that is switched off or unreadable nothing is sent and the phone keeps its list."""
+    reading_personal_list = False
     try:
         from daily_pilot.tiers import full_active
 
@@ -430,8 +441,12 @@ def _todos_file(root: Path, folder: Path, demo: bool = False) -> Path | None:
         else:
             from daily_pilot.record.followup import todos_json
 
+            reading_personal_list = not demo
             doc = todos_json(root)
     except Exception:
+        # A new edit may not have a pending flag yet. Never queue a demo or a disabled full-tier ledger.
+        if reading_personal_list:
+            update_state(**{TODOS_PENDING_KEY: True})
         return None
     f = folder / TODOS_FILE
     f.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
@@ -457,13 +472,8 @@ def _todos_via_adb(path: Path) -> dict[str, Any]:
 def push_todos(root: Path, allow_adb: bool = True) -> dict[str, Any]:
     """Send only `story/todos.json` (bridge first, the cable second). Quiet about phones that were never connected;
     a push that does not get through is retried by the background tick."""
-    from daily_pilot.config import load_devices
-
-    if not load_config().get("story", {}).get("phone_sync", True):
-        return {"ok": False, "skipped": True, "reason": "story.phone_sync 关着"}
-    devs = load_devices().get("devices", {})
-    if not isinstance(devs, dict) or not devs:
-        return {"ok": False, "skipped": True, "reason": "还没有连接过手机"}
+    if skip := _skip_auto_push():
+        return skip
     stage = Path(tempfile.mkdtemp(prefix="dp-todos-"))
     try:
         path = _todos_file(root, stage)
@@ -512,6 +522,8 @@ def push_if_pending(root: Path) -> dict[str, Any]:
     if not load_state().get(PENDING_KEY):
         return {"ok": True, "skipped": True}
     try:
+        if skip := _skip_auto_push():
+            return skip
         return push_story(root, notify=True, allow_adb=True)
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

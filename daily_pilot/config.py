@@ -205,16 +205,19 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return out
 
 
-def load_config() -> dict[str, Any]:
+def load_config(*, strict: bool = False) -> dict[str, Any]:
+    """Legacy readers use defaults. Automatic transfers require a readable config."""
     cfg = default_config()
     p = config_path()
-    if p.exists():
+    if strict or p.exists():
         try:
             raw = json.loads(read_text_any(p))  # an AI that edited it through PowerShell left a BOM in front
-            if isinstance(raw, dict):
-                cfg = _deep_merge(cfg, raw)
+            if not isinstance(raw, dict):
+                raise ValueError("config.json must contain an object")
+            cfg = _deep_merge(cfg, raw)
         except Exception:
-            pass
+            if strict:
+                raise
     return cfg
 
 
