@@ -711,6 +711,7 @@
 
   /*MODULE_REVISIT*/
   /*MODULE_NAVIGATION*/
+  /*MODULE_READING*/
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
@@ -718,13 +719,7 @@
       document.title="事项变化 · Daily Pilot";
       ledgerBoard();
     }
-    document.documentElement.dataset.skin=data.skin;
-    if(full){
-      window.dpSetSkin=skin=>{
-        if(["swiss","aurora","pop"].includes(skin))document.documentElement.dataset.skin=skin;
-      };
-      try{window.dpSetSkin(localStorage.getItem("dp-skin")||data.skin);}catch(_){}
-    }
+    bindReading();
     if(data.hero&&/^assets\/[\w.-]+\/[\w.-]+$/.test(data.hero)){
       root.querySelector(".hero-pic").style.backgroundImage="url("+data.hero+")";
     }else root.querySelector(".hero").classList.add("plain");

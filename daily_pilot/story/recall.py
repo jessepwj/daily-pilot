@@ -257,7 +257,7 @@ def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str =
     payload = payload.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     html = (TEMPLATE / "page.html").read_text(encoding="utf-8")
     script = (TEMPLATE / "script.js").read_text(encoding="utf-8")
-    for name in ("history", "meeting", "revisit", "navigation", "pickers"):
+    for name in ("history", "meeting", "revisit", "navigation", "pickers", "reading"):
         module = (TEMPLATE / f"{name}.js").read_text(encoding="utf-8")
         script = script.replace("/*MODULE_" + name.upper() + "*/", module)
     html = html.replace("/*RECALL_CSS*/", (TEMPLATE / "style.css").read_text(encoding="utf-8"))
@@ -330,6 +330,16 @@ _BRIEF_KIND = {"decision": "decisions", "todo": "tasks", "carry": "tasks", "done
                "note": "moments", "person": "moments"}
 
 
+def _brief_order(r: Row) -> tuple[bool, int, bool]:
+    """Keep each day's known times in reverse order, preserving ties and untimed items."""
+    stamp = text(r.get("time"))
+    minutes = -1
+    if re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", stamp):
+        h, m = stamp.split(":")
+        minutes = int(h) * 60 + int(m)
+    return (r["kind"] == "note", -minutes, r["kind"] != "done")
+
+
 def briefs(days: list[Row]) -> dict[str, Row]:
     """A small index of direct evidence only. The web reader and CLI resolve the same IDs.
 
@@ -342,7 +352,7 @@ def briefs(days: list[Row]) -> dict[str, Row]:
         present = set(d["people"])
         day_seen: set[str] = set()
         # A named note is preferable to a paragraph summarising the whole day.
-        for r in sorted(d["items"], key=lambda x: (x["kind"] == "note", x["kind"] != "done")):
+        for r in sorted(d["items"], key=_brief_order):
             section = _BRIEF_KIND.get(r["kind"])
             if not section:
                 continue

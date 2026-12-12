@@ -356,3 +356,15 @@ def test_full_brief_keeps_role_and_verification_and_excludes_same_day_items():
     assert set(result["sections"]) == {"moments", "decisions", "waiting", "questions"}
     assert result["sections"]["decisions"]["items"][0]["warning"] == "原话未核实"
     assert SECRET not in json.dumps(result)
+
+
+def test_meeting_brief_uses_the_latest_known_time_and_carries_quote_warning():
+    data = {"day": DAY, "threads": [
+        {"id": "early", "title": "早会", "who": "和小满", "anchor": "9:30"},
+        {"id": "late", "title": "复核", "who": "和小满", "anchor": "16:30"}],
+        "shown": {"decisions": [{"thread": "early", "text": "小满和我说定用初稿"},
+                               {"thread": "late", "text": "小满改用复核版", "qc": "partial"}]}}
+    projected = recall.timeline_days([data], lambda _: True)
+    entries = recall.brief(projected, "小满")["sections"]["decisions"]["items"]
+    assert [r["time"] for r in entries] == ["16:30", "9:30"]
+    assert entries[0]["warning"] == "原话仅部分核实"

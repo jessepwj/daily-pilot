@@ -33,6 +33,14 @@ async function run() {
       await page.goto(url);
       await page.locator(".recall").click();
       assert(await page.locator("#demo").isVisible());
+      await page.locator("#reading").click();
+      await page.locator("[data-choice=xl]").click();
+      await page.locator("[data-choice=aurora]").click();
+      await page.keyboard.press("Escape");
+      await page.reload();
+      assert.equal(await page.locator("#recall").getAttribute("data-size"), "xl");
+      assert.equal(await page.locator("html").getAttribute("data-skin"), "aurora");
+      assert.equal(await page.locator("#results .entry p").first().evaluate(n => getComputedStyle(n).fontSize), "22px");
       const search = page.locator("#q");
       await search.fill("周报");
       await page.locator(".topic-open").click();

@@ -1,5 +1,5 @@
 :root{
-  color-scheme:light;--paper:#f8f6f0;--panel:#fffefa;--ink:#242f2b;--sub:#617068;--rule:#dfdfd5;
+  color-scheme:light;--paper:#f8f6f0;--panel:#fffefa;--ink:#242f2b;--sub:#536359;--rule:#dfdfd5;
   --leaf:#145849;--on:#fff;--mint:#e6f1ea;--wheat:#f8edd8;--ochre:#8b4b13;--sky:#e9eef8;--blue:#355286;
   --mark:#ffdf8f;--lift:0 4px 12px #42341d05;--round:18px
 }
@@ -211,7 +211,7 @@ body{margin:0;background:var(--paper);color:var(--ink)}
 #recall .activity [data-level="3"]{background:var(--leaf);color:var(--on)}
 #recall .activity button:enabled:hover{border-color:currentColor}
 #recall .shared{margin-top:16px}
-#recall .plain{background:linear-gradient(120deg,var(--mint),var(--sky))}
+#recall .plain{background:var(--mint)}
 #recall .plain .hero-body{max-width:880px}
 #recall .review-group h3{margin-bottom:12px}
 #recall .review-group .entry:last-child{padding-bottom:0}
@@ -404,3 +404,66 @@ body{margin:0;background:var(--paper);color:var(--ink)}
  #recall .around button{font-size:12px;min-height:38px}
 }
 @media(max-width:440px){#recall .month-selects{grid-template-columns:1fr}}
+
+/* Reader-only preferences. The text grows without zooming the entire interface. */
+#recall #reading{display:inline-flex;align-items:center;gap:6px;margin-left:3px;color:var(--leaf);background:var(--mint);border-radius:13px;min-height:36px;font-size:13px}
+#recall #reading span{font-size:17px;letter-spacing:-1px;line-height:1}
+#recall #reading span small{font-size:12px}
+#recall .reading-panel{padding:4px 0 10px}
+#recall .reading-panel h3{font-size:16px;margin-bottom:10px}
+#recall .reading-panel .desc{color:var(--sub);font-size:14px}
+#recall .reading-options{display:flex;align-items:center;gap:7px;margin-bottom:24px}
+#recall .reading-options button{border:1px solid var(--rule);min-width:0;flex:1;padding:6px 3px;min-height:46px;color:var(--ink);background:var(--paper);font-size:15px}
+#recall .reading-options button[aria-pressed=true]{color:var(--on);background:var(--leaf);border-color:var(--leaf)}
+#recall .type-sample{font-size:16px;background:var(--mint);border-radius:var(--round);padding:15px 18px;line-height:1.7;margin-bottom:24px}
+#recall[data-size=large]{--reading:19px;--small:14px}
+#recall[data-size=xl]{--reading:22px;--small:15px}
+#recall:is([data-size=large],[data-size=xl]) :is(.entry p,.type-sample,.candidate p,.revisit-picked article p,.brief-picks p,.day-head h3,.ledger-item strong,.moments strong,.panel .lead-link,.day-block .entry-body p,.contact b){font-size:var(--reading);line-height:1.65}
+#recall:is([data-size=large],[data-size=xl]) :is(.caption,.entry .warn,.tag,.entry .date,.day-head .date,.context,.trace,.panel .desc,.annotation,.fine,.heading p,.open-day,.brief-picks small,.caption span,.candidate small,.date,.brief-head p){font-size:var(--small)}
+#recall .decision-tools{top:var(--bar,100px)}
+#recall :where(.entry,.candidate,.context,.trace,a,button,input,select){scroll-margin-top:calc(var(--bar,102px) + 18px);scroll-margin-bottom:18px}
+#recall #inside :where(.entry,a,button,input,select){scroll-margin-top:72px}
+#recall .brief-picks label{scroll-margin-bottom:80px}
+#recall .people-list button,#recall .contact b{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#recall .caption span{min-width:0}
+@media(max-width:900px){
+ #recall .mast nav button{padding-inline:10px}
+ #recall:is([data-size=large],[data-size=xl]) .compare-line{grid-template-columns:1fr}
+ #recall:is([data-size=large],[data-size=xl]) .compare-line .day-head{flex-direction:row;align-items:center}
+ #recall:is([data-size=large],[data-size=xl]) .compare-line .entry{display:flex}
+}
+@media(max-width:680px){
+ #recall .mast #reading{margin-left:auto}
+ #recall .mast nav button{padding-inline:2px}
+ #recall .clip{width:40px;min-height:42px}
+ #recall :is(.context,.trace,.open-day,.backline){min-height:38px}
+ #recall .caption{flex-wrap:wrap}
+ #recall .mast h1{font-size:20px}
+ #recall .entry p{font-size:16px}
+ #recall .brief-picks label{padding-inline:7px}
+ #recall .reading-options button{font-size:14px}
+}
+@media(max-width:355px){
+ #recall .compare-line{grid-template-columns:1fr}
+ #recall .compare-line .day-head{align-items:center;flex-direction:row}
+ #recall .compare-line .entry{display:flex}
+ #recall .day-head img{height:38px;width:38px}
+ #recall .day-head{gap:6px}
+ #recall .day-head a{font-size:12px;padding-inline:0}
+}
+@media(max-height:510px){#recall .mast{position:static}#recall .decision-tools{position:static}}
+@media(forced-colors:active){#recall [aria-pressed=true]{outline:2px solid Highlight;outline-offset:-3px}}
+
+html{background:var(--paper)}
+#recall input::placeholder,#recall textarea::placeholder{color:var(--sub);opacity:1}
+#recall .tag{overflow-wrap:anywhere}
+@media(max-width:490px){
+ #recall:is([data-size=large],[data-size=xl]) .day-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:9px;row-gap:4px}
+ #recall:is([data-size=large],[data-size=xl]) .day-head img{display:none}
+ #recall:is([data-size=large],[data-size=xl]) .day-head .title{display:contents}
+ #recall:is([data-size=large],[data-size=xl]) .day-head h3{grid-column:1/-1;grid-row:2}
+ #recall:is([data-size=large],[data-size=xl]) .day-head .open-day{grid-column:2;grid-row:1}
+}
+#recall .pickers #swap{display:grid;place-items:center}
+#recall #swap svg{width:23px;height:23px}
+#recall dialog[open]{scroll-padding-top:70px;scroll-padding-bottom:16px}

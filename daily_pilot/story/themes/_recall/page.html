@@ -12,6 +12,7 @@
   <header class="mast">
     <a id="back" href="index.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>画册</span></a>
     <h1>回看</h1>
+    <button id="reading" title="阅读样式" aria-haspopup="dialog"><span aria-hidden="true">A<small>A</small></span> 字号</button>
     <nav aria-label="阅读方式">
       <button data-view="find" aria-pressed="true">找记录</button>
       <button data-view="review" aria-pressed="false">阶段复盘</button>
@@ -51,14 +52,14 @@
     <div class="workspace">
       <div class="stream">
         <div class="results-head">
-          <h3 id="count" role="status"></h3>
+          <h3 id="count" aria-live="polite" aria-atomic="true"></h3>
           <button id="sort">从早到晚 ↑</button>
         </div>
         <div id="active"></div>
         <div id="results"></div>
         <button class="more" id="more" hidden>再看一些</button>
       </div>
-      <aside id="side" aria-label="继续回看"></aside>
+      <section id="side" aria-label="继续回看"></section>
     </div>
   </section>
   <section id="revisit" aria-label="决定复盘" hidden></section>
@@ -77,7 +78,7 @@
     <div class="heading"><h2>两天对照</h2><p>并排看当时定了什么、后来做了什么。只列当天留下的记录。</p></div>
     <div class="pickers">
       <div class="pick-date"><label for="one">第一天</label><select id="one"></select></div>
-      <button id="swap" aria-label="交换两天" title="交换两天">⇄</button>
+      <button id="swap" aria-label="交换两天" title="交换两天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg></button>
       <div class="pick-date"><label for="two">第二天</label><select id="two"></select></div>
     </div>
     <p id="date-help" class="desc" hidden>只列有记录的日期。切换月份时优先选同一天，缺记录时选当月最后一篇。</p>
