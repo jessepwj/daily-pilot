@@ -189,7 +189,9 @@ _DAY_CSS = r"""
 .pulse-list button:hover{background:var(--glaze)}
 .pulse-list button:focus-visible{outline-offset:-3px}
 .pulse-list time{font-variant-numeric:tabular-nums;color:var(--tone);font-size:13px;flex:none}
-.vp .vtag:focus{outline:3px solid var(--accent);outline-offset:3px}
+.vp[id]{scroll-margin-top:68px}
+.vp:target:focus{outline:none}
+.vp:target .vbd,.vp .vtag:focus{outline:3px solid var(--accent);outline-offset:3px}
 .rhythm{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));height:40px;margin:4px -1px 0}
 .rhythm button{display:flex;align-items:flex-end;justify-content:center;padding:0 1px;background:none;border:none}
 .rhythm button:hover{background:var(--glaze)}
@@ -676,6 +678,7 @@ a.day:hover{transform:translateY(-2px);border-color:var(--accent)}
 .hx{display:flex;justify-content:space-between;margin-top:3px;font-size:10px;color:var(--ink3);font-variant-numeric:tabular-nums}
 .empty{padding:36px;text-align:center;color:var(--ink3)}
 .foot{margin-top:26px;font-size:11.5px;color:var(--ink3)}
+.recall-link{display:inline-flex;align-items:center;min-height:34px;padding:2px 11px;margin-left:2px;font-size:14px;color:var(--accent);font-weight:700;border-radius:10px;background:var(--accent-soft)}
 .idx-latest{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 15px;align-items:center;background:var(--hero-bg);color:var(--hero-ink);padding:20px 22px;margin:0 0 16px;border-radius:var(--r);border:var(--cbw) solid var(--line);box-shadow:var(--shadow)}
 .idx-latest span{color:var(--hero-sub);font-size:13px;font-weight:650}
 .idx-latest b{font-size:23px;line-height:1.42;overflow-wrap:anywhere;text-wrap:balance}
@@ -2116,6 +2119,19 @@ function applyAll(first){
 /* ---------- 启动 ---------- */
 function init(){
   buildTop();buildTodo();buildReadingJumps();buildStory();buildCore();
+  // A link from the cross-day reader targets a rendered thread, even in a file copy.
+  if(location.hash.indexOf("#th-")===0){
+    var target=null;
+    try{target=$(decodeURIComponent(location.hash.slice(1)));}catch(e){}
+    if(target&&target.classList.contains("vp")){
+      window.addEventListener("load",function(){
+        window.requestAnimationFrame(function(){
+          target.tabIndex=-1;target.focus({preventScroll:true});
+          target.scrollIntoView({block:target.offsetHeight>window.innerHeight-100?"start":"center",behavior:"instant"});
+        });
+      },{once:true});
+    }
+  }
   bindTd();bindRef();renderAllTd();
   TLFB.init({type:"day",day:DAY,base:WEBB,ctx:pageCtx,onStatus:onStatus});
   if(!EV.length){
@@ -2818,7 +2834,7 @@ def _index_month_groups(ds):
     return tools + "".join(parts) + '<div id="idx-empty" class="idx-empty-tip">没有找到相符的记录，换个日期或关键词试试。</div>'
 
 
-def render_index(days):
+def render_index(days, *, has_recall=False):
     """多日总览：卡片网格，按日期倒序。days 是各天 JSON（至少含 day/summary/story/core/events）。
     也带反馈框、「我的反馈」小条和待办汇总上的实时状态标记（脚本读 /api/status）；payload 里嵌的是待办汇总那一块的条目（交反馈时存页面快照用，tl/pageitems.py 读）。
     有 理解/_weekly/rolling.json 时，待办汇总上面多一块「最近 7 天」（和下面可展开的「往期周报」）；没有时和以前一字不差。"""
@@ -2832,6 +2848,8 @@ def render_index(days):
         meta = "还没有任何一天的数据"
         body = '<div class="card empty">还没有画好时间线。整理好第一天后，就能在这里看当天的记录。</div>'
     foot = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    if has_recall and ds:
+        meta += ' · <a class="recall-link" href="recall.html">跨天回看 ↗</a>'
     if _messages_href():
         meta += ' · <a href="' + _messages_href() + '">消息</a>'
     payload = {"data": {"page": "index", "items": _index_payload_items(ds)}, "web": {"base": webcfg.base_url()}}
@@ -2875,6 +2893,38 @@ def _load(path):
         return None
 
 
+def _refresh_recall(days, out_dir, enable=False):
+    """Opt in once. Keep the extra page independent of the ledger and the raw lanes."""
+    import importlib.util
+    from pathlib import Path
+
+    folder = Path(out_dir)
+    target = folder / "recall.html"
+    if not enable and not target.is_file():
+        return False
+    # The engine also runs directly, without the Daily Pilot package on sys.path.
+    module = Path(__file__).resolve().parents[3] / "daily_pilot/story/recall.py"
+    try:
+        spec = importlib.util.spec_from_file_location("_dp_recall", module)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+
+        def published(day):
+            page = folder / f"{day}.html"
+            return page.is_file() and not page.is_symlink()
+
+        # Day pages also flag quotations missing from the source. Retain those
+        # warnings in every projection without embedding the original transcript.
+        archive = reader.timeline_days([_with_quote_checks(d) for d in days], published)
+        reader.write_page(target, reader.render(archive, folder, timeline=True, skin="swiss"))
+        return bool(archive)
+    except Exception as exc:  # Never block a daily write because an optional view cannot render.
+        if enable:
+            raise
+        core.log("回看页未刷新，总览不显示入口：" + type(exc).__name__)
+        return False
+
+
 def write(data):
     """把这天写到 <TL_ROOT>/html/<day>.html，刷新相邻两天的页面（让上一天/下一天互相有链接）和 index.html，返回这天的路径。"""
     day = data.get("day") if isinstance(data, dict) else None
@@ -2906,12 +2956,13 @@ def write(data):
         obj = data if d == day else _load(avail[d])
         if obj:
             days.append(obj)
-    _atomic_write(os.path.join(out_dir, "index.html"), render_index(days))
+    has_recall = _refresh_recall(days, out_dir)
+    _atomic_write(os.path.join(out_dir, "index.html"), render_index(days, has_recall=has_recall))
     return path
 
 
-def write_index():
-    """只重出总览页 html/index.html：读 events/*.json 现成的数据，不重建任何一天的事件、不碰日页。
+def write_index(*, enable_recall=False):
+    """只刷新总览页和已启用的回看页。读 events/*.json 现成的数据，不重建任何一天的事件、不碰日页。
     skel/weekly.py 写完 理解/_weekly/rolling.json 后用它，让「最近 7 天」马上出现在总览页。返回 index.html 的路径。"""
     ev_dir = os.path.join(TL_ROOT, "events")
     days = []
@@ -2921,5 +2972,6 @@ def write_index():
             if d:
                 days.append(d)
     path = os.path.join(TL_ROOT, "html", "index.html")
-    _atomic_write(path, render_index(days))
+    has_recall = _refresh_recall(days, os.path.dirname(path), enable=enable_recall)
+    _atomic_write(path, render_index(days, has_recall=has_recall))
     return path

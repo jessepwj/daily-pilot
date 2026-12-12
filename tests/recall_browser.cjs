@@ -1,0 +1,69 @@
+// Optional browser regression. Run from the repository root with playwright-core
+// and a local Chromium. All state, including the generated album, is disposable.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+async function run() {
+  const dir = mkdtempSync(join(tmpdir(), "daily-pilot-recall-"));
+  let browser;
+  try {
+    execFileSync(process.env.PYTHON || "python3", ["-m", "daily_pilot", "story", "demo"], {
+      env: { ...process.env, DAILY_PILOT_HOME: dir, DAILY_PILOT_NO_BG_UPDATE_CHECK: "1" },
+      timeout: 60000
+    });
+    const url = pathToFileURL(join(dir, "story-demo", "story", "index.html")).href;
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+    for (const width of [390, 1240]) {
+      const errors = [];
+      const page = await browser.newPage({
+        viewport: { width, height: 844 }, locale: "zh-CN", reducedMotion: "reduce",
+        hasTouch: width < 600, isMobile: width < 600, acceptDownloads: true
+      });
+      page.setDefaultTimeout(5000);
+      page.on("pageerror", e => errors.push(e.message));
+      await page.route(/^https?:/, route => {
+        errors.push("unexpected network request");
+        return route.abort();
+      });
+      await page.goto(url);
+      await page.locator(".recall").click();
+      assert(await page.locator("#demo").isVisible());
+      const search = page.locator("#q");
+      await search.fill("周报");
+      await page.locator(".topic-open").click();
+      assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["待办", "此前待办", "办完"]);
+      await page.locator("#topic .topic-tools .backline").click();
+      assert((await page.locator("#one").inputValue()) < (await page.locator("#two").inputValue()));
+      await page.locator("[data-view=find]").click();
+      await search.fill("合同");
+      await page.locator(".topic-open").click();
+      await page.locator("#topic .ranges button").last().click();
+      assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["决定", "待办", "办完"]);
+      await page.locator("#topic .clip").first().click();
+      await page.reload();
+      await page.locator("[data-view=clips]").click();
+      assert.equal(await page.locator("#saved .entry").count(), 1);
+      const download = page.waitForEvent("download");
+      await page.locator("#handout").click();
+      const saved = join(dir, "selected-" + width + ".html");
+      await (await download).saveAs(saved);
+      const html = readFileSync(saved, "utf8");
+      assert(!html.includes("<script") && !html.includes("退款"));
+      await page.goto(pathToFileURL(saved).href);
+      assert.equal(await page.evaluate(() => document.characterSet), "UTF-8");
+      assert.match(await page.locator("article p").innerText(), /合同款分两期付/);
+      assert.deepEqual(errors, []);
+      await page.close();
+      console.log("OK", width);
+    }
+  } finally {
+    if (browser) await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+run().catch(e => { console.error(e); process.exitCode = 1; });

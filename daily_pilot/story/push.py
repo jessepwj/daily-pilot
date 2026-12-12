@@ -2,7 +2,7 @@
 
 What travels: the album, every day's page in the look chosen for that day, every other look for the most
 recent days (older days keep only their main page, the app falls back to it), the weekly and monthly
-look-backs, the people page, and the pictures.
+look-backs, the people page, the cross-day reader and the pictures.
 Only files that changed are sent. The wireless bridge is tried first, a USB / wireless-debugging connection second.
 A push that cannot reach the phone is remembered and retried by the half-hourly background tick.
 """
@@ -46,7 +46,11 @@ def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS) -> dict[str, Path
     recent = set(days[-max(1, int(full_days)):]) if days else set()
 
     for p in sorted(sdir.iterdir()):
-        if p.is_file() and p.suffix == ".html" and (p.name in ("index.html", "gallery.html", "people.html") or _is_day_page(p.name)):
+        if p.name == "recall.html" and p.is_symlink():
+            continue
+        if p.is_file() and p.suffix == ".html" and (
+            p.name in ("index.html", "gallery.html", "people.html", "recall.html") or _is_day_page(p.name)
+        ):
             out[p.name] = p
         elif p.is_dir() and p.name not in SKIP_TOP_DIRS and not p.name.startswith("."):
             for f in sorted(p.glob("????-??-??.html")):
