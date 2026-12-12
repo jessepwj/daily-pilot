@@ -256,9 +256,12 @@ def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str =
     payload = payload.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     payload = payload.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     html = (TEMPLATE / "page.html").read_text(encoding="utf-8")
-    for marker, filename in (("/*RECALL_CSS*/", "style.css"), ("/*RECALL_JS*/", "script.js")):
-        html = html.replace(marker, (TEMPLATE / filename).read_text(encoding="utf-8"))
-    return html.replace("<!--RECALL_DATA-->", payload)
+    script = (TEMPLATE / "script.js").read_text(encoding="utf-8")
+    for name in ("history", "meeting", "revisit"):
+        module = (TEMPLATE / f"{name}.js").read_text(encoding="utf-8")
+        script = script.replace("/*MODULE_" + name.upper() + "*/", module)
+    html = html.replace("/*RECALL_CSS*/", (TEMPLATE / "style.css").read_text(encoding="utf-8"))
+    return html.replace("/*RECALL_JS*/", script).replace("<!--RECALL_DATA-->", payload)
 
 
 def write_page(path: Path, html: str) -> None:

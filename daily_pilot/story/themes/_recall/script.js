@@ -60,10 +60,14 @@
   const trails = [...groups.values()].filter(g=>g[0].d.day!==g[g.length-1].d.day);
   const names=[...people].sort((a,b)=>b[1]-a[1]);
   let clips=new Set(), persistent=true;
-  try{
-    const saved=JSON.parse(localStorage.getItem(ns)||"[]");
-    if(Array.isArray(saved))clips=new Set(saved.filter(id=>entries.has(id)));
-  }catch(_){persistent=false;}
+  function readClips(){
+    if(!persistent)return;
+    try{
+      const saved=JSON.parse(localStorage.getItem(ns)||"[]");
+      if(Array.isArray(saved))clips=new Set(saved.filter(id=>entries.has(id)));
+    }catch(_){persistent=false;}
+  }
+  readClips();
   function persist(){
     try{
       if(clips.size)localStorage.setItem(ns,JSON.stringify([...clips]));
@@ -89,7 +93,9 @@
     btn.setAttribute("aria-label",btn.title+" · "+d.day+" "+labels[r.kind]+" "+r.text);
   }
   function toggleClip(id){
-    if(clips.has(id))clips.delete(id);else clips.add(id);
+    const wasChosen=clips.has(id);
+    readClips();
+    if(wasChosen)clips.delete(id);else clips.add(id);
     persist();
     if(state.view==="clips")renderClips();
     if(!dialog.open)toast(!persistent?"当前仅临时保留，请及时导出":clips.has(id)?"已放进摘录夹":"已从摘录夹移除");
@@ -135,6 +141,10 @@
     if(r.warning)b.append(el("span","warn",r.warning));
     if(mode==="normal" || mode==="compact" || mode==="review"){
       b.append(button("看上下文","context",()=>detail(d,r)));
+      if(r.kind==="decision"){
+        const start=button(decisionLabel(r.id),"trace",()=>revisit(d,r));
+        start.dataset.revisit=r.id;b.append(start);
+      }
       const g=tasks.has(r.kind)&&groups.get(keyOf(r));
       if(g&&ledger[r.group]){
         b.append(button("看账本变化 ↗","trace",()=>thread(g)));
@@ -189,84 +199,7 @@
     openDialog("当天的上下文",content);
     requestAnimationFrame(()=>{if(dialog.open&&target)target.scrollIntoView({block:"center"});});
   }
-  function historyCard(item,g){
-    const section=el("section","panel changes");
-    const primary=g[0].r.text,first=g[g.length-1].r.text;
-    section.append(el("b","event-pill"+(terminal(item.state)?" closed":""),stateLabel(item)),el("h3","",primary));
-    if(first!==primary)section.append(el("p","desc","最早的写法　"+first));
-    section.append(el("p","desc","账本快照取于 "+snapshotTime()+"，之后的变化请查原账本。"));
-    if(item.gap)section.append(el("p","warn","记录有缺口或与账本不一致，以下只列能读出的变化。"));
-    const list=el("ol","moments");
-    const begin=el("li");
-    begin.append(el("small","",item.start),el("strong","","记下这件事"));
-    list.append(begin);
-    for(const c of item.changes){
-      const li=el("li"),actor={user:"本人",ai:"整理助手",auto:"自动收起"}[c.by]||"";
-      const reopen=terminal(c.from)&&!terminal(c.to);
-      const move=stateNames[c.from]+" → "+(c.to==="done"&&c.by==="auto"?"自动收起":stateNames[c.to]);
-      li.append(el("small","",c.at+(actor?" · "+actor:"")),el("strong","",move));
-      if(reopen)li.append(el("b","event-pill","重新打开"));
-      list.append(li);
-    }
-    section.append(list);
-    if(!item.changes.length)section.append(el("p","desc","没有可核对的变化记录。"));
-    if(item.changes.some(c=>c.by==="auto"))section.append(el("p","desc","自动收起不代表本人确认做完。"));
-    return section;
-  }
-  function ledgerBoard(){
-    const box=$("history");
-    box.hidden=false;
-    const head=el("div","ledger-head");
-    const text=el("div");
-    text.append(el("span","label","电脑上的私人快照"),el("h2","","后来怎么样了？"));
-    const summary=el("p","desc","只看画册里能对上编号的事项。");
-    summary.append(el("span","stamp","账本快照　"+snapshotTime()+"　·　重新生成后更新"));
-    head.append(text);
-    const rows=Object.entries(ledger).filter(([key])=>groups.has(key)).map(([key,item])=>{
-      const g=groups.get(key);
-      const last=item.changes[item.changes.length-1];
-      return {g,item,at:last?last.at:item.start};
-    }).sort((a,b)=>b.at.localeCompare(a.at));
-    const tabs=el("div","ledger-filters"),list=el("div","ledger-list");
-    const choices=[["全部",()=>true],["重新打开过",reopened],["等待和代办",r=>["waiting","ai"].includes(r.state)],
-                   ["待核实",r=>r.state==="maybe"||r.gap],["已结束",r=>terminal(r.state)]];
-    function paint(i){
-      Array.from(tabs.children).forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
-      list.replaceChildren();
-      const pool=rows.filter(x=>choices[i][1](x.item));
-      let n=0;
-      const more=button("查看更多","more",()=>{more.remove();append();});
-      function append(){
-        const end=Math.min(n+6,pool.length);
-        for(;n<end;n++){
-          const {item,g}=pool[n],row=button("","ledger-item",()=>thread(g));
-          const info=el("span","ledger-info");
-          const tag=el("b","event-pill",stateLabel(item));
-          if(terminal(item.state))tag.classList.add("closed");
-          info.append(tag,el("small","","最早 "+item.start+(reopened(item)?" · 重新打开过":"")));
-          if(item.gap)info.append(el("small","warn","记录有缺口"));
-          row.append(info,el("strong","",g[0].r.text),el("small","",item.changes.length+" 次变化　·　查看经过 →"));
-          list.append(row);
-        }
-        if(n<pool.length)list.append(more);
-      }
-      append();
-    }
-    choices.forEach(([label,pred],i)=>{
-      const n=rows.filter(({item})=>pred(item)).length;
-      const tab=button(label+" "+n,"",()=>paint(i));tab.disabled=!n;tabs.append(tab);
-    });
-    box.append(head,summary);
-    if(!rows.length){
-      box.append(el("p","annotation","当前没有能唯一对上的编号。旧记录仍可在下方按原文查找。"));return;
-    }
-    const fold=button("收起","fold-history",()=>{
-      list.hidden=tabs.hidden=!list.hidden;
-      fold.textContent=list.hidden?"展开":"收起";fold.setAttribute("aria-expanded",String(!list.hidden));
-    });
-    fold.setAttribute("aria-expanded","true");head.append(fold);
-    box.append(tabs,list);paint(0);
-  }
+  /*MODULE_HISTORY*/
   function thread(g){
     const records=g.slice().reverse();
     const item=ledger[g[0].r.group];
@@ -298,84 +231,7 @@
     if(dialog.open)dialog.close();
     reset(false);$("person").value=name;state.direct=direct;show("find");
   }
-  // The Python projector and assistant command provide one shared evidence index.
-  const briefIndex=new Map(Object.entries(data.briefs||{}));
-  const briefParts=[
-    ["moments","最近提到"],["decisions","定过的事"],
-    ["questions","当时要确认"],["waiting","当时等对方"],
-    ["tasks","记下的行动"],["done","记为办完"],["agent","交给 AI"]
-  ];
-  function meeting(name){
-    const card=briefIndex.get(name);
-    if(!card){personResults(name);return;}
-    if(dialog.open)dialog.close();
-    const page=$("brief"),top=el("div","brief-head"),heading=el("div","brief-title");
-    const who=el("h2","",name);who.tabIndex=-1;
-    const sub=el("div");
-    sub.append(el("span","label","会前一页"),who);
-    heading.append(el("span","portrait",Array.from(name).slice(-1)[0]),sub);
-    const stats=el("p","",card.days+" 天有记录　·　最近一次 "+card.last);
-    top.append(heading,stats,el("p","desc","仅按署名和明确提及整理。同名可能是不同的人，行动进度请回原页核对。"));
-    const actions=el("div","brief-actions"),grid=el("div","brief-grid");
-    const visible=()=>[...grid.querySelectorAll("[data-evidence]")].filter(n=>!n.hidden).map(n=>entries.get(n.dataset.evidence));
-    const review=button("预览会前摘录","primary",()=>previewMeeting(name,visible()));
-    actions.append(review,button("看 "+card.count+" 条原记录 →","all-direct",()=>personResults(name)));
-    const chooser=button("← 换一个人","backline",meet);
-    page.replaceChildren(chooser,top,actions,grid);
-    for(const [key,title] of briefParts){
-      const bucket=card.sections[key];
-      if(!bucket?.ids.length)continue;
-      const box=el("section","panel brief-part");
-      box.dataset.part=key;
-      box.append(el("h3","",title));
-      const lines=bucket.ids.map(id=>{
-        const {d,r}=entries.get(id);
-        const item=entry(d,r,[], "compact");
-        item.querySelector(".caption").prepend(el("b","date",d.day));
-        item.dataset.evidence=id;
-        return item;
-      });
-      box.append(...lines);
-      if(lines.length>1){
-        let raised=false;
-        const btn=button("","expand",()=>{raised=!raised;paint();});
-        function paint(){
-          lines.slice(1).forEach(n=>n.hidden=!raised);
-          btn.textContent=raised?"收起":"再看 "+(lines.length-1)+" 条";
-          btn.setAttribute("aria-expanded",String(raised));
-        }
-        paint();box.append(btn);
-      }
-      grid.append(box);
-    }
-    review.disabled=!grid.children.length;
-    if(review.disabled)grid.append(empty("只记下了名字","没有适合单列的会前片段。可以打开原记录，回看当天发生的事。"));
-    page.append(el("p","fine","每类先展示最近一条，展开最多看三条。相同编号的待办只列最后一次明确提及，更多细节可从原记录查看。"));
-    show("brief");who.focus({preventScroll:true});
-  }
-  function previewMeeting(name,refs){
-    const intro=el("p","annotation","只保存下面勾选的原文、日期、出处和姓名。请先核对内容，其他书签不会一起带走。");
-    const list=el("div","brief-picks"),selected=new Set();
-    const save=button("","primary",()=>{
-      const sections=refs.filter(({r})=>selected.has(r.id)).map(({d,r})=>({d,items:[r]}));
-      if(!sections.length)return;
-      readingPage("会前摘录 · "+name,sections,"会前摘录");
-    });
-    function count(){
-      save.textContent="保存 "+selected.size+" 条为阅读页";save.disabled=!selected.size;
-    }
-    for(const {d,r} of refs){
-      const line=el("label"),check=el("input"),body=el("div");
-      check.type="checkbox";check.checked=true;selected.add(r.id);
-      check.onchange=()=>{if(check.checked)selected.add(r.id);else selected.delete(r.id);count();};
-      body.append(el("small","",d.day+" · "+[labels[r.kind],where(r)].filter(Boolean).join(" · ")),el("p","",r.text));
-      if(r.warning)body.append(el("span","warn",r.warning));
-      line.append(check,body);list.append(line);
-    }
-    count();
-    const bottom=el("div","brief-save");bottom.append(save);
-    openDialog("核对会前摘录",[intro,list,bottom]);
-  }
+  /*MODULE_MEETING*/
   function meet(){
     const intro=el("p","annotation","按人物记录、署名和明确提及查找。同名可能是不同的人，请结合当天记录确认。");
     const input=el("input");input.type="search";input.placeholder="输入名字";input.setAttribute("aria-label","查找人物");
@@ -662,10 +518,11 @@
     state.view=view;root.querySelector(".toast").hidden=true;
     $("topic").hidden=view!=="topic";
     $("brief").hidden=view!=="brief";
+    $("revisit").hidden=view!=="revisit";
     for(const btn of root.querySelectorAll("[data-view]")){
       const key=btn.dataset.view;
       $(key).hidden=key!==view;
-      btn.setAttribute("aria-pressed",String(key===(view==="topic"||view==="brief"?"find":view)));
+      btn.setAttribute("aria-pressed",String(key===(["topic","brief","revisit"].includes(view)?"find":view)));
     }
     if(view==="review")review();
     if(view==="compare")compare();
@@ -695,11 +552,12 @@
     const utf=doc.createElement("meta");utf.setAttribute("charset","utf-8");doc.head.prepend(utf,view);
     const style=doc.createElement("style");
     style.textContent="body{font:17px/1.75 system-ui,sans-serif;color:#21372f;background:#f8f6ef;margin:0 auto;max-width:720px;padding:28px 20px;overflow-wrap:anywhere}h1{line-height:1.35}h2{font-size:19px;color:#185343;margin-top:30px}article{padding:16px 19px;border:1px solid #e2e3d8;border-radius:13px;background:white;margin-bottom:10px;break-inside:avoid}small{color:#54675e}p{margin:5px 0}strong{color:#8a4609}";
-    doc.head.append(style);doc.body.append(el("h1","",doc.title),el("small","","当日摘录 · 仅供回查，当时的安排可能已有变化。"));
+    doc.head.append(style);doc.body.append(el("h1","",doc.title),el("small","",prefix==="决定复盘"?"按所选记录的日期排列，时间先后不能证明因果。":"当日摘录 · 仅供回查，当时的安排可能已有变化。"));
     let prior="";
-    for(const {d,items} of sections){
-      if(prior!==d.day)doc.body.append(el("h2","",d.day));
-      prior=d.day;
+    for(const {d,items,phase} of sections){
+      const heading=phase?phase+" · "+d.day:d.day;
+      if(prior!==heading)doc.body.append(el("h2","",heading));
+      prior=heading;
       for(const r of items){
         const node=el("article");
         node.append(el("small","",[labels[r.kind],where(r)].filter(Boolean).join(" · ")),el("p","",r.text));
@@ -789,6 +647,7 @@
     }
   }
 
+  /*MODULE_REVISIT*/
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
@@ -844,15 +703,18 @@
         clips.clear();persist();renderClips();toast("已清空摘录夹");
       }
     };
-    window.addEventListener("pageshow",ev=>{
-      if(!ev.persisted)return;
-      try{
-        const ids=JSON.parse(localStorage.getItem(ns)||"[]");
-        if(persistent&&Array.isArray(ids))clips=new Set(ids.filter(id=>entries.has(id)));
-        $("clip-count").textContent=clips.size;
-        root.querySelectorAll("[data-clip]").forEach(refreshClip);
-        if(state.view==="clips")renderClips();
-      }catch(_){}
+    function reloadSelections(){
+      readClips();
+      $("clip-count").textContent=clips.size;
+      root.querySelectorAll("[data-clip]").forEach(refreshClip);
+      if(state.view==="clips")renderClips();
+      if(decisionStorage)readDecisions();
+      refreshShelf();
+      for(const b of root.querySelectorAll("[data-revisit]"))b.textContent=decisionLabel(b.dataset.revisit);
+    }
+    window.addEventListener("pageshow",ev=>{if(ev.persisted)reloadSelections();});
+    window.addEventListener("storage",ev=>{
+      if(ev.key===ns||ev.key===decisionsKey||ev.key===null)reloadSelections();
     });
     if(!days.length){
       $("search").hidden=true;root.querySelector(".modes").hidden=true;
@@ -861,7 +723,7 @@
     $("clip-count").textContent=clips.size;
     $("save-info").textContent=persistent?"只在当前浏览器记住条目标记。没有改动原记录。":"浏览器没有提供本机存储，关闭页面前请先保存摘录。";
     if(data.history)$("boundary").textContent="电脑上的静态快照。画册原文和账本状态分开显示，变化的具体原因没有写入本页。";
-    suggestions();update(true);
+    suggestions();refreshShelf();update(true);
   }
   bind();
 })();
