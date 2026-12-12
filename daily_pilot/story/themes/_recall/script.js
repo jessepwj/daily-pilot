@@ -717,6 +717,7 @@
   /*MODULE_REVISIT*/
   /*MODULE_NAVIGATION*/
   /*MODULE_READING*/
+  /*MODULE_TRANSFER*/
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
@@ -758,6 +759,7 @@
     $("dismiss").onclick=()=>dialog.close();
     $("more").onclick=()=>{state.cap+=10;update();};
     $("handout").onclick=handout;
+    $("transfer").onclick=transfer;
     for(const b of root.querySelectorAll("[data-period]"))b.onclick=()=>period(b.dataset.period);
     for(const id of ["review-from","review-to"])$(id).onchange=()=>{periodChoice("");review();};
     if(days.length)period("7",false);else root.querySelector(".period").hidden=true;

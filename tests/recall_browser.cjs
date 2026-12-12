@@ -129,6 +129,19 @@ async function run() {
       assert(fallback.includes("合同款分两期付") && !fallback.includes("退款"));
       assert(await page.evaluate(() => window.dpRecallBack()));
       assert(!await page.locator("#detail").isVisible());
+      // Restoring a code is an explicit, idempotent merge. It carries no text.
+      await page.locator("#transfer").click();
+      await page.locator("#show-code").click();
+      const code = await page.locator("#inside textarea").inputValue();
+      assert.equal(JSON.parse(code)[1], "demo-story");
+      assert(!/[\u4e00-\u9fff]|\.html|[/@]/.test(code));
+      await page.locator("#check-code").click();
+      assert.match(await page.locator(".transfer .desc").textContent(), /已有 2 个/);
+      assert.equal(await page.locator("#merge-code").count(), 0);
+      await page.locator("#inside textarea").fill(code.slice(0, -1));
+      await page.locator("#check-code").click();
+      assert.match(await page.locator(".transfer .desc").textContent(), /无法识别/);
+      await page.keyboard.press("Escape");
       // A temporarily shorter archive must not erase bookmarks from a different day.
       await page.evaluate(() => {
         const data = JSON.parse(document.getElementById("recall-data").textContent);

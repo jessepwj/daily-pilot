@@ -472,3 +472,11 @@ html{background:var(--paper)}
 #recall .date-choice{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #recall .date-choice button{border-radius:20px;padding-inline:11px;background:var(--mint);font-size:13px;min-height:36px}
 #recall .date-choices button.literal{background:transparent;text-decoration:underline;text-underline-offset:3px}
+#recall #transfer{margin:0 0 14px;padding:6px 11px;min-height:36px;border:1px solid var(--rule);font-size:14px}
+#recall .transfer textarea{display:block;margin:10px 0 8px;overflow-wrap:anywhere;resize:vertical;word-break:break-all;font:13px/1.35 ui-monospace,monospace}
+#recall .transfer-actions{display:flex;flex-wrap:wrap;gap:6px}
+#recall .transfer-actions button{border:1px solid var(--rule);padding:8px 10px}
+#recall .transfer .desc{color:var(--sub);font-size:14px;margin:12px 0}
+#recall .transfer-list article{border-top:1px solid var(--rule);padding:12px 0}
+#recall .transfer-list small{color:var(--leaf);font-weight:650}
+#recall .transfer-list p{font-size:var(--reading,16px);margin:4px 0}
