@@ -82,7 +82,14 @@ def story_days(stories: dict[str, Row], thumbs: dict[str, str], exists: Callable
             for row in seq(s.get(field)):
                 value = text(row.get("text")) if isinstance(row, dict) else text(row)
                 since = row.get("since") if field == "carry_todos" and isinstance(row, dict) else ""
-                _add(d, kind, value, source=label, since=since if day_ok(since) and since < key else "")
+                since = since if day_ok(since) and since < key else ""
+                links = s.get("task_links")
+                group = ""
+                if kind != "decision" and isinstance(links, dict):
+                    group = text(links.get(fingerprint(key, kind, value, since)))
+                    if not re.fullmatch("[0-9a-f]{24}", group):
+                        group = ""
+                _add(d, kind, value, source=label, since=since, group=group)
         seen = set()
         for field, label in (("highlight", "高光"), ("summary", "摘要")):
             value = text(s.get(field))
@@ -119,7 +126,31 @@ def story_days(stories: dict[str, Row], thumbs: dict[str, str], exists: Callable
                        and mentions(name, item["text"], names)]
             if related:
                 item["mentions"] = related
+    _isolate_repeats(result)
     return result
+
+
+def _isolate_repeats(days: list[Row]) -> None:
+    """Unnumbered tasks are hints. Identical new tasks on distinct dates can be different.
+
+    Link an explicitly dated carry to its own start. Never infer which instance was
+    completed when the completion does not identify an origin.
+    """
+    starts: dict[str, set[str]] = {}
+    for d in days:
+        for r in d["items"]:
+            if r["kind"] == "todo":
+                starts.setdefault(r["text"], set()).add(d["day"])
+            elif r["kind"] == "carry" and r.get("since"):
+                starts.setdefault(r["text"], set()).add(r["since"])
+    for d in days:
+        for r in d["items"]:
+            if r.get("group") or r["kind"] not in ("todo", "carry", "done"):
+                continue
+            origins = starts.get(r["text"], set())
+            if len(origins) > 1:
+                origin = d["day"] if r["kind"] == "todo" else r.get("since")
+                r["hint"] = fingerprint("origin", origin, r["text"]) if origin else r["id"]
 
 
 def timeline_days(days: list[Row], exists: Callable[[str], bool]) -> list[Row]:
@@ -142,7 +173,7 @@ def timeline_days(days: list[Row], exists: Callable[[str], bool]) -> list[Row]:
             if not has_threads and kind == "question":
                 continue  # legacy views only rendered decisions and to-dos
             for row in seq(source.get(field)):
-                if not isinstance(row, dict):
+                if not isinstance(row, dict) or row.get("show") is False:
                     continue
                 thread = threads.get(text(row.get("thread")), {})
                 anchor = text(thread.get("id"))
@@ -158,8 +189,12 @@ def timeline_days(days: list[Row], exists: Callable[[str], bool]) -> list[Row]:
                         style = "agent"
                     elif owner == "对方" or text(row.get("kind")) == "等对方":
                         style = "waiting"
+                    elif text(row.get("status")) == "已办":
+                        style = "done"
                 warning = {"missing": "原话未核实", "partial": "原话仅部分核实"}.get(text(row.get("qc")), "")
                 token = text(row.get("ledger_id")) if kind == "todo" else ""
+                if token.casefold() in {"none", "null", "new", "n/a", "unknown", "未生成", "新建", "-", "?"}:
+                    token = ""
                 _add(d, style, value, group=fingerprint(token) if token else "", at=text(thread.get("anchor")), name=name if name != "本人" else "",
                      anchor="" if style in ("waiting", "agent") else anchor,
                      source=text(thread.get("title")) or label, warning=warning)
@@ -181,11 +216,13 @@ def timeline_days(days: list[Row], exists: Callable[[str], bool]) -> list[Row]:
 
 
 def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str = "paper",
-           hero: str = "", demo: bool = False) -> str:
+           hero: str = "", demo: bool = False, history: Row | None = None) -> str:
     """Embed only the fields selected for this reader. No file or network requests for data."""
     mode = "timeline" if timeline else "story"
     data = {"mode": mode, "skin": skin, "hero": hero, "demo": demo,
             "scope": fingerprint(str(folder.resolve()), mode), "days": sorted(days, key=lambda d: d["day"], reverse=True)}
+    if history is not None and not timeline:
+        data.update(history=history, scope=fingerprint(str(folder.resolve()), "private-history"))
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     payload = payload.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     payload = payload.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")

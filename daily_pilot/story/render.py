@@ -1334,6 +1334,25 @@ def publish_story(
         story["theme"], story["theme_pinned"] = theme_id, True
     if welcome:
         _first_day_panel(root, story, pack)
+        # Only the publisher knows that this is an organized day from this ledger.
+        # Preserve stable references before a later edit changes the wording.
+        from daily_pilot.story.recall_tasks import TaskIndex
+
+        try:
+            links = TaskIndex(root).bindings(story)
+        except (OSError, ValueError):
+            links = {}
+        # Keep previous associations when republishing the same old sentence
+        # after a rename. A new sentence or date gets a different fingerprint.
+        old_path = _data_file(root, day)
+        if old_path.is_file() and not old_path.is_symlink():
+            previous = load_day(root, day)
+            if isinstance(previous, dict) and isinstance(previous.get("task_links"), dict):
+                from daily_pilot.story.recall_tasks import retain_bindings
+
+                links = retain_bindings(story, previous["task_links"], links)
+        if links:
+            story["task_links"] = links
     data_file = _data_file(root, day)
     data_file.parent.mkdir(parents=True, exist_ok=True)
     data_file.write_text(json.dumps(story, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -32,7 +32,16 @@
   const weekday = day => "周"+"日一二三四五六"[new Date(day+"T12:00:00Z").getUTCDay()];
   const rowType = r => r.kind==="carry"?"todo":r.kind;
   const where = r => [r.time,r.name,r.source!==labels[r.kind]?r.source:"",r.since?("原记于 "+r.since):""].filter(Boolean).join(" · ");
-  const keyOf = r => r.group || JSON.stringify([r.name||"",r.text]);
+  const keyOf = r => r.group || r.hint || JSON.stringify([r.name||"",r.text]);
+  const ledger=data.history?.tasks||{};
+  const stateNames={open:"还要做",waiting:"等对方",ai:"交给 AI",maybe:"待核实",done:"已办完",dropped:"已取消"};
+  const terminal=st=>st==="done"||st==="dropped";
+  const snapshotTime=()=>data.history.asOf.slice(0,16).replace("T"," ");
+  const stateLabel=item=>{
+    const last=item.changes[item.changes.length-1];
+    return item.state==="done"&&last?.by==="auto"?"自动收起":stateNames[item.state];
+  };
+  const reopened=item=>item.changes.some(c=>terminal(c.from)&&!terminal(c.to));
   const types = new Set();
   for(const d of days){
     d.search=norm([d.title,d.mood,weekday(d)].join(" "));
@@ -127,7 +136,9 @@
     if(mode==="normal" || mode==="compact" || mode==="review"){
       b.append(button("看上下文","context",()=>detail(d,r)));
       const g=tasks.has(r.kind)&&groups.get(keyOf(r));
-      if(g&&g[0].d.day!==g[g.length-1].d.day){
+      if(g&&ledger[r.group]){
+        b.append(button("看账本变化 ↗","trace",()=>thread(g)));
+      }else if(g&&g[0].d.day!==g[g.length-1].d.day){
         b.append(button("看前后记录 ↗","trace",()=>thread(g)));
       }
     }else if(mode==="thread"||r.anchor)b.append(dayLink(d,r));
@@ -178,16 +189,100 @@
     openDialog("当天的上下文",content);
     requestAnimationFrame(()=>{if(dialog.open&&target)target.scrollIntoView({block:"center"});});
   }
+  function historyCard(item,g){
+    const section=el("section","panel changes");
+    const primary=g[0].r.text,first=g[g.length-1].r.text;
+    section.append(el("b","event-pill"+(terminal(item.state)?" closed":""),stateLabel(item)),el("h3","",primary));
+    if(first!==primary)section.append(el("p","desc","最早的写法　"+first));
+    section.append(el("p","desc","账本快照取于 "+snapshotTime()+"，之后的变化请查原账本。"));
+    if(item.gap)section.append(el("p","warn","记录有缺口或与账本不一致，以下只列能读出的变化。"));
+    const list=el("ol","moments");
+    const begin=el("li");
+    begin.append(el("small","",item.start),el("strong","","记下这件事"));
+    list.append(begin);
+    for(const c of item.changes){
+      const li=el("li"),actor={user:"本人",ai:"整理助手",auto:"自动收起"}[c.by]||"";
+      const reopen=terminal(c.from)&&!terminal(c.to);
+      const move=stateNames[c.from]+" → "+(c.to==="done"&&c.by==="auto"?"自动收起":stateNames[c.to]);
+      li.append(el("small","",c.at+(actor?" · "+actor:"")),el("strong","",move));
+      if(reopen)li.append(el("b","event-pill","重新打开"));
+      list.append(li);
+    }
+    section.append(list);
+    if(!item.changes.length)section.append(el("p","desc","没有可核对的变化记录。"));
+    if(item.changes.some(c=>c.by==="auto"))section.append(el("p","desc","自动收起不代表本人确认做完。"));
+    return section;
+  }
+  function ledgerBoard(){
+    const box=$("history");
+    box.hidden=false;
+    const head=el("div","ledger-head");
+    const text=el("div");
+    text.append(el("span","label","电脑上的私人快照"),el("h2","","后来怎么样了？"));
+    const summary=el("p","desc","只看画册里能对上编号的事项。");
+    summary.append(el("span","stamp","账本快照　"+snapshotTime()+"　·　重新生成后更新"));
+    head.append(text);
+    const rows=Object.entries(ledger).filter(([key])=>groups.has(key)).map(([key,item])=>{
+      const g=groups.get(key);
+      const last=item.changes[item.changes.length-1];
+      return {g,item,at:last?last.at:item.start};
+    }).sort((a,b)=>b.at.localeCompare(a.at));
+    const tabs=el("div","ledger-filters"),list=el("div","ledger-list");
+    const choices=[["全部",()=>true],["重新打开过",reopened],["等待和代办",r=>["waiting","ai"].includes(r.state)],
+                   ["待核实",r=>r.state==="maybe"||r.gap],["已结束",r=>terminal(r.state)]];
+    function paint(i){
+      Array.from(tabs.children).forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
+      list.replaceChildren();
+      const pool=rows.filter(x=>choices[i][1](x.item));
+      let n=0;
+      const more=button("查看更多","more",()=>{more.remove();append();});
+      function append(){
+        const end=Math.min(n+6,pool.length);
+        for(;n<end;n++){
+          const {item,g}=pool[n],row=button("","ledger-item",()=>thread(g));
+          const info=el("span","ledger-info");
+          const tag=el("b","event-pill",stateLabel(item));
+          if(terminal(item.state))tag.classList.add("closed");
+          info.append(tag,el("small","","最早 "+item.start+(reopened(item)?" · 重新打开过":"")));
+          if(item.gap)info.append(el("small","warn","记录有缺口"));
+          row.append(info,el("strong","",g[0].r.text),el("small","",item.changes.length+" 次变化　·　查看经过 →"));
+          list.append(row);
+        }
+        if(n<pool.length)list.append(more);
+      }
+      append();
+    }
+    choices.forEach(([label,pred],i)=>{
+      const n=rows.filter(({item})=>pred(item)).length;
+      const tab=button(label+" "+n,"",()=>paint(i));tab.disabled=!n;tabs.append(tab);
+    });
+    box.append(head,summary);
+    if(!rows.length){
+      box.append(el("p","annotation","当前没有能唯一对上的编号。旧记录仍可在下方按原文查找。"));return;
+    }
+    const fold=button("收起","fold-history",()=>{
+      list.hidden=tabs.hidden=!list.hidden;
+      fold.textContent=list.hidden?"展开":"收起";fold.setAttribute("aria-expanded",String(!list.hidden));
+    });
+    fold.setAttribute("aria-expanded","true");head.append(fold);
+    box.append(tabs,list);paint(0);
+  }
   function thread(g){
     const records=g.slice().reverse();
-    const children=[el("p","annotation",g[0].r.group?"按账本编号串起这几次记录。下面只显示各日当时的内容。":"按待办原文完全相同的记录排列。同名事项可能不同，请回原页确认。")];
+    const item=ledger[g[0].r.group];
+    const children=[];
+    if(item)children.push(historyCard(item,g));
+    const numbered=g[0].r.group;
+    const changes=new Set(g.map(x=>x.r.text)).size>1;
+    const desc=numbered?"按账本编号关联"+(changes?"，不同日期的措辞有变化。":"。")+"以下保留当日的写法。":"按待办原文完全相同的记录排列。同名事项可能不同，请回原页确认。";
+    children.push(el("p","annotation",desc));
     const first=records[0].d.day,last=records[records.length-1].d.day;
-    children.push(button("对照 "+dayLabel(first)+" 和 "+dayLabel(last)+" →","backline",()=>{dialog.close();pair(first,last);}));
+    if(first!==last)children.push(button("对照 "+dayLabel(first)+" 和 "+dayLabel(last)+" →","backline",()=>{dialog.close();pair(first,last);}));
     for(const {d,r} of records){
       const section=el("div","day-block");
       section.append(el("h3","",d.day+" · "+weekday(d.day)),entry(d,r,[],"thread"));children.push(section);
     }
-    openDialog("前后记录",children);
+    openDialog(item?"事项变化":"前后记录",children);
   }
   function listTrails(){
     const content=[el("p","annotation","只列出跨天再次出现的待办。未找到后续不代表仍未完成。")];
@@ -318,6 +413,7 @@
       const open=button("按主题复盘 →","topic-open",()=>topic(hits,words,name));
       $("active").append(open);
     }
+    if(data.history)$("history").hidden=Boolean(start||end||name||$("q").value||state.kind!=="all");
     $("count").textContent=reverse?"请检查日期":hits.length+" 天 · "+count+" 条记录";
     const list=$("results");list.replaceChildren();
     if(!days.length)list.append(empty("还没有记录","有了第一篇日记，就可以在这里回看。"));
@@ -610,6 +706,10 @@
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
+    if(data.history){
+      document.title="事项变化 · Daily Pilot";
+      ledgerBoard();
+    }
     document.documentElement.dataset.skin=data.skin;
     if(full){
       try{document.documentElement.dataset.skin=localStorage.getItem("dp-skin")||data.skin;}catch(_){}
@@ -674,6 +774,7 @@
     }
     $("clip-count").textContent=clips.size;
     $("save-info").textContent=persistent?"只在当前浏览器记住条目标记。没有改动原记录。":"浏览器没有提供本机存储，关闭页面前请先保存摘录。";
+    if(data.history)$("boundary").textContent="电脑上的静态快照。画册原文和账本状态分开显示，变化的具体原因没有写入本页。";
     suggestions();update(true);
   }
   bind();

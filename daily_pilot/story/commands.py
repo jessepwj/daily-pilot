@@ -58,6 +58,9 @@ def register(sub: argparse._SubParsersAction) -> None:
     find.add_argument("--to-day", default="", help="结束日期 YYYY-MM-DD")
     find.add_argument("--limit", type=int, default=20)
 
+    hist = st.add_parser("history", help="在电脑上生成一份事项变化快照，只关联已有画册中的事项")
+    hist.add_argument("--open", action="store_true", help="生成后在浏览器打开")
+
     op = st.add_parser("open", help="在浏览器里打开连环画（默认打开最新一天）")
     op.add_argument("--date", default=None, help="YYYY-MM-DD（默认最新一天）")
     op.add_argument("--album", action="store_true", help="打开画册首页（全部日子）")
@@ -446,7 +449,7 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     root = get_vault_dir()
     cfg = load_config().get("story", {})
 
-    if cmd == "find":
+    if cmd in ("find", "history"):
         from daily_pilot.story import recall
         from daily_pilot.story.render import load_day
 
@@ -466,6 +469,25 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
                 stories[key] = item
             else:
                 skipped.append(key)
+        if cmd == "history":
+            from daily_pilot.story.recall_tasks import TaskIndex, retain_bindings
+
+            index = TaskIndex(root)
+            for story in stories.values():
+                # A stored link survives a rename or deletion. A different, new
+                # ledger row with similar wording must not silently replace it.
+                previous = story.get("task_links")
+                links = index.bindings(story)
+                if isinstance(previous, dict):
+                    links = retain_bindings(story, previous, links)
+                story["task_links"] = links
+            days = recall.story_days(stories, {}, lambda day: day in stories)
+            history = index.snapshot(days)
+            target = folder / "recall-history.html"
+            recall.write_page(target, recall.render(days, folder, history=history))
+            return {"ok": True, "file": str(target), "as_of": history["asOf"], "linked": len(history["tasks"]),
+                    "searched_days": len(days), "skipped_days": len(skipped), "opened": args.open and _open_file(target),
+                    "note": "电脑上的静态快照，账本变化后需重新生成。没有改动待办或发送到手机。"}
         days = recall.story_days(stories, {}, lambda day: day in stories)
         result = recall.find(days, args.query, person=args.person, kind=args.kind, start=args.from_day,
                              end=args.to_day, limit=args.limit)

@@ -288,3 +288,38 @@ body{margin:0;background:var(--paper);color:var(--ink)}
  #recall .topic-list{padding-left:13px}
  #recall .topic-list article::before{left:-19px}
 }
+
+/* Explicit desktop-only snapshot. Never place the change log in a regular day or album. */
+#recall #history{padding:24px;margin-bottom:22px;border-radius:var(--round);border:1px solid var(--rule);background:var(--panel)}
+#recall .ledger-head,#recall .ledger-info,#recall .ledger-filters{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+#recall .ledger-head{justify-content:space-between}
+#recall .ledger-head .label{font-size:13px;color:var(--leaf);font-weight:700}
+#recall .ledger-head h2{font-size:28px;margin:7px 0}
+#recall #history .desc{color:var(--sub);font-size:14px;margin-bottom:16px}
+#recall .ledger-filters{gap:6px;margin-bottom:16px}
+#recall .ledger-filters button{background:var(--paper);min-height:36px}
+#recall .ledger-filters [aria-pressed=true]{color:var(--on);background:var(--leaf)}
+#recall .ledger-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#recall .ledger-item{display:flex;gap:9px;flex-direction:column;align-items:flex-start;border:1px solid var(--rule);padding:16px;text-align:left;line-height:1.5}
+#recall .ledger-item strong{font-size:16px;color:var(--ink)}
+#recall .ledger-item small{font-size:13px;font-weight:500}
+#recall .ledger-info small{color:var(--sub)}
+#recall .event-pill{color:var(--ochre);background:var(--wheat);font-size:13px;display:inline-block;border-radius:7px;padding:3px 8px}
+#recall .event-pill.closed{color:var(--leaf);background:var(--mint)}
+#recall .moments{margin:20px 8px 10px;padding:0;border-left:2px solid var(--rule)}
+#recall .moments li{list-style:none;padding:0 0 18px 20px;position:relative}
+#recall .moments li::before{content:"";position:absolute;top:5px;left:-6px;width:10px;height:10px;border-radius:50%;background:var(--leaf);box-shadow:0 0 0 4px var(--panel)}
+#recall .moments li:last-child{padding-bottom:0}
+#recall .moments small{display:block;color:var(--sub);font-variant-numeric:tabular-nums}
+#recall .moments strong{display:inline-block;margin-right:9px;font-size:16px}
+#recall .ledger-list .more{grid-column:1/-1}
+@media(max-width:740px){
+ #recall #history{padding:15px;margin-bottom:16px}
+ #recall .ledger-head h2{font-size:23px}
+ #recall .ledger-list{grid-template-columns:1fr}
+ #recall .ledger-filters button{font-size:13px;padding:5px 9px}
+ #recall .ledger-item{padding:13px}
+}
+#recall .changes h3{margin-top:9px;font-size:19px}
+#recall #history .stamp{display:block;font-size:13px;margin:4px 0}
+#recall .ledger-item:focus-visible{outline-offset:1px}

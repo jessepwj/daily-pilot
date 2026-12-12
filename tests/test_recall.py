@@ -205,3 +205,103 @@ def test_recall_excludes_redirected_pages(tmp_path):
     render.render_album(root, load_pack(None))
     assert not target.is_symlink()
     assert other.read_text(encoding="utf-8") == SECRET
+
+
+def test_numbered_story_rename_reopen_and_private_history(tmp_path, monkeypatch):
+    root = tmp_path / "case"
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True)
+    sheet, log = wiki / "todos.md", wiki / "todos-log.md"
+    todo, new = "把初稿给小满", "把第二版发给小满"
+    first, second = "2026-12-08", "2026-12-10"
+    sheet.write_text(f"- [ ] [{first}] {todo} 🆔 masked0\n", encoding="utf-8")
+    render.publish_story(root, {"date": first, "todos": [todo]}, welcome=True)
+    sheet.write_text(f"- [x] [{first}] {new} 🆔 masked0 ✅ {second}\n", encoding="utf-8")
+    result = render.publish_story(root, {"date": second, "done_todos": [new]}, welcome=True)
+    public = Path(result["recall_html"])
+    old, fresh = [d["items"][0] for d in reversed(data(public)["days"])]
+    assert old["group"] == fresh["group"]
+    assert old["text"] == todo and fresh["text"] == new
+    render.publish_story(root, {"date": first, "todos": [todo]}, welcome=True)
+    assert data(public)["days"][-1]["items"][0]["group"] == old["group"]
+    # A second, distinct item with the very same wording is not a continuation.
+    sheet.write_text(f"- [ ] [{first}] {new} 🆔 masked0\n- [ ] [{DAY}] {todo} 🆔 masked1\n"
+                     f"- [ ] [{DAY}] {SECRET} 🆔 masked2\n", encoding="utf-8")
+    render.publish_story(root, {"date": DAY, "todos": [todo]}, welcome=True)
+    public_html = public.read_bytes()
+    assert data(public)["days"][0]["items"][0]["group"] != old["group"]
+    assert "history" not in data(public)
+    log.write_text(f"- {second} 11:01 | masked0 | 还要做 → 办完了 | user | {SECRET} | {new}\n"
+                   f"- {DAY} 18:01 | masked0 | 办完了 → 还要做 | user | {SECRET} | {new}\n"
+                   f"- {DAY} 18:03 | masked2 | 还要做 → 不做了 | user | {SECRET} | {SECRET}\n", encoding="utf-8")
+    monkeypatch.setattr(commands, "get_vault_dir", lambda: root)
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (log, sheet, public)}
+    res = commands.handle(build_parser().parse_args(["story", "history"]))
+    path = Path(res["file"])
+    assert res["linked"] == 2 and not res["opened"]
+    assert all(before[p] == (p.read_bytes(), p.stat().st_mtime_ns) for p in before)
+    assert path.name not in push.plan_files(root)
+    assert all(x not in path.read_text(encoding="utf-8") for x in (SECRET, "masked0", "masked1", "masked2"))
+    assert b"masked0" not in public_html
+    payload = data(path)
+    assert payload["scope"] != data(public)["scope"]
+    item = payload["history"]["tasks"][old["group"]]
+    assert item["state"] == "open" and not item["gap"]
+    assert [e["to"] for e in item["changes"]] == ["done", "open"]
+    assert "changes" not in data(public) and "task_links" not in render.export_day_html(root, first)
+
+
+def test_untrusted_ambiguous_ids_and_old_checklist(tmp_path):
+    from daily_pilot.story.recall_tasks import TaskIndex
+    root = tmp_path / "case"
+    (root / "wiki").mkdir(parents=True)
+    (root / "wiki/todos.md").write_text(
+        f"- [ ] [{DAY}] 旧条目\n- [ ] [{DAY}] 冲突 🆔 collision\n- [ ] [{DAY}] 其他 🆔 collision\n"
+        f"- [ ] [{DAY}] 两件同名 🆔 aaa\n- [ ] [{DAY}] 两件同名 🆔 bbb\n", encoding="utf-8")
+    index = TaskIndex(root)
+    assert not index.bindings({"date": DAY, "todos": ["旧条目", "冲突", "其他", "两件同名"]})
+    assert not index.bindings({"date": DAY, "carry_todos": [{"since": DAY, "text": "两件同名"}]})
+    fake = {recall.fingerprint(DAY, "todo", "测试", ""): SECRET}
+    assert "group" not in drawn({"task_links": fake, "todos": ["测试"]})["items"][0]
+    # The organizer's arbitrary JSON cannot forge numbered associations.
+    result = render.publish_story(root, {"date": DAY, "task_links": fake, "todos": ["测试"]}, welcome=True)
+    assert SECRET not in Path(result["recall_html"]).read_text(encoding="utf-8")
+
+
+def test_unlinked_repeated_task_names_keep_distinct_origins():
+    first, next_day = "2026-12-01", "2026-12-08"
+    rows = {first: {"todos": ["发周报"]}, next_day: {"todos": ["发周报"]},
+            "2026-12-09": {"carry_todos": [{"text": "发周报", "since": next_day}]},
+            DAY: {"done_todos": ["发周报"]}}
+    a, b, carried, unknown = [d["items"][0] for d in recall.story_days(rows, {}, lambda _: True)]
+    assert len({r["hint"] for r in (a, b, unknown)}) == 3
+    assert b["hint"] == carried["hint"]
+    assert all("group" not in r for r in (a, b, carried, unknown))
+
+
+def test_history_keeps_gaps_and_automatic_closes_visible(tmp_path):
+    from daily_pilot.story.recall_tasks import TaskIndex
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "wiki/todos.md").write_text(f"- [ ] [{DAY}] 订书 🆔 book1\n", encoding="utf-8")
+    (tmp_path / "wiki/todos-log.md").write_text(
+        f"- 2026-04-31 41:22 | book1 | 还要做 → 办完了 | user | {SECRET} | extra\n"
+        f"- {DAY} 23:12 | book1 | 可能办完了 → 办完了 | auto | {SECRET} | 订书\n", encoding="utf-8")
+    index = TaskIndex(tmp_path)
+    story = {"date": DAY, "todos": ["订书"]}
+    story["task_links"] = index.bindings(story)
+    snap = index.snapshot([drawn(story)])
+    [item] = snap["tasks"].values()
+    assert item["gap"] and item["state"] == "open"
+    assert len(item["changes"]) == 1 and item["changes"][0]["by"] == "auto"
+    assert SECRET not in json.dumps(snap)
+
+
+def test_timeline_completed_tasks_and_placeholder_ids():
+    doc = {"day": DAY, "threads": [{"id": "A", "title": "验收"}], "shown": {"todos": [
+        {"thread": "A", "text": "准备好展台", "ledger_id": "new", "status": "已办"},
+        {"thread": "A", "text": SECRET, "show": False},
+        {"thread": "A", "text": "取件", "ledger_id": "L20261212-01", "status": "未办"}]}}
+    rows = recall.timeline_days([doc], lambda _: True)[0]["items"]
+    assert rows[0]["kind"] == "done" and "group" not in rows[0]
+    assert rows[1]["kind"] == "todo" and "group" in rows[1]
+    assert SECRET not in json.dumps(rows)
