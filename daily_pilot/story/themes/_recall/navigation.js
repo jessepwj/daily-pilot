@@ -109,6 +109,9 @@
       if(!e.persisted&&departure)window.setTimeout(()=>restoreDeparture(departure),0);
     });
     // Native viewers may consume a dismiss action before leaving the reader.
+    window.dpRecallBusy=()=>Boolean(dialog.open||state.view!=="find"||state.kind!=="all"||
+      state.expanded.size||state.oldest||state.cap>10||!$("limits").hidden||
+      $("q").value||$("person").value||$("start").value||$("end").value||window.scrollY>48);
     window.dpRecallBack=()=>{
       if(dialog.open){dialog.close();return true;}
       if(state.view==="revisit"||state.view==="topic"){

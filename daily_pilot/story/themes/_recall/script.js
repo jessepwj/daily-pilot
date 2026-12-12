@@ -501,18 +501,44 @@
     }
     return lines.join("\n")+"\n";
   }
+  function manualCopy(note){
+    const t=$("manual");t.value=note;t.hidden=false;t.focus();t.select();
+    let copied=false;
+    try{copied=document.execCommand("copy");}catch(_){}
+    if(copied){t.hidden=true;t.value="";}
+    toast(copied?"已复制选中的摘录":"已选中文字，可以手动复制");
+  }
   async function copy(){
     const note=excerpt(false);
     try{
       await navigator.clipboard.writeText(note);toast("已复制选中的摘录");
-    }catch(_){
-      const t=$("manual");t.value=note;t.hidden=false;t.focus();t.select();toast("已选中文字，可以手动复制");
-    }
+    }catch(_){manualCopy(note);}
+  }
+  function nativeFile(doc){
+    if(window.dpReaderCanSave!==true)return false;
+    let used=false;
+    const take=()=>{
+      if(used)return null;
+      used=true;delete window.dpTakeExcerpt;
+      return doc;
+    };
+    window.dpTakeExcerpt=take;
+    window.location.href="dprecall://local/save";
+    setTimeout(()=>{
+      if(!used&&window.dpTakeExcerpt===take){delete window.dpTakeExcerpt;toast("未打开保存窗口，请再试一次。");}
+    },4000);
+    return true;
   }
   function download(){
-    const blob=new Blob([excerpt(true)],{type:"text/markdown;charset=utf-8"});
+    const text=excerpt(true);
+    if(nativeFile({type:"md",text,base:"回看摘录-"+chosen()[0].d.day}))return;
+    if(inCompanion()){manualCopy(text);return;}
+    const blob=new Blob([text],{type:"text/markdown;charset=utf-8"});
     saveFile(blob,"md");
     toast("文内链接需与原日页放在同一目录");
+  }
+  function inCompanion(){
+    return Boolean(window.DPApp)||navigator.userAgent.includes("GlasscamApp/");
   }
   function toTop(){window.scrollTo(0,0);}
   function show(view){
@@ -546,6 +572,21 @@
   }
   function readingPage(title,sections,prefix){
     if(!sections.length)return;
+    const hint=prefix==="决定复盘"?"按所选记录的日期排列，时间先后不能证明因果。":"当日摘录 · 仅供回查，当时的安排可能已有变化。";
+    const base=prefix+"-"+sections[0].d.day;
+    const lines=sections.flatMap(({d,items,phase})=>items.map(r=>({
+      heading:phase?phase+" · "+d.day:d.day,source:[labels[r.kind],where(r)].filter(Boolean).join(" · "),
+      text:r.text,warning:r.warning||""
+    })));
+    if(nativeFile({type:"html",title,hint,base,lines}))return;
+    if(inCompanion()){
+      const body=el("textarea");
+      body.readOnly=true;body.rows=10;
+      body.value=[title,hint,...lines.map(x=>[x.heading,x.source,x.text,x.warning].filter(Boolean).join("\n"))].join("\n\n");
+      const message=el("p","annotation","这个版本的手机应用无法直接保存阅读页。可以先复制下方文字，或在电脑上保存阅读页。");
+      openDialog("复制摘录",[message,body]);body.focus();body.select();
+      return;
+    }
     // New document, not a copy of the app. Unselected rows and all private app state stay behind.
     const doc=document.implementation.createHTMLDocument(title);
     doc.documentElement.lang="zh-CN";
@@ -553,20 +594,17 @@
     const utf=doc.createElement("meta");utf.setAttribute("charset","utf-8");doc.head.prepend(utf,view);
     const style=doc.createElement("style");
     style.textContent="body{font:17px/1.75 system-ui,sans-serif;color:#21372f;background:#f8f6ef;margin:0 auto;max-width:720px;padding:28px 20px;overflow-wrap:anywhere}h1{line-height:1.35}h2{font-size:19px;color:#185343;margin-top:30px}article{padding:16px 19px;border:1px solid #e2e3d8;border-radius:13px;background:white;margin-bottom:10px;break-inside:avoid}small{color:#54675e}p{margin:5px 0}strong{color:#8a4609}";
-    doc.head.append(style);doc.body.append(el("h1","",doc.title),el("small","",prefix==="决定复盘"?"按所选记录的日期排列，时间先后不能证明因果。":"当日摘录 · 仅供回查，当时的安排可能已有变化。"));
+    doc.head.append(style);doc.body.append(el("h1","",doc.title),el("small","",hint));
     let prior="";
-    for(const {d,items,phase} of sections){
-      const heading=phase?phase+" · "+d.day:d.day;
+    for(const {heading,source,text,warning} of lines){
       if(prior!==heading)doc.body.append(el("h2","",heading));
       prior=heading;
-      for(const r of items){
-        const node=el("article");
-        node.append(el("small","",[labels[r.kind],where(r)].filter(Boolean).join(" · ")),el("p","",r.text));
-        if(r.warning)node.append(el("strong","",r.warning));
-        doc.body.append(node);
-      }
+      const node=el("article");
+      node.append(el("small","",source),el("p","",text));
+      if(warning)node.append(el("strong","",warning));
+      doc.body.append(node);
     }
-    saveFile(new Blob(["<!doctype html>\n",doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}),"html",prefix+"-"+sections[0].d.day);
+    saveFile(new Blob(["<!doctype html>\n",doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}),"html",base);
   }
   function shift(day,offset){
     const t=new Date(day+"T12:00:00Z");t.setUTCDate(t.getUTCDate()+offset);
@@ -659,7 +697,10 @@
     }
     document.documentElement.dataset.skin=data.skin;
     if(full){
-      try{document.documentElement.dataset.skin=localStorage.getItem("dp-skin")||data.skin;}catch(_){}
+      window.dpSetSkin=skin=>{
+        if(["swiss","aurora","pop"].includes(skin))document.documentElement.dataset.skin=skin;
+      };
+      try{window.dpSetSkin(localStorage.getItem("dp-skin")||data.skin);}catch(_){}
     }
     if(data.hero&&/^assets\/[\w.-]+\/[\w.-]+$/.test(data.hero)){
       root.querySelector(".hero-pic").style.backgroundImage="url("+data.hero+")";

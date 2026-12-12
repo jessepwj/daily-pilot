@@ -67,6 +67,7 @@ async function run() {
       await page.getByRole("button", { name: "见面前" }).click();
       await page.locator(".contact").filter({ hasText: "李姐" }).click();
       assert.match(await page.locator("#brief").innerText(), /第一版/);
+      assert(await page.evaluate(() => window.dpRecallBusy()));
       await page.locator("#brief .primary").click();
       const picks = page.locator(".brief-picks");
       assert(await picks.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
@@ -100,6 +101,15 @@ async function run() {
       const reviewed = readFileSync(file, "utf8");
       assert(reviewed.includes("当时的决定") && reviewed.includes("后来的记录"));
       assert(!reviewed.includes("退款") && !reviewed.includes("<script"));
+      // Older companion versions cannot use browser download links. Keep a text fallback.
+      await page.keyboard.press("Escape");
+      await page.locator("[data-view=clips]").click();
+      await page.evaluate(() => { window.DPApp = {}; });
+      await page.locator("#handout").click();
+      const fallback = await page.locator("#inside textarea").inputValue();
+      assert(fallback.includes("合同款分两期付") && !fallback.includes("退款"));
+      assert(await page.evaluate(() => window.dpRecallBack()));
+      assert(!await page.locator("#detail").isVisible());
       await page.goto(pathToFileURL(saved).href);
       assert.equal(await page.evaluate(() => document.characterSet), "UTF-8");
       assert.match(await page.locator("article p").innerText(), /合同款分两期付/);
