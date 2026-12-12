@@ -42,6 +42,14 @@ async function run() {
       assert.equal(await page.locator("html").getAttribute("data-skin"), "aurora");
       assert.equal(await page.locator("#results .entry p").first().evaluate(n => getComputedStyle(n).fontSize), "22px");
       const search = page.locator("#q");
+      const latest = await page.locator("#results article").first().getAttribute("data-day");
+      const week = "日一二三四五六"[new Date(latest + "T12:00:00Z").getUTCDay()];
+      await search.fill("星期" + week);
+      assert.equal(await page.locator("#results article").first().getAttribute("data-day"), latest);
+      await search.fill(latest);
+      assert.equal(await page.locator("#results article").count(), 1);
+      await page.locator("#active .literal").click();
+      assert.equal(await search.inputValue(), "“" + latest + "”");
       await search.fill("周报");
       await page.locator(".topic-open").click();
       assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["待办", "此前待办", "办完"]);

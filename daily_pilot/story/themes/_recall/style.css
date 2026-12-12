@@ -467,3 +467,7 @@ html{background:var(--paper)}
 #recall .pickers #swap{display:grid;place-items:center}
 #recall #swap svg{width:23px;height:23px}
 #recall dialog[open]{scroll-padding-top:70px;scroll-padding-bottom:16px}
+#recall .date-choices{display:grid;width:100%;grid-column:1/-1;gap:6px;min-width:0}
+#recall .date-choice{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#recall .date-choice button{border-radius:20px;padding-inline:11px;background:var(--mint);font-size:13px;min-height:36px}
+#recall .date-choices button.literal{background:transparent;text-decoration:underline;text-underline-offset:3px}

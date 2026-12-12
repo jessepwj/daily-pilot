@@ -5,7 +5,8 @@ standalone and standard-library only. Day text never enters a URL or a template.
 """
 from __future__ import annotations
 
-from datetime import date
+from calendar import monthrange
+from datetime import date, timedelta
 import hashlib
 import json
 import re
@@ -257,7 +258,7 @@ def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str =
     payload = payload.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     html = (TEMPLATE / "page.html").read_text(encoding="utf-8")
     script = (TEMPLATE / "script.js").read_text(encoding="utf-8")
-    for name in ("history", "meeting", "revisit", "navigation", "pickers", "reading"):
+    for name in ("history", "meeting", "revisit", "navigation", "pickers", "reading", "search"):
         module = (TEMPLATE / f"{name}.js").read_text(encoding="utf-8")
         script = script.replace("/*MODULE_" + name.upper() + "*/", module)
     html = html.replace("/*RECALL_CSS*/", (TEMPLATE / "style.css").read_text(encoding="utf-8"))
@@ -281,8 +282,64 @@ def write_page(path: Path, html: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def query_dates(query: str, today: date) -> tuple[list[str], list[Row]]:
+    """Dates constrain each other. Quoted tokens always search the display text."""
+    words, filters = [], []
+
+    def interval(token: str) -> tuple[str, str, str] | None:
+        relative = {"今天": 0, "今日": 0, "昨天": 1, "昨日": 1, "前天": 2}
+        if token in relative:
+            value = (today - timedelta(days=relative[token])).isoformat()
+            return value, value, ""
+        week = re.fullmatch(r"(上|本|这)(?:周|星期)([一二三四五六日天]?)", token)
+        if week:
+            monday = today - timedelta(days=today.weekday() + (7 if week[1] == "上" else 0))
+            if week[2]:
+                value = (monday + timedelta(days="一二三四五六日".index(week[2].replace("天", "日")))).isoformat()
+                return value, value, ""
+            return monday.isoformat(), (monday + timedelta(days=6)).isoformat(), ""
+        if token in ("上月", "上个月", "本月", "这月", "这个月"):
+            end = today.replace(day=1)
+            if token.startswith("上"):
+                end -= timedelta(days=1)
+            return end.replace(day=1).isoformat(), end.replace(day=monthrange(end.year, end.month)[1]).isoformat(), ""
+        named = re.fullmatch(r"([0-9]{4}|今|去)年", token)
+        if named:
+            year = int(named[1]) if named[1].isdigit() else today.year - int(token == "去年")
+            return date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat(), ""
+        month = re.fullmatch(r"(?:([0-9]{4})年|(今年|去年))?([0-9]{1,2})月", token)
+        short = re.fullmatch(r"([0-9]{4})[/-]([0-9]{1,2})", token)
+        if month or short:
+            number = int(short[2] if short else month[3])
+            year = int(short[1] if short else month[1] or today.year - int(month[2] == "去年"))
+            if month and not month[1] and not month[2]:
+                return "", "", date(2000, number, 1).strftime("%m")
+            return date(year, number, 1).isoformat(), date(year, number, monthrange(year, number)[1]).isoformat(), ""
+        day = re.fullmatch(r"(?:([0-9]{4})[年./-])?([0-9]{1,2})[月./-]([0-9]{1,2})[日号]?", token)
+        if day:
+            value = date(int(day[1] or 2000), int(day[2]), int(day[3])).isoformat()
+            return (value, value, "") if day[1] else ("", "", value[5:])
+        return None
+
+    normalized = unicodedata.normalize("NFKC", query.lower())
+    for part in re.findall(r'"[^"]+"|“[^”]+”|\S+', normalized):
+        if len(part) > 2 and (part[0], part[-1]) in (('"', '"'), ("“", "”")) and part[1:-1].strip():
+            words.append(part[1:-1].strip())
+            continue
+        try:
+            window = interval(part)
+        except (OverflowError, ValueError):
+            window = None   # "3.50" is a number, not a broken date filter.
+        if window:
+            start, end, annual = window
+            filters.append({"token": part, "start": start, "end": end, "annual": annual})
+        else:
+            words.append(part)
+    return words, filters
+
+
 def find(days: list[Row], query: str, *, start: str = "", end: str = "", person: str = "",
-         kind: str = "", limit: int = 20) -> Row:
+         kind: str = "", limit: int = 20, today: date | None = None) -> Row:
     """Agent-friendly, bounded search over the same display rows as the album."""
     if (start and not day_ok(start)) or (end and not day_ok(end)) or (start and end and start > end):
         return {"ok": False, "error": "请用 YYYY-MM-DD，开始日期不能晚于结束日期。"}
@@ -294,21 +351,21 @@ def find(days: list[Row], query: str, *, start: str = "", end: str = "", person:
     def fold(s):
         return unicodedata.normalize("NFKC", s.lower())
 
-    terms, dates = [], []
-    for part in fold(query).split():
-        m = re.fullmatch(r"(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})日?", part)
-        if m:
-            dates.append((m[1] + "-" if m[1] else "") + m[2].zfill(2) + "-" + m[3].zfill(2))
-        else:
-            terms.append(part)
+    terms, dates = query_dates(query, today or date.today())
+
+    def outside(day: str, d: Row) -> bool:
+        if d["annual"]:
+            return not day[5:].startswith(d["annual"])
+        return day < d["start"] or day > d["end"]
+
     hits = []
     total = 0
     for d in sorted(days, key=lambda row: row["day"], reverse=True):
         day = d["day"]
-        if (start and day < start) or (end and day > end) or any(not day.endswith(dt) for dt in dates):
+        if (start and day < start) or (end and day > end) or any(outside(day, dt) for dt in dates):
             continue
         week = "周" + "一二三四五六日"[date.fromisoformat(day).weekday()]
-        header = fold(" ".join([d["title"], d["mood"], week]))
+        header = fold(" ".join([d["title"], d["mood"], week, "星期" + week[-1], "周天 星期天" if week == "周日" else ""]))
         for r in d["items"]:
             if kind and kind != r["kind"]:
                 continue
@@ -321,7 +378,7 @@ def find(days: list[Row], query: str, *, start: str = "", end: str = "", person:
             if len(hits) < limit:
                 fields = {k: r[k] for k in ("text", "source", "kind", "time", "name", "since", "warning") if k in r}
                 hits.append({"day": day, "page": f"story/{day}.html", **fields})
-    return {"ok": True, "hits": hits, "total": total, "more": total > len(hits),
+    return {"ok": True, "hits": hits, "total": total, "more": total > len(hits), "date_filters": dates,
             "note": "只查已生成的画册。待办是当日记录，当前状态要另查账本。"}
 
 

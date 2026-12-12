@@ -135,11 +135,11 @@
     }
     function paint(){
       for(const b of phases.children)b.setAttribute("aria-pressed",String(b.dataset.phase===scope));
-      const {words,dates}=parse(query.value), pool=[];
+      const criteria=parse(query.value), {words,dates}=criteria, pool=[];
       const order=scope==="after"?days.slice().reverse():days;
       for(const day of order){
         if(scope==="before"?day.day>=d.day:scope==="after"?day.day<=d.day:day.day!==d.day)continue;
-        if(dates.some(t=>!day.day.endsWith(t)))continue;
+        if(!dateMatch(day.day,dates))continue;
         for(const row of day.items){
           if(row.id===r.id||!words.every(w=>row.search.includes(w)))continue;
           pool.push({day,row});
@@ -147,6 +147,7 @@
       }
       list.replaceChildren();
       count.textContent="找到 "+pool.length+" 条候选记录，按离决定日期从近到远排列。";
+      dateChoices(criteria,list,query,paint);
       if(!pool.length)list.append(empty("这个范围没有匹配记录","可以换个时间范围，或减少关键词。"));
       const more=button("再看一些","more",()=>{more.remove();append();});
       let index=0;

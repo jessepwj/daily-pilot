@@ -45,7 +45,8 @@
   const reopened=item=>item.changes.some(c=>terminal(c.from)&&!terminal(c.to));
   const types = new Set();
   for(const d of days){
-    d.search=norm([d.title,d.mood,weekday(d)].join(" "));
+    const week=weekday(d.day);
+    d.search=norm([d.title,d.mood,week,"星期"+week.slice(-1),week==="周日"?"周天 星期天":""].join(" "));
     for(const name of d.people)people.set(name,(people.get(name)||0)+1);
     for(const r of d.items){
       entries.set(r.id,{d,r});types.add(rowType(r));
@@ -305,15 +306,7 @@
       side.append(box);
     }
   }
-  function parse(raw){
-    const words=[],dates=[];
-    for(const t of norm(raw).split(/\s+/).filter(Boolean)){
-      const m=/^(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})日?$/.exec(t);
-      if(m)dates.push((m[1]?m[1]+"-":"")+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0"));
-      else words.push(t);
-    }
-    return {words,dates};
-  }
+  /*MODULE_SEARCH*/
   const allKinds=defs.filter(([k])=>k==="all"||types.has(k));
   function choose(kind,fromHint=false){
     if(fromHint)reset(false);state.fresh=false;state.kind=kind;update(true);
@@ -328,13 +321,13 @@
   }
   function update(changed=false){
     if(changed){state.cap=10;state.expanded.clear();}
-    const {words,dates}=parse($("q").value);
+    const query=parse($("q").value),{words,dates}=query;
     const start=$("start").value,end=$("end").value,name=$("person").value;
     const reverse=start&&end&&start>end;
     const totals={all:0},hits=[];
     let count=0;
     for(const d of days){
-      if((start&&d.day<start)||(end&&d.day>end)||(name&&!d.people.includes(name))||dates.some(t=>!d.day.endsWith(t)))continue;
+      if((start&&d.day<start)||(end&&d.day>end)||(name&&!d.people.includes(name))||!dateMatch(d.day,dates))continue;
       const terms=words.filter(w=>!d.search.includes(w));
       const items=[];
       for(const r of d.items){
@@ -356,6 +349,7 @@
       btn.setAttribute("aria-label",btn.firstChild.textContent+" "+n+" 条");
     }
     $("active").replaceChildren();
+    dateChoices(query,$("active"),$("q"),()=>update(true));
     if(state.fresh)active("不含此前待办",()=>{state.fresh=false;});
     if(name){
       active((state.direct?"提到 · ":"出场 · ")+name,()=>{$("person").value="";state.direct=false;});

@@ -368,3 +368,46 @@ def test_meeting_brief_uses_the_latest_known_time_and_carries_quote_warning():
     entries = recall.brief(projected, "小满")["sections"]["decisions"]["items"]
     assert [r["time"] for r in entries] == ["16:30", "9:30"]
     assert entries[0]["warning"] == "原话仅部分核实"
+
+
+@pytest.mark.parametrize(("query", "start", "end", "annual"), [
+    ("上周五", "2023-12-29", "2023-12-29", ""),
+    ("这周", "2024-01-01", "2024-01-07", ""),
+    ("本星期天", "2024-01-07", "2024-01-07", ""),
+    ("上个月", "2023-12-01", "2023-12-31", ""),
+    ("昨日", "2023-12-31", "2023-12-31", ""),
+    ("去年", "2023-01-01", "2023-12-31", ""),
+    ("去年2月", "2023-02-01", "2023-02-28", ""),
+    ("今年２月", "2024-02-01", "2024-02-29", ""),
+    ("2024-2", "2024-02-01", "2024-02-29", ""),
+    ("2024年2月29号", "2024-02-29", "2024-02-29", ""),
+    ("2月29日", "", "", "02-29"),
+    ("12月", "", "", "12"),
+])
+def test_calendar_windows(query, start, end, annual):
+    from datetime import date
+    words, dates = recall.query_dates(query + " 合同", date(2024, 1, 1))
+    assert words == ["合同"]
+    assert len(dates) == 1
+    assert (dates[0]["start"], dates[0]["end"], dates[0]["annual"]) == (start, end, annual)
+
+
+def test_find_distinguishes_a_date_from_a_number_or_phrase():
+    from datetime import date
+    days = [{"day": d, "title": "读书", "mood": "", "items": [{"kind": "note", "text": t}]}
+            for d, t in [("2024-03-05", "附录"), ("2024-03-04", "昨天定为 3.50 元"),
+                         ("2023-03-05", "票价 5 元"), ("2024-03-03", "昨天提到 3.5 元")]]
+
+    def lookup(q):
+        return [r["day"] for r in recall.find(days, q, today=date(2024, 3, 5))["hits"]]
+
+    assert lookup("3.5") == ["2024-03-05", "2023-03-05"]
+    assert lookup("“３．５”") == ["2024-03-04", "2024-03-03"]
+    assert lookup("3.50") == ["2024-03-04"]
+    assert lookup('昨天 "昨天定为 3.50"') == ["2024-03-04"]
+    assert lookup("昨天 今天") == []
+    assert lookup("上周日 3月") == ["2024-03-03"]
+    assert lookup("周日") == ["2024-03-03", "2023-03-05"]
+    assert lookup("今年 3/5") == ["2024-03-05"]
+    assert lookup("“昨天”") == ["2024-03-04", "2024-03-03"]
+    assert recall.find(days, "2023-02-29")["date_filters"] == []
