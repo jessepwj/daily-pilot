@@ -123,7 +123,8 @@ body{margin:0;background:var(--paper);color:var(--ink)}
 #recall dialog{position:fixed;color:var(--ink);max-width:min(720px,94vw);width:100%;margin:auto;padding:0;max-height:88vh;max-height:88dvh;overflow:auto;overscroll-behavior:contain}
 #recall dialog::backdrop{background:#10241db0}
 #recall .dialog-head{position:sticky;top:0;z-index:2;background:var(--panel);justify-content:space-between;padding:13px 20px;border-bottom:1px solid var(--rule)}
-#recall .dialog-head h2{font-size:20px}
+#recall .dialog-head h2{font-size:20px;min-width:0}
+#recall #dismiss{white-space:nowrap;flex-shrink:0}
 #recall #inside{padding:20px}
 #recall #inside .entry.target{background:var(--mint);border-radius:11px;padding:12px;scroll-margin-top:75px}
 #recall #inside .day-block{box-shadow:none}

@@ -1,18 +1,25 @@
   // Manual links, local to this archive. Search is deliberately separate from selecting evidence.
   const decisions=new Map();
   const decisionsKey="dp-revisit-v1-"+data.scope;
-  let decisionStorage=true;
+  let decisionStorage=true,pendingLinks=[],syncCurrentDecision;
   function readDecisions(){
+    if(!decisionStorage)return;
     try{
       const saved=JSON.parse(localStorage.getItem(decisionsKey)||"[]");
-      if(!Array.isArray(saved))return;
-      decisions.clear();
+      if(!Array.isArray(saved))throw new Error("Bad link list");
+      pendingLinks=[];decisions.clear();
       for(const pair of saved){
         if(!Array.isArray(pair))continue;
         const [seed,ids]=pair;
-        if(entries.get(seed)?.r.kind!=="decision"||!Array.isArray(ids))continue;
-        const picks=new Set(ids.filter(id=>entries.has(id)&&id!==seed));
-        if(picks.size)decisions.set(seed,picks);
+        if(!reference(seed)||!Array.isArray(ids))continue;
+        const known=entries.get(seed)?.r.kind==="decision";
+        const picks=new Set(),missing=new Set();
+        for(const id of ids){
+          if(!reference(id)||id===seed)continue;
+          if(known&&entries.has(id))picks.add(id);else missing.add(id);
+        }
+        if(missing.size)pendingLinks.push([seed,[...missing]]);
+        if(picks.size)decisions.set(seed,new Set([...(decisions.get(seed)||[]),...picks]));
       }
     }catch(_){decisionStorage=false;}
   }
@@ -20,18 +27,21 @@
   function decisionLabel(id){
     return decisions.has(id)?"查复盘 · "+decisions.get(id).size:"复盘决定";
   }
-  function writeDecisions(seed,picks){
-    if(decisionStorage)readDecisions(); // preserve other decisions edited in a second tab
-    if(picks.size)decisions.set(seed,new Set(picks));
-    else decisions.delete(seed);
+  function flushDecisions(){
     if(decisionStorage){
       try{
-        if(decisions.size)localStorage.setItem(decisionsKey,JSON.stringify([...decisions].map(([key,ids])=>[key,[...ids]])));
+        const pairs=[...decisions].map(([key,ids])=>[key,[...ids]]).concat(pendingLinks);
+        if(pairs.length)localStorage.setItem(decisionsKey,JSON.stringify(pairs));
         else localStorage.removeItem(decisionsKey);
       }catch(_){decisionStorage=false;}
     }
     for(const b of root.querySelectorAll("[data-revisit]"))b.textContent=decisionLabel(b.dataset.revisit);
     refreshShelf();
+  }
+  function writeDecisions(seed,picks){
+    if(picks.size)decisions.set(seed,new Set(picks));
+    else decisions.delete(seed);
+    flushDecisions();
   }
   function refreshShelf(){
     const shelf=$("revisit-shelf");
@@ -71,7 +81,10 @@
     const inspect=button("","primary",preview);
     const reset=button("清空关联","",()=>{
       if(confirm("移除这次复盘选中的关联？日记、决定和摘录夹都会保留。")){
-        picks.clear();writeDecisions(r.id,picks);refresh();
+        const seen=new Set(picks);
+        readDecisions();picks.clear();
+        for(const id of decisions.get(r.id)||[])if(!seen.has(id))picks.add(id);
+        writeDecisions(r.id,picks);refresh();
       }
     });
     const hint=el("p","warn","当前只能临时保留，请在离开前保存阅读页。");
@@ -101,6 +114,16 @@
         b.textContent=selected?"已关联":"＋ 关联";
       }
     }
+    syncCurrentDecision=()=>{
+      const next=decisions.get(r.id)||new Set();
+      if(next.size===picks.size&&[...picks].every(id=>next.has(id)))return;
+      picks.clear();
+      for(const id of next)picks.add(id);
+      refresh();
+      if(dialog.open&&dialog.querySelector(".revisit-picked")){
+        dialog.close();toast("关联有变化，请重新预览后保存。");
+      }
+    };
     function toggle(id){
       const wasChosen=picks.has(id);
       if(decisionStorage){

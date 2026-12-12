@@ -129,6 +129,32 @@ async function run() {
       assert(fallback.includes("合同款分两期付") && !fallback.includes("退款"));
       assert(await page.evaluate(() => window.dpRecallBack()));
       assert(!await page.locator("#detail").isVisible());
+      // A temporarily shorter archive must not erase bookmarks from a different day.
+      await page.evaluate(() => {
+        const data = JSON.parse(document.getElementById("recall-data").textContent);
+        const key = "dp-clips-v1-" + data.scope, links = "dp-revisit-v1-" + data.scope;
+        const ids = JSON.parse(localStorage.getItem(key)), pairs = JSON.parse(localStorage.getItem(links));
+        const missing = "a".repeat(24);
+        ids.push(missing);
+        pairs[0][1].push(missing);
+        localStorage.setItem(key, JSON.stringify(ids));
+        localStorage.setItem(links, JSON.stringify(pairs));
+      });
+      await page.reload();
+      await page.locator("[data-view=clips]").click();
+      assert.match(await page.locator("#saved-not-here").innerText(), /2 个标记/);
+      await page.locator("#saved .clip").first().click();
+      await page.locator("[data-view=find]").click();
+      await page.locator("#revisit-shelf button").click();
+      await page.locator("#inside .lead-link").click();
+      page.once("dialog", d => d.accept());
+      await page.locator(".decision-tools button").last().click();
+      const left = await page.evaluate(() => {
+        const s = JSON.parse(document.getElementById("recall-data").textContent).scope;
+        return [JSON.parse(localStorage.getItem("dp-clips-v1-" + s)), JSON.parse(localStorage.getItem("dp-revisit-v1-" + s))];
+      });
+      assert.deepEqual(left[0], ["a".repeat(24)]);
+      assert.deepEqual(left[1][0][1], ["a".repeat(24)]);
       await page.goto(pathToFileURL(saved).href);
       assert.equal(await page.evaluate(() => document.characterSet), "UTF-8");
       assert.match(await page.locator("article p").innerText(), /合同款分两期付/);

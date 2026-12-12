@@ -61,18 +61,23 @@
   // Equal wording is a reading hint. Never infer a live status or merge real tasks.
   const trails = [...groups.values()].filter(g=>g[0].d.day!==g[g.length-1].d.day);
   const names=[...people].sort((a,b)=>b[1]-a[1]);
-  let clips=new Set(), persistent=true;
+  // Another tab or an offline phone may have a shorter copy of this archive.
+  // Preserve references to missing days without showing them in results or exports.
+  const reference=id=>typeof id==="string"&&/^[a-f0-9]{24}$/.test(id);
+  let clips=new Set(), pendingClips=new Set(), persistent=true;
   function readClips(){
     if(!persistent)return;
     try{
       const saved=JSON.parse(localStorage.getItem(ns)||"[]");
-      if(Array.isArray(saved))clips=new Set(saved.filter(id=>entries.has(id)));
+      if(!Array.isArray(saved))throw new Error("Bad clip list");
+      clips=new Set(saved.filter(id=>entries.has(id)));
+      pendingClips=new Set(saved.filter(id=>reference(id)&&!entries.has(id)));
     }catch(_){persistent=false;}
   }
   readClips();
   function persist(){
-    try{
-      if(clips.size)localStorage.setItem(ns,JSON.stringify([...clips]));
+    if(persistent)try{
+      if(clips.size||pendingClips.size)localStorage.setItem(ns,JSON.stringify([...clips,...pendingClips]));
       else localStorage.removeItem(ns);
       persistent=true;
     }catch(_){persistent=false;}
@@ -268,7 +273,10 @@
       },20);
       if(!found.length)list.append(el("p","fine","没有这个名字，试试回到正文查找。"));
     }
-    input.oninput=filter;filter();openDialog("见面前，回看和谁的记录？",[intro,input,list]);input.focus();
+    input.oninput=filter;
+    filter();openDialog("见面前，想回看谁？",[intro,input,list]);
+    // On touch screens the keyboard covers the first choices and moves them mid-tap.
+    if(!inCompanion()&&!navigator.maxTouchPoints&&window.matchMedia("(pointer: fine)").matches)input.focus();
   }
   function suggestions(){
     const side=$("side"), hints=$("hints");
@@ -496,6 +504,9 @@
   function renderClips(){
     const page=$("saved");
     page.replaceChildren();
+    const missing=pendingClips.size+pendingLinks.reduce((n,p)=>n+p[1].length,0);
+    $("saved-not-here").hidden=!missing;
+    $("saved-not-here").textContent=missing?"另有 "+missing+" 个标记在这版资料里暂时对不上。已单独保留，打开包含原句的版本可再查看。":"";
     document.querySelector("#recall .export-tools").hidden=!clips.size;
     $("export-note").hidden=!clips.size;
     if(!clips.size){
@@ -753,16 +764,20 @@
     $("download").onclick=download;$("copy").onclick=copy;
     $("doc-name").oninput=()=>{$("manual").hidden=true;$("manual").value="";};
     $("unclip").onclick=()=>{
-      if(confirm("清空摘录夹里的 "+clips.size+" 个标记？原记录会保留。")){
-        clips.clear();persist();renderClips();toast("已清空摘录夹");
+      const seen=[...clips];
+      if(confirm("清空当前可见的 "+seen.length+" 个摘录标记？其他标记和原记录会保留。")){
+        readClips();
+        for(const key of seen)clips.delete(key);
+        persist();renderClips();toast("已清空本次选择");
       }
     };
     function reloadSelections(){
       readClips();
       $("clip-count").textContent=clips.size;
       root.querySelectorAll("[data-clip]").forEach(refreshClip);
-      if(state.view==="clips")renderClips();
       if(decisionStorage)readDecisions();
+      if(state.view==="clips")renderClips();
+      if(state.view==="revisit"&&syncCurrentDecision)syncCurrentDecision();
       refreshShelf();
       for(const b of root.querySelectorAll("[data-revisit]"))b.textContent=decisionLabel(b.dataset.revisit);
     }
