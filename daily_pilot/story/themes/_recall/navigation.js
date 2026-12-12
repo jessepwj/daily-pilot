@@ -5,6 +5,7 @@
   function rememberDeparture(){
     const payload={
       at:Date.now(),view:state.view,y:Math.round(window.scrollY),dy:Math.round(dialog.scrollTop),
+      monthDay:dialog.open&&dialog.dataset.monthDay,monthKind:dialog.open&&dialog.dataset.monthKind,
       detail:dialog.open&&dialog.dataset.detail,trail:dialog.open&&dialog.dataset.trail,
       kind:state.kind,fresh:state.fresh,direct:state.direct,oldest:state.oldest,
       cap:state.cap,expanded:[...state.expanded],limits:!$("limits").hidden,
@@ -91,7 +92,8 @@
       if(typeof s.search==="string"){search.value=s.search.slice(0,150);search.dispatchEvent(new Event("input"));}
     }
     const detailItem=entries.get(s.detail),trailItem=entries.get(s.trail);
-    if(detailItem)detail(detailItem.d,detailItem.r);
+    if(s.view==="review"&&getDay.has(s.monthDay))browseMonth(s.monthDay,s.monthKind);
+    else if(detailItem)detail(detailItem.d,detailItem.r);
     else if(trailItem){
       const g=groups.get(keyOf(trailItem.r));if(g)thread(g);
     }

@@ -50,6 +50,15 @@ async function run() {
       assert.equal(await page.locator("#results article").count(), 1);
       await page.locator("#active .literal").click();
       assert.equal(await search.inputValue(), "“" + latest + "”");
+      await page.locator("[data-view=review]").click();
+      await page.locator("#month-grid").click();
+      assert.equal(await page.locator(".month-day[aria-pressed=true]").getAttribute("data-day"), latest);
+      await page.locator("[data-metric=todo]").click();
+      assert.match(await page.locator(".month-count").innerText(), /新待办/);
+      assert.equal(await page.locator(".month-day[tabindex='0']").count(), 1);
+      await page.locator(".month-book>button").click();
+      assert.equal(await page.locator("#review-to").inputValue(), latest);
+      await page.locator("[data-view=find]").click();
       await search.fill("周报");
       await page.locator(".topic-open").click();
       assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["待办", "此前待办", "办完"]);

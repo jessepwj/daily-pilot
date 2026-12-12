@@ -480,3 +480,37 @@ html{background:var(--paper)}
 #recall .transfer-list article{border-top:1px solid var(--rule);padding:12px 0}
 #recall .transfer-list small{color:var(--leaf);font-weight:650}
 #recall .transfer-list p{font-size:var(--reading,16px);margin:4px 0}
+#recall .review-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#recall #month-grid{background:var(--mint);border-radius:22px;padding-inline:16px}
+#recall .month-nav,#recall .month-modes,#recall .month-actions{display:flex;gap:6px;align-items:center;justify-content:center}
+#recall .month-nav select{min-width:0;max-width:220px;text-align:center;font-weight:650}
+#recall .month-nav button{background:var(--mint);min-width:42px;font-size:19px}
+#recall .month-modes{margin-block:12px 8px;border:1px solid var(--rule);border-radius:13px;padding:4px;gap:2px}
+#recall .month-modes button{flex:1;min-width:0;padding-inline:2px;font-size:14px;min-height:34px}
+#recall .month-modes [aria-pressed=true]{background:var(--leaf);color:var(--on)}
+#recall .month-count{font-size:14px;text-align:center;color:var(--sub)}
+#recall .month-grid{margin:8px 0 13px;display:grid;gap:5px;grid-template-columns:repeat(7,minmax(0,1fr))}
+#recall .weekday{text-align:center;color:var(--sub);font-size:13px}
+#recall .month-day{display:grid;gap:2px;justify-items:center;align-content:center;padding:3px 0;min-height:48px;line-height:1.2;background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums}
+#recall .month-day b{font-size:15px}
+#recall .month-day small{font-size:11px;font-weight:500;min-height:13px}
+#recall .month-day[data-level="1"]{background:var(--mint)}
+#recall .month-day[data-level="2"]{background:var(--sky);color:var(--blue)}
+#recall .month-day[data-level="3"]{background:var(--leaf);color:var(--on)}
+#recall .month-day[data-level=gap]{border:1px dashed var(--sub);color:var(--sub);background:var(--panel)}
+#recall .month-day[data-level=outside]{background:transparent;color:var(--sub)}
+#recall .month-day[aria-pressed=true]{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--ochre);z-index:1}
+#recall .month-day:focus-visible{outline-offset:4px}
+#recall .month-info{padding:12px 15px;background:var(--mint);border-radius:14px}
+#recall .month-info h3{font-size:18px;margin-top:4px}
+#recall .month-info p{font-size:var(--reading,16px);margin-top:6px;white-space:pre-wrap}
+#recall .month-actions{justify-content:space-between;flex-wrap:wrap}
+#recall .month-actions button{padding-inline:0}
+#recall .month-book>.desc{color:var(--sub);font-size:13px}
+#recall .month-book>button{padding-inline:0;margin-top:5px}
+#recall .activity.cross-month button{width:56px}
+@media(max-width:500px){
+ #recall .month-grid{gap:4px}
+ #recall .month-day{min-height:43px}
+ #recall .month-day[aria-pressed=true]{box-shadow:0 0 0 1px var(--panel),0 0 0 3px var(--ochre)}
+}

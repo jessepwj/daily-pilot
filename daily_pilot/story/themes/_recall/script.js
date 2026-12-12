@@ -190,6 +190,7 @@
   }
   function openDialog(title,children){
     delete dialog.dataset.detail;delete dialog.dataset.trail;
+    delete dialog.dataset.monthDay;delete dialog.dataset.monthKind;
     $("detail-name").textContent=title;$("inside").replaceChildren(...children);
     if(!dialog.open)dialog.showModal();
     dialog.scrollTop=0;
@@ -673,9 +674,11 @@
     overview.append(tiles);
     const activity=el("div","activity");
     if(span<=62){
+      const crossMonth=from.slice(0,7)!==to.slice(0,7);
+      if(crossMonth)activity.classList.add("cross-month");
       for(let i=0;i<span;i++){
         const iso=shift(from,i),d=getDay.get(iso);
-        const cell=button(iso.slice(-2),"",()=>{reset(false);$("q").value=iso;show("find");});
+        const cell=button(crossMonth?iso.slice(5).replace("-","/"):iso.slice(-2),"",()=>{reset(false);$("q").value=iso;show("find");});
         cell.disabled=!d;cell.title=iso+(d?" · "+d.items.length+" 条":" · 没有记录");
         cell.setAttribute("aria-label",cell.title);if(d)cell.dataset.level=String(Math.min(3,Math.ceil(d.items.length/7)));
         activity.append(cell);
@@ -718,6 +721,7 @@
   /*MODULE_NAVIGATION*/
   /*MODULE_READING*/
   /*MODULE_TRANSFER*/
+  /*MODULE_MONTH*/
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
@@ -760,6 +764,8 @@
     $("more").onclick=()=>{state.cap+=10;update();};
     $("handout").onclick=handout;
     $("transfer").onclick=transfer;
+    $("month-grid").hidden=!days.length;
+    $("month-grid").onclick=()=>browseMonth($("review-to").value||days[0]?.day);
     for(const b of root.querySelectorAll("[data-period]"))b.onclick=()=>period(b.dataset.period);
     for(const id of ["review-from","review-to"])$(id).onchange=()=>{periodChoice("");review();};
     if(days.length)period("7",false);else root.querySelector(".period").hidden=true;
