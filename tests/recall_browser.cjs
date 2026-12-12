@@ -43,6 +43,15 @@ async function run() {
       await search.fill("合同");
       await page.locator(".topic-open").click();
       await page.locator("#topic .ranges button").last().click();
+      await page.locator("#topic .context").first().click();
+      await page.locator("#detail .open-day").first().click();
+      await page.waitForURL(/\d{4}-\d{2}-\d{2}\.html/);
+      await page.goBack();
+      await page.locator("#detail[open]").waitFor();
+      assert.equal(await search.inputValue(), "合同");
+      assert(!await page.evaluate(() => JSON.stringify(localStorage).includes("合同")));
+      assert(!await page.evaluate(() => JSON.stringify(sessionStorage).includes("合同")));
+      await page.keyboard.press("Escape");
       assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["决定", "待办", "办完"]);
       await page.locator("#topic .clip").first().click();
       await page.reload();

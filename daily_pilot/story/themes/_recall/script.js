@@ -182,6 +182,7 @@
     if(action)box.append(button(action,"primary",cb));return box;
   }
   function openDialog(title,children){
+    delete dialog.dataset.detail;delete dialog.dataset.trail;
     $("detail-name").textContent=title;$("inside").replaceChildren(...children);
     if(!dialog.open)dialog.showModal();
     dialog.scrollTop=0;
@@ -196,7 +197,7 @@
     }
     const content=[body];
     if(days.length>1)content.unshift(button("拿这一天做对照 →","backline",()=>{dialog.close();pair(d.day);}));
-    openDialog("当天的上下文",content);
+    openDialog("当天的上下文",content);dialog.dataset.detail=r.id;
     requestAnimationFrame(()=>{if(dialog.open&&target)target.scrollIntoView({block:"center"});});
   }
   /*MODULE_HISTORY*/
@@ -215,7 +216,7 @@
       const section=el("div","day-block");
       section.append(el("h3","",d.day+" · "+weekday(d.day)),entry(d,r,[],"thread"));children.push(section);
     }
-    openDialog(item?"事项变化":"前后记录",children);
+    openDialog(item?"事项变化":"前后记录",children);dialog.dataset.trail=g[0].r.id;
   }
   function listTrails(){
     const content=[el("p","annotation","只列出跨天再次出现的待办。未找到后续不代表仍未完成。")];
@@ -648,6 +649,7 @@
   }
 
   /*MODULE_REVISIT*/
+  /*MODULE_NAVIGATION*/
   function bind(){
     $("back").querySelector("span").textContent=full?"时间线":"画册";
     $("demo").hidden=!data.demo;
@@ -723,7 +725,7 @@
     $("clip-count").textContent=clips.size;
     $("save-info").textContent=persistent?"只在当前浏览器记住条目标记。没有改动原记录。":"浏览器没有提供本机存储，关闭页面前请先保存摘录。";
     if(data.history)$("boundary").textContent="电脑上的静态快照。画册原文和账本状态分开显示，变化的具体原因没有写入本页。";
-    suggestions();refreshShelf();update(true);
+    suggestions();refreshShelf();update(true);bindReturn();
   }
   bind();
 })();

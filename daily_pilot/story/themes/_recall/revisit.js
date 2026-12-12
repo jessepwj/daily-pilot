@@ -51,9 +51,10 @@
     });
     shelf.append(open);
   }
-  function revisit(d,r){
-    const page=$("revisit");
-    const prev=state.view,scroll=window.scrollY,focus=document.activeElement;
+  function revisit(d,r,returnY){
+    const page=$("revisit");page.dataset.seed=r.id;
+    const prev=state.view,scroll=Number.isFinite(returnY)?returnY:window.scrollY,focus=document.activeElement;
+    page.dataset.origin=prev;page.dataset.returnY=String(scroll);
     const picks=new Set(decisions.get(r.id)||[]);
     const origin=el("article","decision-origin");
     const heading=el("h2","",r.text);heading.tabIndex=-1;
