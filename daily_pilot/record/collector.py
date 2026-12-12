@@ -15,15 +15,35 @@ from daily_pilot.record.presence import record_presence_tick
 from daily_pilot.wechat.exporter import pull_wechat
 
 
+def _collection_config() -> dict[str, Any] | None:
+    """An unreadable file must never re-enable the default collection sources."""
+    try:
+        cfg = load_config(strict=True)
+        for section, keys in (("record", ("collect_pc_presence", "collect_phone", "collect_wechat")),
+                              ("phone", ("enabled",)), ("wechat", ("enabled",))):
+            if not isinstance(cfg[section], dict) or any(type(cfg[section].get(k)) is not bool for k in keys):
+                return None
+    except (ValueError, OSError, RecursionError):
+        return None
+    return cfg
+
+
+def _invalid_config() -> dict[str, Any]:
+    return {"ok": False, "code": "ERR_COLLECT_CONFIG", "error": "读取采集设置失败，本次未采集，请检查配置文件"}
+
+
 def run_collect_tick() -> dict[str, Any]:
-    cfg = load_config()
     from daily_pilot.tiers import full_active
 
-    if full_active(cfg):
+    cfg = _collection_config()
+    if full_active(cfg if cfg is not None else {}):
         # The full tier pulls the phone (and confirms its files for deletion), WeChat and the computer, and organizes
         # on its own schedule; a second puller would race it for the same files
-        update_state(last_tick_at=datetime.now().isoformat())
+        if cfg is not None:
+            update_state(last_tick_at=datetime.now().isoformat())
         return {"ok": True, "skipped": "这台电脑用的是完整档：手机、电脑、微信和整理都由它管，简单档的后台收集不重复做（daily-pilot full status 看它的情况）"}
+    if cfg is None:
+        return _invalid_config()
     rec_cfg = cfg.get("record", {})
     data_dir = Path(cfg["paths"]["data_dir"]).expanduser()
     day = datetime.now().strftime("%Y-%m-%d")
@@ -216,12 +236,16 @@ def sync_todos(data_dir: Path, marks_pulled: str = "", said_new: int = 0) -> dic
 def backfill_recent_days(days: int = 3) -> dict[str, Any]:
     """Pull & pack the last N days (default 3, max 7) for first-run Second Brain bootstrapping."""
     n = max(1, min(int(days), 7))
-    cfg = load_config()
+    cfg = _collection_config()
+    if cfg is None:
+        return _invalid_config()
     data_dir = Path(cfg["paths"]["data_dir"]).expanduser()
     wx_enabled = bool(cfg.get("wechat", {}).get("enabled", False))
 
     # First run a fresh tick for today (captures current PC presence + latest phone files)
-    run_collect_tick()
+    tick = run_collect_tick()
+    if not tick.get("ok"):
+        return tick
 
     today = datetime.now().date()
     day_list = [(today - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(n - 1, -1, -1)]
