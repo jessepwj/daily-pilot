@@ -55,15 +55,13 @@ case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *)
     case "${SHELL:-}" in
-      */zsh) RC_FILES="$HOME/.zshrc" ;;
-      */bash) if [ -f "$HOME/.bashrc" ]; then RC_FILES="$HOME/.bashrc"; else RC_FILES="$HOME/.bash_profile"; fi ;;
-      *) RC_FILES="$HOME/.profile" ;;
+      */zsh) rc="$HOME/.zshrc" ;;
+      */bash) if [ -f "$HOME/.bashrc" ]; then rc="$HOME/.bashrc"; else rc="$HOME/.bash_profile"; fi ;;
+      *) rc="$HOME/.profile" ;;
     esac
-    for rc in $RC_FILES; do
-      if ! grep -q 'Daily Pilot' "$rc" 2>/dev/null; then
-        printf '\n# Daily Pilot\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
-      fi
-    done
+    if ! grep -q 'Daily Pilot' "$rc" 2>/dev/null; then
+      printf '\n# Daily Pilot\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+    fi
     ;;
 esac
 

@@ -47,6 +47,7 @@ daily_pilot = [
     "story/packs/*/*.json",
     "story/packs/*/*.webp",
     "story/packs/*/thumbs/*.webp",
+    "story/packs/*/town/*",
 ]
 
 [tool.pytest.ini_options]

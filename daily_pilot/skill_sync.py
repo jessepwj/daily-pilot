@@ -6,11 +6,13 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from daily_pilot import REPO_ROOT, __version__
-from daily_pilot.config import load_state, update_state
+from daily_pilot import REPO_ROOT, read_version
+from daily_pilot.config import home_dir, load_state, update_state
 
 SKILL_NAMES = (
     "daily-pilot-setup",
@@ -28,8 +30,12 @@ def repo_skills_dir() -> Path:
 def _dir_sha256(path: Path) -> str:
     h = hashlib.sha256()
     for p in sorted(path.rglob("*")):
-        if p.is_file() and p.name != META_FILE and "__pycache__" not in p.parts:
-            rel = p.relative_to(path).as_posix().encode("utf-8")
+        rel = p.relative_to(path).as_posix().encode("utf-8")
+        if p.is_symlink():
+            h.update(b"\0link\0" + rel + b"\0" + os.fsencode(os.readlink(p)) + b"\0")
+        elif p.is_dir() and not any(p.iterdir()):
+            h.update(b"\0empty\0" + rel + b"\0")
+        elif p.is_file() and p != path / META_FILE:
             h.update(rel)
             h.update(b"\0")
             h.update(p.read_bytes())
@@ -61,11 +67,63 @@ def discover_ai_skill_roots() -> list[dict[str, Any]]:
     return found
 
 
+def _backup_edits(dst: Path, digest: str) -> Path | None:
+    """Preserve local additions and changes, not ordinary version-to-version replacements."""
+    actual = _dir_sha256(dst)
+    if actual == digest:
+        return None
+    try:
+        marker = dst / META_FILE
+        meta = None if marker.is_symlink() else json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = None
+    if isinstance(meta, dict) and meta.get("skill") == dst.name and meta.get("sha256") == actual:
+        return None
+    backups = home_dir() / "skill-backups"
+    if backups.resolve().is_relative_to(dst.resolve()):
+        raise ValueError("Skill backup directory must be outside the installed skill.")
+    backups.mkdir(exist_ok=True)
+    target = Path(tempfile.mkdtemp(dir=backups)) / dst.name
+    try:
+        shutil.copytree(dst, target, symlinks=True)
+        if _dir_sha256(target) != actual or _dir_sha256(dst) != actual:
+            raise OSError("Local skill changed during backup. Keeping the original.")
+        return target
+    except Exception:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        raise
+
+
+@contextmanager
+def _stage_skill(dst: Path):
+    """Prepare a complete replacement on the same volume and restore the old entry if promotion fails."""
+    tmp = Path(tempfile.mkdtemp(prefix=".daily-pilot-stage-", dir=dst.parent))
+    previous = tmp / "previous"
+    installed = False
+    try:
+        yield tmp / "next"
+        if dst.is_symlink() or dst.exists():
+            dst.rename(previous)
+        try:
+            (tmp / "next").rename(dst)
+            installed = True
+        except OSError:
+            if previous.is_symlink() or previous.exists():
+                previous.rename(dst)
+            raise
+    finally:
+        # If restoration itself failed, leave the previous copy in place for recovery.
+        if installed or not (previous.is_symlink() or previous.exists()):
+            shutil.rmtree(tmp)
+
+
 def install_skills(
     targets: list[str] | None = None,
     prefer_symlink: bool = False,
 ) -> dict[str, Any]:
     """Install or update all Daily Pilot skills into global target AI skill roots."""
+    # The updater can replace the checkout after importing this module.
+    installed_version = read_version()
     src_root = repo_skills_dir()
     if not targets:
         home = Path.home()
@@ -100,44 +158,52 @@ def install_skills(
             digest = _dir_sha256(src)
             method = "copy"
 
+            backup = None
             if dst.is_symlink():
-                dst.unlink()
+                if dst.resolve() != src.resolve():
+                    raise ValueError(f"Refusing to replace an unrelated skill symlink: {dst}")
             elif dst.exists():
-                shutil.rmtree(dst)
+                if dst.resolve() == src.resolve():
+                    raise ValueError("Cannot install a skill over its own source.")
+                backup = _backup_edits(dst, digest)
 
-            if prefer_symlink:
-                try:
-                    os.symlink(src, dst, target_is_directory=True)
-                    method = "symlink"
-                except OSError:
-                    shutil.copytree(src, dst)
-                    method = "copy"
-            else:
-                shutil.copytree(src, dst)
+            with _stage_skill(dst) as staged:
+                if prefer_symlink:
+                    try:
+                        os.symlink(src, staged, target_is_directory=True)
+                        method = "symlink"
+                    except OSError:
+                        shutil.copytree(src, staged)
+                        method = "copy"
+                else:
+                    shutil.copytree(src, staged)
 
-            if method == "copy":
-                meta = {
-                    "skill": skill,
-                    "version": __version__,
-                    "sha256": digest,
-                    "source_repo": str(REPO_ROOT),
-                }
-                (dst / META_FILE).write_text(
-                    json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
+                if method == "copy":
+                    if _dir_sha256(staged) != digest:
+                        raise OSError("Skill copy did not match its source. Keeping the original.")
+                    meta = {
+                        "skill": skill,
+                        "version": installed_version,
+                        "sha256": digest,
+                        "source_repo": str(REPO_ROOT),
+                    }
+                    (staged / META_FILE).write_text(
+                        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
             results.append({
                 "root": str(root),
                 "skill": skill,
-                "version": __version__,
+                "version": installed_version,
                 "method": method,
                 "sha256": digest[:12],
+                **({"backup": str(backup)} if backup else {}),
             })
 
-    update_state(installed_skill_roots=all_roots, skills_version=__version__)
+    update_state(installed_skill_roots=all_roots, skills_version=installed_version)
     return {
         "ok": True,
-        "version": __version__,
+        "version": installed_version,
         "roots": all_roots,
         "installed": results,
     }
@@ -145,6 +211,7 @@ def install_skills(
 
 def check_skills_status() -> dict[str, Any]:
     """Compare installed skills against current repo skills to detect drift/staleness."""
+    expected_version = read_version()
     src_root = repo_skills_dir()
     st = load_state()
     roots = list(st.get("installed_skill_roots", []))
@@ -181,7 +248,7 @@ def check_skills_status() -> dict[str, Any]:
                 continue
             if dst.is_symlink():
                 if dst.resolve() == src.resolve():
-                    synced.append({"root": root_str, "skill": skill, "version": __version__})
+                    synced.append({"root": root_str, "skill": skill, "version": expected_version})
                 else:
                     outdated.append({
                         "root": root_str,
@@ -192,18 +259,27 @@ def check_skills_status() -> dict[str, Any]:
             meta_file = dst / META_FILE
             inst_ver = "unknown"
             inst_hash = _dir_sha256(dst)
-            if meta_file.exists():
+            verified_copy = False
+            if not meta_file.is_symlink() and meta_file.exists():
                 try:
                     meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                    inst_ver = meta.get("version", "unknown")
-                except Exception:
+                    inst_ver = meta.get("version", "unknown") if isinstance(meta, dict) else "unknown"
+                    # Older updaters stamped the previous version on the new files.
+                    verified_copy = (
+                        isinstance(meta, dict)
+                        and meta.get("skill") == skill and meta.get("sha256") == expected_hash
+                        and isinstance(inst_ver, str) and len(inst_ver.split(".")) == 3
+                        and all(part.isdecimal() for part in inst_ver.split("."))
+                        and tuple(map(int, inst_ver.split("."))) < tuple(map(int, expected_version.split(".")))
+                    )
+                except (OSError, ValueError):
                     pass
-            if inst_hash != expected_hash or inst_ver != __version__:
+            if inst_hash != expected_hash or (inst_ver != expected_version and not verified_copy):
                 outdated.append({
                     "root": root_str,
                     "skill": skill,
                     "installed_version": inst_ver,
-                    "expected_version": __version__,
+                    "expected_version": expected_version,
                 })
             else:
                 synced.append({"root": root_str, "skill": skill, "version": inst_ver})
