@@ -1202,6 +1202,13 @@ def render_album(root: Path, pack: Pack) -> Path:
 
         people_n = len(pp.collect(loaded))
     latest_day = months[0]["days"][0] if months and months[0]["days"] else None
+    latest_date = max(loaded, default="")
+    if latest_day:
+        raw = loaded[latest_date].get("highlight")
+        highlight = raw.strip() if isinstance(raw, str) else ""
+        if highlight and highlight != latest_day["title"]:
+            latest_day["highlight"] = highlight
+
     latest_month_href = next((m["recap_href"] for m in months if m.get("recap_href")), "")
     latest_week_href = weeks[0]["href"] if weeks else ""
     ctx = {
@@ -1210,6 +1217,8 @@ def render_album(root: Path, pack: Pack) -> Path:
         "people_count": people_n,
         "play_href": f"play/{play_day}.html" if play_day else "",
         "play_label": date_labels(play_day)["date_cn"] if play_day else "",
+        "play_latest": bool(play_day and play_day == latest_date),
+        "total_panels": sum(week_panels.values()),
         "latest_day": latest_day,
         "has_latest_day": bool(latest_day),
         "latest_week_href": latest_week_href,

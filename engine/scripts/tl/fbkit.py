@@ -34,7 +34,9 @@ CSS = r"""
 .fb-btn:disabled{opacity:.42;cursor:default}
 .fb-msg{font-size:12.5px;color:var(--ink2);line-height:1.5}
 .fb-msg.err{color:var(--bad,#dc2626)}.fb-msg.ok{color:var(--ok,#15803d);font-weight:600}
-.fb-off{margin-top:10px;padding:8px 11px;border-radius:10px;background:var(--warn-soft,rgba(234,88,12,.09));color:var(--warn,#c2410c);font-size:12px;line-height:1.6;word-break:break-all}
+.fb-off{font-size:12.5px;color:var(--ink2,#525867);line-height:1.65;overflow-wrap:anywhere;margin:2px 0 6px}
+.fb-off summary{cursor:pointer;width:fit-content;padding:5px 0;font-weight:600}
+.fb-off code{display:block;margin:4px 0;user-select:all;font-size:12px}
 .fb-list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
 .fb-list:empty{display:none}
 .fb-fab{display:none}
@@ -109,14 +111,14 @@ CSS = r"""
  .fb-fab .fbn{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--highlight,#ea580c);color:#fff;font-size:11px;font-weight:800}
  .fb-fab .fbn:empty{display:none}
  body.fb-open .fb-fab{display:none}
- body.has-fb #s-fb{position:fixed;left:0;right:0;bottom:0;z-index:78;transform:translateY(110%);transition:transform .24s cubic-bezier(.2,.8,.2,1);pointer-events:none}
- body.has-fb.fb-open #s-fb{transform:translateY(0);pointer-events:auto}
+ body.has-fb #s-fb{position:fixed;left:0;right:0;bottom:0;z-index:78;visibility:hidden;transform:translateY(110%);transition:transform .24s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+ body.has-fb.fb-open #s-fb{visibility:visible;transform:translateY(0);pointer-events:auto}
  body.has-fb #s-fb .fb{margin:0;border:0;border-top:1px solid var(--line);border-radius:22px 22px 0 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom,0px));box-shadow:0 -12px 36px rgba(0,0,0,.22);max-height:74vh;overflow:auto}
  body.has-fb #s-fb .fb .fh,body.has-fb #s-fb .fb .fb-list{display:none}
  body.has-fb #s-fb .fb h3{display:flex;justify-content:space-between;align-items:center;margin:0 0 8px;font-size:14.5px}
  body.has-fb #s-fb .fb h3 small{display:none}
  .fb-head-x{display:inline-flex;align-items:center;justify-content:center;border:0;background:var(--bg2,var(--bg));color:var(--ink2);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600;cursor:pointer}
- body.has-fb #s-fb .fb textarea{min-height:84px;max-height:34vh;margin-top:0;font-size:15px}
+ body.has-fb #s-fb .fb textarea{min-height:84px;max-height:34vh;margin-top:0;font-size:16px}
  body.has-fb #s-fb .fb-btn{width:100%;min-height:44px;border-radius:12px;font-size:15px}
  body.has-fb .toast{bottom:calc(72px + env(safe-area-inset-bottom,0px))}
 }
@@ -232,6 +234,8 @@ function syncFab(){
 }
 function openDrawer(on){
   document.body.classList.toggle("fb-open",!!on);
+  var fab=$("fb-fab");
+  if(fab){fab.setAttribute("aria-expanded",String(!!on));if(!on)fab.focus({preventScroll:true});}
   if(on){var ta=$("fb-text");if(ta&&!ta.disabled)try{ta.focus({preventScroll:true});}catch(x){}}
 }
 function addRef(ref){
@@ -295,21 +299,30 @@ function ensureBox(){
 }
 function buildBox(){
   var el=ensureBox();
+  // A saved page has no feedback endpoint. Don't reserve an input rail on
+  // desktop or an inaccessible, permanently closed drawer on phones.
+  if(!CAN){
+    var url=(CFG.base||"http://127.0.0.1:8765")+(CFG.type==="day"?"/"+CFG.day+".html":CFG.type==="index"?"/index.html":"");
+    el.innerHTML='<details class="fb-off"><summary>只读 · 如何补充？</summary>'+
+      '从正在运行的 Daily Pilot 打开这个地址，就能用「说一句」补充或纠正内容。<code>'+esc(url)+'</code></details>';
+    return;
+  }
   document.body.classList.add("has-fb");
-  var url=(CFG.base||"http://127.0.0.1:8765")+(CFG.type==="day"?"/"+CFG.day+".html":CFG.type==="index"?"/index.html":location.pathname);
-  var off=CAN?"":'<div class="fb-off">现在是直接打开的文件，不能在这里说。用 <b>'+esc(url)+'</b> 打开才能说（Mac 和开着 Tailscale 的手机都行）；页面上其他内容照常看。</div>';
-  var hint=!CAN?"":(CFG.type==="day"?'<p class="fh">待办旁边的小按钮也可以直接标：已办 / 不用做了 / 还在等 / 写一句。每件事、每条旁边的小「引」能把它引用到这个框里，接着说你的意见就行</p>':(CFG.type==="index"?'<p class="fh">在总览页说的，会连同这页上的待办一起记下，整理时能对上你说的是哪几条。</p>':'<p class="fh">在这页说的，会记下是在哪个页面说的。</p>'));
-  el.innerHTML='<div class="card fb"><h3><span>说一句 <small>哪里不对、漏了什么、以后想怎么整理，一次说完，下次整理照着改</small></span><button type="button" class="fb-head-x" id="fb-close">收起</button></h3>'+
-    '<textarea id="fb-text" rows="5" placeholder="用语音输入一次说完：哪些办了、哪些不对、哪些不想看、补充什么" autocomplete="off"'+(CAN?'':' disabled')+'></textarea>'+
-    '<div class="fb-row"><button type="button" id="fb-send" class="fb-btn"'+(CAN?'':' disabled')+'>交</button><span id="fb-msg" class="fb-msg"></span></div>'+off+hint+'<div id="fb-list" class="fb-list"></div></div>';
-  if(!$("fb-fab")&&CAN){
+  var hint=(CFG.type==="day"?'<p class="fh">待办旁边的小按钮也可以直接标：已办 / 不用做了 / 还在等 / 写一句。每件事、每条旁边的小「引」能把它引用到这个框里，接着说你的意见就行</p>':(CFG.type==="index"?'<p class="fh">在总览页说的，会连同这页上的待办一起记下，整理时能对上你说的是哪几条。</p>':'<p class="fh">在这页说的，会记下是在哪个页面说的。</p>'));
+  el.innerHTML='<div class="card fb"><h3><span>说一句 <small>补充遗漏，或告诉我哪里记错了</small></span><button type="button" class="fb-head-x" id="fb-close">收起</button></h3>'+
+    '<textarea id="fb-text" rows="5" aria-label="补充或纠正记录" placeholder="打字或用语音输入，下一次整理时会一起看。" autocomplete="off"></textarea>'+
+    '<div class="fb-row"><button type="button" id="fb-send" class="fb-btn">提交补充</button><span id="fb-msg" class="fb-msg" role="status"></span></div>'+hint+'<div id="fb-list" class="fb-list"></div></div>';
+  if(!$("fb-fab")){
     var fab=document.createElement("button");fab.type="button";fab.id="fb-fab";fab.className="fb-fab";
+    fab.setAttribute("aria-controls","s-fb");fab.setAttribute("aria-expanded","false");
+    el.addEventListener("keydown",function(e){
+      if(e.key==="Escape"&&!e.isComposing&&document.body.classList.contains("fb-open"))openDrawer(false);
+    });
     fab.innerHTML='<span>🎙️ 说一句</span><span class="fbn"></span>';
     fab.addEventListener("click",function(){openDrawer(true);});
     document.body.appendChild(fab);
   }
   var cl=$("fb-close");if(cl)cl.addEventListener("click",function(){openDrawer(false);});
-  if(!CAN)return;
   var ta=$("fb-text");
   try{var dv=localStorage.getItem(draftKey());if(dv)ta.value=dv;}catch(e){}
   ta.addEventListener("input",function(){saveDraft(ta.value);fit();syncFab();if($("fb-msg").className.indexOf("ok")>=0)setFbMsg("");});

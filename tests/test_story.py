@@ -208,6 +208,35 @@ def test_content_decides_the_look_when_nobody_chose(isolated_home: Path) -> None
     assert {"comic", "tech", "picturebook", "film", "journal", "kawaii", "newspaper", "minimal"} <= ids
 
 
+def test_album_summary_search_and_fallback(isolated_home: Path, test_pack: str, tmp_path: Path) -> None:
+    from daily_pilot.story.render import render_album
+
+    root = tmp_path / "reading"
+    pack = load_pack(test_pack)
+    page = render_album(root, pack)
+    empty = page.read_text(encoding="utf-8")
+    assert "从第一天开始" in empty and '<form role="search"' not in empty
+    data = page.parent / "data"
+    data.mkdir(exist_ok=True)
+    for date, title in [("2026-09-30", "九月末"), ("2026-10-01", "<b>十月</b> & 第一天")]:
+        record = {"date": date, "title": title, "highlight": "人和事 <原文>", "panels": [{"scene": "walk"}]}
+        (data / f"{date}.json").write_text(json.dumps(record), encoding="utf-8")
+    play = page.parent / "play"
+    play.mkdir(exist_ok=True)
+    (play / "2026-09-30.html").touch()
+    album = render_album(root, pack).read_text(encoding="utf-8")
+    assert 'class="read" href="2026-10-01.html"' in album and 'href="play/2026-09-30.html"' in album
+    assert "放映 9月30日" in album and "已记录 2 天 · 2 格画面" in album
+    assert 'role="search"' in album and album.count('class="month"') == 2
+    assert "人和事 &lt;原文&gt;" in album and "<b>十月</b>" not in album
+    assert "&lt;b&gt;十月&lt;/b&gt; &amp; 第一天" in album and "{{" not in album
+    for alias in ("swiss", "aurora", "pop"):
+        assert f'[data-skin="{alias}"]' in album
+    (play / "2026-10-01.html").touch()
+    newest = render_album(root, pack).read_text(encoding="utf-8")
+    assert 'href="play/2026-10-01.html"' in newest and "放映 9月30日" not in newest
+
+
 def test_publish_story_writes_every_theme_album_and_navigation(isolated_home: Path, test_pack: str, tmp_path: Path) -> None:
     root = tmp_path / "vault"
     first = publish_story(root, {"date": "2026-12-03", "summary": "下雨，在家。", "timeline": [{"time": "10:00", "title": "在家", "detail": "下雨没出门"}]})

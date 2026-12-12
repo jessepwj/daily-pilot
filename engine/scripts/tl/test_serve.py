@@ -346,6 +346,23 @@ def main():
     st, jf, _ = call(port, "GET", f"/api/feedback?day={TODAY}")
     check("旧接口 /api/feedback?day= 也只列在这天日页交的（总览页、别的页面交的 day 记交的当天，不算）", st == 200 and {r["page"]["type"] for r in jf["feedback"]} == {"day"} and d2["id"] in {r["id"] for r in jf["feedback"]} and not ({f1["id"], f3["id"]} & {r["id"] for r in jf["feedback"]}), str([(r["id"], r["page"]["type"]) for r in jf["feedback"]]))
     check("总览页上待办的反馈标记：和日页一样（learn 读过的那条账本改动）", its[0]["fb"] and its[0]["fb"][0]["state"] == "processed", str(its[0]["fb"]))
+    check("只有一天也能搜索和直达，等对方单独标明",
+          'id="idx-q"' in index_html and f'class="idx-latest" href="{YEST}.html"' in index_html
+          and index_html.count('<small class="td-role">等对方</small>') == 1)
+    sample = {"day": TODAY, "headline": "<今天> & 记录", "story": "这里是一句完整的话。后半段不作摘要。",
+              "core": [{"title": "这里是一句完整的话"}, {"title": "另一件事"}],
+              "todos": [{"text": "收集资料", "judge": {"owner": "AI"}}, {"text": "等待对方", "judge": {"owner": "对方"}}]}
+    multi = view.render_index([day_data, dict(sample, agent=[])])
+    check("最近一天按日期选，标题安全转义，摘要不重复，保留不同的重点",
+          f'class="idx-latest" href="{TODAY}.html"' in multi and "&lt;今天&gt; &amp; 记录" in multi
+          and multi.count("这里是一句完整的话") == 1 and "另一件事" in multi and "后半段不作摘要" not in multi)
+    check("待办分工和日页一致，没启用代办时忽略研判分工，反馈编号与快照不变",
+          multi.count('class="td-role"') == 3 and 'class="td-role">AI 代办' in multi
+          and 'class="td-role"' not in view.render_index([sample])
+          and view._index_payload_items([sample]) == view._index_payload_items([dict(sample, agent=[])]))
+    check("空总览没有空入口", 'class="idx-latest"' not in view.render_index([]) and 'id="idx-q"' not in view.render_index([]))
+    check("日页仅从已显示的决定、待办和确认原文构造定位列表", 'buildTodo();buildReadingJumps();' in page_yest
+          and '".vp .vtags .vtag."' in page_yest and 'id="reading-jumps"' in page_yest)
     li_n = [int(x) for x in _re.findall(r'<li data-n="(\d+)"', index_html)]
     check("总览页 HTML：待办 li 的 data-n 和 payload 条目一一对上，payload 里嵌了条目", li_n == [1, 2, 3] and '"page": "index"' in index_html and index_html.count('id="tl-fb-kit"') == 1 and 'id="s-fbbar"' in index_html and 'id="s-fb"' in index_html)
     check("日页 HTML：带反馈框的脚本和「我的反馈」位置，样式只嵌一份", page_yest.count('id="tl-fb-kit"') == 1 and 's-fbbar' in page_yest and page_yest.count(".fbbar{") == 1)
