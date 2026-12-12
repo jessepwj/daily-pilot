@@ -552,7 +552,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "skill":
         if args.skill_cmd == "install":
-            return _emit(install_skills(targets=args.target, prefer_symlink=args.symlink), as_json)
+            try:
+                result = install_skills(targets=args.target, prefer_symlink=args.symlink)
+            except (OSError, ValueError) as exc:
+                return _emit({"ok": False, "error": str(exc)}, as_json, skip_update_notice=True)
+            return _emit(result, as_json)
         if args.skill_cmd == "status":
             return _emit({"ok": True, **check_skills_status()}, as_json)
         if args.skill_cmd == "detect":

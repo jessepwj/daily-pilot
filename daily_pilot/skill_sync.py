@@ -125,6 +125,13 @@ def install_skills(
     # The updater can replace the checkout after importing this module.
     installed_version = read_version()
     src_root = repo_skills_dir()
+    # A wheel may have Python code without the repository's separate skills directory.
+    # Check the entire source before replacing the first installed directory.
+    missing = [skill for skill in SKILL_NAMES if not (src_root / skill / "SKILL.md").is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"缺少技能源文件 SKILL.md（{', '.join(missing)}）。请从完整的 Daily Pilot 源码目录运行安装脚本。"
+        )
     if not targets:
         home = Path.home()
         # Install globally into universal + major AI agent roots so EVERY AI on the machine
@@ -152,8 +159,6 @@ def install_skills(
         root.mkdir(parents=True, exist_ok=True)
         for skill in SKILL_NAMES:
             src = src_root / skill
-            if not src.exists():
-                continue
             dst = root / skill
             digest = _dir_sha256(src)
             method = "copy"
@@ -239,7 +244,8 @@ def check_skills_status() -> dict[str, Any]:
         root = Path(root_str)
         for skill in SKILL_NAMES:
             src = src_root / skill
-            if not src.exists():
+            if not (src / "SKILL.md").is_file():
+                missing.append(str(src / "SKILL.md"))
                 continue
             expected_hash = _dir_sha256(src)
             dst = root / skill

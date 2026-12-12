@@ -177,3 +177,21 @@ def test_release_uses_current_config_schema(tmp_path):
     manifest = json.loads(out.read_text(encoding="utf-8"))
     assert manifest["components"]["config_schema_version"] == daily_pilot.CONFIG_SCHEMA_VERSION
     assert manifest["schema"] == 1
+
+
+@pytest.mark.parametrize("missing", ["all", "one"])
+def test_incomplete_skill_source_fails_before_replacing_any_copy(installed, tmp_path, monkeypatch, missing):
+    sync, dst = installed
+    local = dst / "SKILL.md"
+    local.write_text("keep this copy", encoding="utf-8")
+    mock_repo = tmp_path / "partial"
+    if missing == "one":
+        shutil.copytree(sync.repo_skills_dir() / dst.name, mock_repo / dst.name)
+    monkeypatch.setattr(sync, "SKILL_NAMES", (dst.name, "another-required-skill"))
+    monkeypatch.setattr(sync, "repo_skills_dir", lambda: mock_repo)
+    with pytest.raises(FileNotFoundError, match="SKILL.md"):
+        sync.install_skills([str(dst.parent)])
+    assert local.read_text(encoding="utf-8") == "keep this copy"
+    status = sync.check_skills_status()
+    assert status["missing"]
+    assert not status["synced"]
