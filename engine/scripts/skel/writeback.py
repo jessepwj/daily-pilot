@@ -162,7 +162,8 @@ LEDGER_HEADER = "| 时间 | 主体 | 事件 | 类别 | 证据 | 状态/下一步
 LEDGER_SEP = "|---|---|---|---|---|---|---|"
 SUMMARY_PREFIX = "往期摘要："
 DEFAULT_SUMMARY = SUMMARY_PREFIX + "（还没有）"
-ROW_ID_RE = re.compile(r"<!--pr:([DLF]\d{8}-\d+)-->")
+# 网页待办由 ledger.web_new_id 生成，同一秒第 2 条起另有数字后缀。
+ROW_ID_RE = re.compile(r"<!--pr:([DLF]\d{8}-\d+|LW\d{8}-\d{6}(?:-[1-9]\d*)?)-->")
 DROW_RE = re.compile(r"^\s*\|.*<!--pr:D\d{8}-\d+-->")
 HEADING_RE = re.compile(r"^(#{1,6})\s+\S")
 PEOPLE_HEADING_RE = re.compile(r"^##\s+人\s*$")

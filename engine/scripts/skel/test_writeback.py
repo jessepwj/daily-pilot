@@ -426,6 +426,26 @@ def all_pr_rows(text):
 
 
 # ---------------------------------------------------------------- 1 同一天连跑两次，字节不变
+def test_web_todo_row_identity():
+    items, rows = [], []
+    for _ in range(3):
+        rid = L.web_new_id(items, "2026-01-01 11:22:33")
+        items.append({"id": rid})
+        row = f"| 2026-01-01 | A | task | 状态 | test | 未办<!--pr:{rid}--> | |"
+        check("网页编号能按原样读回", W.row_id(row) == rid, rid)
+        for _ in range(10):
+            W.upsert_row(rows, rid, row, False, lambda _: False, [], [])
+        check("同秒新建不合并，重跑不重复", len(rows) == len(items), rid)
+        W.upsert_row(rows, rid, row.replace("未办", "已办"), True, lambda _: False, [], [])
+        check("状态变化只替换原行", len(rows) == len(items) and all("已办" in x for x in rows), rid)
+    check("不认残缺的网页编号", not W.row_id("<!--pr:LW20260101-11-->"))
+    prior = rows[0]
+    rows.extend([prior] * 9)
+    problems = []
+    W.upsert_row(rows, W.row_id(prior), prior, True, lambda _: False, [], problems)
+    check("同一条历史副本收拢，其他同秒编号原样保留", len(rows) == 3 and rows.count(prior) == 1 and len(problems) == 9)
+
+
 def test_idempotent():
     w = World("idem")
     w.set_ledger([lt(w, "L20261016-02", text="和任勇聊报价，再定报价模板", who="本人", remind_on="2026-10-19")])
@@ -2369,7 +2389,7 @@ def test_split_who():
 
 
 def main():
-    for fn in (test_idempotent, test_todo_status_change, test_decisions_shrink, test_outside_unchanged_and_fingerprint, test_people, test_sensitive,
+    for fn in (test_web_todo_row_identity, test_idempotent, test_todo_status_change, test_decisions_shrink, test_outside_unchanged_and_fingerprint, test_people, test_sensitive,
                test_invalid_attr, test_projects, test_event_index, test_archive, test_dry_run, test_misc, test_todo_scope, test_todo_rules, test_decision_anchor_lost, test_who_bracket_qualifier, test_split_who,
                test_facts_write_and_rerun, test_facts_shrink, test_facts_validation, test_facts_call_failure, test_facts_off_identical, test_daypage_links, test_facts_now_block, test_facts_prior_dup,
                test_facts_dry_run, test_facts_raw_evidence, test_facts_raw_loaders, test_facts_parts, test_facts_auto_person, test_rec_pick, test_profile_block, test_profile_off_identical, test_profile_parts, test_candidate_carry):
