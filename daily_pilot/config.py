@@ -8,6 +8,8 @@ import os
 import platform
 import shutil
 import stat
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -386,26 +388,66 @@ def upsert_device(alias: str, info: dict[str, Any], make_default: bool = False) 
     return reg
 
 
-def load_state() -> dict[str, Any]:
-    p = state_path()
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-    return {}
+def load_state(*, strict: bool = False) -> dict[str, Any]:
+    try:
+        data = json.loads(state_path().read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("State must be an object")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+
+
+@contextmanager
+def _state_lock():
+    # The lock file stays in place when the data file is replaced. Closing releases the OS lock.
+    with state_path().resolve().with_suffix(".lock").open("a+b") as f:
+        if os.name == "nt":
+            import msvcrt
+
+            if not f.tell():
+                f.write(b"0")
+                f.flush()
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 def save_state(state: dict[str, Any]) -> Path:
-    p = state_path()
-    p.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    p = state_path().resolve()
+    body = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=p.parent, prefix=".state-", delete=False) as f:
+            tmp = Path(f.name)
+            f.write(body.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     return p
 
 
+@contextmanager
+def edit_state():
+    """Keep changes from independent writers together. Never replace malformed state."""
+    with _state_lock():
+        state = load_state(strict=True)
+        yield state
+        save_state(state)
+
+
 def update_state(**kwargs: Any) -> dict[str, Any]:
-    st = load_state()
-    st.update(kwargs)
-    save_state(st)
+    with edit_state() as st:
+        st.update(kwargs)
     return st

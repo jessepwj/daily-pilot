@@ -195,3 +195,61 @@ def test_incomplete_skill_source_fails_before_replacing_any_copy(installed, tmp_
     status = sync.check_skills_status()
     assert status["missing"]
     assert not status["synced"]
+
+
+@pytest.mark.parametrize("had_notes", [True, False])
+def test_edit_after_snapshot_survives_promotion(installed, monkeypatch, had_notes):
+    sync, dst = installed
+    if had_notes:
+        (dst / "notes.md").write_text("before backup", encoding="utf-8")
+    original = sync._backup_edits
+
+    def pause_after_backup(target, digest):
+        backup = original(target, digest)
+        (target / "notes.md").write_text("last edit", encoding="utf-8")
+        return backup
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_backup_edits", pause_after_backup)
+        with pytest.raises(OSError, match="changed"):
+            sync.install_skills([str(dst.parent)])
+    assert (dst / "notes.md").read_text(encoding="utf-8") == "last edit"
+    assert (dst / "SKILL.md").is_file()
+    assert not list(dst.parent.glob(".daily-pilot-stage-*"))
+    retry = sync.install_skills([str(dst.parent)])
+    saved = Path(retry["installed"][0]["backup"])
+    assert (saved / "notes.md").read_text(encoding="utf-8") == "last edit"
+
+
+def test_registration_during_copy_is_retained(installed, monkeypatch, tmp_path):
+    from daily_pilot import config
+
+    sync, dst = installed
+    other = str((tmp_path / "other assistant").resolve())
+    original = sync._backup_edits
+
+    def register_during_backup(target, digest):
+        config.update_state(installed_skill_roots=[other], concurrent_marker=123)
+        return original(target, digest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_backup_edits", register_during_backup)
+        sync.install_skills([str(dst.parent)])
+    after = config.load_state()
+    assert after["concurrent_marker"] == 123
+    assert set(after["installed_skill_roots"]) == {str(dst.parent.resolve()), other}
+    assert len(sync.install_skills([str(dst.parent)])["installed"]) == 2
+
+
+@pytest.mark.parametrize("bad_roots", ["not-a-list", [""], [None], {"not": "paths"}])
+def test_invalid_registry_stops_before_installing_anything(tmp_path, monkeypatch, bad_roots):
+    from daily_pilot import config, skill_sync
+
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "pilot"))
+    target = tmp_path / "untouched"
+    config.update_state(installed_skill_roots=bad_roots)
+    before = config.state_path().read_bytes()
+    with pytest.raises(ValueError, match="installed_skill_roots"):
+        skill_sync.install_skills([str(target)])
+    assert config.state_path().read_bytes() == before
+    assert not target.exists()

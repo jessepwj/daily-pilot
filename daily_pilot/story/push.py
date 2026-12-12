@@ -374,7 +374,8 @@ def push_story(root: Path, notify: bool = True, allow_adb: bool = True, demo: bo
                 res = {**res, "adb": {k: adb_res.get(k) for k in ("error", "code") if adb_res.get(k)}}
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    if res.get("ok") and not demo:
+    # A successful album transfer cannot confirm a list that was not in the batch.
+    if res.get("ok") and not demo and todos_file is not None:
         update_state(**{TODOS_PENDING_KEY: False})
 
     if demo:  # a sample never counts as "the phone is up to date"

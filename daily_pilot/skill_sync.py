@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot import REPO_ROOT, read_version
-from daily_pilot.config import home_dir, load_state, update_state
+from daily_pilot.config import edit_state, home_dir, load_state
 
 SKILL_NAMES = (
     "daily-pilot-setup",
@@ -94,8 +94,16 @@ def _backup_edits(dst: Path, digest: str) -> Path | None:
         raise
 
 
+def _installed_entry(path: Path) -> tuple[str, str] | None:
+    if path.is_symlink():
+        return "symlink", os.readlink(path)
+    if path.exists():
+        return "copy", _dir_sha256(path)
+    return None
+
+
 @contextmanager
-def _stage_skill(dst: Path):
+def _stage_skill(dst: Path, expected: tuple[str, str] | None):
     """Prepare a complete replacement on the same volume and restore the old entry if promotion fails."""
     tmp = Path(tempfile.mkdtemp(prefix=".daily-pilot-stage-", dir=dst.parent))
     previous = tmp / "previous"
@@ -105,16 +113,28 @@ def _stage_skill(dst: Path):
         if dst.is_symlink() or dst.exists():
             dst.rename(previous)
         try:
+            # Installation and backups can take time. Protect edits made after the initial check.
+            if _installed_entry(previous) != expected:
+                raise OSError(f"Local skill changed during installation. Retry to back up the new edit: {dst}")
             (tmp / "next").rename(dst)
             installed = True
         except OSError:
             if previous.is_symlink() or previous.exists():
+                if dst.is_symlink() or dst.exists():
+                    raise OSError(f"A new skill appeared during installation. Previous copy kept at {previous}")
                 previous.rename(dst)
             raise
     finally:
         # If restoration itself failed, leave the previous copy in place for recovery.
         if installed or not (previous.is_symlink() or previous.exists()):
             shutil.rmtree(tmp)
+
+
+def _registered_roots(state: dict[str, Any]) -> list[str]:
+    paths = state.get("installed_skill_roots", [])
+    if not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths):
+        raise ValueError("state.json 中的 installed_skill_roots 需要是目录列表，未覆盖已有记录。")
+    return paths
 
 
 def install_skills(
@@ -145,8 +165,8 @@ def install_skills(
         targets = list(dict.fromkeys(always + detected))
 
     # Merge with previously registered install roots so updates never leave stale copies
-    st = load_state()
-    prev_roots = list(st.get("installed_skill_roots", []))
+    st = load_state(strict=True)
+    prev_roots = _registered_roots(st)
     all_roots: list[str] = []
     for t in list(targets) + prev_roots:
         norm = str(Path(t).expanduser().resolve())
@@ -164,6 +184,7 @@ def install_skills(
             method = "copy"
 
             backup = None
+            expected = _installed_entry(dst)
             if dst.is_symlink():
                 if dst.resolve() != src.resolve():
                     raise ValueError(f"Refusing to replace an unrelated skill symlink: {dst}")
@@ -172,7 +193,7 @@ def install_skills(
                     raise ValueError("Cannot install a skill over its own source.")
                 backup = _backup_edits(dst, digest)
 
-            with _stage_skill(dst) as staged:
+            with _stage_skill(dst, expected) as staged:
                 if prefer_symlink:
                     try:
                         os.symlink(src, staged, target_is_directory=True)
@@ -205,7 +226,11 @@ def install_skills(
                 **({"backup": str(backup)} if backup else {}),
             })
 
-    update_state(installed_skill_roots=all_roots, skills_version=installed_version)
+    # Another installation may have registered a different assistant while we copied our files.
+    with edit_state() as latest:
+        prior = [str(Path(p).expanduser().resolve()) for p in _registered_roots(latest)]
+        roots = list(dict.fromkeys(all_roots + prior))
+        latest.update(installed_skill_roots=roots, skills_version=installed_version)
     return {
         "ok": True,
         "version": installed_version,

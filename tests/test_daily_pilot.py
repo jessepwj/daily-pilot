@@ -1127,11 +1127,11 @@ def test_skill_install_includes_universal_global_roots(tmp_path: Path, monkeypat
     fake_home = tmp_path / "home"
     (fake_home / ".claude").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    monkeypatch.setattr(skill_sync, "load_state", lambda: {})
-    monkeypatch.setattr(skill_sync, "update_state", lambda **kw: kw)
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(fake_home / ".daily-pilot"))
 
     res = skill_sync.install_skills()
     roots = set(res["roots"])
+    assert set(skill_sync.load_state()["installed_skill_roots"]) == roots
     assert str((fake_home / ".agents" / "skills").resolve()) in roots
     assert str((fake_home / ".codex" / "skills").resolve()) in roots
     assert str((fake_home / ".claude" / "skills").resolve()) in roots
