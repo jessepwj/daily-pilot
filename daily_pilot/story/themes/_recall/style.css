@@ -388,3 +388,19 @@ body{margin:0;background:var(--paper);color:var(--ink)}
  #recall .decision-search button{flex:1}
 }
 @media(max-height:510px){#recall .decision-tools{position:static}}
+
+#recall .pick-date{display:grid;min-width:0;gap:6px}
+#recall .month-selects{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:5px}
+#recall .around{display:flex;justify-content:space-between;gap:5px}
+#recall .around button{flex:1;background:var(--mint);font-size:14px;padding-inline:2px}
+#recall .pickers #swap{margin-bottom:44px}
+#recall #date-help{margin:-4px 0 18px;color:var(--sub);font-size:13px}
+#recall .contacts>.more{grid-column:1/-1}
+#recall #inside>input+.panel{margin-top:12px}
+@media(max-width:680px){
+ #recall .month-selects{gap:4px}
+ #recall .month-selects select{font-size:13px}
+ #recall .around{gap:3px}
+ #recall .around button{font-size:12px;min-height:38px}
+}
+@media(max-width:440px){#recall .month-selects{grid-template-columns:1fr}}

@@ -29,6 +29,7 @@
   }
   const norm = s => s.trim().toLowerCase().normalize("NFKC");
   const dayLabel = day => Number(day.slice(5,7))+"月"+Number(day.slice(8))+"日";
+  const stampDay = (day,other) => day.slice(0,4)===other.slice(0,4)?dayLabel(day):day;
   const weekday = day => "周"+"日一二三四五六"[new Date(day+"T12:00:00Z").getUTCDay()];
   const rowType = r => r.kind==="carry"?"todo":r.kind;
   const where = r => [r.time,r.name,r.source!==labels[r.kind]?r.source:"",r.since?("原记于 "+r.since):""].filter(Boolean).join(" · ");
@@ -201,8 +202,18 @@
     requestAnimationFrame(()=>{if(dialog.open&&target)target.scrollIntoView({block:"center"});});
   }
   /*MODULE_HISTORY*/
+  function kindsOn(g,day){
+    const names=new Set();
+    for(const x of g)if(x.d.day===day)names.add(labels[x.r.kind]);
+    return [...names].join("、");
+  }
+  function progression(g,start,end){
+    const [first,last]=start<end?[start,end]:[end,start];
+    return stampDay(first,last)+" "+kindsOn(g,first)+" → "+stampDay(last,first)+" "+kindsOn(g,last);
+  }
   function thread(g){
-    const records=g.slice().reverse();
+    // Keep the on-page order for two entries recorded on the same day.
+    const records=g.slice().sort((x,y)=>x.d.day.localeCompare(y.d.day));
     const item=ledger[g[0].r.group];
     const children=[];
     if(item)children.push(historyCard(item,g));
@@ -211,7 +222,7 @@
     const desc=numbered?"按账本编号关联"+(changes?"，不同日期的措辞有变化。":"。")+"以下保留当日的写法。":"按待办原文完全相同的记录排列。同名事项可能不同，请回原页确认。";
     children.push(el("p","annotation",desc));
     const first=records[0].d.day,last=records[records.length-1].d.day;
-    if(first!==last)children.push(button("对照 "+dayLabel(first)+" 和 "+dayLabel(last)+" →","backline",()=>{dialog.close();pair(first,last);}));
+    if(first!==last)children.push(button("对照 "+stampDay(first,last)+" 和 "+stampDay(last,first)+" →","backline",()=>{dialog.close();pair(first,last);}));
     for(const {d,r} of records){
       const section=el("div","day-block");
       section.append(el("h3","",d.day+" · "+weekday(d.day)),entry(d,r,[],"thread"));children.push(section);
@@ -219,18 +230,27 @@
     openDialog(item?"事项变化":"前后记录",children);dialog.dataset.trail=g[0].r.id;
   }
   function listTrails(){
-    const content=[el("p","annotation","只列出跨天再次出现的待办。未找到后续不代表仍未完成。")];
-    for(const g of trails){
-      const line=button("","lead-link",()=>thread(g));
-      line.append(el("small","",g[g.length-1].d.day+" → "+g[0].d.day+" · "+labels[g[0].r.kind]),document.createTextNode(g[0].r.text));
-      content.push(line);
+    const intro=el("p","annotation","只列出跨天再次出现的待办。未找到后续不代表仍未完成。");
+    const panel=el("div","panel");
+    const input=el("input");input.type="search";input.placeholder="输入事项中的几个字";
+    input.setAttribute("aria-label","查找跨天事项");input.autocomplete="off";
+    function filter(){
+      const term=norm(input.value);
+      const found=term?trails.filter(g=>g.some(x=>x.r.search.includes(term))):trails;
+      panel.replaceChildren();
+      batches(panel,found,g=>{
+        const line=button("","lead-link",()=>thread(g));
+        line.append(el("small","",g[g.length-1].d.day+" → "+g[0].d.day+" · "+kindsOn(g,g[0].d.day)),document.createTextNode(g[0].r.text));
+        return line;
+      });
+      if(!found.length)panel.append(el("p","desc","没有匹配的跨天事项，试试换个词。"));
     }
-    const panel=el("div","panel");panel.append(...content);
-    openDialog("跨天出现的待办",[panel]);
+    input.oninput=filter;filter();
+    openDialog("跨天出现的待办",trails.length>8?[intro,input,panel]:[intro,panel]);
   }
   function personResults(name,direct=true){
     if(dialog.open)dialog.close();
-    reset(false);$("person").value=name;state.direct=direct;show("find");
+    reset(false);fillPeople();$("person").value=name;state.direct=direct;show("find");
   }
   /*MODULE_MEETING*/
   function meet(){
@@ -240,11 +260,11 @@
     function filter(){
       const found=names.filter(([name])=>norm(name).includes(norm(input.value)));
       list.replaceChildren();
-      for(const [name,n] of found){
+      batches(list,found,([name,n])=>{
         const b=button("","contact",()=>meeting(name));
         b.append(el("span","portrait",Array.from(name).slice(-1)[0]),el("b","",name),el("small","",n+" 天 ↗"));
-        list.append(b);
-      }
+        return b;
+      },20);
       if(!found.length)list.append(el("p","fine","没有这个名字，试试回到正文查找。"));
     }
     input.oninput=filter;filter();openDialog("见面前，回看和谁的记录？",[intro,input,list]);input.focus();
@@ -259,7 +279,7 @@
       box.append(el("h3","","后来怎么样了？"),el("p","desc","跨天出现的待办，点开看前后记录。"));
       for(const g of trails.slice(0,3)){
         const item=button("","lead-link",()=>thread(g));
-        item.append(el("small","",dayLabel(g[g.length-1].d.day)+" → "+dayLabel(g[0].d.day)+" · "+labels[g[0].r.kind]),document.createTextNode(g[0].r.text));
+        item.append(el("small","",progression(g,g[g.length-1].d.day,g[0].d.day)),document.createTextNode(g[0].r.text));
         box.append(item);
       }
       if(trails.length>3)box.append(button("查看全部 "+trails.length+" 组 →","backline",listTrails));
@@ -416,19 +436,22 @@
     }
     paint(false);
   }
+  /*MODULE_PICKERS*/
   function pair(a,b){
-    $("one").value=a;
-    $("two").value=b||days.find(d=>d.day!==a).day;
+    bindPickers();
+    chooseDay("one",a);
+    chooseDay("two",b||days.find(d=>d.day!==a).day);
     show("compare");
   }
   function compare(){
+    bindPickers();stepAvailability();
     const page=$("comparison"), a=getDay.get($("one").value), b=getDay.get($("two").value);
     page.replaceChildren();
     if(!a||!b||days.length<2){
       page.append(empty("还需要另一天","至少有两篇记录后，再来对照。","返回查找",()=>show("find")));return;
     }
     if(a===b){page.append(empty("选了同一天","换一个日期，或者帮你选相邻的一篇。","选相邻的一天",()=>{
-      const i=days.indexOf(a);$("two").value=(days[i+1]||days[i-1]).day;compare();
+      const i=days.indexOf(a);chooseDay("two",(days[i+1]||days[i-1]).day);compare();
     }));return;}
     const headers=el("div","compare-line");
     for(const d of [a,b]){
@@ -446,7 +469,7 @@
         const selected=[a,b].map(d=>d.items.find(r=>tasks.has(r.kind)&&keyOf(r)===key));
         const [left,right]=selected;
         const link=button("","lead-link",()=>thread(g));
-        link.append(el("small","",dayLabel(a.day)+" "+labels[left.kind]+" → "+dayLabel(b.day)+" "+labels[right.kind]),
+        link.append(el("small","",progression(g,a.day,b.day)),
                     document.createTextNode((a.day<b.day?right:left).text+" ↗"));
         f.append(link);
       }
@@ -661,12 +684,12 @@
     if(onDays.length){
       const box=el("div","panel follow");
       box.append(el("h3","","这段时间里有后续的事"),el("p","desc","按相同编号或同文线索回查，点开能看到包含区间外的全部记录。"));
-      for(const g of onDays){
+      batches(box,onDays,g=>{
         const last=g[0],first=g[g.length-1];
         const b=button("","lead-link",()=>thread(groups.get(keyOf(last.r))));
-        b.append(el("small","",dayLabel(first.d.day)+" "+labels[first.r.kind]+" → "+dayLabel(last.d.day)+" "+labels[last.r.kind]),document.createTextNode(last.r.text+" ↗"));
-        box.append(b);
-      }
+        b.append(el("small","",progression(g,first.d.day,last.d.day)),document.createTextNode(last.r.text+" ↗"));
+        return b;
+      },6);
       page.append(box);
     }
     for(const [heading,kinds] of [["定过的事",["decision"]],["办完的事",["done"]],["记下的待办",["todo"]],["还要核对",["question"]],["等待和代办",["waiting","agent"]]]){
@@ -711,18 +734,17 @@
       const b=button(label,"",()=>choose(type));
       b.dataset.kind=type;b.append(el("b"));$("type-filters").append(b);
     }
-    for(const [name,n] of names)$("person").add(new Option(name+" · "+n+" 天",name));
     if(!names.length)$("person").parentElement.hidden=true;
-    for(const d of days){
-      for(const select of [$("one"),$("two")])select.add(new Option(d.day,d.day));
-    }
-    if(days.length>1)$("one").value=days[1].day;else root.querySelector(".pickers").hidden=true;
+    seedSelect("one",(days[1]||days[0])?.day);
+    seedSelect("two",days[0]?.day);
+    if(days.length<2)root.querySelector(".pickers").hidden=true;
     for(const id of ["start","end"])$(id).addEventListener("change",()=>update(true));
     $("person").onchange=()=>{state.direct=false;update(true);};
     for(const id of ["one","two"])$(id).addEventListener("change",compare);
     for(const b of root.querySelectorAll("[data-view]"))b.addEventListener("click",()=>show(b.dataset.view));
     $("swap").onclick=()=>pair($("two").value,$("one").value);
     $("filters").onclick=()=>{
+      fillPeople();
       $("limits").hidden=!$("limits").hidden;
       $("filters").setAttribute("aria-expanded",String(!$("limits").hidden));
     };

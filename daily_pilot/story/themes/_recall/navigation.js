@@ -43,11 +43,12 @@
   }
   function restoreDeparture(s){
     if(!s||!days.length||!s.fields)return;
+    if(s.limits||s.fields.person)fillPeople();
     for(const id of fieldNames){
       const value=s.fields[id];
       if(typeof value!=="string")continue;
       if(id==="person"&&value&&!people.has(value))continue;
-      if((id==="one"||id==="two")&&!getDay.has(value))continue;
+      if(id==="one"||id==="two"){seedSelect(id,value);continue;}
       $(id).value=value.slice(0,180);
     }
     if(allKinds.some(([key])=>s.kind===key))state.kind=s.kind;

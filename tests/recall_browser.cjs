@@ -39,6 +39,9 @@ async function run() {
       assert.deepEqual(await page.locator("#topic .tag").allTextContents(), ["待办", "此前待办", "办完"]);
       await page.locator("#topic .topic-tools .backline").click();
       assert((await page.locator("#one").inputValue()) < (await page.locator("#two").inputValue()));
+      const chronology = await page.locator(".shared .lead-link small").first().innerText();
+      await page.locator("#swap").click();
+      assert.equal(await page.locator(".shared .lead-link small").first().innerText(), chronology);
       await page.locator("[data-view=find]").click();
       await search.fill("合同");
       await page.locator(".topic-open").click();

@@ -257,7 +257,7 @@ def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str =
     payload = payload.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     html = (TEMPLATE / "page.html").read_text(encoding="utf-8")
     script = (TEMPLATE / "script.js").read_text(encoding="utf-8")
-    for name in ("history", "meeting", "revisit", "navigation"):
+    for name in ("history", "meeting", "revisit", "navigation", "pickers"):
         module = (TEMPLATE / f"{name}.js").read_text(encoding="utf-8")
         script = script.replace("/*MODULE_" + name.upper() + "*/", module)
     html = html.replace("/*RECALL_CSS*/", (TEMPLATE / "style.css").read_text(encoding="utf-8"))

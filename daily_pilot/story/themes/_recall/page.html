@@ -76,10 +76,11 @@
   <section id="compare" hidden>
     <div class="heading"><h2>两天对照</h2><p>并排看当时定了什么、后来做了什么。只列当天留下的记录。</p></div>
     <div class="pickers">
-      <label>第一天<select id="one"></select></label>
+      <div class="pick-date"><label for="one">第一天</label><select id="one"></select></div>
       <button id="swap" aria-label="交换两天" title="交换两天">⇄</button>
-      <label>第二天<select id="two"></select></label>
+      <div class="pick-date"><label for="two">第二天</label><select id="two"></select></div>
     </div>
+    <p id="date-help" class="desc" hidden>只列有记录的日期。切换月份时优先选同一天，缺记录时选当月最后一篇。</p>
     <div id="comparison"></div>
   </section>
   <section id="clips" hidden>
