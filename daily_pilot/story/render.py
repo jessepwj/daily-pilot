@@ -718,6 +718,14 @@ def sync_assets(root: Path, pack: Pack) -> Path:
     stamp = dest / ".pack-version"
     want = f"{pack.manifest.get('version', 1)}:{len(pack.scenes)}"
     if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == want:
+        # Older wheels shipped this pack stamp without its nested map assets.
+        town = dest / "town"
+        if not dest.is_symlink() and not town.is_symlink():
+            for name in ("day.png", "night.png", "pixel.woff2"):
+                src, target = pack.root / "town" / name, town / name
+                if src.is_file() and not target.exists() and not target.is_symlink():
+                    town.mkdir(exist_ok=True)
+                    shutil.copy2(src, target)
         return dest
     dest.mkdir(parents=True, exist_ok=True)
     for src in pack.root.rglob("*"):

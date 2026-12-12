@@ -145,3 +145,35 @@ def test_versions_across_in_process_upgrade(installed, monkeypatch: pytest.Monke
         assert bool(sync.check_skills_status()["outdated"]) == stale
     marker.write_text(json.dumps(dict(meta, version="1.0.0", sha256="stale")), encoding="utf-8")
     assert sync.check_skills_status()["outdated"]
+
+
+def test_old_pack_stamp_does_not_hide_missing_town_assets(tmp_path, monkeypatch):
+    from daily_pilot.story.packs import load_pack
+    from daily_pilot.story.render import sync_assets
+
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "pilot"))
+    pack = load_pack("town")
+    assert pack.id == "town"
+    assets = sync_assets(tmp_path, pack)
+    for name in ("day.png", "night.png", "pixel.woff2"):
+        (assets / "town" / name).unlink()
+    other = assets / "town" / "readme.txt"
+    other.write_text("keep", encoding="utf-8")
+    sync_assets(tmp_path, pack)
+    for name in ("day.png", "night.png", "pixel.woff2"):
+        assert (assets / "town" / name).read_bytes() == (pack.root / "town" / name).read_bytes()
+    (assets / "town" / "day.png").write_bytes(b"custom")
+    sync_assets(tmp_path, pack)
+    assert (assets / "town" / "day.png").read_bytes() == b"custom"
+    assert other.read_text(encoding="utf-8") == "keep"
+
+
+def test_release_uses_current_config_schema(tmp_path):
+    import json
+
+    out = tmp_path / "release-manifest.json"
+    subprocess.run([sys.executable, str(daily_pilot.REPO_ROOT / "scripts" / "build_release.py"),
+                    "--dist-dir", str(tmp_path), "--out", str(out)], cwd=tmp_path, check=True)
+    manifest = json.loads(out.read_text(encoding="utf-8"))
+    assert manifest["components"]["config_schema_version"] == daily_pilot.CONFIG_SCHEMA_VERSION
+    assert manifest["schema"] == 1

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +28,9 @@ def main() -> int:
     ap.add_argument("--out", default=str(REPO_ROOT / "dist" / "release-manifest.json"))
     ap.add_argument("--notes", default="", help="一句话中文版本亮点（用于更新提醒展示给用户）")
     args = ap.parse_args()
+
+    sys.path.insert(0, str(REPO_ROOT))
+    from daily_pilot import CONFIG_SCHEMA_VERSION
 
     version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     # The phone app has its own version (it does not change in every release): the one in its manifest
@@ -75,7 +79,7 @@ def main() -> int:
             "skills_version": version,
             "android_apk_version": app_version,
             "plfd_jar_version": app_version,
-            "config_schema_version": 1,
+            "config_schema_version": CONFIG_SCHEMA_VERSION,
         },
         "artifacts": artifacts,
     }
