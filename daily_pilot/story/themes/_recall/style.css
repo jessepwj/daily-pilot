@@ -54,7 +54,7 @@ body{margin:0;background:var(--paper);color:var(--ink)}
 #recall #filters{gap:6px;flex:none}
 #recall #limits{display:flex;gap:15px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--rule);border-radius:var(--round);padding:17px;margin:14px 0}
 #recall label{display:grid;gap:5px;font-size:13px;font-weight:600;color:var(--sub);min-width:0;flex:1}
-#recall :is(input:not(#q),select,textarea){min-height:43px;width:100%;min-width:0;border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:11px;padding:7px 10px;font-size:16px}
+#recall :is(input:not(#q):not([type=checkbox]),select,textarea){min-height:43px;width:100%;min-width:0;border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:11px;padding:7px 10px;font-size:16px}
 #recall #limits small{flex:1 0 100%;color:var(--sub);font-size:13px}
 #recall .limits-actions{align-self:end;flex-wrap:wrap;gap:3px}
 #recall #active{flex-wrap:wrap}
@@ -323,3 +323,34 @@ body{margin:0;background:var(--paper);color:var(--ink)}
 #recall .changes h3{margin-top:9px;font-size:19px}
 #recall #history .stamp{display:block;font-size:13px;margin:4px 0}
 #recall .ledger-item:focus-visible{outline-offset:1px}
+
+#recall #brief{max-width:940px;margin:auto}
+#recall .brief-head{margin-top:10px;padding:24px;border:1px solid var(--rule);border-radius:var(--round);background:var(--mint);font-size:15px}
+#recall .brief-title,#recall .brief-actions{display:flex;gap:15px;align-items:center}
+#recall .brief-title .label{font-weight:700;font-size:13px;letter-spacing:.08em;color:var(--leaf)}
+#recall .brief-title .portrait{width:56px;height:56px;background:var(--leaf);color:var(--on);font-size:24px}
+#recall .brief-title h2{font-size:28px}
+#recall .brief-head p{margin-top:13px;font-weight:600}
+#recall .brief-head .desc{margin-top:5px;font-size:14px;color:var(--sub);font-weight:400}
+#recall .brief-actions{gap:8px;flex-wrap:wrap;margin:14px 0 18px}
+#recall .brief-actions button{padding:10px 15px}
+#recall .brief-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+#recall .brief-grid .panel{padding:20px;margin-bottom:0}
+#recall .brief-grid h3{margin-bottom:10px}
+#recall .brief-grid .entry{padding:12px 0 3px}
+#recall .brief-grid .expand{margin-bottom:0}
+#recall .brief-grid .date{font-weight:550}
+#recall .brief-picks label{display:flex;align-items:flex-start;gap:12px;cursor:pointer;padding:16px 10px;border-bottom:1px solid var(--rule);color:var(--ink);font-size:16px;font-weight:450}
+#recall .brief-picks label:has(:checked){background:var(--mint)}
+#recall .brief-picks label input{appearance:auto;width:24px;height:24px;flex:none;accent-color:var(--leaf);margin:1px}
+#recall .brief-picks small{display:block;color:var(--sub);font-size:14px;line-height:1.5;margin-bottom:6px}
+#recall .brief-save{padding-top:12px;position:sticky;bottom:0;background:var(--panel);padding-bottom:12px}
+#recall .brief-save button{width:100%;min-height:46px}
+@media(max-width:680px){
+ #recall .brief-grid{grid-template-columns:1fr;gap:11px}
+ #recall .brief-grid .panel{padding:15px}
+ #recall .brief-head{padding:15px}
+ #recall .brief-actions button{padding-inline:9px;min-height:44px;font-size:14px}
+ #recall .brief-title .portrait{height:50px;width:50px}
+ #recall .brief-title h2{font-size:24px}
+}

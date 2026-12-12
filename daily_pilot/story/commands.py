@@ -58,6 +58,9 @@ def register(sub: argparse._SubParsersAction) -> None:
     find.add_argument("--to-day", default="", help="结束日期 YYYY-MM-DD")
     find.add_argument("--limit", type=int, default=20)
 
+    brief = st.add_parser("brief", help="会前查一个人，返回最近提到的约定、行动和出处")
+    brief.add_argument("person", help="画册上的完整名字")
+
     hist = st.add_parser("history", help="在电脑上生成一份事项变化快照，只关联已有画册中的事项")
     hist.add_argument("--open", action="store_true", help="生成后在浏览器打开")
 
@@ -449,7 +452,7 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     root = get_vault_dir()
     cfg = load_config().get("story", {})
 
-    if cmd in ("find", "history"):
+    if cmd in ("find", "history", "brief"):
         from daily_pilot.story import recall
         from daily_pilot.story.render import load_day
 
@@ -489,8 +492,11 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
                     "searched_days": len(days), "skipped_days": len(skipped), "opened": args.open and _open_file(target),
                     "note": "电脑上的静态快照，账本变化后需重新生成。没有改动待办或发送到手机。"}
         days = recall.story_days(stories, {}, lambda day: day in stories)
-        result = recall.find(days, args.query, person=args.person, kind=args.kind, start=args.from_day,
-                             end=args.to_day, limit=args.limit)
+        if cmd == "brief":
+            result = recall.brief(days, args.person)
+        else:
+            result = recall.find(days, args.query, person=args.person, kind=args.kind, start=args.from_day,
+                                 end=args.to_day, limit=args.limit)
         return {**result, "searched_days": len(days), "skipped_days": len(skipped)}
 
     if cmd == "status":

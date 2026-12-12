@@ -298,6 +298,84 @@
     if(dialog.open)dialog.close();
     reset(false);$("person").value=name;state.direct=direct;show("find");
   }
+  // The Python projector and assistant command provide one shared evidence index.
+  const briefIndex=new Map(Object.entries(data.briefs||{}));
+  const briefParts=[
+    ["moments","最近提到"],["decisions","定过的事"],
+    ["questions","当时要确认"],["waiting","当时等对方"],
+    ["tasks","记下的行动"],["done","记为办完"],["agent","交给 AI"]
+  ];
+  function meeting(name){
+    const card=briefIndex.get(name);
+    if(!card){personResults(name);return;}
+    if(dialog.open)dialog.close();
+    const page=$("brief"),top=el("div","brief-head"),heading=el("div","brief-title");
+    const who=el("h2","",name);who.tabIndex=-1;
+    const sub=el("div");
+    sub.append(el("span","label","会前一页"),who);
+    heading.append(el("span","portrait",Array.from(name).slice(-1)[0]),sub);
+    const stats=el("p","",card.days+" 天有记录　·　最近一次 "+card.last);
+    top.append(heading,stats,el("p","desc","仅按署名和明确提及整理。同名可能是不同的人，行动进度请回原页核对。"));
+    const actions=el("div","brief-actions"),grid=el("div","brief-grid");
+    const visible=()=>[...grid.querySelectorAll("[data-evidence]")].filter(n=>!n.hidden).map(n=>entries.get(n.dataset.evidence));
+    const review=button("预览会前摘录","primary",()=>previewMeeting(name,visible()));
+    actions.append(review,button("看 "+card.count+" 条原记录 →","all-direct",()=>personResults(name)));
+    const chooser=button("← 换一个人","backline",meet);
+    page.replaceChildren(chooser,top,actions,grid);
+    for(const [key,title] of briefParts){
+      const bucket=card.sections[key];
+      if(!bucket?.ids.length)continue;
+      const box=el("section","panel brief-part");
+      box.dataset.part=key;
+      box.append(el("h3","",title));
+      const lines=bucket.ids.map(id=>{
+        const {d,r}=entries.get(id);
+        const item=entry(d,r,[], "compact");
+        item.querySelector(".caption").prepend(el("b","date",d.day));
+        item.dataset.evidence=id;
+        return item;
+      });
+      box.append(...lines);
+      if(lines.length>1){
+        let raised=false;
+        const btn=button("","expand",()=>{raised=!raised;paint();});
+        function paint(){
+          lines.slice(1).forEach(n=>n.hidden=!raised);
+          btn.textContent=raised?"收起":"再看 "+(lines.length-1)+" 条";
+          btn.setAttribute("aria-expanded",String(raised));
+        }
+        paint();box.append(btn);
+      }
+      grid.append(box);
+    }
+    review.disabled=!grid.children.length;
+    if(review.disabled)grid.append(empty("只记下了名字","没有适合单列的会前片段。可以打开原记录，回看当天发生的事。"));
+    page.append(el("p","fine","每类先展示最近一条，展开最多看三条。相同编号的待办只列最后一次明确提及，更多细节可从原记录查看。"));
+    show("brief");who.focus({preventScroll:true});
+  }
+  function previewMeeting(name,refs){
+    const intro=el("p","annotation","只保存下面勾选的原文、日期、出处和姓名。请先核对内容，其他书签不会一起带走。");
+    const list=el("div","brief-picks"),selected=new Set();
+    const save=button("","primary",()=>{
+      const sections=refs.filter(({r})=>selected.has(r.id)).map(({d,r})=>({d,items:[r]}));
+      if(!sections.length)return;
+      readingPage("会前摘录 · "+name,sections,"会前摘录");
+    });
+    function count(){
+      save.textContent="保存 "+selected.size+" 条为阅读页";save.disabled=!selected.size;
+    }
+    for(const {d,r} of refs){
+      const line=el("label"),check=el("input"),body=el("div");
+      check.type="checkbox";check.checked=true;selected.add(r.id);
+      check.onchange=()=>{if(check.checked)selected.add(r.id);else selected.delete(r.id);count();};
+      body.append(el("small","",d.day+" · "+[labels[r.kind],where(r)].filter(Boolean).join(" · ")),el("p","",r.text));
+      if(r.warning)body.append(el("span","warn",r.warning));
+      line.append(check,body);list.append(line);
+    }
+    count();
+    const bottom=el("div","brief-save");bottom.append(save);
+    openDialog("核对会前摘录",[intro,list,bottom]);
+  }
   function meet(){
     const intro=el("p","annotation","按人物记录、署名和明确提及查找。同名可能是不同的人，请结合当天记录确认。");
     const input=el("input");input.type="search";input.placeholder="输入名字";input.setAttribute("aria-label","查找人物");
@@ -306,7 +384,7 @@
       const found=names.filter(([name])=>norm(name).includes(norm(input.value)));
       list.replaceChildren();
       for(const [name,n] of found){
-        const b=button("","contact",()=>personResults(name));
+        const b=button("","contact",()=>meeting(name));
         b.append(el("span","portrait",Array.from(name).slice(-1)[0]),el("b","",name),el("small","",n+" 天 ↗"));
         list.append(b);
       }
@@ -336,9 +414,9 @@
     if(!hints.querySelector("button"))hints.hidden=true;
     if(names.length){
       const box=el("div","panel"), list=el("div","people-list");
-      box.append(el("h3","","一起出现的人"),el("p","desc","按出场天数排，点名字看明确提到的条目。"));
+      box.append(el("h3","","一起出现的人"),el("p","desc","按出场天数排，点名字看会前一页。"));
       for(const [name,n] of names.slice(0,9)){
-        const b=button(name,"",()=>personResults(name));
+        const b=button(name,"",()=>meeting(name));
         b.append(el("span",""," · "+n+" 天"));list.append(b);
       }
       box.append(list,button("查看所有人 →","backline",meet));side.append(box);
@@ -404,6 +482,7 @@
     if(state.fresh)active("不含此前待办",()=>{state.fresh=false;});
     if(name){
       active((state.direct?"提到 · ":"出场 · ")+name,()=>{$("person").value="";state.direct=false;});
+      if(briefIndex.has(name))$("active").append(button("会前一页","open-brief",()=>meeting(name)));
       $("active").append(button(state.direct?"看这些天的全部记录":"只看明确提到的条目","",()=>{state.direct=!state.direct;update(true);}));
     }
     if(start||end)active((start||"最早")+" 至 "+(end||"最近"),()=>{$("start").value=$("end").value="";});
@@ -582,10 +661,11 @@
   function show(view){
     state.view=view;root.querySelector(".toast").hidden=true;
     $("topic").hidden=view!=="topic";
+    $("brief").hidden=view!=="brief";
     for(const btn of root.querySelectorAll("[data-view]")){
       const key=btn.dataset.view;
       $(key).hidden=key!==view;
-      btn.setAttribute("aria-pressed",String(key===(view==="topic"?"find":view)));
+      btn.setAttribute("aria-pressed",String(key===(view==="topic"||view==="brief"?"find":view)));
     }
     if(view==="review")review();
     if(view==="compare")compare();
@@ -598,22 +678,28 @@
     t.setUTCDate(t.getUTCDate()-n+1);
     $("start").value=t.toISOString().slice(0,10);$("end").value=last;update(true);
   }
-  function saveFile(blob,ext){
+  function saveFile(blob,ext,base){
     const url=URL.createObjectURL(blob),a=document.createElement("a");
-    a.download="回看摘录-"+chosen()[0].d.day+"."+ext;a.href=url;
+    a.download=(base||("回看摘录-"+chosen()[0].d.day))+"."+ext;a.href=url;
     root.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   }
   function handout(){
+    readingPage($("doc-name").value.trim()||"回看摘录",chosen(),"回看摘录");
+  }
+  function readingPage(title,sections,prefix){
+    if(!sections.length)return;
     // New document, not a copy of the app. Unselected rows and all private app state stay behind.
-    const doc=document.implementation.createHTMLDocument($("doc-name").value.trim()||"回看摘录");
+    const doc=document.implementation.createHTMLDocument(title);
     doc.documentElement.lang="zh-CN";
     const view=doc.createElement("meta");view.name="viewport";view.content="width=device-width,initial-scale=1";
     const utf=doc.createElement("meta");utf.setAttribute("charset","utf-8");doc.head.prepend(utf,view);
     const style=doc.createElement("style");
     style.textContent="body{font:17px/1.75 system-ui,sans-serif;color:#21372f;background:#f8f6ef;margin:0 auto;max-width:720px;padding:28px 20px;overflow-wrap:anywhere}h1{line-height:1.35}h2{font-size:19px;color:#185343;margin-top:30px}article{padding:16px 19px;border:1px solid #e2e3d8;border-radius:13px;background:white;margin-bottom:10px;break-inside:avoid}small{color:#54675e}p{margin:5px 0}strong{color:#8a4609}";
     doc.head.append(style);doc.body.append(el("h1","",doc.title),el("small","","当日摘录 · 仅供回查，当时的安排可能已有变化。"));
-    for(const {d,items} of chosen()){
-      doc.body.append(el("h2","",d.day));
+    let prior="";
+    for(const {d,items} of sections){
+      if(prior!==d.day)doc.body.append(el("h2","",d.day));
+      prior=d.day;
       for(const r of items){
         const node=el("article");
         node.append(el("small","",[labels[r.kind],where(r)].filter(Boolean).join(" · ")),el("p","",r.text));
@@ -621,7 +707,7 @@
         doc.body.append(node);
       }
     }
-    saveFile(new Blob(["<!doctype html>\n",doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}),"html");
+    saveFile(new Blob(["<!doctype html>\n",doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}),"html",prefix+"-"+sections[0].d.day);
   }
   function shift(day,offset){
     const t=new Date(day+"T12:00:00Z");t.setUTCDate(t.getUTCDate()+offset);

@@ -305,3 +305,54 @@ def test_timeline_completed_tasks_and_placeholder_ids():
     assert rows[0]["kind"] == "done" and "group" not in rows[0]
     assert rows[1]["kind"] == "todo" and "group" in rows[1]
     assert SECRET not in json.dumps(rows)
+
+
+def test_person_brief_matches_page_index_and_uses_direct_records_only(tmp_path, monkeypatch):
+    root = tmp_path / "book"
+    rec = {"date": DAY, "title": SECRET, "summary": f"小满和我们喝了茶。{SECRET}。",
+           "people": [{"name": "小满", "note": "约好下周末见面"}, {"name": "杨云"}, {"name": "杨云飞"}],
+           "todos": ["给小满送一份样品", "给杨云飞回电", SECRET], "decisions": ["和小满说定改走南门", SECRET]}
+    res = render.publish_story(root, rec)
+    card = data(Path(res["recall_html"]))["briefs"]["小满"]
+    monkeypatch.setattr(commands, "get_vault_dir", lambda: root)
+    before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+    def query(name):
+        return commands.handle(build_parser().parse_args(["story", "brief", name]))
+
+    result = query("小满")
+    assert result["ok"] and result["count"] == card["count"]
+    assert SECRET not in json.dumps(result)
+    assert result["sections"]["decisions"]["items"][0]["text"] == "和小满说定改走南门"
+    assert result["sections"]["tasks"]["items"][0]["page"] == f"story/{DAY}.html"
+    assert set(result["sections"]) == set(card["sections"])
+    assert query("杨云")["sections"] == {}
+    assert query("小")["code"] == "ERR_NO_PERSON"
+    assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+
+def test_brief_follows_numbered_tasks_but_never_infers_a_live_obligation():
+    stories = {}
+    for i in range(1, 7):
+        date = f"2026-12-{i:02d}"
+        field, kind = ("todos", "todo") if i < 6 else ("done_todos", "done")
+        value = f"把第 {i} 版交给小满"
+        stories[date] = {"people": ["小满"], "decisions": [f"与小满定下第 {i} 次修改"], field: [value],
+                         "task_links": {recall.fingerprint(date, kind, value, ""): recall.fingerprint("constant")}}
+    card = recall.brief(recall.story_days(stories, {}, lambda _: True), "小满")
+    assert card["days"] == 6 and card["last"] == "2026-12-06"
+    assert "tasks" not in card["sections"] and card["sections"]["done"]["total"] == 1
+    assert card["sections"]["decisions"]["total"] == 6
+    assert [r["day"][-2:] for r in card["sections"]["decisions"]["items"]] == ["06", "05", "04"]
+
+
+def test_full_brief_keeps_role_and_verification_and_excludes_same_day_items():
+    day = {"day": DAY, "threads": [{"id": "A", "title": "会面", "who": "和小满", "result": "一起核对场地"}],
+           "shown": {"todos": [{"who": "小满", "text": "等图纸", "kind": "等对方", "thread": "A"}],
+                     "decisions": [{"text": "小满决定用旧样品", "thread": "A", "qc": "missing"},
+                                   {"text": SECRET, "thread": "A", "with": "小满"}],
+                     "questions": [{"q": "小满何时到？", "guess": SECRET, "thread": "A"}]}}
+    result = recall.brief(recall.timeline_days([day], lambda _: True), "小满")
+    assert set(result["sections"]) == {"moments", "decisions", "waiting", "questions"}
+    assert result["sections"]["decisions"]["items"][0]["warning"] == "原话未核实"
+    assert SECRET not in json.dumps(result)

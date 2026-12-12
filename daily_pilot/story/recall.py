@@ -68,10 +68,33 @@ def _finish(day: Row) -> Row:
     return day
 
 
+# A name that goes on into a longer title or another word is somebody (or something) else: 王总 / 王总监,
+# 李工 / 李工程师, 小周 / 小周末. Only the whole continuation counts, so that "王总经常加班", "给王总工作报告",
+# "王总监督项目" and "李工程进度" are still about 王总 and 李工.
+_GOES_ON = {
+    "总": re.compile(r"监(?!督)|裁(?![决定判])|经理|工程师|工(?![作程])|编(?![辑写])|助理"),
+    "工": re.compile(r"程师"),
+    "周": re.compile(r"末"),
+}
+
+
+def mentions(name: str, text: str, names: Any = ()) -> bool:
+    """Whether `text` talks about `name`. A name inside a longer one does not count: "王总" is not in "给王总监发
+    修改稿", and "李明" is not in "发给李明亮" when 李明亮 is another person of the record (`names`: everyone known)."""
+    if len(name) < 2 or not text:
+        return False
+    longer = [(n, n.find(name)) for n in names if n != name and name in n]
+    i = text.find(name)
+    while i >= 0:
+        goes_on = _GOES_ON.get(name[-1])
+        if not (goes_on and goes_on.match(text, i + len(name))) and not any(i - off >= 0 and text.startswith(n, i - off) for n, off in longer):
+            return True
+        i = text.find(name, i + 1)
+    return False
+
+
 def story_days(stories: dict[str, Row], thumbs: dict[str, str], exists: Callable[[str], bool]) -> list[Row]:
     """Only use display fields from a drawn story. Do not re-read the source diary."""
-    from daily_pilot.story.people import mentions
-
     result = []
     for key, s in stories.items():
         if not day_ok(key) or not isinstance(s, dict) or s.get("date", key) != key or not exists(key):
@@ -117,6 +140,12 @@ def story_days(stories: dict[str, Row], thumbs: dict[str, str], exists: Callable
         if d["items"] or d["title"]:
             result.append(_finish(d))
 
+    _direct_mentions(result)
+    _isolate_repeats(result)
+    return result
+
+
+def _direct_mentions(result: list[Row]) -> None:
     # A person featured that day is not a party to all its decisions. Only associate
     # exact speakers, named notes and literal mentions, respecting longer names.
     names = {name for d in result for name in d["people"]}
@@ -126,8 +155,6 @@ def story_days(stories: dict[str, Row], thumbs: dict[str, str], exists: Callable
                        and mentions(name, item["text"], names)]
             if related:
                 item["mentions"] = related
-    _isolate_repeats(result)
-    return result
 
 
 def _isolate_repeats(days: list[Row]) -> None:
@@ -212,6 +239,7 @@ def timeline_days(days: list[Row], exists: Callable[[str], bool]) -> list[Row]:
             _add(d, "note", text(obj.get("story")), source="当天概述")
         if d["items"] or d["title"]:
             result.append(_finish(d))
+    _direct_mentions(result)
     return result
 
 
@@ -221,6 +249,7 @@ def render(days: list[Row], folder: Path, *, timeline: bool = False, skin: str =
     mode = "timeline" if timeline else "story"
     data = {"mode": mode, "skin": skin, "hero": hero, "demo": demo,
             "scope": fingerprint(str(folder.resolve()), mode), "days": sorted(days, key=lambda d: d["day"], reverse=True)}
+    data["briefs"] = briefs(data["days"])
     if history is not None and not timeline:
         data.update(history=history, scope=fingerprint(str(folder.resolve()), "private-history"))
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -291,3 +320,71 @@ def find(days: list[Row], query: str, *, start: str = "", end: str = "", person:
                 hits.append({"day": day, "page": f"story/{day}.html", **fields})
     return {"ok": True, "hits": hits, "total": total, "more": total > len(hits),
             "note": "只查已生成的画册。待办是当日记录，当前状态要另查账本。"}
+
+
+_BRIEF_KIND = {"decision": "decisions", "todo": "tasks", "carry": "tasks", "done": "done",
+               "question": "questions", "waiting": "waiting", "agent": "agent",
+               "note": "moments", "person": "moments"}
+
+
+def briefs(days: list[Row]) -> dict[str, Row]:
+    """A small index of direct evidence only. The web reader and CLI resolve the same IDs.
+
+    Keep distinct most-recent entries, rather than calling an old task outstanding.
+    In particular, never assign all decisions of a day to someone seen that day.
+    """
+    out: dict[str, Row] = {}
+    seen: dict[str, set[tuple]] = {}
+    for d in sorted(days, key=lambda row: row["day"], reverse=True):
+        present = set(d["people"])
+        day_seen: set[str] = set()
+        # A named note is preferable to a paragraph summarising the whole day.
+        for r in sorted(d["items"], key=lambda x: (x["kind"] == "note", x["kind"] != "done")):
+            section = _BRIEF_KIND.get(r["kind"])
+            if not section:
+                continue
+            for name in dict.fromkeys([r.get("name"), *r.get("mentions", [])]):
+                if not name or name not in present:
+                    continue
+                card = out.setdefault(name, {"first": d["day"], "last": d["day"], "count": 0, "days": 0, "sections": {}})
+                card["first"] = d["day"]
+                card["count"] += 1
+                if name not in day_seen:
+                    day_seen.add(name)
+                    card["days"] += 1
+                if section == "moments" and (r["text"] == name or r.get("source") in ("摘要", "当天概述")):
+                    continue  # not a specific episode, may contain unrelated material
+                used = seen.setdefault(name, set())
+                if r.get("group"):
+                    identity = ("task", r["group"])
+                elif section == "moments":
+                    identity = ("moment", d["day"])
+                else:
+                    identity = ("entry", d["day"], section, r["text"])
+                if identity in used:
+                    continue
+                used.add(identity)
+                bucket = card["sections"].setdefault(section, {"total": 0, "ids": []})
+                bucket["total"] += 1
+                if len(bucket["ids"]) < 3:
+                    bucket["ids"].append(r["id"])
+    return out
+
+
+def brief(days: list[Row], person: str) -> Row:
+    """A bounded, source-linked result for a personal meeting. No raw day titles or ledger fields."""
+    name = text(person)
+    card = briefs(days).get(name)
+    if not card:
+        return {"ok": False, "code": "ERR_NO_PERSON", "error": "没有找到这个名字的明确记录，请按画册里的名字查询。"}
+    entries = {r["id"]: (d, r) for d in days for r in d["items"]}
+    sections = {}
+    for kind, bucket in card["sections"].items():
+        lines = []
+        for key in bucket["ids"]:
+            d, r = entries[key]
+            row = {k: r[k] for k in ("text", "source", "kind", "time", "warning", "since") if k in r}
+            lines.append({**row, "day": d["day"], "page": f"story/{d['day']}.html"})
+        sections[kind] = {"total": bucket["total"], "items": lines}
+    return {"ok": True, "person": name, **card, "sections": sections,
+            "note": "仅按明确点名和署名的画册记录整理，每类最多三条。请核对同名人物，待办显示当时的记录。"}
