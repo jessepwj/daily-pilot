@@ -26,11 +26,13 @@ Everything here reads and writes plain files in the user's vault:
 from __future__ import annotations
 
 import difflib
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 import unicodedata
 from contextlib import contextmanager
@@ -263,12 +265,28 @@ def _read_raw(f: Path) -> str:
         return fh.read()
 
 
-def _write_atomic(f: Path, text: str) -> None:
+def _original(f: Path) -> bytes | None:
+    if f.is_symlink():
+        raise FileExistsError(f"不替换链接文件 {f.name}")
+    try:
+        return f.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _write_atomic(f: Path, text: str, *, before: bytes | None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name("." + f.name + ".dp-tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    os.replace(tmp, f)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=f.parent, prefix=".dp-tmp-", delete=False) as fh:
+            tmp = Path(fh.name)
+            fh.write(text.encode("utf-8"))
+        if _original(f) != before:
+            raise FileExistsError(f"{f.name} 已被其他程序修改，本次未覆盖，请重新读取后再试")
+        os.replace(tmp, f)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def read_todos(root: Path) -> list[dict[str, Any]]:
@@ -363,9 +381,44 @@ def _locked() -> Iterator[None]:
     """The phone's clicks (background tick) and the organizer (publish) may change the list at the same moment."""
     from daily_pilot.config import home_dir
 
-    lock = home_dir() / "todos.lock"
+    # A live writer can outlast the old marker's expiry, for example while the machine sleeps.
+    # The OS releases this separate lock on close or process exit. Never unlink the guard file.
+    base = home_dir()
+    deadline = time.monotonic() + 15
+    with (base / "todos.guard").open("a+b") as guard:
+        if os.name == "nt" and not guard.tell():
+            guard.write(b"0")
+            guard.flush()
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    guard.seek(0)
+                    msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                _wait_for_writer(deadline)
+        with _claim_marker(base / "todos.lock", deadline):
+            yield
+
+
+def _wait_for_writer(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("待办仍在写入，本次未保存，请稍后重试") from None
+    time.sleep(0.1)
+
+
+@contextmanager
+def _claim_marker(lock: Path, deadline: float) -> Iterator[None]:
+    """Keep the existing marker for older clients, including their stale-marker recovery."""
     fd = None
-    deadline = time.time() + 15
     while fd is None:
         try:
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -376,18 +429,18 @@ def _locked() -> Iterator[None]:
                     continue
             except OSError:
                 pass                                           # the lock went away between the two calls: just try again
-            if time.time() > deadline:
-                break                                          # better to go ahead than to lose the change
-            time.sleep(0.1)
-        except OSError:
-            break
+            _wait_for_writer(deadline)
     try:
         yield
     finally:
         if fd is not None:
-            os.close(fd)
             try:
-                lock.unlink()
+                original = os.fstat(fd)
+            finally:
+                os.close(fd)
+            try:
+                if os.path.samestat(original, lock.stat()):
+                    lock.unlink()
             except OSError:
                 pass
 
@@ -399,7 +452,7 @@ def _backup_once(f: Path) -> str:
     from daily_pilot.config import home_dir, load_config, load_state, update_state
 
     key = str(f.resolve())
-    done = load_state().get("todos_backups") or {}
+    done = load_state(strict=True).get("todos_backups") or {}
     if not isinstance(done, dict):
         done = {}
     if key in done:
@@ -408,9 +461,17 @@ def _backup_once(f: Path) -> str:
         base = Path(load_config()["paths"]["data_dir"]).expanduser()
     except Exception:
         base = home_dir()
-    dst = base / "backup" / f"todos-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(f, dst)
+
+    folder = base / "backup"
+    folder.mkdir(parents=True, exist_ok=True)
+    prefix = f"todos-{datetime.now().strftime('%Y%m%d-%H%M%S')}-"
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix=".md", delete=False) as fh:
+        dst = Path(fh.name)
+    try:
+        shutil.copy2(f, dst)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
     done[key] = str(dst)
     update_state(todos_backups=done)
     return str(dst)
@@ -422,7 +483,8 @@ class _Sheet:
     def __init__(self, root: Path):
         self.root = root
         self.file = _todos_file(root)
-        raw = _read_raw(self.file)
+        self.before = _original(self.file)
+        raw = (self.before or b"").decode("utf-8")
         self.lines: list[str] = raw.split("\n") if raw else []
         self.bom = bool(self.lines and self.lines[0].startswith("\ufeff"))
         self.crlf = any(ln.endswith("\r") for ln in self.lines)
@@ -485,6 +547,10 @@ class _Sheet:
         return it
 
     def save(self) -> bool:
+        if self.logs:
+            lf = _log_file(self.root)
+            log_before = _original(lf)
+            body = (log_before or b"").decode("utf-8") or LOG_HEADER
         if self.touched or self.added:
             _backup_once(self.file)
             lines = list(self.lines) if self.lines else TODOS_HEADER.split("\n")
@@ -498,14 +564,11 @@ class _Sheet:
                     lines[-1:-1] = new
                 else:
                     lines += new + [""]
-            _write_atomic(self.file, "\n".join(lines))
+            _write_atomic(self.file, "\n".join(lines), before=self.before)
         if self.logs:
-            lf = _log_file(self.root)
-            lf.parent.mkdir(parents=True, exist_ok=True)
-            body = _read_raw(lf) or LOG_HEADER
             if not body.endswith("\n"):
                 body += "\n"
-            _write_atomic(lf, body + "\n".join(self.logs) + "\n")
+            _write_atomic(lf, body + "\n".join(self.logs) + "\n", before=log_before)
         return bool(self.touched or self.added)
 
 
@@ -1028,11 +1091,15 @@ def _prefs_file(root: Path) -> Path:
     return root / "wiki" / "preferences.md"
 
 
+def _pref_lines(raw: str) -> list[tuple[int, str]]:
+    return [(i, ln[2:].strip()) for i, ln in enumerate(raw.removeprefix("\ufeff").splitlines()) if ln.startswith("- ") and ln[2:].strip()]
+
+
 def read_prefs(root: Path) -> list[str]:
     f = _prefs_file(root)
     if not f.is_file():
         return []
-    return [ln[2:].strip() for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("- ") and ln[2:].strip()]
+    return [value for _, value in _pref_lines(f.read_text(encoding="utf-8"))]
 
 
 def add_pref(root: Path, text: str) -> dict[str, Any]:
@@ -1040,21 +1107,33 @@ def add_pref(root: Path, text: str) -> dict[str, Any]:
     if not text:
         return {"ok": False, "error": "偏好内容是空的"}
     f = _prefs_file(root)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    prefs = read_prefs(root)
-    if text not in prefs:
-        body = f.read_text(encoding="utf-8") if f.is_file() else PREFS_HEADER
-        f.write_text(body.rstrip("\n") + f"\n- {text}\n", encoding="utf-8")
-        prefs.append(text)
+    with _locked():
+        before = _original(f)
+        body = before.decode("utf-8") if before is not None else PREFS_HEADER
+        prefs = [value for _, value in _pref_lines(body)]
+        if text not in prefs:
+            newline = "\r\n" if "\r\n" in body else "\n"
+            if body and not body.endswith(("\r", "\n")):
+                body += newline
+            _write_atomic(f, body + f"- {text}" + newline, before=before)
+            prefs.append(text)
     return {"ok": True, "preferences": prefs, "file": str(f)}
 
 
 def remove_pref(root: Path, index: int) -> dict[str, Any]:
-    prefs = read_prefs(root)
-    if not 1 <= index <= len(prefs):
-        return {"ok": False, "error": f"没有第 {index} 条", "preferences": prefs}
-    gone = prefs.pop(index - 1)
-    _prefs_file(root).write_text(PREFS_HEADER + "".join(f"- {p}\n" for p in prefs), encoding="utf-8")
+    f = _prefs_file(root)
+    with _locked():
+        before = _original(f)
+        body = (before or b"").decode("utf-8")
+        rows = _pref_lines(body)
+        prefs = [value for _, value in rows]
+        if not 1 <= index <= len(prefs):
+            return {"ok": False, "error": f"没有第 {index} 条", "preferences": prefs}
+        gone = prefs.pop(index - 1)
+        bom = "\ufeff" if body.startswith("\ufeff") else ""
+        lines = body.removeprefix(bom).splitlines(keepends=True)
+        del lines[rows[index - 1][0]]
+        _write_atomic(f, bom + "".join(lines), before=before)
     return {"ok": True, "removed": gone, "preferences": prefs}
 
 
