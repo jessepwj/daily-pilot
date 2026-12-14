@@ -38,6 +38,7 @@ class Inbox:
         self.files: OrderedDict[str, MediaFile] = OrderedDict()
         self.last_query = None
         self.last_result = None
+        self.last_read = 0.0
 
     def register(self, item: MediaFile) -> str:
         identity = f"{self.token}\0{item.path}\0{item.image_type}"
@@ -56,7 +57,7 @@ class Inbox:
                 stat = path.stat()
             except FileNotFoundError:
                 continue
-            fingerprints.append((path.name, stat.st_mtime_ns, stat.st_size))
+            fingerprints.append((path.name, stat.st_ino, stat.st_mtime_ns, stat.st_size))
         return tuple(fingerprints)
 
     def messages(self, day: date) -> dict:
@@ -64,13 +65,16 @@ class Inbox:
             start = int(datetime.combine(day, datetime.min.time()).timestamp())
             end = int(datetime.combine(day + timedelta(days=1), datetime.min.time()).timestamp())
             query = day, self._fingerprint()
-            if self.last_query != query:
+            # Let a partial result recover at the next ordinary poll even if no DB file changed.
+            refresh_partial = bool(self.last_result and self.last_result.get("missing_key_shards")
+                                   and time.monotonic() - self.last_read >= 15)
+            refresh = self.last_query != query or refresh_partial
+            if refresh:
                 result = self.reader.pull_messages(start_ts=start, end_ts=end, include_media=True)
                 if not result.get("ok"):
                     return {"ok": False, "error": result.get("title") or result.get("error") or "暂时读不到微信消息。"}
-                self.last_query = query
-                self.last_result = result
-            result = self.last_result
+            else:
+                result = self.last_result
             self.media.refresh()
             chats = []
             for chat in result["chats"]:
@@ -86,6 +90,11 @@ class Inbox:
                     ] if refs else []
                     messages.append(message)
                 chats.append({**chat, "messages": messages})
+            # Only cache a result after all required fields were read successfully.
+            if refresh:
+                self.last_query = query
+                self.last_result = result
+                self.last_read = time.monotonic()
             return {"ok": True, "date": day.isoformat(), "chats": chats,
                     "partial": bool(result.get("missing_key_shards"))}
 

@@ -1363,7 +1363,10 @@ def publish_story(
             story["task_links"] = links
     data_file = _data_file(root, day)
     data_file.parent.mkdir(parents=True, exist_ok=True)
-    data_file.write_text(json.dumps(story, ensure_ascii=False, indent=2), encoding="utf-8")
+    # A failed rewrite must leave the last complete day available for a later rebuild.
+    from daily_pilot.story.recall import write_page
+
+    write_page(data_file, json.dumps(story, ensure_ascii=False, indent=2))
     sync_assets(root, pack)
 
     days = list_days(root)
