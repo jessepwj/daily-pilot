@@ -198,5 +198,29 @@ import prconfig  # noqa: E402
 importlib.reload(prconfig)
 check("开关关着：不导出（Daily Pilot 推连环画时也不碰手机上的待办单）", not T.enabled())
 
+# 完整档 _push() 覆盖 P.load_config 时必须透传 strict=True 等参数，不能在 _skip_auto_push 里报 TypeError 被吞掉
+dp_repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if os.path.isfile(os.path.join(dp_repo, "daily_pilot", "story", "push.py")):
+    import subprocess  # noqa: E402
+    dp_home = os.path.join(TMP, "dp-home")
+    os.makedirs(dp_home, exist_ok=True)
+    open(os.path.join(dp_home, "config.json"), "w", encoding="utf-8").write(json.dumps({"story": {"phone_sync": False}}))
+    open(os.path.join(dp_home, "devices.json"), "w", encoding="utf-8").write(json.dumps({"devices": {"main": {"model": "test"}}}))
+    captured = []
+    orig_dp, orig_push = T._dp, T._push
+    import importlib as _il  # noqa: E402
+    _pt = _il.reload(T)
+    _pt._dp = lambda code, timeout=180: captured.append(code) or {"ok": True}
+    _pt._push()
+    _pt._dp = orig_dp
+    check("完整档 _push() 产出可探测代码", len(captured) == 1 and "P.push_todos(" in captured[0], captured)
+    probe = "import json\n" + captured[0].replace("P.push_todos(get_vault_dir(), allow_adb=True)", "{'skip': P._skip_auto_push()}")
+    env = {**os.environ, "PYTHONPATH": dp_repo, "DAILY_PILOT_HOME": dp_home, "PYTHONUTF8": "1"}
+    res_ok = json.loads(subprocess.check_output([sys.executable, "-c", probe], env=env, text=True).strip())
+    check("完整档 _push() 透传 strict=True：story.phone_sync=false 时不跳过待办推送", res_ok["skip"] is None, res_ok)
+    open(os.path.join(dp_home, "config.json"), "w", encoding="utf-8").write("{")
+    res_bad = json.loads(subprocess.check_output([sys.executable, "-c", probe], env=env, text=True).strip())
+    check("完整档 _push() 遇到损坏配置仍停止推送", isinstance(res_bad["skip"], dict) and res_bad["skip"].get("skipped") is True, res_bad)
+
 print(json.dumps({"failed": FAILS}, ensure_ascii=False) if FAILS else "全部通过")
 sys.exit(1 if FAILS else 0)

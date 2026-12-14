@@ -447,7 +447,7 @@ def _push():
     # story.phone_sync 管的是整理完自动推连环画（本人那台由连环画脚本自己推、把它关了）；待办单的开关是 phone_todos.enabled，这里不受它管
     return _dp("from daily_pilot.story import push as P\nfrom daily_pilot.record.vault import get_vault_dir\n"
                "_cfg = P.load_config\n"
-               "P.load_config = lambda: {**_cfg(), 'story': {**(_cfg().get('story') or {}), 'phone_sync': True}}\n"
+               "P.load_config = lambda *a, **kw: {**(c := _cfg(*a, **kw)), 'story': {**(c.get('story') or {}), 'phone_sync': True}}\n"
                "print(json.dumps(P.push_todos(get_vault_dir(), allow_adb=True), ensure_ascii=False, default=str))")
 
 
