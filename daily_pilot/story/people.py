@@ -13,7 +13,6 @@ with lately, and who have I not heard from in a while.
 
 from __future__ import annotations
 
-import re
 import zlib
 from datetime import date, datetime
 from pathlib import Path
@@ -23,6 +22,7 @@ from daily_pilot import __version__
 from daily_pilot.story import mustache
 from daily_pilot.story.model import AVATAR_COLORS, clean_text, name_initial
 from daily_pilot.story.packs import Pack
+from daily_pilot.story.recall import mentions
 
 PEOPLE_TEMPLATE_DIR = Path(__file__).resolve().parent / "themes" / "_people"
 RECENT_DAYS = 7      # "这几天"
@@ -46,31 +46,6 @@ def _when(d: date) -> str:
 
 def _ago(n: int) -> str:
     return "今天" if n <= 0 else "昨天" if n == 1 else "前天" if n == 2 else f"{n} 天前"
-
-
-# A name that goes on into a longer title or another word is somebody (or something) else: 王总 / 王总监,
-# 李工 / 李工程师, 小周 / 小周末. Only the whole continuation counts, so that "王总经常加班", "给王总工作报告",
-# "王总监督项目" and "李工程进度" are still about 王总 and 李工.
-_GOES_ON = {
-    "总": re.compile(r"监(?!督)|裁(?![决定判])|经理|工程师|工(?![作程])|编(?![辑写])|助理"),
-    "工": re.compile(r"程师"),
-    "周": re.compile(r"末"),
-}
-
-
-def mentions(name: str, text: str, names: Any = ()) -> bool:
-    """Whether `text` talks about `name`. A name inside a longer one does not count: "王总" is not in "给王总监发
-    修改稿", and "李明" is not in "发给李明亮" when 李明亮 is another person of the record (`names`: everyone known)."""
-    if len(name) < 2 or not text:
-        return False
-    longer = [(n, n.find(name)) for n in names if n != name and name in n]
-    i = text.find(name)
-    while i >= 0:
-        goes_on = _GOES_ON.get(name[-1])
-        if not (goes_on and goes_on.match(text, i + len(name))) and not any(i - off >= 0 and text.startswith(n, i - off) for n, off in longer):
-            return True
-        i = text.find(name, i + 1)
-    return False
 
 
 def color_of(name: str) -> str:

@@ -5,6 +5,7 @@
   python3 scripts/build_timeline.py 2026-10-13      指定哪天
   python3 scripts/build_timeline.py --days 7        最近 7 天（含今天）重出
   python3 scripts/build_timeline.py --no-html       只出事件文件
+  python3 scripts/build_timeline.py --recall        为已出日页生成跨天回看，不重建事件
 只读硬盘上已有的数据，不连手机，不调任何模型（2026-10-15 起 MiniMax 只做转文字：通知分类是纯规则，叙述沿用这天已有的骨架叙述，没有就不写概述）。
 对话泳道来自骨架成稿（理解/<日期>/05_成稿.json），要先跑过 understand.py 才有。设计见知识库《个人时间线底座》，整理流程和教训见《个人记录整理流程与经验教训》。
 """
@@ -23,6 +24,14 @@ import phone_conf as PC  # noqa: E402
 
 
 def main():
+    if "--recall" in sys.argv:
+        if sys.argv[1:] != ["--recall"]:
+            sys.exit("--recall 单独使用，不与日期或重建参数混用")
+        from tl import view
+
+        view.write_index(enable_recall=True)
+        print(os.path.join(core.TL_ROOT, "html", "recall.html"))
+        return 0
     dev = PC.need_phone("build_timeline")     # 没配手机：打印「[跳过]」说明，退出码 0
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if "--days" in sys.argv:

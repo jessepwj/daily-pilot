@@ -16,6 +16,7 @@
         <h1>我的连环画册</h1>
         <p>{{#has_days}}已记录 {{total_days}} 天 · {{total_panels}} 格画面{{/has_days}}{{^has_days}}Daily Pilot{{/has_days}}</p>
       </div>
+      {{#recall_href}}<a class="recall" href="{{recall_href}}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h5l4 2 4-2h5v15h-5l-4 2-4-2H3zM12 6v14"/></svg>跨天回看</a>{{/recall_href}}
     </div>
     {{#has_days}}
     <nav class="quick-bar" aria-label="快速切换">

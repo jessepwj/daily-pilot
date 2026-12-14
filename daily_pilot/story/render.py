@@ -1155,7 +1155,7 @@ def render_gallery(root: Path) -> Path | None:
     return out
 
 
-def render_album(root: Path, pack: Pack) -> Path:
+def render_album(root: Path, pack: Pack, *, demo: bool = False) -> Path:
     from daily_pilot.story import week as wk
 
     sdir = story_dir(root)
@@ -1217,6 +1217,22 @@ def render_album(root: Path, pack: Pack) -> Path:
         if highlight and highlight != latest_day["title"]:
             latest_day["highlight"] = highlight
 
+    from daily_pilot.story import recall
+
+    # Only include days with a real destination. An empty rebuild clears the old snapshot.
+    thumbs = {row["href"][:10]: row["thumb"] for month in months for row in month["days"]}
+
+    def published(day: str) -> bool:
+        page = sdir / f"{day}.html"
+        src = sdir / "data" / f"{day}.json"
+        return page.is_file() and not page.is_symlink() and not src.is_symlink()
+
+    archive = recall.story_days(loaded, thumbs, published)
+    recall_path = sdir / "recall.html"
+    if archive or recall_path.is_file():
+        recall.write_page(recall_path, recall.render(archive, sdir, skin=skin, demo=demo,
+                          hero=_img(pack, "write", f"assets/{pack.id}", fallback=user_pack)))
+
     latest_month_href = next((m["recap_href"] for m in months if m.get("recap_href")), "")
     latest_week_href = weeks[0]["href"] if weeks else ""
     ctx = {
@@ -1227,6 +1243,7 @@ def render_album(root: Path, pack: Pack) -> Path:
         "play_label": date_labels(play_day)["date_cn"] if play_day else "",
         "play_latest": bool(play_day and play_day == latest_date),
         "total_panels": sum(week_panels.values()),
+        "recall_href": "recall.html" if archive else "",
         "latest_day": latest_day,
         "has_latest_day": bool(latest_day),
         "latest_week_href": latest_week_href,
@@ -1325,6 +1342,25 @@ def publish_story(
         story["theme"], story["theme_pinned"] = theme_id, True
     if welcome:
         _first_day_panel(root, story, pack)
+        # Only the publisher knows that this is an organized day from this ledger.
+        # Preserve stable references before a later edit changes the wording.
+        from daily_pilot.story.recall_tasks import TaskIndex
+
+        try:
+            links = TaskIndex(root).bindings(story)
+        except (OSError, ValueError):
+            links = {}
+        # Keep previous associations when republishing the same old sentence
+        # after a rename. A new sentence or date gets a different fingerprint.
+        old_path = _data_file(root, day)
+        if old_path.is_file() and not old_path.is_symlink():
+            previous = load_day(root, day)
+            if isinstance(previous, dict) and isinstance(previous.get("task_links"), dict):
+                from daily_pilot.story.recall_tasks import retain_bindings
+
+                links = retain_bindings(story, previous["task_links"], links)
+        if links:
+            story["task_links"] = links
     data_file = _data_file(root, day)
     data_file.parent.mkdir(parents=True, exist_ok=True)
     data_file.write_text(json.dumps(story, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1361,6 +1397,7 @@ def publish_story(
         "date": day,
         "story_html": written.get("default", ""),
         "album_html": str(album),
+        "recall_html": str(story_dir(root) / "recall.html"),
         **({"week_html": str(story_dir(root) / week["href"]), "week_complete": week["complete"]} if week else {}),
         **({"month_html": str(story_dir(root) / month["href"]), "month_complete": month["complete"]} if month else {}),
         **({"people_html": str(people_page)} if people_page.is_file() else {}),

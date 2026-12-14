@@ -50,9 +50,24 @@ def register(sub: argparse._SubParsersAction) -> None:
     pk = st.add_parser("pack", help="切换画面包，并把已有的每一天重画")
     pk.add_argument("pack_id")
 
+    find = st.add_parser("find", help="只读查找已生成画册中的记录，附日期和出处")
+    find.add_argument("query", nargs="?", default="", help="用空格分隔关键词，也可输入 12月3日")
+    find.add_argument("--person", default="", help="只看直接提到这个名字的记录")
+    find.add_argument("--kind", default="", choices=["decision", "todo", "carry", "done", "person", "note"])
+    find.add_argument("--from-day", default="", help="起始日期 YYYY-MM-DD")
+    find.add_argument("--to-day", default="", help="结束日期 YYYY-MM-DD")
+    find.add_argument("--limit", type=int, default=20)
+
+    brief = st.add_parser("brief", help="会前查一个人，返回最近提到的约定、行动和出处")
+    brief.add_argument("person", help="画册上的完整名字")
+
+    hist = st.add_parser("history", help="在电脑上生成一份事项变化快照，只关联已有画册中的事项")
+    hist.add_argument("--open", action="store_true", help="生成后在浏览器打开")
+
     op = st.add_parser("open", help="在浏览器里打开连环画（默认打开最新一天）")
     op.add_argument("--date", default=None, help="YYYY-MM-DD（默认最新一天）")
     op.add_argument("--album", action="store_true", help="打开画册首页（全部日子）")
+    op.add_argument("--recall", action="store_true", help="跨天找决定与待办、对照两天、摘录原句")
     op.add_argument("--week", action="store_true", help="打开最新一篇「这一周」回顾")
     op.add_argument("--month", action="store_true", help="打开最新一篇「这个月」回顾（日历墙、高光、来往的人）")
     op.add_argument("--people", action="store_true", help="打开人物页：这些日子里出现过的每个人")
@@ -437,6 +452,53 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     root = get_vault_dir()
     cfg = load_config().get("story", {})
 
+    if cmd in ("find", "history", "brief"):
+        from daily_pilot.story import recall
+        from daily_pilot.story.render import load_day
+
+        folder = story_dir(root)
+        stories = {}
+        skipped = []
+        for key in list_days(root):
+            if not recall.day_ok(key):
+                continue
+            src = folder / "data" / f"{key}.json"
+            page = folder / f"{key}.html"
+            if src.is_symlink() or page.is_symlink() or not page.is_file():
+                skipped.append(key)
+                continue
+            item = load_day(root, key)
+            if isinstance(item, dict) and item.get("date", key) == key:
+                stories[key] = item
+            else:
+                skipped.append(key)
+        if cmd == "history":
+            from daily_pilot.story.recall_tasks import TaskIndex, retain_bindings
+
+            index = TaskIndex(root)
+            for story in stories.values():
+                # A stored link survives a rename or deletion. A different, new
+                # ledger row with similar wording must not silently replace it.
+                previous = story.get("task_links")
+                links = index.bindings(story)
+                if isinstance(previous, dict):
+                    links = retain_bindings(story, previous, links)
+                story["task_links"] = links
+            days = recall.story_days(stories, {}, lambda day: day in stories)
+            history = index.snapshot(days)
+            target = folder / "recall-history.html"
+            recall.write_page(target, recall.render(days, folder, history=history))
+            return {"ok": True, "file": str(target), "as_of": history["asOf"], "linked": len(history["tasks"]),
+                    "searched_days": len(days), "skipped_days": len(skipped), "opened": args.open and _open_file(target),
+                    "note": "电脑上的静态快照，账本变化后需重新生成。没有改动待办或发送到手机。"}
+        days = recall.story_days(stories, {}, lambda day: day in stories)
+        if cmd == "brief":
+            result = recall.brief(days, args.person)
+        else:
+            result = recall.find(days, args.query, person=args.person, kind=args.kind, start=args.from_day,
+                                 end=args.to_day, limit=args.limit)
+        return {**result, "searched_days": len(days), "skipped_days": len(skipped)}
+
     if cmd == "status":
         days = list_days(root)
         pack = load_pack(cfg.get("pack"))
@@ -455,6 +517,7 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
             "protagonist": pack.protagonist,
             "days": len(days),
             "latest_day": days[-1] if days else "",
+            "recall_html": str(sdir / "recall.html") if (sdir / "recall.html").is_file() else "",
             "story_dir": str(sdir),
             "album_html": str(sdir / "index.html"),
             "gallery_html": str(sdir / "gallery.html") if (sdir / "gallery.html").is_file() else "",
@@ -539,7 +602,16 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
 
         ensure_current(root)  # after an update, older days get the new looks and pages before anything is opened
         sdir = story_dir(root)
-        if args.album:
+        if getattr(args, "recall", False):
+            target = sdir / "recall.html"
+            if not list_days(root):
+                return {"ok": False, "code": "ERR_NO_STORY", "error": "画册里还没有日记。"}
+            from daily_pilot.story.render import render_album
+
+            render_album(root, load_pack(cfg.get("pack")))
+            if not target.is_file():
+                return {"ok": False, "code": "ERR_NO_STORY", "error": "画册里还没有可打开的日页。"}
+        elif args.album:
             target = sdir / "index.html"
         elif getattr(args, "week", False):
             from daily_pilot.story.render import latest_week
@@ -667,6 +739,10 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
                     f"- [x] [{t['day']}] {t['text']} ✅ {t['done']}\n" if t["done"] else f"- [ ] [{t['day']}] {t['text']}\n" for t in ledger
                 ), encoding="utf-8")
             res = publish_story(demo_root, payload, theme_id=main_theme)
+            if not args.input:
+                from daily_pilot.story.render import render_album
+
+                render_album(demo_root, load_pack(cfg.get("pack")), demo=True)
         looks.append({"date": res["date"], "title": res["title"], "theme": res["theme"]})
         target = story_dir(demo_root) / ((f"{main_theme}/" if main_theme else "") + f"{res['date']}.html")
         res["story_html"] = str(target)

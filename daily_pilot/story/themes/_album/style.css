@@ -79,6 +79,8 @@ h1{font-size:21px;font-weight:850;letter-spacing:-.03em;line-height:1.35}
 .empty p{padding:0 20px;color:var(--dim)}
 .archive,.weeks{margin-top:34px}
 .archive h2,.weeks h2{font-size:23px;letter-spacing:-.04em}
+.recall{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 13px;min-height:42px;border-radius:12px;background:var(--mark);color:var(--accent);font-weight:700;font-size:14px;margin-right:auto;white-space:nowrap}
+.recall:hover{text-decoration:underline;text-underline-offset:3px}
 .filter{width:min(305px,51%);height:44px;padding:0 12px 0 15px;border-radius:14px;gap:9px;box-shadow:none;color:var(--dim)}
 .filter:focus-within{border-color:var(--action);box-shadow:0 0 0 2px var(--line)}
 .filter input{flex:1;min-width:0;width:100%;font-size:15px;line-height:42px;padding:0;background:none;border:0;outline:none;color:var(--ink);appearance:none}
@@ -144,6 +146,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin-top:42px}
   .actions a{flex:1;padding:0 12px}
   .archive,.weeks{margin-top:25px}
   .archive-head{gap:8px}
+  .identity .recall{margin:0 0 0 auto;padding-inline:10px;font-size:13px}
   .filter{width:min(68%,255px);padding-inline:10px;gap:6px}
   .filter input{font-size:16px}
   .archive h2,.weeks h2{font-size:19px;white-space:nowrap}
@@ -158,6 +161,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin-top:42px}
   .wkc{padding-block:14px}
 }
 @media(max-width:365px){
+  .identity .recall svg{display:none}
   .quick-bar a{font-size:12px;gap:3px}
   .quick-bar svg{width:14px}
   .archive-head{flex-wrap:wrap}
