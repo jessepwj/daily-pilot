@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>微信消息 · Daily Pilot</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <span class="eyebrow">DAILY PILOT</span>
+        <h1>微信消息</h1>
+      </div>
+      <div class="top-actions">
+        <button
+          id="new-messages"
+          class="secondary"
+          type="button"
+          hidden
+        ></button
+        ><span id="status" role="status" aria-live="polite">正在读取消息</span
+        ><button id="refresh" class="secondary" type="button">刷新</button>
+      </div>
+    </header>
+    <main>
+      <div
+        id="notice"
+        class="notice"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+      <section class="toolbar" aria-label="选择日期和筛选消息">
+        <div class="date-control">
+          <button
+            id="previous"
+            class="icon-button"
+            type="button"
+            aria-label="前一天"
+          >
+            ‹</button
+          ><label for="date">查看日期</label
+          ><input id="date" type="date" /><button
+            id="next"
+            class="icon-button"
+            type="button"
+            aria-label="后一天"
+          >
+            ›</button
+          ><button id="today" class="secondary" type="button">今天</button>
+        </div>
+        <label class="search-label"
+          ><span class="sr-only">搜索会话或消息</span
+          ><input id="search" type="search" placeholder="搜索会话或消息"
+        /></label>
+      </section>
+      <section class="files-section">
+        <div>
+          <h2>附件与已保存的图片</h2>
+          <p>附件按所选日期的月份查看。</p>
+        </div>
+        <button
+          id="files-toggle"
+          class="secondary"
+          type="button"
+          aria-expanded="false"
+        >
+          查看附件
+        </button>
+        <div id="files" class="files" hidden></div>
+      </section>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="会话列表">
+          <div class="section-heading">
+            <h2>会话</h2>
+            <span id="chat-count"></span>
+          </div>
+          <div id="chats" class="chat-list"></div>
+        </aside>
+        <section class="conversation" aria-label="消息内容">
+          <div class="conversation-heading">
+            <div>
+              <h2 id="conversation-title">全部会话</h2>
+              <p id="conversation-subtitle"></p>
+            </div>
+          </div>
+          <div id="messages" class="messages">
+            <p class="empty">正在读取消息…</p>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

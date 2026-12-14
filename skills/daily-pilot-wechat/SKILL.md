@@ -28,6 +28,7 @@ description: 只读提取并整理 Windows PC 微信 4.x 本地聊天记录（�
 
 | 目的 | 命令 |
 |---|---|
+| 打开 Windows 的微信消息页 | `daily-pilot wechat inbox --json` |
 | 检测微信版本、数据目录与依赖 | `daily-pilot wechat detect --json` |
 | 提取/刷新微信 4.x 密钥（DPAPI 加密保存） | `daily-pilot wechat setup --json`（强刷加 `--force`） |
 | 10 秒闭环验收（只查文件传输助手） | `daily-pilot wechat smoke --json` |
@@ -36,6 +37,11 @@ description: 只读提取并整理 Windows PC 微信 4.x 本地聊天记录（�
 | 只查某个人或某个群 | `daily-pilot wechat pull --hours 72 --chat "张三" --json` |
 
 拉取会把时间窗里每个会话的消息全部读出来（不截断）。远程模式按 `--date` 拉的就是那一天；整天聊天很多、Windows 那边读得慢时，把 `wechat.remote_timeout`（秒，默认 600）调大：`daily-pilot setup set wechat.remote_timeout=1200`。整理用的当天材料包放不下全部聊天时，每个会话保留开头和结尾，中间写明省略了几条，原文仍在当天的微信记录里。
+
+## 查看下载好的附件和原图
+
+在 Windows 打开消息页，查看对应消息或打开「查看附件」按月找已下载文件。图片在电脑微信里打开大图后，可在预览器点击「保存」，使用页面显示的保存目录。刷新后可在「已保存的图片」里打开。如果电脑微信只载入了缩略图，先在微信里确认能否打开原图。
+用户要某条消息的图片或附件时，能控制他的 Windows 桌面就用电脑微信定位原消息，代他点「保存」或下载，再回到消息页核对文件。仅在当前助手无法操作该桌面时，请用户在预览器保存。
 
 ## 整理与写回知识库
 

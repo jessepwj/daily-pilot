@@ -359,6 +359,9 @@ def build_parser() -> argparse.ArgumentParser:
     wx_pull.add_argument("--hours", type=int, default=24)
     wx_pull.add_argument("--date", default="")
     wx_pull.add_argument("--chat", default="")
+    wx_inbox = wx_sub.add_parser("inbox", help="在浏览器里打开本机微信消息和附件")
+    wx_inbox.add_argument("--first-run", action="store_true", help="首次设置时自动展示一次")
+    wx_inbox.add_argument("--saved-dir", default="", help="从微信预览窗口保存原图的目录")
 
     # --- audio ---
     sp_audio = sub.add_parser("audio", help="轻量语音切段与转写（默认 MiniMax API）")
@@ -718,6 +721,10 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(smoke_test_filehelper(hours=args.hours), as_json)
         if args.wechat_cmd == "pull":
             return _emit(pull_wechat(hours=args.hours, chat_filter=args.chat, date_str=args.date), as_json)
+        if args.wechat_cmd == "inbox":
+            from daily_pilot.wechat.inbox import open_inbox
+
+            return _emit(open_inbox(first_run=args.first_run, saved_dir=args.saved_dir), as_json)
 
     if args.cmd == "audio":
         if args.audio_cmd == "transcribe":

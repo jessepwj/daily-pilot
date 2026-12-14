@@ -86,6 +86,7 @@ daily-pilot verify --module wechat --json
 - 提示缺组件时运行返回里给的安装命令（`pip install -r requirements-wechat.txt`）再试。
 - 需要电脑微信处于登录状态。没登录就请用户登录一下再继续。
 - 验证时最近没有消息：请他在微信里给「文件传输助手」随便发一句再试。
+- 验证通过后运行 `daily-pilot wechat inbox --first-run --json`，首次在浏览器打开「微信消息」。请用户看一眼，告诉他以后也可以随时叫你打开。有新收到的消息时，页面会提示。
 
 对用户说：「第 3 步好了，电脑微信接上了。只是读，不会替你发消息，也不会改任何聊天记录。」
 
