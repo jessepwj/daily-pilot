@@ -398,3 +398,22 @@ def test_the_engine_default_config_matches_the_product_default() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.DEFAULTS["phone"]["mirror"] == mirror.DEFAULTS
+
+
+def test_phone_setup_brings_up_the_mirror_and_a_failure_does_not_stop_the_setup(box, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot import cli
+
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "ensure_adb", lambda auto_download=True: {"ok": True, "adb": "adb"})
+    monkeypatch.setattr(cli, "install_apk", lambda **kw: calls.append("install") or {"ok": True, "installed": True})
+    monkeypatch.setattr(cli, "resolve_target_serial", lambda s=None: {"ok": True, "serial": SERIAL})
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)
+    monkeypatch.setattr(mirror, "install_scrcpy", lambda *a, **k: calls.append("install_scrcpy") or {"ok": False, "code": "ERR_MIRROR_DOWNLOAD"})
+    mirror.reset()
+    out = run_cli(["phone", "setup"], capsys)
+    assert out["ok"] is True and calls == ["install_scrcpy", "install"]  # the app was installed regardless
+    assert out["mirror"]["status"] == "unavailable"
+    monkeypatch.setattr(mirror, "note", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    calls.clear()
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
+    assert run_cli(["phone", "setup"], capsys)["ok"] is True and calls == ["install"]
