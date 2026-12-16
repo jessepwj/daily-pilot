@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "daily-pilot"
 dynamic = ["version"]
-description = "AI-assisted Android phone control, local WeChat record reader, and lightweight daily life recorder"
+description = "Build your personal ontology: an AI-installable daily recorder that turns your Android phone, WeChat and PC into a local Obsidian-compatible knowledge base and a daily comic recap"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

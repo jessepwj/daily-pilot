@@ -14,9 +14,9 @@
    00:00–08:00 不发（本人在睡觉，对方会话有问题也没人答；时段见 quiet.alerts），留到早上 08:33 的定时任务（schedule.dispatch.run_at）或中午整理时发。
    没配会话转告（bridge.organizer_session 为空，新用户缺省）：转告不发，队列里留着。
 2. AI 代办（账本里 owner=AI 的条目，比如替本人给某人发微信跟进；做法是发消息，旧数据叫微信跟进）：日期到了（remind_on ≤ 今天；when=下午 的 13 点后、上午 的 9 点后）、今天还没交过，
-   就用 claude_send 交给「个人记录整理」会话，由它起子智能体去办（本人 10-15：「到时候看你整理的时候顺带启动一个子智能体去操作」）；
+   就用 claude_send 交给「个人记录整理」会话按授权办理；
    交不过去（会话不在，或没配 bridge.organizer_session）就把草稿通知本人（走 notifier），请他自己发。每次交接在条目 history 记一笔（mode=dispatch），同一天不重复交。
-   AI 代办开着（skel/agent_todo.py，2026-10-20）：做法是 查资料 / 起草 / 准备 / 提醒 的条目（不对外）不走这里，由负责这一轮的会话用 agent_todo.py list 找到、起子智能体办；
+   AI 代办开着（skel/agent_todo.py，2026-10-20）：做法是 查资料 / 起草 / 准备 / 提醒 的条目（不对外）不走这里，由负责这一轮的会话用 agent_todo.py list 找到并办理；
    发消息的渠道不是微信（没有自动发送的办法）：把草稿通知本人，请他自己发，条目关掉。对外的发消息一定是本人点了同意才会有这样的条目（skel/learn.py 排的）。
 """
 import argparse
@@ -46,7 +46,7 @@ import portable  # noqa: E402  跨平台小工具（临时目录、文件锁）
 QUEUE = os.environ.get("SKEL_DISPATCH_QUEUE") or os.path.join(core.understand_root(), "_dispatch", "queue.jsonl")   # 测试可换路径
 ANSWERS = os.environ.get("SKEL_ANSWERS") or ""      # 反馈记录（answers.jsonl）；不给就用真的（tl/status.answers_path），测试可换
 PC_RAW = os.path.join(os.path.dirname(core.TL_ROOT), "电脑", "原料")
-ORGANIZER = prconfig.get("bridge.organizer_session")            # 起子智能体去办 AI 代办的会话（claude_send 认「原名」「原名⏰…」）；空 = 没配会话转告
+ORGANIZER = prconfig.get("bridge.organizer_session")            # 负责 AI 代办的会话（claude_send 认「原名」「原名⏰…」）；空 = 没配会话转告
 FROM = prconfig.get("bridge.from_name")
 CLAUDE_SEND = prconfig.path("bridge.claude_send")               # 空 = 没有
 CODEX_THREAD = prconfig.path("bridge.codex_thread")
@@ -258,7 +258,7 @@ def hand_over(dry=False):
                 continue
             msg = action_text(x)
             ok, res = (True, "dry-run") if dry else send_claude(ORGANIZER, msg)
-            note = "交给整理会话起子智能体去办" if ok else "整理会话不在（或没配会话转告），把草稿通知本人"
+            note = "交给整理会话按授权办理" if ok else "整理会话不在（或没配会话转告），把草稿通知本人"
             if not ok and not dry:
                 a = x.get("action") or {}
                 feishu(f"【个人记录整理】今天该替你给「{a.get('to', '')}」发跟进，但没能自动发（整理会话不在或没配）。草稿：\n{a.get('message', '')}\n要发的话请你自己发一下。",

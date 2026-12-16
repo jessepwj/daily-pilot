@@ -18,7 +18,7 @@
   people     → 补进 时间线/people.json：只追加或补字段，不删不改已有的值；和已有的值对不上的写进 conflicts；找不到这个人就新建一张
   rules      → 追加进 skel/rules_learned.md，并同步追加到知识库《个人记录整理·内容标准》3.9 小节末尾（格式照已有的几条）
   tasks      → status=open 的新条目进待办账本（skel/ledger.py）；带 remind_on 的到那天才放给本人；owner=AI 的（替本人发微信跟进之类）带 action，
-               skel/dispatch.py 到期交给整理会话起子智能体去办（微信跟进的日期落在周末挪到下周一）
+               skel/dispatch.py 到期交给整理会话办理（微信跟进的日期落在周末挪到下周一）
   relay      → 本人回答、拍板了别的 AI 会话在等的事（或说「你自己决定」）：排进 理解/_dispatch/queue.jsonl，skel/dispatch.py 用 claude_send / codex_thread 发过去
   ledger     → 反馈里说某件挂着的事办了（done）、不用办了（dropped）、在等谁（waiting，可带 who）、有进展（progress）、交给 AI 去办（assign_ai，带 what 和本人逐字原话；
                条目 owner 改成 AI，进 agent_todo list 第一类，见 ledger.learn_apply）：按 ledger_id 或文字找到账本里的条目，

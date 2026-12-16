@@ -6,7 +6,7 @@
   edit 只拿精简结果。要和 edit 一起开才有用（单独开 judge 不开 edit，研判不跑）；false = 提示词、材料、产出、飞书和没有这个功能时逐字一样。
   它不进 load() 的返回（load() 只有 edit、learn 两个键），也不算进 any_on()：常识和规矩只看 edit、learn；读它用 on("judge") 或 judge_on()（要 edit 也开着）。
 - agent_todo（2026-10-20 加）：AI 替本人把待办办掉（skel/agent_todo.py）。研判多定一个 owner（本人 / AI / 对方 / 无），ai_action 扩成查资料、起草、准备、提醒、发消息几类；
-  不对外的由负责这一轮的会话起子智能体办，对外的本人点同意才发。要和 judge、edit 一起开才有用（研判是它的源头），读它用 agent_todo_on()；
+  不对外的由负责这一轮的会话办理，对外的本人点同意才发。要和 judge、edit 一起开才有用（研判是它的源头），读它用 agent_todo_on()；
   false（或文件里没有这个键）= 研判提示词、材料、产出、飞书、网页和没有这个功能时逐字一样。同样不进 load() 的返回，也不算进 any_on()。
 - selfcheck（2026-10-20 加）：compose 之后、judge 和 edit 之前多一步「问之前先查」（sonnet，带只读工具，prompts/selfcheck.md，skel/selfcheck.py）：
   成稿里所有「要问本人的问题」和「要本人回答或选择的待办」，先去原料、知识库、待办账本、本人以前的回答里逐条查；查到的（found）和推得出的（inferred）不再作为问题，

@@ -558,6 +558,87 @@ def test_chat_notices_say_who_wrote_and_step_aside_for_the_real_chat_records(iso
     assert build_parser().parse_args(["phone", "privacy", "set", "--chat-preview", "off"]).chat_preview == "off"
     assert build_parser().parse_args(["phone", "setup", "--chat-preview", "off"]).chat_preview == "off"   # said before installing: count only from the start
     assert build_parser().parse_args(["phone", "setup"]).chat_preview is None
+    assert build_parser().parse_args(["phone", "setup"]).recording is None   # not given: on for a fresh install only
+    assert build_parser().parse_args(["phone", "setup", "--recording", "off"]).recording == "off"
+
+
+def test_phone_setup_default_night_quiet_stops_everywhere_not_only_at_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's own default is "stop at night only when at home", which never stops when no home is set.
+    `phone setup` promises "23:00-07:00 not recorded", so it has to ask for the unconditional kind."""
+    from daily_pilot.phone import bridge, companion
+    from daily_pilot.record import retention
+
+    seen: dict = {"rec": [], "privacy": None}
+    ok_proc = type("P", (), {"returncode": 0, "stdout": "Success", "stderr": ""})()
+    monkeypatch.setattr(companion, "resolve_target_serial", lambda s=None: {"ok": True, "serial": "S1"})
+    monkeypatch.setattr(companion, "probe_device_info", lambda s: {"brand_key": "generic"})
+    monkeypatch.setattr(companion, "find_or_download_apk", lambda p=None: {"ok": True, "path": "x.apk"})
+    monkeypatch.setattr(companion, "run_adb", lambda *a, **k: ok_proc)
+    monkeypatch.setattr(companion, "grant_permissions", lambda **k: {"ok": True})
+    monkeypatch.setattr(bridge, "pair_bridge_via_adb", lambda **k: {"ok": True})
+    monkeypatch.setattr(retention, "sync_phone_cleanup_config", lambda **k: {"ok": True})
+    monkeypatch.setattr(companion, "rec_control", lambda action, **k: seen["rec"].append(action) or {"ok": True})
+    monkeypatch.setattr(companion, "ctl_call", lambda *a, **k: {"ok": True, "data": {"config": {}}})   # fresh install: nothing set yet
+    monkeypatch.setattr(companion, "configure_privacy", lambda **k: seen.update(privacy=k) or {"ok": True})
+    monkeypatch.setattr(companion, "update_state", lambda **k: None)
+    monkeypatch.setattr(companion, "installed_app_version", lambda s: "test")
+    phone_has_app: dict = {"v": False}   # asked before the install: False = not there yet, True = there, None = could not ask
+    monkeypatch.setattr(companion, "app_on_phone", lambda s: phone_has_app["v"])
+
+    # `phone setup` with no --recording on a phone that never had the app: recording on, quiet 23:00-07:00 everywhere
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert res["ok"] and seen["rec"] == ["on"] and "warning" not in res
+    assert seen["privacy"]["night_range"] == "23:00-07:00" and seen["privacy"]["night_home_only"] is False
+
+    # the same command again once the app is there (repairing a connection): whatever the user chose stays
+    seen.update(rec=[], privacy=None)
+    phone_has_app["v"] = True
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert res["ok"] and seen["rec"] == [] and seen["privacy"] is None and "recording" not in res and "warning" not in res
+
+    # adb could not answer "is it installed?": a hiccup is not a first install, so nothing is switched on, and it is said
+    phone_has_app["v"] = None
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert res["ok"] and seen["rec"] == [] and seen["privacy"] is None and "没有改动录音设置" in res["warning"]
+
+    # a night quiet the user already set is not overwritten
+    phone_has_app["v"] = False
+    monkeypatch.setattr(companion, "ctl_call", lambda *a, **k: {"ok": True, "data": {"config": {"mod_rec_cfg": {"night_enabled": False}}}})
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert seen["rec"] == ["on"] and seen["privacy"] is None
+    monkeypatch.setattr(companion, "ctl_call", lambda *a, **k: {"ok": True, "data": {"config": {}}})
+
+    # recording did not switch on / the quiet hours did not get written: the install still stands, but it says so
+    seen.update(rec=[], privacy=None)
+    monkeypatch.setattr(companion, "rec_control", lambda action, **k: seen["rec"].append(action) or {"ok": False, "error": "x"})
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert res["ok"] and "全天录音或夜间" in res["warning"]
+    monkeypatch.setattr(companion, "rec_control", lambda action, **k: seen["rec"].append(action) or {"ok": True})
+    monkeypatch.setattr(companion, "configure_privacy", lambda **k: {"ok": False, "error": "x"})
+    res = companion.install_apk(serial="S1", recording_on_fresh=True)
+    assert res["ok"] and "全天录音或夜间" in res["warning"]
+    monkeypatch.setattr(companion, "configure_privacy", lambda **k: seen.update(privacy=k) or {"ok": True})
+    seen.update(rec=[], privacy=None)
+
+    # said out loud: --recording on / off are followed either way
+    res = companion.install_apk(serial="S1", enable_recording=True)
+    assert seen["rec"] == ["on"] and seen["privacy"]["night_home_only"] is False
+    seen.update(rec=[], privacy=None)
+    res = companion.install_apk(serial="S1", enable_recording=False)
+    assert res["ok"] and seen["rec"] == ["off"] and seen["privacy"] is None
+
+
+def test_phone_setup_command_hands_the_recording_choice_to_the_installer(monkeypatch: pytest.MonkeyPatch, isolated_home: Path) -> None:
+    from daily_pilot import cli
+
+    got: list[dict] = []
+    monkeypatch.setattr(cli, "ensure_adb", lambda auto_download=False: {"ok": True})
+    monkeypatch.setattr(cli, "install_apk", lambda **k: got.append(k) or {"ok": True})
+    monkeypatch.setattr(cli, "_emit", lambda result, as_json, **k: 0)
+    for argv in (["phone", "setup"], ["phone", "setup", "--recording", "on"], ["phone", "setup", "--recording", "off"]):
+        assert cli.main(argv) == 0
+    # nothing said: on for a first install only; said out loud: exactly that, whether or not the app was there
+    assert [(k["enable_recording"], k["recording_on_fresh"]) for k in got] == [(None, True), (True, False), (False, False)]
 
 
 def test_packer_reads_what_the_phone_app_really_writes(isolated_home: Path, tmp_path: Path) -> None:

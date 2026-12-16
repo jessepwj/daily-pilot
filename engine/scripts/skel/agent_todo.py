@@ -6,8 +6,7 @@
 
   python3 skel/agent_todo.py list [--day 日期] [--json]
       列出：① AI 该做、还没做的不对外事项（编号、哪件待办、kind 和参数、建议用什么模型的子智能体）；② 对外的、在等本人同意的；③ 已同意、等到期由 dispatch 发的。
-      负责这一轮的会话（「个人记录整理」）每轮发布后跑一次：① 里每条起一个子智能体去办（查资料和简单起草 haiku，要判断的起草和准备 sonnet），
-      子智能体做完自己检查、满意了再交，交时附上查了什么和证据。
+      发布后由整理会话直接办理第一类。分工有明显收益时可委派，建议模型仅供参考。做完自检并附证据。
   python3 skel/agent_todo.py done <编号> --file 结果文件 [--summary "一句话"] [--keep-open]
       把结果挂到账本条目上（字段 prepared：kind、summary、file、at；history 记一笔），结果文件复制到 <理解目录>/_agent_todo/<编号>.md。
       查资料办完这件事就了结了（status 变 done）；起草、准备办完，本人还要审、要用，条目还给本人继续挂着（owner 去掉）；--keep-open 让查资料也不关。
@@ -441,12 +440,12 @@ def render_list(doc):
     out.append(f"一、AI 该做、还没做的（不对外）：{len(doc['pending'])} 条" + ("" if doc["pending"] else "（没有）"))
     for p in doc["pending"]:
         args = "；".join(f"{k}={v}" for k, v in p["args"].items() if v)
-        out.append(f"  {p['id']}｜{p['kind']}｜建议 {p['model']} 子智能体｜{p['text']}")
+        out.append(f"  {p['id']}｜{p['kind']}｜若分工，建议 {p['model']} 子智能体，按实际能力选档｜{p['text']}")
         out.append(f"      参数：{args}" + ("　〔涉及钱、承诺、账号、上线发布或删除：只准备，不动手，不对外发〕" if p["owner_decides"] else ""))
         if p["kind"] == "代办":
             out.append("      〔本人亲口交给 AI 的，照他原话办：通知本人、公司内部的人（飞书）可以直接发，开头写明是 AI 助理代发；外部的人只备草稿等本人同意；不动钱，不替本人答应钱和新条件；不办发布、删除、账号安全〕")
         elif p["kind"] == "语音指令":
-            out.append("      〔录音关键词明确派发的任务：先按需补查同时段上下文（录音/照片/手机/电脑记录），再由你按当前环境灵活安排执行——长任务或需后续交互的优先新开独立会话，简单一次性任务可直接派子智能体；涉及花钱/对外发/删除/账号/上线发布只准备不动手〕")
+            out.append("      〔录音关键词明确派发的任务：先按需补查同时段上下文（录音/照片/手机/电脑记录），再由你按当前环境灵活安排执行——默认自己办，需后续交互可新开独立会话，有明确收益再委派；涉及花钱/对外发/删除/账号/上线发布只准备不动手〕")
         out.append(f"      办完：python3 skel/agent_todo.py done {p['id']} --file 结果文件 --summary \"一句话\"　没办成：fail {p['id']} --note \"原因\"")
     out.append(f"二、对外的、在等本人同意：{len(doc['awaiting'])} 条" + ("（AI 不会自己发；本人在网页点「同意建议」或飞书回「N 同意」后才排上）" if doc["awaiting"] else "（没有）"))
     for r in doc["awaiting"]:
