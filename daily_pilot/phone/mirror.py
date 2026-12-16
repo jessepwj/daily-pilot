@@ -22,6 +22,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -222,8 +223,9 @@ def _serial_in_command(tokens: list[str], serial: str) -> bool:
     return False
 
 
-def _find_existing(serial: str) -> int:
-    """pid of a scrcpy window for this phone that was started by someone else (POSIX only), else 0."""
+def _find_existing(serial: str, exclude: int = 0) -> int:
+    """pid of a scrcpy window for this phone that was started by someone else (POSIX only), else 0.
+    `exclude` is a window this module has just closed: while it is still on its way out it must not be taken for one."""
     if os.name == "nt":
         return 0
     try:
@@ -236,7 +238,7 @@ def _find_existing(serial: str) -> int:
         if len(parts) < 3 or not parts[0].isdigit() or parts[1].startswith("Z"):
             continue
         pid, tokens = int(parts[0]), parts[2].split()
-        if pid == me or "--version" in tokens or not any(Path(t).name.startswith("scrcpy") for t in tokens[:2]):
+        if pid in (me, exclude) or "--version" in tokens or not any(Path(t).name.startswith("scrcpy") for t in tokens[:2]):
             continue
         if _serial_in_command(tokens, serial):
             return pid
@@ -244,29 +246,40 @@ def _find_existing(serial: str) -> int:
 
 
 def _terminate(pid: int, wait: float = 1.5) -> bool:
-    """Ask a scrcpy to quit (it then removes its port forwarding on the phone); kill it if it will not."""
+    """Close a scrcpy this module started, leaving nothing behind on the phone.
+
+    scrcpy keeps an `adb shell` child that holds its server on the phone, and a scrcpy whose window shows a still
+    picture does not notice a signal sent to it alone (it sleeps until the next frame). So the signal goes to its
+    whole process group: the child ends, the phone side stops with it, and scrcpy then leaves by itself. Killing
+    scrcpy alone would orphan that child and leave the server running on the phone."""
     if not _pid_is_scrcpy(pid):
         return True
+    group = False
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, timeout=8)
         else:
-            os.kill(pid, 15)
+            group = os.getpgid(pid) == pid  # `_spawn` makes scrcpy the leader of its own group; never signal anyone else's
+            (os.killpg if group else os.kill)(pid, signal.SIGTERM)
     except Exception:
         pass
     end = time.time() + wait
     while time.time() < end:
         if not _pid_is_scrcpy(pid):
             return True
-        time.sleep(0.1)
+        time.sleep(0.05)
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=8)
         else:
-            os.kill(pid, 9)
+            (os.killpg if group else os.kill)(pid, signal.SIGKILL)
     except Exception:
         pass
-    time.sleep(0.2)
+    end = time.time() + 1.0
+    while time.time() < end:
+        if not _pid_is_scrcpy(pid):
+            return True
+        time.sleep(0.05)
     return not _pid_is_scrcpy(pid)
 
 
@@ -446,11 +459,11 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     st = _read_json(path)
     now = time.time()
     pid = _int_or(st.get("pid"), 0) or 0
-    reconfigured = False
+    reconfigured, replaced = False, 0
     if pid and _pid_is_scrcpy(pid) and not st.get("adopted") and bool(st.get("controls")) != bool(s["allow_control"]):
         # the "operate from the computer" switch changed since this window opened: close it, it comes back with the new setting
         _terminate(pid)
-        pid, reconfigured = 0, True
+        replaced, pid, reconfigured = pid, 0, True
     if pid and _pid_is_scrcpy(pid):
         st["last_activity"] = now
         try:
@@ -477,7 +490,7 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
 
-    other = _find_existing(serial)
+    other = _find_existing(serial, exclude=replaced)
     if other and other != pid:
         st.update(serial=serial, pid=other, adopted=True, last_activity=now)
         _write_json(path, st)

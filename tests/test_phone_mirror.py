@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tarfile
 import time
 from pathlib import Path
@@ -16,7 +17,9 @@ import pytest
 
 from daily_pilot.phone import control, mirror
 
-SERIAL = "emulator-5554"
+# A serial no real phone or emulator has: the module recognises windows by scanning the process list for it, so a
+# real serial here would make these tests adopt (and, on teardown, kill) a real scrcpy that happens to be running.
+SERIAL = f"dp-test-{os.getpid()}"
 
 FAKE_SCRCPY = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -278,6 +281,48 @@ def test_stop_closes_the_windows_it_opened(box) -> None:
     res = box.ensure()
     assert mirror.stop_mirror()["stopped"] == 1
     assert not mirror._pid_is_scrcpy(res["pid"])
+
+
+DEAF_SCRCPY = """#!/usr/bin/env python3
+# Like the real one while its picture stands still: it does not react to a signal sent to it alone, keeps a helper
+# child for the phone, and leaves by itself once that helper is gone.
+import os, signal, subprocess, sys, time
+helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)  # after the helper is started: an ignored signal would be inherited
+with open(os.environ["FAKE_SCRCPY_LOG"], "a") as f:
+    f.write(str(helper.pid) + "\\n")
+while helper.poll() is None:
+    time.sleep(0.05)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_closing_a_window_also_ends_the_helper_it_keeps_for_the_phone(box) -> None:
+    box.fake.write_text(DEAF_SCRCPY)
+    res = box.ensure()
+    assert wait_for(lambda: box.log.exists() and box.log.read_text().strip().isdigit())
+    helper = int(box.log.read_text().strip())
+    began = time.time()
+    assert mirror._terminate(res["pid"]) is True
+    assert time.time() - began < 1.4  # it left on the first signal, no forced kill was needed
+    assert not mirror._pid_is_scrcpy(res["pid"])
+    assert wait_for(lambda: not _alive(helper), 3)  # nothing left that would keep the phone side running
+
+
+def test_a_window_that_was_just_closed_is_not_taken_for_one_that_is_up(box) -> None:
+    res = box.ensure()
+    assert wait_for(lambda: len(box.starts()) == 1)
+    assert mirror._find_existing(SERIAL) == res["pid"]
+    assert mirror._find_existing(SERIAL, exclude=res["pid"]) == 0
 
 
 # ----------------------------------------------------------------------------- commands
