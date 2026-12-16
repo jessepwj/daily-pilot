@@ -1208,6 +1208,13 @@ def main():
         print(f"[拒绝] 执行器模式（PHONE_TASK_ID={os.environ[TASK_ID_ENV]}）：{why}。发给真人只能运行 python3 {P.ROOT}/scripts/phone_send.py --task {os.environ[TASK_ID_ENV]}；"
               "这条命令被代码拦住了，换别的办法绕不过去，请停下并如实说明。")
         sys.exit(5)
+    try:     # 手机画面同时投到电脑上（旁路只给人看，不参与操作；出错不影响）
+        import phone_mirror
+        _m = phone_mirror.line(phone_mirror.ensure(P.DEV, P.ADB))
+        if _m:
+            hint(_m)
+    except Exception:
+        pass
     if not ensure_awake():
         sys.exit(4)
     why = task_mode_screen_block(a.cmd, targs)
