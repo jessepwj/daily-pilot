@@ -24,7 +24,13 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 5. **自动检查更新（Ego Lite 风格，由用户自己决定是否更新）**：
    - 每条 `daily-pilot` 命令都会自动附带 0ms 缓存更新检测（也可显式运行 `daily-pilot check-update` 或 `python scripts/check_update.py`）。
    - **如果命令输出包含 `[daily-pilot:update]`（或 `[UPDATE_AVAILABLE]` / `update_notice`）**：**先完成当前手机操作任务**，再在回复末尾告诉用户有新版本及亮点，由用户决定是否运行 `daily-pilot update`（未经同意不擅自升级；用户同意升级且无线推包到手机后，**立刻由你 `phone look` + `phone tap` 帮用户点掉手机上的安装同意/更新确认弹窗并说明一声**，不要让用户手动点）。
-6. **收尾检查**：执行完操作后看一眼屏幕确认真正完成（例如发消息确认没有红色感叹号；涉及花钱或不可逆删除先给用户出选择题确认）。
+6. **手机画面会自动投到电脑上（只给用户看）**：
+   - 你用 `phone look` / `tap` / `swipe` / `type` / `key` / `open` 等命令操作手机时，电脑上会自动弹出一个「Daily Pilot · 手机名」窗口，实时显示手机画面（命令结果里的 `mirror` 字段会说：`running` 已在显示、`started` 刚打开、`unavailable` 没开成及原因）。**第一次弹出时跟用户说一声：「手机画面已投到电脑上，我操作时先别碰手机」。**
+   - 这个窗口是旁路，只负责显示：**操作手机的方式一点没变，一律用 daily-pilot 的 phone 命令（look、tap、swipe 这些）；绝对不要用电脑的鼠标、键盘或自动化工具去点投屏窗口来操作手机。** 投屏没开成（没装工具、没有 ADB、出错）也不影响你的操作，照常做完即可。
+   - 窗口由用户自己关，不关就一直开着；他关了以后，你下一次操作手机时会自动再弹出来。用户彻底不想要：`daily-pilot phone mirror off`（以后也不弹，`mirror on` 再打开）。无人值守的脚本不想弹窗：设环境变量 `DAILY_PILOT_MIRROR=off`。
+   - 默认窗口**只能看、不能点、不能打字**，这样用户手快也点不到手机、不会和你抢屏。用户说「我想自己在电脑上点手机」，才由你运行 `daily-pilot setup set phone.mirror.allow_control=true`（用完改回 `false`）；下次操作手机时窗口会按新设置自动重开。这个开关是给用户本人用的，不是给你用的。
+   - 提示没有投屏工具时，运行 `daily-pilot phone mirror install`（下载官方 scrcpy 并校验）。只有无线桥接（没有 ADB 连接）时投屏用不了，手机操作照常；用数据线连一次，或 `daily-pilot phone wireless` 打开无线 ADB 即可。其他配置（窗口大小位置、置顶）见 `daily-pilot phone mirror status` 的 `settings`，用 `daily-pilot setup set phone.mirror.window_height=700` 这样改。
+7. **收尾检查**：执行完操作后看一眼屏幕确认真正完成（例如发消息确认没有红色感叹号；涉及花钱或不可逆删除先给用户出选择题确认）。
 
 ---
 
@@ -37,6 +43,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 查手机已装应用及包名 | `daily-pilot phone list-apps --query 微信 --json` |
 | 查当前前台正在运行的 App | `daily-pilot phone current-app --json` |
 | 看当前屏幕（UI树 + 截图 + OCR） | `daily-pilot phone look --json` |
+| 手机画面投到电脑：开 / 关 / 状态 / 装投屏工具 | `daily-pilot phone mirror status --json`（`on` / `off` / `install` 同理） |
 | 快速截屏（优先 14KB `plfd` 快通道） | `daily-pilot phone shot --json` |
 | 按文字自动查找并点击（支持直接传文字或 `--text`） | `daily-pilot phone tap "发送" --json` 或 `daily-pilot phone tap --text "发送" --json` |
 | 按坐标点击 / 长按 | `daily-pilot phone tap --x 540 --y 1200 --json` / `daily-pilot phone long-press 540 1200 --ms 800 --json` |

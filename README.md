@@ -75,7 +75,7 @@ daily-pilot story demo --open                                    # 先看示例�
 
 **越用越懂你。** 你说过「多写孩子的事」「工作细节少写」，它会记住，以后每天都照着来。
 
-**AI 能帮你操作手机。** 连上以后，可以让它替你在手机上点一点、查个东西、发条消息。
+**AI 能帮你操作手机。** 连上以后，可以让它替你在手机上点一点、查个东西、发条消息。它一动手，你的电脑上就会弹出一个窗口，实时显示手机画面，看得见它点了什么；窗口只能看、不能点，你自己关就行（用 [scrcpy](https://github.com/Genymobile/scrcpy) 显示，第一次由 AI 帮你装好）。
 
 **画错了就说一句。** 每天那一篇的最后都有「说一句」：哪里画错了、漏了什么、以后想怎么画，打一句或者用输入法说一句就行，下一次整理会照着改。
 
@@ -150,7 +150,8 @@ daily-pilot record todos [--done|--drop|--wait|--open|--undo 编号或几个字]
 daily-pilot record prefs [--add "多写孩子的事"]   # 这个人对整理的要求
 daily-pilot vault query "关键词"         # 搜记录
 daily-pilot phone look                  # 看手机屏幕
-daily-pilot phone tap "发送"            # 在手机上点
+daily-pilot phone tap "发送"            # 在手机上点（电脑上会同时出现手机画面）
+daily-pilot phone mirror [on|off|status|install]   # 手机画面投到电脑：开 / 关 / 看状态 / 装投屏工具
 daily-pilot wechat pull --hours 24      # 读最近 24 小时的微信（仅 Windows）
 daily-pilot update                      # 更新程序、使用说明和手机 App
 ```
