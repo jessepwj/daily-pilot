@@ -243,7 +243,7 @@ def _find_existing(serial: str) -> int:
     return 0
 
 
-def _terminate(pid: int, wait: float = 4.0) -> bool:
+def _terminate(pid: int, wait: float = 1.5) -> bool:
     """Ask a scrcpy to quit (it then removes its port forwarding on the phone); kill it if it will not."""
     if not _pid_is_scrcpy(pid):
         return True
