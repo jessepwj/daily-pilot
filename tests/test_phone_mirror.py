@@ -1,0 +1,400 @@
+"""The phone's screen is shown on the computer while an AI operates it (scrcpy). It is a side channel: it never
+controls the phone, never slows an operation down, and whatever goes wrong with it is only reported."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import tarfile
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from daily_pilot.phone import control, mirror
+
+SERIAL = "emulator-5554"
+
+FAKE_SCRCPY = """#!/usr/bin/env python3
+import json, os, sys, time
+log = os.environ["FAKE_SCRCPY_LOG"]
+with open(log, "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "adb": os.environ.get("ADB", ""), "sdl": os.environ.get("SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "")}) + "\\n")
+if os.environ.get("FAKE_SCRCPY_FAIL"):
+    print("ERROR: Could not find any ADB device")
+    sys.exit(1)
+time.sleep(120)
+"""
+
+
+@pytest.fixture()
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "dp_home"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(home))
+    monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
+    monkeypatch.delenv(mirror.ENV_SWITCH, raising=False)
+    monkeypatch.delenv("FAKE_SCRCPY_FAIL", raising=False)
+    fake = tmp_path / "bin" / "scrcpy"
+    fake.parent.mkdir()
+    fake.write_text(FAKE_SCRCPY)
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "starts.jsonl"
+    monkeypatch.setenv("FAKE_SCRCPY_LOG", str(log))
+    monkeypatch.setattr(mirror.shutil, "which", lambda name, *a, **k: None)  # no scrcpy on PATH unless a test says so
+    mirror.reset()
+    mirror._CHILDREN.clear()
+
+    class Box:
+        pass
+
+    b = Box()
+    b.home, b.fake, b.log = home, fake, log
+    b.override = {"scrcpy_path": str(fake)}
+    b.starts = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    b.ensure = lambda **kw: mirror.ensure_mirror(SERIAL, settings_override={**b.override, **kw.pop("override", {})}, adb="/usr/bin/true", **kw)
+    yield b
+    mirror.stop_mirror()
+    for _ in range(5):  # also anything a test left adopted
+        pid = mirror._find_existing(SERIAL)
+        if not pid:
+            break
+        os.kill(pid, 9)
+        wait_for(lambda: not mirror._pid_is_scrcpy(pid))
+    mirror.reset()
+
+
+def wait_for(cond, seconds: float = 5.0) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def kill_window(pid: int) -> None:
+    os.kill(pid, 9)
+    assert wait_for(lambda: not mirror._pid_is_scrcpy(pid))
+
+
+# ----------------------------------------------------------------------------- command line
+
+
+def test_default_window_is_read_only_silent_and_does_not_wake_the_phone() -> None:
+    cmd = mirror.build_command("scrcpy", "S1", "Daily Pilot · Phone", mirror.settings())
+    assert cmd[:5] == ["scrcpy", "--serial", "S1", "--window-title", "Daily Pilot · Phone"]
+    for flag in ("--no-control", "--no-audio", "--no-power-on", "--no-clipboard-autosync", "--always-on-top"):
+        assert flag in cmd
+    assert cmd[cmd.index("--window-height") + 1] == "800"
+    assert cmd[cmd.index("--window-x") + 1] == "30" and cmd[cmd.index("--window-y") + 1] == "70"
+
+
+def test_the_switch_that_lets_the_person_click_in_the_window_drops_no_control() -> None:
+    s = mirror.settings({"allow_control": True, "always_on_top": False, "window_height": 0, "window_x": None})
+    cmd = mirror.build_command("scrcpy", "S1", "t", s)
+    assert "--no-control" not in cmd and "--always-on-top" not in cmd and "--window-height" not in cmd and "--window-x" not in cmd
+    assert "--no-clipboard-autosync" in cmd  # still no clipboard sharing
+
+
+def test_settings_come_from_the_config_file_and_survive_a_broken_one(box) -> None:
+    box.home.mkdir(parents=True)
+    (box.home / "config.json").write_text(json.dumps({"phone": {"mirror": {"max_fps": "15", "window_x": "oops", "allow_control": "false"}}}))
+    s = mirror.settings()
+    assert s["max_fps"] == 15 and s["window_x"] is None and s["allow_control"] is False
+    (box.home / "config.json").write_text("{not json")
+    assert mirror.settings()["enabled"] is True
+
+
+def test_default_config_has_the_mirror_section_and_setup_set_can_change_it(box) -> None:
+    from daily_pilot.cli import main
+    from daily_pilot.config import default_config
+
+    assert default_config()["phone"]["mirror"] == mirror.DEFAULTS
+    assert main(["--json", "setup", "set", "phone.mirror.allow_control=true", "phone.mirror.window_height=700"]) == 0
+    s = mirror.settings()
+    assert s["allow_control"] is True and s["window_height"] == 700
+
+
+# ----------------------------------------------------------------------------- start, one window, reopen
+
+
+def test_first_operation_opens_the_window_without_waiting_and_later_ones_reuse_it(box) -> None:
+    t = time.perf_counter()
+    first = box.ensure()
+    assert first["status"] == "started" and first["pid"] > 0
+    assert time.perf_counter() - t < 1.0
+    assert wait_for(lambda: len(box.starts()) == 1)
+    start = box.starts()[0]
+    assert start["adb"] == "/usr/bin/true"  # scrcpy and Daily Pilot share one adb
+    assert "--no-control" in start["argv"] and start["argv"][0:2] == ["--serial", SERIAL]
+    assert start["sdl"] == "0"
+    times = []
+    for _ in range(5):
+        t = time.perf_counter()
+        res = box.ensure()
+        times.append(time.perf_counter() - t)
+        assert res["status"] == "running" and res["pid"] == first["pid"]
+    assert max(times) < 0.5  # "a few tens of milliseconds" with a wide margin for a slow test machine
+    time.sleep(0.3)
+    assert len(box.starts()) == 1
+    state = json.loads((box.home / "mirror" / f"{SERIAL}.json").read_text())
+    assert state["serial"] == SERIAL and state["pid"] == first["pid"] and state["started_at"] and state["last_activity"]
+
+
+def test_the_window_is_never_closed_by_the_program_and_only_the_person_closes_it(box) -> None:
+    first = box.ensure()
+    time.sleep(1.0)
+    assert box.ensure()["status"] == "running"  # nothing auto-closes it, however long it stays open
+    kill_window(first["pid"])  # the person closed the window
+    again = box.ensure()
+    assert again["status"] == "started" and again["reopened"] is True and again["pid"] != first["pid"]
+    assert "关" in again["message"]
+    assert box.ensure()["status"] == "running"
+    assert wait_for(lambda: len(box.starts()) == 2)
+
+
+def test_two_callers_at_once_still_open_one_window(box) -> None:
+    box.home.mkdir(parents=True, exist_ok=True)
+    lock = box.home / "mirror" / f"{SERIAL}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")  # another process is in the middle of starting it
+    assert box.ensure()["status"] == "starting"
+    assert box.starts() == []
+
+
+def test_a_window_started_by_someone_else_for_the_same_phone_is_not_duplicated(box, tmp_path: Path) -> None:
+    import subprocess
+
+    other = tmp_path / "other" / "scrcpy"
+    other.parent.mkdir()
+    other.write_text(FAKE_SCRCPY)
+    other.chmod(other.stat().st_mode | stat.S_IXUSR)
+    proc = subprocess.Popen([str(other), "--serial", SERIAL, "--no-audio"])
+    try:
+        assert wait_for(lambda: len(box.starts()) == 1)
+        res = box.ensure()
+        assert res["status"] == "running" and res["pid"] == proc.pid
+        time.sleep(0.3)
+        assert len(box.starts()) == 1
+        mirror.stop_mirror()  # closing "ours" must not close the other one
+        assert proc.poll() is None
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_changing_the_computer_control_switch_reopens_the_window_with_the_new_setting(box) -> None:
+    first = box.ensure()
+    assert wait_for(lambda: len(box.starts()) == 1)
+    res = box.ensure(override={"allow_control": True})
+    assert res["status"] == "started" and res["pid"] != first["pid"] and "开关" in res["message"]
+    assert wait_for(lambda: len(box.starts()) == 2)
+    assert "--no-control" not in box.starts()[1]["argv"]
+    assert box.ensure(override={"allow_control": True})["status"] == "running"
+
+
+# ----------------------------------------------------------------------------- never in the way of the phone operation
+
+
+def test_without_scrcpy_the_result_says_how_to_fix_and_nothing_is_downloaded(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "install_scrcpy", lambda *a, **k: pytest.fail("must not download during an operation"))
+    res = mirror.ensure_mirror(SERIAL, settings_override={"scrcpy_path": ""}, adb="/usr/bin/true")
+    assert res["status"] == "unavailable" and res["code"] == "ERR_NO_SCRCPY"
+    assert "phone mirror install" in res["fix"]
+
+
+def test_without_adb_only_the_bridge_is_used_and_the_operation_goes_on(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": False, "code": "ERR_NO_ADB"})
+    from daily_pilot.phone import bridge
+
+    monkeypatch.setattr(bridge, "bridge_tap", lambda **kw: {"ok": True, "action": "tap", "transport": "companion_bridge"})
+    mirror.reset()
+    res = control.tap_xy(1, 2)
+    assert res["ok"] is True  # the phone operation is untouched
+    note = mirror.last_result()
+    assert note and note["status"] == "unavailable" and note["code"] == "ERR_MIRROR_NEEDS_ADB"
+    assert box.starts() == []
+
+
+def test_a_broken_mirror_cannot_break_the_operation(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": SERIAL})
+    monkeypatch.setattr(control, "run_adb", lambda *a, **k: __import__("subprocess").CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(mirror, "_ensure", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    mirror.reset()
+    assert control.tap_xy(5, 6, serial=SERIAL)["ok"] is True
+    assert mirror.last_result()["status"] == "unavailable"
+    monkeypatch.setattr(mirror, "ensure_mirror", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("worse")))
+    mirror.reset()
+    assert control.tap_xy(5, 6, serial=SERIAL)["ok"] is True  # even a mirror that raises is swallowed at the call site
+
+
+def test_a_scrcpy_that_fails_to_start_is_reported_then_left_alone_for_a_while(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")
+    first = box.ensure()
+    assert first["status"] == "started"
+    assert wait_for(lambda: not mirror._pid_is_scrcpy(first["pid"]))
+    second = box.ensure()
+    assert second["status"] == "failed" and "ADB" in second["error"]
+    assert box.ensure()["status"] == "failed"
+    assert len(box.starts()) == 1  # no hot loop of restarts
+    monkeypatch.delenv("FAKE_SCRCPY_FAIL")
+    assert box.ensure(force=True)["status"] == "started"  # `phone mirror on` tries again at once
+
+
+def test_env_switch_and_config_switch_turn_it_off(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mirror.ENV_SWITCH, "off")
+    assert box.ensure()["status"] == "off"
+    monkeypatch.delenv(mirror.ENV_SWITCH)
+    assert box.ensure(override={"enabled": False})["status"] == "off"
+    time.sleep(0.2)
+    assert box.starts() == []
+
+
+def test_a_damaged_state_file_does_not_crash_and_is_replaced(box) -> None:
+    d = box.home / "mirror"
+    d.mkdir(parents=True)
+    (d / f"{SERIAL}.json").write_text("{{{ not json")
+    res = box.ensure()
+    assert res["status"] == "started"
+    json.loads((d / f"{SERIAL}.json").read_text())  # valid again
+    (d / f"{SERIAL}.json").write_text(json.dumps({"pid": "abc", "started_at": "x"}))
+    assert box.ensure()["status"] in ("started", "running", "failed")
+
+
+def test_one_command_asks_once_and_still_reports_that_it_opened_the_window(box) -> None:
+    mirror.reset()
+    a = mirror.note(SERIAL, settings_override=box.override, adb="/usr/bin/true")
+    b = mirror.note(SERIAL, settings_override=box.override, adb="/usr/bin/true")
+    assert a["status"] == "started" and b["status"] == "started"
+    assert mirror.last_result()["status"] == "started"
+    assert wait_for(lambda: len(box.starts()) == 1)
+
+
+def test_stop_closes_the_windows_it_opened(box) -> None:
+    res = box.ensure()
+    assert mirror.stop_mirror()["stopped"] == 1
+    assert not mirror._pid_is_scrcpy(res["pid"])
+
+
+# ----------------------------------------------------------------------------- commands
+
+
+def run_cli(args: list[str], capsys) -> dict[str, Any]:
+    from daily_pilot.cli import main
+
+    main(["--json", *args])
+    out = capsys.readouterr().out
+    return json.loads(out[: out.rindex("}") + 1][out.index("{"):])
+
+
+def test_phone_mirror_status_on_off(box, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
+    st = run_cli(["phone", "mirror", "status"], capsys)
+    assert st["ok"] and st["enabled"] and st["scrcpy"] == str(box.fake) and st["windows"] == []
+    off = run_cli(["phone", "mirror", "off"], capsys)
+    assert off["enabled"] is False
+    assert mirror.settings()["enabled"] is False
+    assert run_cli(["phone", "mirror", "status"], capsys)["enabled"] is False
+    monkeypatch.setattr("daily_pilot.cli.resolve_target_serial", lambda s=None: {"ok": True, "serial": SERIAL})
+    monkeypatch.setattr(mirror, "ensure_mirror", lambda serial, **k: {"status": "started", "serial": serial, "pid": 1})
+    on = run_cli(["phone", "mirror", "on"], capsys)
+    assert on["enabled"] is True and on["ok"] and on["mirror"]["status"] == "started"
+    assert mirror.settings()["enabled"] is True
+
+
+def test_screen_commands_carry_the_mirror_result(box, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": SERIAL})
+    monkeypatch.setattr(control, "run_adb", lambda *a, **k: __import__("subprocess").CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)
+    mirror.reset()
+    out = run_cli(["phone", "tap", "--x", "1", "--y", "2"], capsys)
+    assert out["ok"] is True and out["mirror"]["status"] == "unavailable" and out["mirror"]["code"] == "ERR_NO_SCRCPY"
+
+
+def test_doctor_says_yellow_not_red_when_scrcpy_is_missing(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)
+    info = mirror.doctor_info()
+    assert info["level"] == "yellow" and "phone mirror install" in info["fix"]
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
+    assert mirror.doctor_info()["level"] == "green"
+
+
+# ----------------------------------------------------------------------------- install
+
+
+def fake_release(tmp_path: Path, members: dict[str, bytes]) -> Path:
+    archive = tmp_path / "pkg.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            tf.addfile(info, io.BytesIO(data))
+    return archive
+
+
+def test_install_verifies_the_official_checksum_then_unpacks(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = mirror._exe()
+    archive = fake_release(tmp_path, {f"pkg/{exe}": b"#!/bin/sh\necho scrcpy 5.0.1\n", "pkg/scrcpy-server": b"x"})
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
+    monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
+    seen: list[str] = []
+
+    def downloader(url: str, dest: Path, timeout: float = 60.0) -> dict[str, Any]:
+        seen.append(url)
+        dest.write_bytes(archive.read_bytes())
+        return {"path": str(dest), "via": url, "mirrored": False}
+
+    res = mirror.install_scrcpy(downloader=downloader)
+    assert res["ok"] and Path(res["path"]).is_file() and os.access(res["path"], os.X_OK)
+    assert seen == ["https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/pkg.tar.gz"]
+    assert mirror.find_scrcpy({"scrcpy_path": ""}) == res["path"]
+    assert mirror.install_scrcpy(downloader=downloader)["installed"] is False  # already there
+
+
+def test_install_refuses_a_file_that_does_not_match_the_official_checksum(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = fake_release(tmp_path, {f"pkg/{mirror._exe()}": b"evil"})
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
+    monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", "0" * 64))
+    res = mirror.install_scrcpy(downloader=lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {})
+    assert res["ok"] is False and res["code"] == "ERR_MIRROR_CHECKSUM"
+    assert not (mirror.installed_dir() / mirror._exe()).exists()
+
+
+def test_install_refuses_paths_that_climb_out_of_the_folder(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = fake_release(tmp_path, {"../escape.txt": b"x"})
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
+    monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
+    with pytest.raises(ValueError):
+        mirror.install_scrcpy(downloader=lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {})
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_install_reports_a_failed_download(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
+
+    def broken(url: str, dest: Path, timeout: float = 60.0) -> dict[str, Any]:
+        raise OSError("network down")
+
+    res = mirror.install_scrcpy(downloader=broken)
+    assert res["ok"] is False and res["code"] == "ERR_MIRROR_DOWNLOAD"
+
+
+def test_the_pinned_release_table_is_complete_and_well_formed() -> None:
+    assert set(mirror.SCRCPY_ASSETS) == {"macos-aarch64", "macos-x86_64", "linux-x86_64", "win64", "winarm64", "win32"}
+    for name, sha in mirror.SCRCPY_ASSETS.values():
+        assert mirror.SCRCPY_VERSION in name and len(sha) == 64 and int(sha, 16) >= 0
+
+
+def test_the_engine_default_config_matches_the_product_default() -> None:
+    import importlib.util
+
+    path = Path(__file__).resolve().parent.parent / "engine" / "scripts" / "prconfig.py"
+    spec = importlib.util.spec_from_file_location("prconfig_for_mirror_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.DEFAULTS["phone"]["mirror"] == mirror.DEFAULTS
