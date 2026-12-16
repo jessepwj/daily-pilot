@@ -26,7 +26,7 @@ daily-pilot story demo --open
 ```
 浏览器会打开一段「今日放映」：示例里的一天自己播一遍，大约一分钟。对用户说：
 
-> 这是装好以后你每天会收到的东西：我每天把你手机、微信、电脑上发生的事整理一遍，画成一篇连环画，顺便替你记着答应了谁什么、做完了没有。现在自己在播的就是其中一天；播完点「看全篇」是完整的连环画，页面顶上可以换样式（有可爱的，也有很科幻的），往下翻到底能看前几天的。这些内容只存在你自己的电脑上。
+> 这是装好以后你每天会收到的东西：我每天把你手机（默认开启全天录音、通知和定位）、微信、电脑上发生的事整理进你自己的本地知识库，并画成一篇连环画，顺便替你记着答应了谁什么、做完了没有。以后任何时候你都可以直接问我过去的事，不用再从头解释。现在自己在播的就是其中一天；播完点「看全篇」是完整的连环画，页面顶上可以换样式（有可爱的，也有很科幻的），往下翻到底能看前几天的。这些内容只存在你自己的电脑和手机上。
 >
 > 现在帮你装，大概 10 分钟，分 4 步。先问一句：**你的手机是什么牌子？**
 
@@ -40,7 +40,7 @@ daily-pilot setup init --json
 daily-pilot vault detect --json
 ```
 - `vault detect` 返回的 `recommended` 就是该怎么放记录：`action` 是 `keep` 就什么都不用做；是 `init` 就运行 `daily-pilot vault init --dir "<dir>" --mode <mode>`（`dir` 为空时不带 `--dir`）。把 `recommended.say` 那句话转告用户即可，不用让他选。
-- 录音先不开：`daily-pilot setup set asr.provider=none`。等他看到第一篇连环画以后再问要不要加（见第 5 步）。
+- 全天录音会在第 2 步装手机时**默认开启**（默认设 23:00–07:00 夜间静默）；语音转文字在第 5 步收尾时帮他配好（云端或本地免费二选一）。
 - 你对这位用户的了解决定默认给他看哪种页面，**这两条都由你判断，不要问他**：
   - 口味：默认是可爱手绘风。他如果是做技术的、喜欢数码和科幻、或者看演示时说了「太幼稚」「有没有酷一点的」，运行 `daily-pilot setup set story.taste=scifi`（科幻炫酷：全息终端、神经网络、极光、星图）；偏好简洁成熟就用 `story.taste=clean`；喜欢游戏和像素风，用 `story.taste=pixel`（像素小镇：他的像素小人在小镇地图上把一天走一遍。选了它就顺手按你对他的了解设一下小人：`daily-pilot setup set story.avatar.style=short|long|bun|cap|thin story.avatar.glasses=true`）。拿不准可以把两种都给他看一眼：`daily-pilot story demo --taste scifi --open`。
   - 详细程度：他说过「我要看详细的」，运行 `daily-pilot setup set story.audience=pro`，每天默认看到的就是信息最全的那一版。
@@ -55,9 +55,9 @@ daily-pilot vault detect --json
 
    这些开关 AI 替不了他：没打开之前，电脑既装不了 App 也点不了屏幕。所以不要等装到一半再让他回去开。
 2. 手机连上后（`daily-pilot phone devices --json` 能看到），**装之前先用两三句话告诉他这个 App 会记什么**，例如：
-   > 接下来给手机装一个叫 Daily Pilot 的小助手。它会在后台记下手机收到的通知和你去过的地方；微信每来一条新消息，会记下是谁发的和这条消息开头的一行（最多 80 个字，不是完整聊天），这样整理时才知道今天谁找过你。录音和读短信默认是关着的。微信这一项不想记现在就告诉我。
+   > 接下来给手机装一个叫 Daily Pilot 的小助手。它会在后台**默认开启全天录音**（已默认设好晚上 23:00 到早上 7:00 不录，随时可以暂停或关闭），并记下手机收到的通知和你去过的地方；微信每来一条新消息，会记下是谁发的和这条消息开头的一行（最多 80 个字，不是完整聊天），这样整理时才知道今天谁找过你。读短信默认是关着的。**全天录音会录到你身边的人的声音，请按你所在地的规矩告诉常在身边的人（家人、同事、客户）；Daily Pilot 只用来处理你自己的或获得授权的数据。你知道并同意吗？** 如果不想开录音，或者微信不想记开头一行，现在就告诉我。
 
-   他没意见就照常装；他说微信的不想记，下面的命令加上 `--chat-preview off`，从装上那一刻起就只记条数。然后告诉他「接下来我来操作手机，你先别碰屏幕」：
+   要开录音就必须先等他明确回一句「知道了」「同意」才装（这是 `隐私与边界` 页对外写明的承诺，和完整档装手机线前的确认是同一件事），他没回就不装、不替他默认；他明确说不开录音的，不用这句同意，直接加 `--recording off` 装；其余没意见就照常装。他说微信的不想记，下面的命令加上 `--chat-preview off`。装完看返回里的 `recording`（`ok` 和 `night_quiet`）和 `warning`：有 `warning` 就照它说的补一遍，别当没事。这条命令只在这部手机**第一次**装 App 时默认开录音，已经装过的手机上重跑不改动他现有的设置。然后告诉他「接下来我来操作手机，你先别碰屏幕」：
    ```bash
    daily-pilot phone setup --json
    ```
@@ -72,7 +72,7 @@ daily-pilot vault detect --json
 
 对用户说：
 
-> 第 2 步好了，手机连上了，以后不用再插线。手机上多了一个叫 Daily Pilot 的 App，现在打开就能看到一周的示例；等你自己的第一篇画好，会自动换成你的。它在后台记的就是刚才说的那些，哪一项不想记随时跟我说一声就关。**录音、读短信默认都是关着的**，你不说我不会开。
+> 第 2 步好了，手机连上了，以后不用再插线。手机上多了一个叫 Daily Pilot 的 App，现在打开就能看到一周的示例；等你自己的第一篇画好，会自动换成你的。**全天录音已经默认打开**（晚上 23:00–07:00 自动静默不录，随时可以让我暂停、关闭或设成在家不录）；读短信默认是关着的，你不说我不会开。
 
 ## 第 3 步：接上电脑微信（只有 Windows，全自动）
 
@@ -114,22 +114,20 @@ daily-pilot verify --module wechat --json
 > - 随时可以问我「最近答应过谁什么」「还有什么没做」「上周三干了什么」；
 > - 想让我替你在手机上点点东西、发个消息，直接说。
 >
-> 还有一样最值得加的：**把你说过的话、打过的电话也记进去**，连环画会详细很多。要加的话需要选一种把录音变成文字的办法，现在加还是以后再说？
-
-他说要加，再给这一道选择题（只在这时候问）：
-
+> 手机上的**全天录音已经默认开着了**（晚上 11 点到早上 7 点自动不录）。最后选一下用哪种方式把录音转成文字，这样你每天说过的话也能自动进知识库和连环画：
+>
 > A. **用 MiniMax 来转**（推荐）：效果最好，还能分清谁在说话；需要在 MiniMax 开放平台订一个最便宜的套餐，价格以官网为准。录音会传到 MiniMax 的服务器上转成文字，里面有别人的声音，介意就选 B。
 > B. **用这台电脑自己转**：不花钱，要下载约 400MB，转的时候电脑会忙一点。
-> C. 已经有别家的语音转文字服务。
+> C. 已经有别家的语音转文字服务（或者暂时先不配转写，以后再说）。
 
 - 选 A：带他打开 `https://platform.minimax.cn`，注册并订阅 M Plan 里最便宜的一档，在控制台的「订阅 Key」复制那串密钥发给你。你来保存：`daily-pilot setup apply --json-data '{"asr.provider":"minimax","secrets":{"MINIMAX_API_KEY":"<密钥>"}}'`，再 `daily-pilot verify --module asr --json` 实测。密钥只存在他电脑上。
 - 选 B：`pip install -r requirements-local-asr.txt`（在 Daily Pilot 自己的环境里装），`daily-pilot setup set asr.provider=local`，再 `daily-pilot verify --module asr --json`。
 - 选 C：问他要服务地址、模型名和密钥，`daily-pilot setup apply --json-data '{"asr.provider":"openai_compat","asr.openai_base_url":"<地址>","asr.openai_model":"<模型>","secrets":{"ASR_API_KEY":"<密钥>"}}'`，再验证。
 - 缺 ffmpeg 时你来装（Windows：`winget install Gyan.FFmpeg`；macOS：`brew install ffmpeg`）。
-- 转文字能用以后再开录音：`daily-pilot phone rec on --json`，并默认设成夜里 23:00 到 7:00 不录：`daily-pilot phone privacy set --night 23:00-07:00 --json`。告诉他「晚上 11 点到早上 7 点不录，想改时间或者想在家不录，跟我说一声」。
+- 核对录音与夜间静默的状态（`daily-pilot phone rec status --json`、`daily-pilot phone privacy show --json`，也看第 2 步 `phone setup` 返回里的 `recording` 和有没有 `warning`）。他在第 2 步没说不开、又确实没开起来，才执行 `daily-pilot phone rec on --json` 和 `daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false --json`；他装的时候选了不开、或者后来自己关过，就不要替他再打开。录音确实开着时，告诉他「晚上 11 点到早上 7 点不录，想改时间或者想只在家才停，跟我说一声」。
 - 通话录音：`daily-pilot phone call-rec --json` 会给出这部手机的打开步骤（`ai_auto_configure_plan`），**你来操作手机把它打开**，不要让用户自己翻菜单；确实没有这个功能的机型，如实告诉他。
 
-他说以后再说，就到此为止，不要追问。
+他说暂时先不配转写，就设为 `daily-pilot setup set asr.provider=none`，到此为止，不要追问。
 
 ## 以后可以加的（他问起或者用得上时再提，一次只提一样）
 
@@ -141,7 +139,7 @@ daily-pilot verify --module wechat --json
 | 让你帮他读短信验证码 | 默认关着；他明确要了再开，做法见 `daily-pilot-phone` 技能 |
 | 手机锁着也能让你操作 | 默认关着；先讲清楚风险，做法见 `daily-pilot-phone` 技能的解锁一节 |
 | 每天默认看详细版 / 换连环画样式 | 见 `daily-pilot-record` 技能第四节 |
-| 想要更细：全天录音、每天自己整理两次、写回知识库（完整档） | `daily-pilot tier --json`：`full_ready` 为真就讲清楚要常开电脑、每天会花模型费用，他同意再照仓库里 `docs/full/安装.md` 升上去；为假就用一句人话说缺什么（`missing_for_full`），留在简单档 |
+| 想要更细：录音转写带声纹分人、通话录音总结、每天自己整理两次、写回知识库（完整档） | `daily-pilot tier --json`：`full_ready` 为真就讲清楚要常开电脑、每天会花模型费用，他同意再照仓库里 `docs/full/安装.md` 升上去；为假就用一句人话说缺什么（`missing_for_full`），留在简单档 |
 
 ## 检查和修理（用户说「坏了」「不整理了」「手机连不上」时）
 
