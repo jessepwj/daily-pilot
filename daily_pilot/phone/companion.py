@@ -117,9 +117,30 @@ def installed_app_version(serial: str) -> str:
     return ""
 
 
-def install_apk(apk_path: str | None = None, serial: str | None = None, chat_preview: bool | None = None) -> dict[str, Any]:
+def app_on_phone(serial: str) -> bool | None:
+    """True / False when the phone itself says the companion app is / is not installed; None when it could not be
+    asked (adb hiccup). Unlike `installed_app_version`, "could not ask" is not mistaken for "not installed"."""
+    try:
+        proc = run_adb(["shell", "pm", "list", "packages", APP_PACKAGE], serial=serial, timeout=20)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return f"package:{APP_PACKAGE}" in (proc.stdout or "").split()
+
+
+def install_apk(
+    apk_path: str | None = None,
+    serial: str | None = None,
+    chat_preview: bool | None = None,
+    enable_recording: bool | None = None,
+    recording_on_fresh: bool = False,
+) -> dict[str, Any]:
     """Install the companion app and grant what it needs. `chat_preview=False`: the user said beforehand that
-    chat notices should be counted only, so that is written before the app is allowed to read notifications."""
+    chat notices should be counted only, so that is written before the app is allowed to read notifications.
+    `enable_recording=True` (used by `phone setup`): turn on all-day recording and default 23:00-07:00 quiet hours.
+    `recording_on_fresh=True` with `enable_recording=None`: do that only when the app was not on the phone yet, so
+    running `phone setup` again to repair a connection never turns back on what the user switched off."""
     target = resolve_target_serial(serial)
     if not target.get("ok"):
         return target
@@ -130,6 +151,8 @@ def install_apk(apk_path: str | None = None, serial: str | None = None, chat_pre
     apk_res = find_or_download_apk(apk_path)
     if not apk_res.get("ok"):
         return apk_res
+    default_on_if_fresh = recording_on_fresh and enable_recording is None
+    app_was_there = app_on_phone(dev_serial) if default_on_if_fresh else None   # asked before `install -r` puts it there
 
     proc = run_adb(["install", "-r", "-g", apk_res["path"]], serial=dev_serial, timeout=90)
     combined = (proc.stdout + "\n" + proc.stderr).strip()
@@ -154,6 +177,31 @@ def install_apk(apk_path: str | None = None, serial: str | None = None, chat_pre
 
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
     cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
+    warnings: list[str] = []
+    if default_on_if_fresh:
+        if app_was_there is False:
+            enable_recording = True
+        elif app_was_there is None:   # could not tell a first install from a repair: leave what the user chose alone
+            warnings.append("没能确认这部手机以前有没有装过 App，所以没有改动录音设置。要开录音请运行 daily-pilot phone rec on 和 "
+                            "daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false；不想开就不用管。")
+    rec_res: dict[str, Any] | None = None
+    if enable_recording is True:
+        rec_res = rec_control("on", serial=dev_serial)
+        try:
+            cur_cfg = ((ctl_call("get_config", serial=dev_serial).get("data") or {}).get("config") or {})
+            rec_cfg = cur_cfg.get("mod_rec_cfg") if isinstance(cur_cfg.get("mod_rec_cfg"), dict) else {}
+            if "night_enabled" not in rec_cfg:
+                # night_home_only=False: the app's own default is "stop only when at home", and with no home set it never
+                # stops; the promise to the user is "23:00-07:00 not recorded", so stop at night wherever they are.
+                rec_res["night_quiet"] = configure_privacy(serial=dev_serial, night_range="23:00-07:00", night_home_only=False)
+        except Exception as exc:
+            rec_res["night_quiet"] = {"ok": False, "error": f"没能设夜间停录：{exc}"}
+        night = rec_res.get("night_quiet")
+        if not rec_res.get("ok") or (isinstance(night, dict) and not night.get("ok", True)):
+            warnings.append("App 装好了，但全天录音或夜间 23:00-07:00 停录没设成功：请再运行 daily-pilot phone rec on 和 "
+                            "daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false，然后用 daily-pilot phone rec status 核对。")
+    elif enable_recording is False:
+        rec_res = rec_control("off", serial=dev_serial)
     update_state(installed_apk_version=installed_app_version(dev_serial), pending_phone_apk_update="")   # unknown stays "": the next update asks the phone
     if chat_preview is False:
         try:   # they said no before it was installed: the organizer is not to suggest it again
@@ -164,6 +212,8 @@ def install_apk(apk_path: str | None = None, serial: str | None = None, chat_pre
             pass
     return {
         **({"chat_preview": bool(chat_preview)} if chat_preview is not None else {}),
+        **({"recording": rec_res} if rec_res is not None else {}),
+        **({"warning": " ".join(warnings)} if warnings else {}),
         "ok": True,
         "device": info,
         "apk": apk_res["path"],

@@ -221,6 +221,9 @@ def build_parser() -> argparse.ArgumentParser:
     ph_setup.add_argument("--serial", default=None)
     ph_setup.add_argument("--chat-preview", default=None, choices=["on", "off"],
                           help="微信、企业微信的新消息记到哪一步：不写=记下是谁发的和每条开头一行；off=从装上那一刻起就只记条数")
+    ph_setup.add_argument("--recording", default=None, choices=["on", "off"],
+                          help="装好后是否开启全天录音：不写=全新安装时默认开启（同时设 23:00-07:00 夜间一律停录，不看在不在家），"
+                               "手机上已装过 App 时重跑不改动现有设置；on=明确开启；off=不开启")
     ph_grant = ph_sub.add_parser("grant", help="重新授予伴侣 App 权限与白名单（默认不授短信权限）")
     ph_grant.add_argument("--serial", default=None)
     ph_grant.add_argument("--brand", default="generic")
@@ -594,8 +597,13 @@ def main(argv: list[str] | None = None) -> int:
             adb_res = ensure_adb(auto_download=True)
             if not adb_res.get("ok"):
                 return _emit(adb_res, as_json)
-            return _emit(install_apk(apk_path=args.apk, serial=args.serial,
-                                     chat_preview=None if args.chat_preview is None else args.chat_preview == "on"), as_json)
+            return _emit(install_apk(
+                apk_path=args.apk,
+                serial=args.serial,
+                chat_preview=None if args.chat_preview is None else args.chat_preview == "on",
+                enable_recording=None if args.recording is None else args.recording == "on",
+                recording_on_fresh=args.recording is None,
+            ), as_json)
         if args.phone_cmd == "grant":
             return _emit(grant_permissions(serial=args.serial, brand_key=args.brand, include_sms=True if args.with_sms else None), as_json)
         if args.phone_cmd == "ctl":
