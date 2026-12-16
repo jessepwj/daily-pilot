@@ -101,7 +101,7 @@ understand.py <日期> [--cutoff HH:MM] [--mode noon|night]
 
 | | 方式 A：cli（默认） | 方式 B：session（心跳会话） |
 |---|---|---|
-| 谁回答模型那一步 | 命令行 `claude -p` | 开着的会话（Claude Code，或没有 `-p` 的 AI 工具）读请求文件、写回答文件，能开子智能体就按块并行 |
+| 谁回答模型那一步 | 命令行 `claude -p` | 开着的会话（Claude Code，或没有 `-p` 的 AI 工具）读请求文件、写回答文件，默认自己答，独立请求量大时按需并行 |
 | 怎么选 | `skel/run_config.json` 的 `noon` / `night`（现在两个都是 `cli`）；`run_understand.py --runner cli\|session` 临时覆盖，不改文件；`--retry`（自动重跑）永远 cli | 同左 |
 | 实现 | 配置里的后端（claude） | 只给 understand 子进程加环境变量 `SKEL_LLM_BACKEND=file`（learn、dispatch、weekly 照旧走配置里的后端）；该变量只在 `llm.run()` 里覆盖，`step_cfg()` 不变，所以块缓存键、看图缓存键不变，命令行兜底能沿用会话写出的块笔记 |
 
@@ -360,7 +360,7 @@ learn   网页反馈附上 page_items（旧记录没有就读当前页面）和�
 dispatch（run_understand 最后跑；launchd app.dailypilot.full.skel-dispatch 每天 08:33 再跑）
           转告：按名字在会话名单里找（完整标题 → 去掉 ⏰ 后缀 → 唯一的包含关系 → 字面很像且明显比第二像）；认不准交给「个人记录整理」会话；
                 Claude 用 scripts/claude_send.py，Codex 用 scripts/codex_thread.py send <ID>；00:00–08:00 不发
-          AI 代办：日期到了（下午的 13 点后、上午的 9 点后）、今天没交过 → claude_send 交给「个人记录整理」会话起子智能体去办；交不过去就飞书把草稿发给本人
+          AI 代办：日期到了（下午的 13 点后、上午的 9 点后）、今天没交过 → claude_send 交给「个人记录整理」会话按授权办理；交不过去就飞书把草稿发给本人
           办完：dispatch.py --close <编号> --note …；--list 看队列和 AI 代办
 测试    skel/test_dispatch.py（离线：页面条目、账本提醒和 AI 代办、learn 转告和事实、找会话、送出时机）
 ```
@@ -513,7 +513,7 @@ publish（skel/publish.py，plan_update 之后）
   A.mark_reported：飞书写过的「已备好」「没办成」记上已报告，下次不重复写。
 ```
 
-**谁去办（负责这一轮的会话，SKILL.md 里每轮跑一次）**：`python3 scripts/skel/agent_todo.py list [--day 日期] [--json]` 列出 ① AI 该做的不对外事项（编号、做法 + 参数、建议起什么模型的子智能体、办完的命令），
+**谁去办（负责这一轮的会话，SKILL.md 里每轮跑一次）**：`python3 scripts/skel/agent_todo.py list [--day 日期] [--json]` 列出 ① AI 该做的不对外事项（编号、做法 + 参数、仅在分工时参考的模型建议、办完的命令），
 涉及钱的标明「只准备，不动手」；② 对外的、本人还没表态的（「AI 不会自己发」）。办完：`agent_todo.py done <编号> --file 结果.md --summary 一句话`（结果复制到 `理解/_agent_todo/<编号>.md`，账本条目挂 `prepared{kind, summary, file, at}` + 历史；
 查资料办完这件事就了结，起草 / 准备还要本人审、用，条目还给本人继续挂着，owner 去掉）；没办成：`agent_todo.py fail <编号> --note 原因`（`agent_fail`、`agent_fails`+1，owner 去掉）。
 

@@ -19,7 +19,7 @@ day 不给：noon = 今天，night = 昨天（和 run_understand.default_day 一
        退出码 10 = 这次整理已经发布了，收工
        退出码 11 = 有整理正在跑（还没停到等模型）；13 = 这天这个 mode 还没开始、或者不是心跳会话跑法（没有 _agent/state.json）。等满了还是这两个，说明还没到点或者没在跑，下一次心跳再 next。
   2. 退出码 0：读每个没答的请求文件，把回答写进它指定的回答文件（只写回答；要 JSON 的只写一个 JSON 对象，不要代码块）。
-     能开子智能体就一个请求一个、并行分出去，按请求里「建议模型」那一档选；派活时写明：写完先自己检查（JSON 能不能解析、该有的字段有没有、格式是不是材料里要求的），查到没问题再交。
+     默认自己答。独立请求量大且并行有明显收益时按需分工，参考任务的能力要求选模型。写完先自己检查（JSON 能不能解析、该有的字段有没有、格式是不是材料里要求的），查到没问题再交。
      回答文件先写成 `.tmp` 再改名，免得脚本读到一半。
   3. 全部答完（`status` 退出码 12）：`python3 skel/agent_step.py resume --mode noon`。它会跑很久（后面的块、串联、核对、成稿、发布都在里面），放后台跑。
        resume 退出码：0 = 跑完并发布了；4 = 又停在等模型（新的请求要答，回到 1）；1 = 还有没答的请求（只列出来，没调 run_understand）；
@@ -145,7 +145,7 @@ def collect(day, mode, lock_dir=None):
         EXIT_RUNNING: "有整理正在跑（launchd 的整理、14:47 的命令行兜底，或刚发出去的 resume），还没停到等模型。过几分钟再 next / status。",
         EXIT_NOT_STARTED: f"{why13}。还没到点就等下一次心跳；到点了没跑、或者跑失败了（失败会有飞书提醒，14:47 / 15:17 / 15:47 或 04:37 / 05:37 / 06:37 自动重跑），看日志 {os.path.join(state_hint(), 'understand_' + mode + '.log')}；"
                           f"要手动开始：python3 scripts/run_understand.py --mode {mode} --day {day} --runner session。",
-        EXIT_REQUESTS: f"读上面「没答」的请求文件，把回答写进各自的回答文件（能开子智能体就一个请求一个并行分出去，按建议的模型选档，写完先自检再交）；全答完后跑 {cmd_resume}",
+        EXIT_REQUESTS: f"读上面「没答」的请求文件，把回答写进各自的回答文件（默认自己答，独立请求量大且有明显收益时再分工，写完自检）；全答完后跑 {cmd_resume}",
         EXIT_ALL_ANSWERED: f"请求都有回答了，跑 {cmd_resume}（会跑很久，放后台）。",
     }[code]
     return {"day": day, "mode": mode, "code": code, "published": published, "marker": marker, "running": running, "state": state if state_ok else None,

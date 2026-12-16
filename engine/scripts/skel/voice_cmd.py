@@ -244,7 +244,7 @@ def notify_organizer(items, source_label="白天快报", dry=False, send_fn=None
         act = it.get("action") or {}
         risk = "（⚠️涉及红线：只准备不动手）" if it.get("owner_decides") else ""
         lines.append(f"- [{it['id']}] {it.get('text', '')}{risk}（{act.get('at', '')}「{_s(act.get('quote'))[:40]}」）")
-    lines.append("请运行 `python3 skel/agent_todo.py list`，按 personal-record-organizing 技能说明结合上下文灵活安排执行（优先新开独立会话或按需派子智能体），办完回写 `agent_todo.py done`。")
+    lines.append("请运行 `python3 skel/agent_todo.py list`，按 personal-record-organizing 技能说明结合上下文灵活安排执行（默认直接办理，需后续交互可新开独立会话，有明确收益再分工），办完回写 `agent_todo.py done`。")
     body = "\n".join(lines)
     if dry:
         return {"ok": True, "dry": True, "message": body}

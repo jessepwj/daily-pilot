@@ -20,7 +20,7 @@ last_reported（"YYYY-MM-DD noon|night"，最近一次放到本人面前的那�
   已经是 done、dropped 的条目，edit 给的 progress、done 只记一笔 history（写明 edit 给了什么），状态和 closed 不动；重开已关闭的条目只走本人明确说的路径（learn_apply 的 waiting、网页标签 web_apply）。
 - skel/learn.py 把本人顺带交代的事（tasks）作为 status=open 的新条目加进来（可带 remind_on 提醒日期；owner=AI 的是 AI 替本人去办的事，带 action）；
   反馈里说某件挂着的事办了、不用办了、在等谁、有进展（ledger），按 change 更新条目。
-- skel/dispatch.py 到期把 AI 代办交给整理会话起子智能体去办，办完由那个会话把条目关掉、history 记一笔。
+- skel/dispatch.py 到期把 AI 代办交给整理会话办理，办完由那个会话把条目关掉、history 记一笔。
 - skel/ledger_gate.py（2026-10-20 加，计划第 13 节）：edit 之后、保存 05b 之前，对「交给 AI」「AI 等本人」「由该会话找本人」「AI 答应要做」这类要新建的条目把关，把决定写在 05b 的
   条目上（gate：action = create / skip / merge / done / promise，加出处 origin）；plan_update 照着建：skip 不建，merge 并进已有的，done 建成已办，promise 记成 AI 欠本人的事，create 建并记出处。
   条目的 origin = {quote 原话（逐字）, at 时刻, where 哪条线, session 哪个会话, by 本人|AI, quote_status, checks}。没有 gate 的 05b（开关关着、旧文件）一切和以前一样。
@@ -704,7 +704,7 @@ def add_tasks(ledger, tasks, in_place=False):
     """学反馈得到的 tasks → 新条目。已有同文字的不重复加。返回 (账本, 新加的条目列表)。
     每条 {text, source, day, owner 本人|AI, remind_on YYYY-MM-DD|"", kind, action}：
       owner=本人：本人的待办或提醒；有 remind_on 的到那天才放到本人面前（open_items 之前不给 edit）；
-      owner=AI：AI 替本人去办的事（比如到期给某人发微信跟进），action={kind, to, message, skip_if, when}，由 skel/dispatch.py 到期交给整理会话起子智能体去办。"""
+      owner=AI：AI 替本人去办的事（比如到期给某人发微信跟进），action={kind, to, message, skip_if, when}，由 skel/dispatch.py 到期交给整理会话办理。"""
     new = ledger if in_place else copy.deepcopy(ledger)
     added = []
     for t in tasks:
