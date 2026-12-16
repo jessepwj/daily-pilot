@@ -54,6 +54,7 @@ from daily_pilot.phone.control import (
     tap_text,
     tap_xy,
 )
+from daily_pilot.phone import mirror as phone_mirror
 from daily_pilot.phone.remote import setup_phone_remote_tailscale
 from daily_pilot.phone.unlock import configure_unlock, ensure_unlocked, sleep_screen, unlock_status
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
@@ -102,6 +103,58 @@ def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = Fals
             if n:
                 print("\n" + n["message"])
     return 0 if result.get("ok", True) else 1
+
+
+def _emit_phone(result: dict[str, Any], as_json: bool) -> int:
+    """`_emit` for a command that looked at or moved the phone's screen: says what the screen mirror on the computer did."""
+    m = phone_mirror.last_result()
+    if m and isinstance(result, dict):
+        result = {**result, "mirror": m}
+    return _emit(result, as_json)
+
+
+def _mirror_cmd(args: argparse.Namespace) -> dict[str, Any]:
+    """`phone mirror on|off|status|install`."""
+    from daily_pilot.config import apply_answers
+
+    action = args.mirror_action
+    if action == "install":
+        res = phone_mirror.install_scrcpy(force=args.force)
+        res.setdefault("ok", False)
+        return res
+    if action == "off":
+        apply_answers({"phone.mirror.enabled": False})
+        res = phone_mirror.stop_mirror()
+        return {**res, "enabled": False, "message": "已关闭手机投屏：窗口已关，以后操作手机也不再弹出。要再打开运行 `daily-pilot phone mirror on`。"}
+    if action == "on":
+        apply_answers({"phone.mirror.enabled": True})
+        phone_mirror.reset()
+        target = resolve_target_serial(args.serial)
+        if not target.get("ok"):
+            return {"ok": False, "enabled": True, "mirror": phone_mirror.note_no_adb(str(target.get("code", ""))), "adb": target}
+        res = phone_mirror.ensure_mirror(target["serial"], force=True)
+        return {"ok": res["status"] in ("running", "started", "starting"), "enabled": True, "mirror": res}
+    return phone_mirror.status()
+
+
+def _mirror_for_setup(serial: str | None) -> None:
+    """During `phone setup`: bring up the screen mirror, installing scrcpy first if it is missing. Any failure is
+    only reported in the result's `mirror` field; the setup carries on."""
+    try:
+        if phone_mirror.env_off() or not phone_mirror.settings()["enabled"]:
+            return
+        if not phone_mirror.find_scrcpy():
+            installed = phone_mirror.install_scrcpy()
+            if not installed.get("ok"):
+                phone_mirror.note(None)
+                return
+        target = resolve_target_serial(serial)
+        if target.get("ok"):
+            phone_mirror.note(target["serial"])
+        else:
+            phone_mirror.note_no_adb(str(target.get("code", "")))
+    except Exception:
+        pass
 
 
 def _record_todos(root: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -285,6 +338,10 @@ def build_parser() -> argparse.ArgumentParser:
     ul_run.add_argument("--serial", default=None)
     ul_slp = ul_sub.add_parser("sleep", help="操作完成后立即熄屏重新锁上")
     ul_slp.add_argument("--serial", default=None)
+    ph_mir = ph_sub.add_parser("mirror", help="把手机画面投到电脑上（AI 操作手机时自动弹出，只读）：on 打开 / off 关掉 / status 看状态 / install 装投屏工具")
+    ph_mir.add_argument("mirror_action", nargs="?", default="status", choices=["status", "on", "off", "install"])
+    ph_mir.add_argument("--serial", default=None)
+    ph_mir.add_argument("--force", action="store_true", help="install：已经装过也重装")
     ph_look = ph_sub.add_parser("look", help="读取当前屏幕（无障碍树 + 截图 + 跨平台 OCR）")
     ph_look.add_argument("--serial", default=None)
     ph_look.add_argument("--no-ocr", action="store_true")
@@ -594,8 +651,9 @@ def main(argv: list[str] | None = None) -> int:
             adb_res = ensure_adb(auto_download=True)
             if not adb_res.get("ok"):
                 return _emit(adb_res, as_json)
-            return _emit(install_apk(apk_path=args.apk, serial=args.serial,
-                                     chat_preview=None if args.chat_preview is None else args.chat_preview == "on"), as_json)
+            _mirror_for_setup(args.serial)  # the phone's screen is up on the computer while the AI taps through the install
+            return _emit_phone(install_apk(apk_path=args.apk, serial=args.serial,
+                                           chat_preview=None if args.chat_preview is None else args.chat_preview == "on"), as_json)
         if args.phone_cmd == "grant":
             return _emit(grant_permissions(serial=args.serial, brand_key=args.brand, include_sms=True if args.with_sms else None), as_json)
         if args.phone_cmd == "ctl":
@@ -626,14 +684,16 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(ctl_call("timeline", raw_arg=args.arg or None, serial=args.serial), as_json)
         if args.phone_cmd == "power":
             return _emit(ctl_call("power", raw_arg=str(args.days), serial=args.serial), as_json)
+        if args.phone_cmd == "mirror":
+            return _emit(_mirror_cmd(args), as_json)
         if args.phone_cmd == "open":
-            return _emit(open_app(args.target, serial=args.serial), as_json)
+            return _emit_phone(open_app(args.target, serial=args.serial), as_json)
         if args.phone_cmd == "list-apps":
             return _emit(list_apps(query=args.query, serial=args.serial), as_json)
         if args.phone_cmd == "current-app":
             return _emit(current_app(serial=args.serial), as_json)
         if args.phone_cmd == "long-press":
-            return _emit(long_press(args.x, args.y, duration_ms=args.ms, serial=args.serial), as_json)
+            return _emit_phone(long_press(args.x, args.y, duration_ms=args.ms, serial=args.serial), as_json)
         if args.phone_cmd == "unlock":
             if not args.unlock_cmd or args.unlock_cmd == "status":
                 return _emit(unlock_status(), as_json)
@@ -654,26 +714,26 @@ def main(argv: list[str] | None = None) -> int:
                     as_json,
                 )
             if args.unlock_cmd == "run":
-                return _emit(ensure_unlocked(serial=args.serial), as_json)
+                return _emit_phone(ensure_unlocked(serial=args.serial), as_json)
             if args.unlock_cmd == "sleep":
-                return _emit(sleep_screen(serial=args.serial), as_json)
+                return _emit_phone(sleep_screen(serial=args.serial), as_json)
         if args.phone_cmd == "look":
-            return _emit(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
+            return _emit_phone(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
         if args.phone_cmd == "shot":
-            return _emit(take_screenshot(serial=args.serial, out_path=args.out), as_json)
+            return _emit_phone(take_screenshot(serial=args.serial, out_path=args.out), as_json)
         if args.phone_cmd == "tap":
             t_query = args.text or args.target_text
             if t_query:
-                return _emit(tap_text(t_query, serial=args.serial), as_json)
+                return _emit_phone(tap_text(t_query, serial=args.serial), as_json)
             if args.x is not None and args.y is not None:
-                return _emit(tap_xy(args.x, args.y, serial=args.serial), as_json)
+                return _emit_phone(tap_xy(args.x, args.y, serial=args.serial), as_json)
             return _emit({"ok": False, "error": "请传入文字（如 `tap 取消` 或 `--text 取消`）或 `--x <X> --y <Y>`"}, as_json)
         if args.phone_cmd == "swipe":
-            return _emit(swipe(args.x1, args.y1, args.x2, args.y2, args.ms, serial=args.serial), as_json)
+            return _emit_phone(swipe(args.x1, args.y1, args.x2, args.y2, args.ms, serial=args.serial), as_json)
         if args.phone_cmd == "type":
-            return _emit(input_text(args.text, serial=args.serial), as_json)
+            return _emit_phone(input_text(args.text, serial=args.serial), as_json)
         if args.phone_cmd == "key":
-            return _emit(press_key(args.keycode, serial=args.serial), as_json)
+            return _emit_phone(press_key(args.keycode, serial=args.serial), as_json)
         if args.phone_cmd == "sms-codes":
             return _emit(read_sms_codes(limit=args.limit, serial=args.serial), as_json)
         if args.phone_cmd == "wireless":

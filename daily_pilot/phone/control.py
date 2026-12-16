@@ -18,6 +18,23 @@ from daily_pilot.phone.fastdev import fast_screenshot
 from daily_pilot.phone.ocr import run_ocr
 
 
+def resolve_for_screen(serial: str | None = None) -> dict[str, Any]:
+    """`resolve_target_serial` for anything that looks at or moves the phone's screen: the phone's picture is also put
+    up on the computer (daily_pilot/phone/mirror.py). A failure there never changes what the operation does; the
+    command reports it in its `mirror` field."""
+    target = resolve_target_serial(serial)
+    try:
+        from daily_pilot.phone import mirror
+
+        if target.get("ok"):
+            mirror.note(target["serial"])
+        else:
+            mirror.note_no_adb(str(target.get("code", "")))
+    except Exception:
+        pass
+    return target
+
+
 def _shot_dir() -> Path:
     d = home_dir() / "shots"
     d.mkdir(parents=True, exist_ok=True)
@@ -33,7 +50,7 @@ def is_screen_interactive(serial: str) -> bool:
 
 
 def take_screenshot(serial: str | None = None, out_path: str | None = None, use_fastdev: bool = True) -> dict[str, Any]:
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_look
 
@@ -98,7 +115,7 @@ def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
 
 def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, Any]:
     """Capture UI tree + screenshot + optional cross-platform OCR in one call (ADB first, seamless Bridge fallback)."""
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_look
 
@@ -130,7 +147,7 @@ def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, A
 
 
 def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_tap
 
@@ -147,7 +164,7 @@ def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
 
 def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
     """Find text on screen via UI tree first, then cross-platform OCR, and tap its center."""
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_tap
 
@@ -182,7 +199,7 @@ def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
 
 
 def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, serial: str | None = None) -> dict[str, Any]:
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_swipe
 
@@ -202,7 +219,7 @@ def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300, serial: st
 
 
 def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_type
 
@@ -243,7 +260,7 @@ def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:
         "wakeup": "KEYCODE_WAKEUP",
     }
     code = aliases.get(keycode.lower(), keycode)
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_key
 
@@ -301,7 +318,7 @@ MULTI_APP_ALIASES: dict[str, list[str]] = {
 def long_press(x: int, y: int, duration_ms: int = 800, serial: str | None = None) -> dict[str, Any]:
     """Long-press at (x, y) for duration_ms (ADB first, seamless Companion Bridge fallback)."""
     dur = max(400, min(5000, int(duration_ms)))
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_long_press
 
@@ -326,7 +343,7 @@ def open_app(target_app: str, serial: str | None = None) -> dict[str, Any]:
     if not candidates:
         candidates = ["" if is_url else APP_ALIASES.get(raw.lower(), APP_ALIASES.get(raw, raw))]
 
-    target = resolve_target_serial(serial)
+    target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_open_app
 

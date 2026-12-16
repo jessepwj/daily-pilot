@@ -116,6 +116,13 @@ def run_doctor() -> dict[str, Any]:
                 fix="插上 USB 数据线并打开 USB 调试，再运行 `daily-pilot phone setup`。",
             ))
 
+    # 4b. Phone screen mirror (scrcpy): a hint only, never a failure
+    if cfg.get("phone", {}).get("enabled", True):
+        from daily_pilot.phone import mirror
+
+        info = mirror.doctor_info()
+        checks.append(_item("mirror", info["level"], info["summary"], fix=info["fix"]))
+
     # 5. Windows WeChat
     wx_enabled = bool(cfg.get("wechat", {}).get("enabled", False))
     wx_mode = cfg.get("wechat", {}).get("mode", "local")

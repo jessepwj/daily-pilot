@@ -101,6 +101,18 @@ def default_config() -> dict[str, Any]:
             "wireless_prefer": True,
             "remote_tailscale": False,
             "glasses_enabled": False,
+            # Show the phone's screen on the computer while an AI operates it (scrcpy). See daily_pilot/phone/mirror.py.
+            "mirror": {
+                "enabled": True,
+                "allow_control": False,   # False: the window only shows; clicks and keys in it do nothing on the phone
+                "always_on_top": True,    # stays visible above a maximized app without taking the keyboard focus
+                "window_height": 800,
+                "window_x": 30,
+                "window_y": 70,
+                "max_size": 1280,
+                "max_fps": 30,
+                "scrcpy_path": "",
+            },
         },
         "wechat": {
             "enabled": is_win,

@@ -1,0 +1,683 @@
+"""Phone mirroring: while an AI works on the phone, its screen is shown in a window on the computer.
+
+The engine is scrcpy (a read-only window by default). Design rules:
+
+* It must never slow down or break the phone operation it accompanies. `ensure_mirror` does not wait for the
+  window to appear, answers in a few tens of milliseconds when the window is already up, and turns every error into
+  a result that the caller reports; nothing is raised.
+* One window per phone. A small state file (`<home>/mirror/<serial>.json`) records the scrcpy process; a scrcpy that
+  somebody else started for the same phone is recognised and left alone.
+* The window is closed by the person, whenever they like. As long as an AI operates the phone and no window is up,
+  the next operation opens it again. Nothing closes it automatically.
+* scrcpy is never downloaded in the middle of a phone operation: when it is missing the result says so, and
+  `daily-pilot phone mirror install` fetches the pinned official release (checksum verified).
+
+Only the Python standard library is used at import time, so the engine can load this very file by its path.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+import hashlib
+from pathlib import Path
+from typing import Any
+
+SCRCPY_VERSION = "5.0.1"
+RELEASE_URL = "https://github.com/Genymobile/scrcpy/releases/download/v{version}/{name}"
+# Official SHA-256 of each package, copied from the SHA256SUMS.txt of the v5.0.1 release page.
+SCRCPY_ASSETS: dict[str, tuple[str, str]] = {
+    "macos-aarch64": ("scrcpy-macos-aarch64-v5.0.1.tar.gz", "33611e51977a8289e2e124b220f727895181ef2eb9060e0987a4dc2db9cf0d6b"),
+    "macos-x86_64": ("scrcpy-macos-x86_64-v5.0.1.tar.gz", "31a5467a9e907f162b093267cbbab1276b15c6e709c2ea8159566a8d165beb50"),
+    "linux-x86_64": ("scrcpy-linux-x86_64-v5.0.1.tar.gz", "9f969d30cc574816077edecda65719c1c70b0aee1df1ba5fa00779ac07b8fd6e"),
+    "win64": ("scrcpy-win64-v5.0.1.zip", "b12a2c4ee8be317422451fc7dcf8ee20a71b5ea7ef9ad73ddd825a25316227a5"),
+    "winarm64": ("scrcpy-winarm64-v5.0.1.zip", "16c3fc2068df64946f670e3504b4752073ebae47a416a45b46e79a5ab19c689b"),
+    "win32": ("scrcpy-win32-v5.0.1.zip", "0cb65ebf1bce892fa4d1502d699af0c7a1a7f24d7febcb9ef72894e3f23fc2ad"),
+}
+
+DEFAULTS: dict[str, Any] = {
+    "enabled": True,          # show the phone on the computer whenever an AI operates it
+    "allow_control": False,   # False: the window only shows (clicks and keys in it do nothing on the phone)
+    "always_on_top": True,    # a window that is not focused cannot raise itself above a maximized app: on top it stays visible without taking the keyboard
+    "window_height": 800,     # pixels; 0 lets scrcpy choose
+    "window_x": 30,           # window position; None leaves it to the system
+    "window_y": 70,
+    "max_size": 1280,         # longest side of the picture, pixels
+    "max_fps": 30,
+    "scrcpy_path": "",        # empty: the copy installed by `phone mirror install`, then the one on PATH
+}
+
+ENV_SWITCH = "DAILY_PILOT_MIRROR"          # off / 0 / false / no: no window (unattended scripts)
+FAIL_BACKOFF_SECONDS = 30                  # after a failed start, do not try again for this long
+FAIL_WINDOW_SECONDS = 120                  # a process that died this soon after starting, with an ERROR in its log, failed to start
+MEMO_SECONDS = 3.0                         # one command touches the phone several times: ask once per this many seconds
+
+_LAST: dict[str, Any] = {}
+_MEMO: dict[str, tuple[float, dict[str, Any]]] = {}
+_CHILDREN: dict[int, subprocess.Popen[bytes]] = {}
+
+
+# ----------------------------------------------------------------------------- paths, settings
+
+
+def product_home() -> Path:
+    """Where Daily Pilot keeps its files (same rule as `config.home_dir`, but never creates anything)."""
+    override = os.environ.get("DAILY_PILOT_HOME")
+    return Path(override).expanduser() if override else Path.home() / ".daily-pilot"
+
+
+def _state_dir(home: Path | str | None) -> Path:
+    return (Path(home).expanduser() if home else product_home()) / "mirror"
+
+
+def _key(serial: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", serial)[:80] or "phone"
+
+
+def _state_path(serial: str, home: Path | str | None) -> Path:
+    return _state_dir(home) / f"{_key(serial)}.json"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _int_or(value: Any, default: int | None) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def settings(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`phone.mirror` from the Daily Pilot config (read without side effects), filled with defaults; `override` wins."""
+    raw: dict[str, Any] = {}
+    try:
+        cfg = _read_json(product_home() / "config.json")
+        phone = cfg.get("phone") if isinstance(cfg.get("phone"), dict) else {}
+        raw = phone.get("mirror") if isinstance(phone.get("mirror"), dict) else {}
+    except Exception:
+        raw = {}
+    merged = {**DEFAULTS, **raw, **(override or {})}
+    for k in ("enabled", "allow_control", "always_on_top"):
+        merged[k] = bool(merged[k]) if not isinstance(merged[k], str) else merged[k].strip().lower() not in ("false", "0", "off", "no", "")
+    merged["window_height"] = _int_or(merged.get("window_height"), DEFAULTS["window_height"]) or 0
+    merged["window_x"] = _int_or(merged.get("window_x"), None)
+    merged["window_y"] = _int_or(merged.get("window_y"), None)
+    merged["max_size"] = _int_or(merged.get("max_size"), DEFAULTS["max_size"]) or 0
+    merged["max_fps"] = _int_or(merged.get("max_fps"), DEFAULTS["max_fps"]) or 0
+    merged["scrcpy_path"] = str(merged.get("scrcpy_path") or "")
+    return merged
+
+
+def env_off() -> bool:
+    return os.environ.get(ENV_SWITCH, "").strip().lower() in ("off", "0", "false", "no")
+
+
+def _exe() -> str:
+    return "scrcpy.exe" if platform.system() == "Windows" else "scrcpy"
+
+
+def installed_dir() -> Path:
+    return product_home() / "bin" / "scrcpy"
+
+
+def find_scrcpy(s: dict[str, Any] | None = None) -> str | None:
+    """Configured path -> the copy `phone mirror install` put in bin/ -> PATH."""
+    s = s or settings()
+    configured = s.get("scrcpy_path")
+    if configured:
+        p = Path(str(configured)).expanduser()
+        if p.is_file():
+            return str(p)
+    own = installed_dir() / _exe()
+    if own.is_file():
+        return str(own)
+    return shutil.which("scrcpy")
+
+
+# ----------------------------------------------------------------------------- processes
+
+
+def _reap() -> None:
+    for p in list(_CHILDREN.values()):
+        try:
+            if p.poll() is not None:
+                _CHILDREN.pop(p.pid, None)
+        except Exception:
+            pass
+
+
+def _pid_is_scrcpy(pid: int) -> bool:
+    """The process exists, is not a zombie, and is a scrcpy (a reused pid must not count)."""
+    if not pid or pid <= 0:
+        return False
+    _reap()
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+                    return False
+                buf = ctypes.create_unicode_buffer(1024)
+                size = ctypes.c_ulong(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    return "scrcpy" in buf.value.lower()
+                return True
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "command="], capture_output=True, text=True, timeout=3)
+    except Exception:
+        return True  # cannot ask: it is there, assume it is ours
+    line = out.stdout.strip()
+    if out.returncode != 0 or not line:
+        return False
+    stat, _, command = line.partition(" ")
+    return not stat.startswith("Z") and "scrcpy" in command.lower()
+
+
+def _serial_in_command(tokens: list[str], serial: str) -> bool:
+    for i, t in enumerate(tokens):
+        if t in ("--serial", "-s") and i + 1 < len(tokens) and tokens[i + 1] == serial:
+            return True
+        if t == f"--serial={serial}":
+            return True
+    return False
+
+
+def _find_existing(serial: str) -> int:
+    """pid of a scrcpy window for this phone that was started by someone else (POSIX only), else 0."""
+    if os.name == "nt":
+        return 0
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
+    except Exception:
+        return 0
+    me = os.getpid()
+    for line in out.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or parts[1].startswith("Z"):
+            continue
+        pid, tokens = int(parts[0]), parts[2].split()
+        if pid == me or "--version" in tokens or not any(Path(t).name.startswith("scrcpy") for t in tokens[:2]):
+            continue
+        if _serial_in_command(tokens, serial):
+            return pid
+    return 0
+
+
+def _terminate(pid: int, wait: float = 4.0) -> bool:
+    """Ask a scrcpy to quit (it then removes its port forwarding on the phone); kill it if it will not."""
+    if not _pid_is_scrcpy(pid):
+        return True
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, timeout=8)
+        else:
+            os.kill(pid, 15)
+    except Exception:
+        pass
+    end = time.time() + wait
+    while time.time() < end:
+        if not _pid_is_scrcpy(pid):
+            return True
+        time.sleep(0.1)
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=8)
+        else:
+            os.kill(pid, 9)
+    except Exception:
+        pass
+    time.sleep(0.2)
+    return not _pid_is_scrcpy(pid)
+
+
+# ----------------------------------------------------------------------------- command line
+
+
+def build_command(scrcpy: str, serial: str, title: str, s: dict[str, Any]) -> list[str]:
+    cmd = [scrcpy, "--serial", serial, "--window-title", title]
+    if not s.get("allow_control"):
+        cmd.append("--no-control")
+    cmd += ["--no-audio", "--no-power-on", "--no-clipboard-autosync"]
+    if s.get("max_size"):
+        cmd += ["--max-size", str(s["max_size"])]
+    if s.get("max_fps"):
+        cmd += ["--max-fps", str(s["max_fps"])]
+    if s.get("window_height"):
+        cmd += ["--window-height", str(s["window_height"])]
+    if s.get("window_x") is not None:
+        cmd += ["--window-x", str(s["window_x"])]
+    if s.get("window_y") is not None:
+        cmd += ["--window-y", str(s["window_y"])]
+    if s.get("always_on_top"):
+        cmd.append("--always-on-top")
+    return cmd
+
+
+def _phone_name(serial: str, adb: str | None) -> str:
+    """A short human name for the window title (never the address)."""
+    try:
+        devices = _read_json(product_home() / "devices.json").get("devices", {})
+        for entry in devices.values() if isinstance(devices, dict) else []:
+            if not isinstance(entry, dict):
+                continue
+            mine = {str(entry.get(k) or "") for k in ("serial", "usb_serial")}
+            mine |= {f"{entry[k]}:5555" for k in ("lan_ip", "tailscale_ip") if entry.get(k)}
+            if serial in mine:
+                return str(entry.get("market_name") or entry.get("model") or "").strip() or "Android"
+    except Exception:
+        pass
+    if adb:
+        try:
+            out = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=6).stdout
+            for line in out.splitlines():
+                if line.startswith(serial + " ") or line.startswith(serial + "\t"):
+                    m = re.search(r"model:(\S+)", line)
+                    if m:
+                        return m.group(1).replace("_", " ")
+        except Exception:
+            pass
+    return "Android"
+
+
+def _spawn(cmd: list[str], env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("wb") as fh:
+        fh.write(("# " + time.strftime("%Y-%m-%d %H:%M:%S") + " start\n").encode())
+        kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": fh, "stderr": subprocess.STDOUT, "env": env}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000 | 0x00000200  # no console window, own process group
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **kwargs)
+    _CHILDREN[proc.pid] = proc
+    return proc
+
+
+def _log_errors(log: Path) -> str:
+    try:
+        lines = [ln.strip() for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()]
+    except Exception:
+        return ""
+    errs = [ln for ln in lines if ln.startswith("ERROR")]
+    return " | ".join(errs[-2:])
+
+
+def _lock(path: Path) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            os.close(os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime > 20:
+                    path.unlink()
+                    continue
+            except OSError:
+                pass
+            return False
+        except OSError:
+            return False
+    return False
+
+
+# ----------------------------------------------------------------------------- results
+
+
+def _res(status: str, **kw: Any) -> dict[str, Any]:
+    return {"status": status, **kw}
+
+
+def _unavailable(code: str, reason: str, fix: str = "") -> dict[str, Any]:
+    out = _res("unavailable", code=code, reason=reason, message=f"手机画面没能投到电脑上：{reason}。手机操作不受影响。")
+    if fix:
+        out["fix"] = fix
+    return out
+
+
+def last_result() -> dict[str, Any] | None:
+    """What the latest `note` / `ensure_mirror` in this process reported (the commands put it in their JSON as `mirror`)."""
+    return dict(_LAST) if _LAST else None
+
+
+def reset() -> None:
+    _LAST.clear()
+    _MEMO.clear()
+
+
+def _remember(key: str, res: dict[str, Any]) -> dict[str, Any]:
+    if res.get("status") == "running" and _LAST.get("status") == "started" and _LAST.get("serial") == res.get("serial"):
+        res = _LAST.copy()  # one command: keep reporting that it was this command that opened the window
+    _LAST.clear()
+    _LAST.update(res)
+    _MEMO[key] = (time.time(), dict(res))
+    return res
+
+
+# ----------------------------------------------------------------------------- the main entry points
+
+
+def ensure_mirror(
+    serial: str | None,
+    *,
+    settings_override: dict[str, Any] | None = None,
+    home: Path | str | None = None,
+    adb: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Make sure the phone's screen is up on the computer. Never raises, never waits for the window."""
+    try:
+        return _ensure(serial, settings_override, home, adb, force)
+    except Exception as exc:
+        return _unavailable("ERR_MIRROR_INTERNAL", f"{type(exc).__name__}: {exc}")
+
+
+def note(serial: str | None, **kw: Any) -> dict[str, Any]:
+    """`ensure_mirror` for a phone operation, remembered for this process: one command that touches the phone several
+    times asks once, and the command reports the result."""
+    memo_key = serial or ""
+    hit = _MEMO.get(memo_key)
+    if hit and time.time() - hit[0] < MEMO_SECONDS and not kw.get("force"):
+        _LAST.clear()
+        _LAST.update(hit[1])
+        return dict(hit[1])
+    return _remember(memo_key, ensure_mirror(serial, **kw))
+
+
+def note_no_adb(reason: str = "") -> dict[str, Any]:
+    """The phone is reached through the companion app's wireless bridge (no ADB): scrcpy cannot mirror that."""
+    why = "手机现在走的是无线桥接（没有 ADB 连接），投屏需要 ADB"
+    res = _unavailable("ERR_MIRROR_NEEDS_ADB", why, "用数据线连一次手机，或运行 `daily-pilot phone wireless` 打开无线 ADB")
+    if reason:
+        res["detail"] = reason
+    return _remember("", res)
+
+
+def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | str | None, adb: str | None, force: bool) -> dict[str, Any]:
+    if env_off():
+        return _res("off", reason=f"环境变量 {ENV_SWITCH}=off", message="投屏已被环境变量关掉（本次不弹窗）。")
+    s = settings(override)
+    if not s["enabled"]:
+        return _res("off", reason="配置 phone.mirror.enabled 为 false", message="投屏已在配置里关掉；`daily-pilot phone mirror on` 可重新打开。")
+    if not serial:
+        return _unavailable("ERR_MIRROR_NEEDS_ADB", "没有可用的 ADB 连接", "运行 `daily-pilot phone devices` 看手机是否在线")
+
+    path = _state_path(serial, home)
+    st = _read_json(path)
+    now = time.time()
+    pid = _int_or(st.get("pid"), 0) or 0
+    reconfigured = False
+    if pid and _pid_is_scrcpy(pid) and not st.get("adopted") and bool(st.get("controls")) != bool(s["allow_control"]):
+        # the "operate from the computer" switch changed since this window opened: close it, it comes back with the new setting
+        _terminate(pid)
+        pid, reconfigured = 0, True
+    if pid and _pid_is_scrcpy(pid):
+        st["last_activity"] = now
+        try:
+            _write_json(path, st)
+        except Exception:
+            pass
+        return _res("running", serial=serial, pid=pid, message="手机画面已在电脑上显示。")
+
+    was_closed = bool(pid)  # a window we opened earlier is gone (the person closed it, or the phone dropped)
+    log = path.with_suffix(".log")
+    if pid and now - float(st.get("started_at") or 0) < FAIL_WINDOW_SECONDS:
+        err = _log_errors(log)
+        if err:
+            st.update(pid=0, failed_at=now, last_error=err)
+            _write_json(path, st)
+    failed_at = float(st.get("failed_at") or 0)
+    if not force and failed_at and now - failed_at < FAIL_BACKOFF_SECONDS:
+        return _res("failed", serial=serial, error=st.get("last_error", ""), message="投屏窗口没能启动，稍后会再试。手机操作不受影响。",
+                    fix="运行 `daily-pilot phone mirror status` 看原因")
+
+    scrcpy = find_scrcpy(s)
+    if not scrcpy:
+        return _unavailable("ERR_NO_SCRCPY", "这台电脑还没有投屏工具 scrcpy", "运行 `daily-pilot phone mirror install`")
+    if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
+
+    other = _find_existing(serial)
+    if other and other != pid:
+        st.update(serial=serial, pid=other, adopted=True, last_activity=now)
+        _write_json(path, st)
+        return _res("running", serial=serial, pid=other, message="手机画面已在电脑上显示（沿用已打开的窗口）。")
+
+    lock = path.with_suffix(".lock")
+    if not _lock(lock):
+        return _res("starting", serial=serial, message="投屏窗口正在打开。")
+    try:
+        adb_path = adb or _find_adb()
+        title = f"Daily Pilot · {_phone_name(serial, adb_path)}"
+        cmd = build_command(scrcpy, serial, title, s)
+        env = dict(os.environ)
+        if adb_path:
+            env["ADB"] = adb_path  # scrcpy and Daily Pilot must share one adb, or the adb servers fight
+        env.setdefault("SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "0")  # open the window without taking the keyboard focus
+        proc = _spawn(cmd, env, log)
+        _write_json(path, {"serial": serial, "pid": proc.pid, "started_at": now, "last_activity": now, "title": title,
+                           "controls": bool(s["allow_control"]), "log": str(log)})
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+    msg = "投屏窗口之前被关掉了，已重新打开。" if was_closed else ("「从电脑操作手机」的开关变了，已按新设置重开投屏窗口。" if reconfigured else "已把手机画面投到电脑上（窗口马上出现）。")
+    return _res("started", serial=serial, pid=proc.pid, reopened=was_closed, message=msg)
+
+
+def _find_adb() -> str | None:
+    try:
+        from daily_pilot.phone.adb import find_adb
+
+        return find_adb()
+    except Exception:
+        return shutil.which("adb")
+
+
+def stop_mirror(serial: str | None = None, home: Path | str | None = None) -> dict[str, Any]:
+    """Close the windows this module opened (all phones, or one). A window somebody else opened is left alone."""
+    stopped: list[str] = []
+    kept: list[str] = []
+    d = _state_dir(home)
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        st = _read_json(f)
+        if serial and st.get("serial") != serial:
+            continue
+        pid = _int_or(st.get("pid"), 0) or 0
+        if st.get("adopted"):
+            kept.append(str(st.get("serial", "")))
+        elif pid and _terminate(pid):
+            stopped.append(str(st.get("serial", "")))
+        st["pid"] = 0
+        st.pop("adopted", None)
+        try:
+            _write_json(f, st)
+        except Exception:
+            pass
+    _MEMO.clear()
+    return {"ok": True, "stopped": len(stopped), "left_running_not_ours": len(kept)}
+
+
+def status(home: Path | str | None = None) -> dict[str, Any]:
+    s = settings()
+    scrcpy = find_scrcpy(s)
+    version = ""
+    if scrcpy:
+        try:
+            out = subprocess.run([scrcpy, "--version"], capture_output=True, text=True, timeout=8)
+            m = re.search(r"scrcpy\s+(\S+)", out.stdout + out.stderr)
+            version = m.group(1) if m else ""
+        except Exception:
+            version = ""
+    windows = []
+    d = _state_dir(home)
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        st = _read_json(f)
+        pid = _int_or(st.get("pid"), 0) or 0
+        windows.append({
+            "serial": st.get("serial", ""), "running": bool(pid and _pid_is_scrcpy(pid)), "pid": pid,
+            "started_at": st.get("started_at"), "last_activity": st.get("last_activity"),
+            "read_only": not st.get("controls", False), "last_error": st.get("last_error", ""),
+        })
+    return {
+        "ok": True,
+        "enabled": bool(s["enabled"]) and not env_off(),
+        "disabled_by": "env" if env_off() else ("config" if not s["enabled"] else ""),
+        "scrcpy": scrcpy or "", "scrcpy_version": version,
+        "installable": platform_key() is not None,
+        "windows": windows,
+        "settings": {k: s[k] for k in DEFAULTS},
+        "hint": "" if scrcpy else "运行 `daily-pilot phone mirror install` 安装投屏工具",
+    }
+
+
+def doctor_info() -> dict[str, Any]:
+    """For `doctor`: can this computer show the phone? (never a failure, only a hint)"""
+    s = settings()
+    if env_off() or not s["enabled"]:
+        return {"level": "green", "summary": "手机投屏已关闭（phone.mirror.enabled 或环境变量）", "fix": ""}
+    scrcpy = find_scrcpy(s)
+    if scrcpy:
+        return {"level": "green", "summary": f"手机投屏可用：AI 操作手机时电脑上会出现手机画面（{scrcpy}）", "fix": ""}
+    if platform_key() is None:
+        return {"level": "yellow", "summary": "手机投屏不可用：这台电脑的系统没有现成的 scrcpy 安装包", "fix": "手动安装 scrcpy（Linux ARM 等可用系统包管理器）后再运行 `daily-pilot phone mirror status`"}
+    return {"level": "yellow", "summary": "还没有投屏工具 scrcpy，AI 操作手机时电脑上看不到手机画面（不影响手机操作）", "fix": "运行 `daily-pilot phone mirror install`"}
+
+
+# ----------------------------------------------------------------------------- install
+
+
+def platform_key() -> str | None:
+    system, machine = platform.system(), platform.machine().lower()
+    if system == "Darwin":
+        return "macos-aarch64" if machine in ("arm64", "aarch64") else ("macos-x86_64" if machine in ("x86_64", "amd64") else None)
+    if system == "Windows":
+        if machine in ("amd64", "x86_64"):
+            return "win64"
+        if machine == "arm64":
+            return "winarm64"
+        return "win32" if machine in ("x86", "i386", "i686") else None
+    if system == "Linux":
+        return "linux-x86_64" if machine in ("x86_64", "amd64") else None
+    return None
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _safe_extract(archive: Path, dest: Path) -> None:
+    dest = dest.resolve()
+
+    def inside(name: str) -> bool:
+        return (dest / name).resolve().is_relative_to(dest)
+
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as zf:
+            if not all(inside(n) for n in zf.namelist()):
+                raise ValueError("压缩包里有越界路径")
+            zf.extractall(dest)
+    else:
+        with tarfile.open(archive) as tf:
+            for m in tf.getmembers():
+                if not inside(m.name) or m.issym() and not inside(os.path.join(os.path.dirname(m.name), m.linkname)) or m.isdev():
+                    raise ValueError("压缩包里有越界路径或设备文件")
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, filter="data")
+            else:
+                tf.extractall(dest)
+
+
+def install_scrcpy(force: bool = False, downloader: Any = None) -> dict[str, Any]:
+    """Download the pinned official scrcpy for this computer into `bin/scrcpy/`, verify its SHA-256, check it starts."""
+    key = platform_key()
+    if key is None:
+        return {"ok": False, "code": "ERR_MIRROR_UNSUPPORTED", "error": f"{platform.system()} {platform.machine()} 没有官方现成的 scrcpy 安装包，请用系统包管理器安装 scrcpy"}
+    target = installed_dir()
+    if (target / _exe()).is_file() and not force:
+        return {"ok": True, "installed": False, "path": str(target / _exe()), "version": SCRCPY_VERSION, "message": "已经装好了"}
+    name, sha = SCRCPY_ASSETS[key]
+    url = RELEASE_URL.format(version=SCRCPY_VERSION, name=name)
+    if downloader is None:
+        from daily_pilot.net import download as downloader  # mirror fallback when github.com is slow
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="scrcpy-", dir=str(target.parent)))
+    try:
+        archive = work / name
+        try:
+            via = downloader(url, archive, timeout=120)
+        except Exception as exc:
+            return {"ok": False, "code": "ERR_MIRROR_DOWNLOAD", "error": f"下载 scrcpy 失败：{exc}", "url": url}
+        got = _sha256(archive)
+        if got != sha:
+            return {"ok": False, "code": "ERR_MIRROR_CHECKSUM", "error": "下载文件的校验值和官方发布的不一致，已丢弃", "expected": sha, "got": got}
+        unpacked = work / "unpacked"
+        unpacked.mkdir()
+        _safe_extract(archive, unpacked)
+        entries = [p for p in unpacked.iterdir()]
+        root = entries[0] if len(entries) == 1 and entries[0].is_dir() else unpacked
+        exe = root / _exe()
+        if not exe.is_file():
+            return {"ok": False, "code": "ERR_MIRROR_LAYOUT", "error": "安装包里没找到 scrcpy 可执行文件"}
+        if os.name != "nt":
+            for p in root.iterdir():
+                if p.is_file() and p.name in ("scrcpy", "adb"):
+                    p.chmod(p.stat().st_mode | 0o111)
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(root), str(target))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    exe_path = target / _exe()
+    try:
+        out = subprocess.run([str(exe_path), "--version"], capture_output=True, text=True, timeout=15)
+        ok = out.returncode == 0 and "scrcpy" in out.stdout
+    except Exception as exc:
+        return {"ok": False, "code": "ERR_MIRROR_START", "error": f"装好了但启动不了：{exc}", "path": str(exe_path)}
+    return {"ok": ok, "installed": True, "path": str(exe_path), "version": SCRCPY_VERSION, "sha256": sha,
+            "via": (via or {}).get("via", url) if isinstance(via, dict) else url}
