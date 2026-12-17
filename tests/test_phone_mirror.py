@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -35,6 +36,8 @@ time.sleep(120)
 
 @pytest.fixture()
 def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    if sys.platform == "win32":   # the stand-in scrcpy is a POSIX script and windows are found with `ps`; not verified on Windows
+        pytest.skip("screen mirror process tests run on macOS and Linux only")
     home = tmp_path / "dp_home"
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAILY_PILOT_HOME", str(home))
@@ -48,6 +51,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     log = tmp_path / "starts.jsonl"
     monkeypatch.setenv("FAKE_SCRCPY_LOG", str(log))
     monkeypatch.setattr(mirror.shutil, "which", lambda name, *a, **k: None)  # no scrcpy on PATH unless a test says so
+    monkeypatch.setattr(mirror, "no_display", lambda: False)  # a headless Linux runner has no DISPLAY; these tests start a fake scrcpy
     mirror.reset()
     mirror._CHILDREN.clear()
 
