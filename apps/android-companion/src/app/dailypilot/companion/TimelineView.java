@@ -45,10 +45,10 @@ import java.util.concurrent.Executors;
  */
 final class TimelineView {
     private static final long POLL_MS = 60_000L;
-    private static final String PAGE_RE = "/(\\d{4}-\\d{2}-\\d{2}|index)\\.html";
+    private static final String PAGE_RE = "/(\\d{4}-\\d{2}-\\d{2}|index|recall)\\.html";
     private static final String UA_TAG = " GlasscamApp/1";
     /** 页面里是不是正在输入（有焦点的输入框，或输入框里有没交出去的字）。 */
-    private static final String BUSY_JS = "(function(){var a=document.activeElement;"
+    private static final String BUSY_JS = "(function(){if(window.dpRecallBusy&&window.dpRecallBusy())return true;var a=document.activeElement;"
             + "if(a&&(a.tagName=='TEXTAREA'||a.tagName=='INPUT'||a.isContentEditable))return true;"
             + "var l=document.querySelectorAll('textarea,input[type=text]');"
             + "for(var i=0;i<l.length;i++)if(l[i].value)return true;return false;})()";
@@ -66,11 +66,13 @@ final class TimelineView {
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
     private final ArrayList<String> back = new ArrayList<>();
 
+    private String anchorPath = "", anchorId = "";
     private String cur;                 // 想看的页面路径（/2026-10-16.html、/index.html）；null = 最新一天
     private String shownPath, shownHtml, shownBase, pageTitle = "";
     private int seq, inflight, pendingY;
     private boolean visible, firstDone, clearPending, refreshing, stale;
-    private long lastFetch;
+    private long lastFetch, displayedAt;
+    private boolean newReaderAvailable;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!visible) return;
@@ -171,13 +173,26 @@ final class TimelineView {
         s.setSupportMultipleWindows(false);
         s.setUserAgentString(s.getUserAgentString() + UA_TAG);   // 页面可以据此认出自己在 App 里
         w.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return handleLink(r.getUrl()); }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                String reader = sameBase() ? shownBase + "/recall.html" : null;
+                if (RecallExport.intercept(act, v, r, reader)) return true;
+                return handleLink(r.getUrl());
+            }
 
             @Override public void onPageFinished(WebView v, String url) {
                 try {
                     String sk = MeView.skinOf(act.getApplicationContext());
                     v.evaluateJavascript("window.dpSetSkin&&window.dpSetSkin('" + sk + "')", null);
                 } catch (Throwable ignored) { }
+                if (url != null && url.equals(shownBase + "/recall.html")) RecallExport.enable(v);
+                if (!anchorId.isEmpty() && anchorPath.equals(shownPath) && url != null && url.equals(shownBase + anchorPath)) {
+                    final String ident = JSONObject.quote(anchorId);
+                    v.evaluateJavascript("(function(k){var n=document.getElementById(k);if(!n||!n.classList.contains('vp'))return;"
+                            + "n.tabIndex=-1;n.focus({preventScroll:true});n.scrollIntoView({block:'center'});"
+                            + "var c=n.querySelector('.vbd');if(c)c.style.outline='3px solid var(--accent)';})(" + ident + ")", null);
+                    pendingY = 0;
+                    anchorPath = anchorId = "";
+                }
                 if (clearPending) { clearPending = false; v.clearHistory(); }
                 if (pendingY > 0) {
                     final int y = pendingY;
@@ -214,6 +229,9 @@ final class TimelineView {
         if (path.equals("/")) path = "/index.html";
         if (path.matches(PAGE_RE)) {
             if (path.equals(shownPath)) return false;       // 同一页里的锚点，WebView 自己处理
+            String fragment = u.getFragment();
+            anchorId = fragment != null && fragment.matches("th-[A-Za-z0-9_.-]{1,80}") ? fragment : "";
+            anchorPath = path;
             open(path);
             return true;
         }
@@ -263,9 +281,19 @@ final class TimelineView {
     /** 返回键：先退回上一个看过的页面；没有可退的返回 false，让 App 照常处理。 */
     boolean back() {
         if (back.isEmpty()) return false;
+        if ("/recall.html".equals(shownPath) && wv != null) {
+            final WebView view = wv;
+            view.evaluateJavascript("!!(window.dpRecallBack&&window.dpRecallBack())", value -> {
+                if (!"true".equals(value) && view == wv && "/recall.html".equals(shownPath) && !back.isEmpty()) popPage();
+            });
+        } else popPage();
+        return true;
+    }
+
+    private void popPage() {
+        anchorPath = anchorId = "";
         cur = back.remove(back.size() - 1);
         fetch(true, false);
-        return true;
     }
 
     private void open(String path) {
@@ -280,6 +308,7 @@ final class TimelineView {
     }
 
     private void toggleOverview() {
+        anchorPath = anchorId = "";
         if ("/index.html".equals(shownPath)) {
             back.clear();
             cur = null;                  // 回到最新一天
@@ -345,13 +374,28 @@ final class TimelineView {
                             if (my != seq) return;
                             lastFetch = System.currentTimeMillis();
                             refreshing = false;
-                            if (quiet && fp.equals(shownPath) && !stale && html.equals(shownHtml) && sameBase()) { updateSub(); return; }
+                            if (quiet && fp.equals(shownPath) && html.equals(shownHtml) && sameBase()) {
+                                // Reconnection can leave the document intact even with an open dialog.
+                                stale = newReaderAvailable = false;
+                                displayedAt = lastFetch;
+                                banner.setVisibility(View.GONE);
+                                updateSub();
+                                return;
+                            }
                             if (quiet && fp.equals(shownPath) && wv != null) {
                                 // 定时看到有新内容：本人正在页面里输入就先不换，下一轮再换
                                 wv.evaluateJavascript(BUSY_JS, new ValueCallback<String>() {
                                     @Override public void onReceiveValue(String v) {
                                         if (my != seq) return;
-                                        if ("true".equals(v)) { updateSub(); return; }
+                                        if ("true".equals(v)) {
+                                            if ("/recall.html".equals(fp)) {
+                                                newReaderAvailable = true;
+                                                stale = false;
+                                                banner.setText("有新记录。点这里刷新，或继续看这一页。");
+                                                banner.setVisibility(View.VISIBLE);
+                                            }
+                                            updateSub(); return;
+                                        }
                                         cur = fp;
                                         show(fp, html, null);
                                     }
@@ -369,6 +413,15 @@ final class TimelineView {
                             inflight--;
                             if (my != seq) return;
                             refreshing = false;
+                            if (quiet && "/recall.html".equals(fp) && fp.equals(shownPath) && sameBase()
+                                    && shownHtml != null && !"unsafe".equals(e.kind) && !"unset".equals(e.kind) && !"nodata".equals(e.kind)) {
+                                // The cache may be newer than what the person is still reading.
+                                stale = true;
+                                banner.setText("暂时离线，仍可阅读。点这里重新连接。");
+                                banner.setVisibility(View.VISIBLE);
+                                updateSub();
+                                return;
+                            }
                             failed(fp, e);
                         }
                     });
@@ -398,8 +451,9 @@ final class TimelineView {
         String html = Tl.cacheGetText(act, key(path));
         if (html == null) { showError(e); return; }
         cur = path;
-        show(path, html, "没连上电脑：" + e.getMessage() + "\n显示的是 " + fmtTime(Tl.cacheTime(act, key(path)))
-                + " 手机里存的旧内容；说的话、打的标签要连上电脑才交得出去。点这里重试。");
+        String note = "/recall.html".equals(path) ? "暂时离线，仍可阅读。点这里重新连接。"
+                : "当前显示手机保存的旧内容。提问和标记需要联网，点这里重试。";
+        show(path, html, note);
     }
 
     private void show(String path, String html, String note) {
@@ -417,9 +471,14 @@ final class TimelineView {
                 String k = Tl.key(act);
                 if (!k.isEmpty()) CookieManager.getInstance().setCookie(b + "/", "tlk=" + k + "; Path=/");
             }
-            wv.loadDataWithBaseURL(b + path, html, "text/html", "UTF-8", null);
+            // The document picker accepts a gesture only from this exact page. A null
+            // history URL makes WebView.getUrl() return about:blank even on a valid page.
+            String historyUrl = "/recall.html".equals(path) ? b + path : null;
+            wv.loadDataWithBaseURL(b + path, html, "text/html", "UTF-8", historyUrl);
         }
         msg.setVisibility(View.GONE);
+        newReaderAvailable = false;
+        displayedAt = Tl.cacheTime(act, key(path));
         stale = note != null;
         if (note == null) banner.setVisibility(View.GONE);
         else { banner.setText(note); banner.setVisibility(View.VISIBLE); }
@@ -431,7 +490,8 @@ final class TimelineView {
         if (refreshing) return;
         String t = pageTitle.replaceFirst("\\s*[·|\\-–—]\\s*个人时间线\\s*$", "");
         long at = shownPath == null ? 0 : Tl.cacheTime(act, key(shownPath));
-        String live = stale ? "旧内容 " + fmtTime(at) : "更新于 " + fmtTime(lastFetch > 0 ? lastFetch : at);
+        String live = stale ? "离线 · " + fmtTime(displayedAt > 0 ? displayedAt : at)
+                : newReaderAvailable ? "有新记录" : "更新于 " + fmtTime(lastFetch > 0 ? lastFetch : at);
         hSub.setText((t.isEmpty() ? "" : t + " · ") + live);
     }
 

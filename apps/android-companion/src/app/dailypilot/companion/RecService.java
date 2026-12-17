@@ -230,7 +230,7 @@ public class RecService extends Service {
             releaseAudio();
             Store.log(this, "rec 进入待机 reason=" + idleReason);
         }
-        setState("night".equals(idleReason) ? "night" : "stopped", "night".equals(idleReason) ? "夜里在家，按规则不录（服务待命，到点自动开录）" : "人工停止中（服务待命）", now);
+        setState("night".equals(idleReason) ? "night" : "stopped", "night".equals(idleReason) ? "夜里按规则不录（服务待命，到点自动开录）" : "人工停止中（服务待命）", now);
     }
 
     /** 此刻麦克风是不是空着：没有别的录音客户端，不在通话（含微信语音通话）。 */

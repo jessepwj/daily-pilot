@@ -415,7 +415,7 @@ final class Rec implements Mod {
                 state = st.optString("state", "recording");
                 reason = st.optString("state_reason", "");
             } else if (ctl != null && "stop".equals(ctl.optString("hold"))) { state = "stopped"; reason = "人工停止中"; }
-            else if (!should && why[0].startsWith("night")) { state = "night"; reason = "夜里在家，按规则不录（" + rc.optString("night_from", "") + "–" + rc.optString("night_to", "") + "）"; }
+            else if (!should && why[0].startsWith("night")) { state = "night"; reason = "夜里按规则不录（" + rc.optString("night_from", "") + "–" + rc.optString("night_to", "") + "）"; }
             else if (should) {
                 if (now - startingSince < 25_000) { state = "starting"; reason = "正在启动"; }
                 else { state = "down"; reason = "该录但录音服务不在" + (lastStartError.isEmpty() ? "" : "：" + lastStartError); }

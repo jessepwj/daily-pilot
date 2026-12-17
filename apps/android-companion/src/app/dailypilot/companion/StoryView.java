@@ -190,10 +190,12 @@ final class StoryView {
             try {
                 boolean multiSkin = url.contains("/story/week/") || url.contains("/story/month/")
                         || url.contains("/story/poster/") || url.contains("/story/play/")
+                        || url.endsWith("/story/recall.html")
                         || url.endsWith("/story/index.html") || url.endsWith("/story/people.html");
+                if (url.equals(recallUrl())) RecallExport.enable(v);
                 if (multiSkin) {
                     String sk = MeView.skinOf(act.getApplicationContext());
-                    v.evaluateJavascript("document.documentElement.setAttribute('data-skin','" + sk + "');var s=document.getElementById('stage');if(s)s.setAttribute('data-skin','" + sk + "');", null);
+                    v.evaluateJavascript("if(window.dpSetSkin)window.dpSetSkin('" + sk + "');else document.documentElement.setAttribute('data-skin','" + sk + "');var s=document.getElementById('stage');if(s)s.setAttribute('data-skin','" + sk + "');", null);
                 }
             } catch (Throwable ignored) { }
         }
@@ -418,10 +420,17 @@ final class StoryView {
         this.pro = pro;
     }
 
-    /** 返回键：页面里能后退就后退。 */
+    private String recallUrl() { return Uri.fromFile(new File(dir(act), "recall.html")).toString(); }
+
+    /** 返回键：回看时先收起弹窗，再退到上一页。 */
     boolean back() {
         if (web != null && web.getVisibility() == View.VISIBLE && web.canGoBack()) {
-            web.goBack();
+            if (recallUrl().equals(web.getUrl())) {
+                final WebView current = web;
+                current.evaluateJavascript("!!(window.dpRecallBack&&window.dpRecallBack())", value -> {
+                    if (!"true".equals(value) && web == current && recallUrl().equals(current.getUrl()) && current.canGoBack()) current.goBack();
+                });
+            } else web.goBack();
             return true;
         }
         return false;
@@ -444,6 +453,7 @@ final class StoryView {
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);          // 个别样式有一点点入场动画脚本
+        s.setDomStorageEnabled(true);            // 回看页保存条目标记，临时保留从日页返回的位置
         s.setAllowFileAccess(true);            // 页面和插画都是本机文件
         s.setAllowContentAccess(false);
         s.setBlockNetworkLoads(true);          // 只看本机内容，不许联网
@@ -463,6 +473,7 @@ final class StoryView {
             @Override public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) { onPage(v, url, false); }
 
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                if (RecallExport.intercept(act, v, req, recallUrl())) return true;
                 return route(v, req == null ? null : req.getUrl(), base);
             }
 

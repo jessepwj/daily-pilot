@@ -134,7 +134,7 @@ def judge_app_rec(st, now_ms, file_age=None):
         down_s = (st.get("down_ms") or 0) / 1000
         if st.get("should_record", True) and down_s > APP_REC_DOWN_ALERT:
             problems.append(f"App 录音停了 {int(down_s // 60)} 分钟（{reason or state}）")
-    cn = {"recording": "在录", "paused": "暂停中", "night": "夜间在家，按规则不录", "stopped": "人工停着", "down": "掉线了", "error": "出错", "off": "模块关着", "starting": "正在启动"}
+    cn = {"recording": "在录", "paused": "暂停中", "night": "夜间按规则不录", "stopped": "人工停着", "down": "掉线了", "error": "出错", "off": "模块关着", "starting": "正在启动"}
     text = f"App {cn.get(state, state or '状态不明')}" + (f"（{reason}）" if reason and state not in ("night",) else "")
     if st.get("today_rec_ms"):
         text += f"，今天已录 {st['today_rec_ms'] / 3600000:.1f} 小时"

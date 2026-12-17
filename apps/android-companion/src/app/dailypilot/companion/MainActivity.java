@@ -79,6 +79,11 @@ public class MainActivity extends Activity {
     private TextView subtitle, bPause1, bToday, bResume;
     private TimelineView tl;
     private StoryView story;
+    final RecallExport recallExport = new RecallExport(this);
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (!recallExport.result(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data);
+    }
     private MeView me;                                  // 简洁模式的「我的」页（网页画的）
     /** 底部标签：连环画（首页）、时间线（只有配了电脑时间线地址的人才有）、状态。 */
     private static final int T_STORY = 0, T_TL = 1, T_STATUS = 2, TABS = 3;
@@ -1216,7 +1221,7 @@ public class MainActivity extends Activity {
                             String stt = out.optString("state", "");
                             if ("recording".equals(stt)) msg = "已继续录音";
                             else if ("starting".equals(stt)) msg = "正在重新启动录音";
-                            else if ("night".equals(stt)) msg = "还在夜间时段，夜里在家按规则不录";
+                            else if ("night".equals(stt)) msg = "还在夜间时段，按规则不录";
                             else msg = "已发出继续指令：" + out.optString("state_reason", stt);
                         }
                     } catch (Throwable t) {

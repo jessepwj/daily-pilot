@@ -127,7 +127,7 @@ final class SimpleSettings {
             // 录音要本人明确选开，所以「恢复推荐设置」不动它（inReset=false）
             ITEMS.add(new Item("rec_on", G_REC, "全天录音", "用手机麦克风一直录音，存成小文件。打电话时自动暂停，结束后接着录。",
                     new String[]{"开", "关"}, null, new Object[][]{{"mod_rec", true}, {"mod_rec", false}}, 0, false));
-            ITEMS.add(new Item("rec_night", G_REC, "夜里（23点到7点）在家时不录", "选「是」：夜里在家就不录，不在家照常录；要先设好家的位置或家里 Wi-Fi，否则不起作用。选「否」：夜里也一直录。",
+            ITEMS.add(new Item("rec_night", G_REC, "夜里（23点到7点）在家时不录", "选「是」：夜里在家就不录，不在家照常录；要先设好家的位置或家里 Wi-Fi，否则不起作用（用电脑命令装机时默认设成到点一律不录，不看在不在家）。选「否」：夜里也一直录。",
                     new String[]{"是", "否，一直录"}, null,
                     new Object[][]{{"mod_rec_cfg.night_enabled", true, "mod_rec_cfg.night_from", "23:00", "mod_rec_cfg.night_to", "07:00"}, {"mod_rec_cfg.night_enabled", false}}, 1, true));
             ITEMS.add(new Item("rec_quality", G_REC, "录音清晰度", "越清晰，录音占的手机空间越大。下一段录音开始生效。",
