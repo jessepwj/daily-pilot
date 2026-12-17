@@ -272,7 +272,9 @@ def run_doctor() -> dict[str, Any]:
         checks.append(_item("tier", "yellow", f"档位没查成：{type(exc).__name__}: {exc}"))
 
     notice = get_update_notice(allow_bg_refresh=True)
-    if notice:
+    if notice and notice.get("auto_updated"):
+        checks.append(_item("update", "green", notice["message"]))
+    elif notice:
         checks.append(_item("update", "yellow", notice["message"], fix="运行 `daily-pilot update` 整体一键更新。"))
     else:
         checks.append(_item("update", "green", f"当前已是已知最新状态（v{__version__}）"))

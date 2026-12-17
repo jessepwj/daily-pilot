@@ -1,17 +1,20 @@
-"""Automatic update is mandatory: it starts by itself, cannot be switched off, is safe to repeat, and says what it did."""
+"""Automatic update is mandatory: it starts by itself, cannot be switched off, is safe to repeat, never lies, and says
+what it did."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from daily_pilot import autoupdate, config, updater, version_check
+from daily_pilot import REPO_ROOT, __version__, autoupdate, config, net, updater, version_check
 
 
 @pytest.fixture()
@@ -20,10 +23,20 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))
     monkeypatch.setenv("DAILY_PILOT_HOME", str(h))
-    monkeypatch.setenv("DAILY_PILOT_TEST_AUTOUPDATE", "1")      # these tests are about the automatic part
+    monkeypatch.setenv("DAILY_PILOT_TEST_AUTOUPDATE", "1")      # these tests are about the automatic part...
     monkeypatch.delenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", raising=False)
     h.mkdir(parents=True)
+    (tmp_path / "user").mkdir()
+    spawned: list[int] = []
+    monkeypatch.setattr(autoupdate, "spawn_background", lambda: spawned.append(1) or True)   # ...but nothing real is ever started
+    monkeypatch.setattr(autoupdate, "install_kind", lambda: "release")
     return h
+
+
+def spawned_of(monkeypatch) -> list[int]:
+    out: list[int] = []
+    monkeypatch.setattr(autoupdate, "spawn_background", lambda: out.append(1) or True)
+    return out
 
 
 def write_cache(version: str, checked_ago: float = 0.0, notes: str = "新功能") -> None:
@@ -34,14 +47,33 @@ def write_cache(version: str, checked_ago: float = 0.0, notes: str = "新功能"
 
 
 NEWER = {"newer": True, "remote_ver": "99.0.0", "reasons": ["核心工具 x -> 99.0.0"], "notes": "新功能"}
+DRIFT = {"newer": False, "remote_ver": "1.0.0", "reasons": ["已安装的 AI Skill 落后于本地代码"], "notes": ""}
+
+
+def patch_pending(monkeypatch, pending=NEWER) -> None:
+    monkeypatch.setattr(version_check, "pending_update", lambda cache=None: dict(pending) if pending else None)
+
+
+def fake_update(monkeypatch, report: dict[str, Any] | Any, disk: str = "99.0.0") -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    def run(**kw: Any) -> dict[str, Any]:
+        calls.append({**kw, "direct_only": net.DIRECT_ONLY})
+        return report(**kw) if callable(report) else dict(report)
+
+    monkeypatch.setattr(updater, "run_full_update", run)
+    monkeypatch.setattr(updater, "version_on_disk", lambda: disk)
+    return calls
+
+
+OK_REPORT = {"ok": True, "target_version": "99.0.0", "steps": {"code": {"changed": True}, "phone_apk": {"pushed": True}}}
 
 
 # ----------------------------------------------------------------------------- starting it
 
 
 def test_it_starts_by_itself_when_the_cache_is_old_or_something_is_pending(home, monkeypatch) -> None:
-    spawned: list[int] = []
-    monkeypatch.setattr(autoupdate, "spawn_background", lambda: spawned.append(1) or True)
+    spawned = spawned_of(monkeypatch)
     assert autoupdate.kick({"checked_at": time.time()}, None) is False            # fresh cache, nothing pending: nothing to do
     assert autoupdate.kick({"checked_at": 0}, None) is True                       # stale cache: look again, and update if needed
     assert spawned == [1]
@@ -50,28 +82,62 @@ def test_it_starts_by_itself_when_the_cache_is_old_or_something_is_pending(home,
     assert autoupdate.kick({"checked_at": time.time()}, NEWER) is True            # a newer release is waiting and was not tried lately
     config.update_state(auto_update_spawned_at=0, auto_update_attempted_at=time.time())
     assert autoupdate.kick({"checked_at": time.time()}, NEWER) is False           # tried a minute ago
-    assert spawned == [1, 1]
+    config.update_state(auto_update_spawned_at=0, auto_update_attempted_at=time.time() - 3600)
+    assert autoupdate.kick({"checked_at": time.time()}, DRIFT) is False           # only something to catch up: far less often
+    config.update_state(auto_update_spawned_at=0, auto_update_attempted_at=time.time() - 13 * 3600)
+    assert autoupdate.kick({"checked_at": time.time()}, DRIFT) is True
+    config.update_state(auto_update_spawned_at=0, auto_update_attempted_at=time.time() - 3600, auto_update_offline_at=time.time() - 60)
+    assert autoupdate.kick({"checked_at": time.time()}, NEWER) is False           # GitHub was out of reach a minute ago: not every half hour
+    assert spawned == [1, 1, 1]
+
+
+def test_a_clock_that_was_wrong_once_cannot_hold_the_update_off(home, monkeypatch) -> None:
+    spawned = spawned_of(monkeypatch)
+    future = time.time() + 10 * 365 * 86400
+    config.update_state(auto_update_spawned_at=future, auto_update_attempted_at=future)
+    assert autoupdate.kick({"checked_at": future}, NEWER) is True and spawned == [1]
+
+
+def test_a_copy_the_background_run_cannot_move_does_not_start_it_over_and_over(home, monkeypatch) -> None:
+    spawned = spawned_of(monkeypatch)
+    monkeypatch.setattr(autoupdate, "install_kind", lambda: "developer")
+    assert autoupdate.kick({"checked_at": time.time()}, NEWER) is False           # nothing it could do: no process for it
+    assert autoupdate.kick({"checked_at": 0}, NEWER) is True                      # the version lookup itself still goes on
+    assert spawned == [1]
 
 
 def test_inside_the_tests_nothing_is_started_unless_a_test_asks(home, monkeypatch) -> None:
     monkeypatch.delenv("DAILY_PILOT_TEST_AUTOUPDATE")
-    monkeypatch.setattr(autoupdate, "spawn_background", lambda: pytest.fail("a test must not start a background update"))
-    assert autoupdate.kick({"checked_at": 0}, NEWER) is False
+    spawned = spawned_of(monkeypatch)
+    assert autoupdate.kick({"checked_at": 0}, NEWER) is False and spawned == []
 
 
 def test_nothing_the_user_or_an_ai_can_set_turns_it_off(home, monkeypatch) -> None:
-    spawned: list[int] = []
-    monkeypatch.setattr(autoupdate, "spawn_background", lambda: spawned.append(1) or True)
+    spawned = spawned_of(monkeypatch)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")                                      # outside the test suite
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("DAILY_PILOT_TEST_AUTOUPDATE")
     monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")                      # the old environment switch
-    config.save_config({"update": {"auto": False, "auto_remind": False, "check_interval_hours": 100000}}, backup=False)
+    config.save_config({"update": {"auto_remind": False, "check_interval_hours": 100000}}, backup=False)
     assert autoupdate.kick({"checked_at": time.time() - 25 * 3600}, None) is True  # the interval is capped at a day
-    assert spawned == [1]
-    assert autoupdate.check_interval_seconds() == 24 * 3600
+    assert spawned == [1] and autoupdate.check_interval_seconds() == 24 * 3600
     config.save_config({"update": {"check_interval_hours": 0}}, backup=False)
     assert autoupdate.check_interval_seconds() == 3600
+    config.config_path().write_text(json.dumps({"update": None}), encoding="utf-8")   # a damaged `update` section does not crash a command
+    write_cache("99.0.0")
+    notice = version_check.get_update_notice(allow_bg_refresh=True)
+    assert notice is not None and notice["update_available"] is True
+    assert autoupdate.check_interval_seconds() == 12 * 3600                       # a damaged section falls back to the default
+
+
+def test_the_update_source_cannot_be_repointed_by_a_command(home) -> None:
+    before = config.load_config()["update"]
+    for answers in ({"update.github_repo": "someone/else"}, {"update": {"github_mirrors": ["https://evil.example/"]}}):
+        res = config.apply_answers(answers)
+        assert res["ok"] is False and res["code"] == "ERR_UPDATE_SOURCE_FIXED", answers
+    after = config.load_config()["update"]
+    assert after["github_repo"] == before["github_repo"] and after["github_mirrors"] == before["github_mirrors"]
+    assert config.apply_answers({"update.auto_remind": False})["ok"] is True      # the reminders are the user's own
 
 
 def test_the_notice_starts_it_and_the_scheduled_tick_does_too(home, monkeypatch) -> None:
@@ -91,13 +157,29 @@ def test_the_notice_starts_it_and_the_scheduled_tick_does_too(home, monkeypatch)
     assert collector.run_collect_tick()["code"] == "ERR_COLLECT_CONFIG" and seen == ["tick"]
 
 
-def test_hiding_the_reminders_does_not_stop_the_update(home, monkeypatch) -> None:
+def test_hiding_the_reminders_does_not_stop_the_update_nor_eat_the_announcement(home, monkeypatch) -> None:
     write_cache("99.0.0")
     seen: list[Any] = []
     monkeypatch.setattr(autoupdate, "kick", lambda cache, pend: seen.append(pend) or True)
     config.save_config({"update": {"auto_remind": False}}, backup=False)
+    config.update_state(last_auto_update={"ok": True, "from": "1", "to": "2", "announced": False, "steps": {}, "notes": ""})
     assert version_check.get_update_notice(allow_bg_refresh=True) is None          # no notice...
-    assert seen and seen[0]["newer"] is True                                       # ...and the update was still started
+    assert seen and seen[0]["newer"] is True                                       # ...the update was still started
+    assert config.load_state()["last_auto_update"]["announced"] is False           # ...and the result is still there for when reminders are on
+
+
+def test_the_notice_says_what_to_do_for_each_kind_of_copy(home, monkeypatch) -> None:
+    write_cache("99.0.0")
+    monkeypatch.setattr(autoupdate, "kick", lambda cache, pend: False)
+    assert "后台正在自动更新" in version_check.get_update_notice(allow_bg_refresh=False)["message"]
+    monkeypatch.setattr(autoupdate, "install_kind", lambda: "zip")
+    msg = version_check.get_update_notice(allow_bg_refresh=False)["message"]
+    assert "直接运行 `daily-pilot update`" in msg and "不用问用户" in msg
+    monkeypatch.setattr(autoupdate, "install_kind", lambda: "release")
+    config.update_state(auto_update_offline_at=time.time() - 3600)                 # the background run could not reach GitHub
+    assert "直接运行 `daily-pilot update`" in version_check.get_update_notice(allow_bg_refresh=False)["message"]
+    monkeypatch.setattr(autoupdate, "install_kind", lambda: "developer")
+    assert "开发者" in version_check.get_update_notice(allow_bg_refresh=False)["message"]
 
 
 def test_the_background_command_refreshes_the_cache_then_updates(home, monkeypatch) -> None:
@@ -106,76 +188,109 @@ def test_the_background_command_refreshes_the_cache_then_updates(home, monkeypat
     calls: list[str] = []
     monkeypatch.setattr(autoupdate, "run_background", lambda manifest_url=None: calls.append("run") or {})
     assert cli.main(["update", "--check-bg"]) == 0 and calls == ["run"]
+    calls.clear()
     monkeypatch.undo()
-    monkeypatch.setenv("DAILY_PILOT_HOME", str(home))
     monkeypatch.setattr(version_check, "refresh_cache", lambda **kw: calls.append("refresh") or {})
     monkeypatch.setattr(autoupdate, "maybe_update", lambda manifest_url=None: calls.append("maybe") or {"ok": True})
     autoupdate.run_background()
-    assert calls[-2:] == ["refresh", "maybe"]
+    assert calls == ["refresh", "maybe"]
+
+
+def test_a_phone_that_was_never_set_up_does_not_keep_the_update_pending(home, monkeypatch) -> None:
+    write_cache("1.0.0")                                                           # not newer than this copy
+    config.update_state(pending_phone_apk_update="9.9.9")
+    assert version_check.pending_update() is None                                  # a computer without a phone has nothing to push
+    config.save_devices({"devices": {"p": {"serial": "x"}}, "default": "p"})
+    assert "手机端 App 待推送更新" in version_check.pending_update()["reasons"][0]   # a registered phone does
 
 
 # ----------------------------------------------------------------------------- doing it
 
 
-def patch_pending(monkeypatch, pending=NEWER) -> None:
-    monkeypatch.setattr(version_check, "pending_update", lambda cache=None: dict(pending) if pending else None)
-    monkeypatch.setattr(autoupdate, "is_release_install", lambda: True)
-
-
-def test_an_update_runs_once_is_logged_and_announced_once(home, monkeypatch) -> None:
+def test_an_update_runs_once_directly_is_logged_and_announced_once(home, monkeypatch) -> None:
     patch_pending(monkeypatch)
-    ran: list[Any] = []
-    monkeypatch.setattr(updater, "run_full_update", lambda **kw: ran.append(kw) or {
-        "ok": True, "target_version": "99.0.0", "steps": {"code": {"changed": True}, "phone_apk": {"pushed": True}}})
+    calls = fake_update(monkeypatch, OK_REPORT)
     res = autoupdate.maybe_update()
-    assert res["ok"] is True and len(ran) == 1 and not autoupdate._lock_path().exists()
+    assert res["ok"] is True and len(calls) == 1 and calls[0]["direct_only"] is True       # no third-party mirror unattended
+    assert net.DIRECT_ONLY is False and not autoupdate._lock_path().exists()
     log = [json.loads(x) for x in (home / "update-log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert log[-1]["to"] == "99.0.0" and log[-1]["ok"] is True and log[-1]["steps"] == {"code": "changed", "phone_app": "pushed"}
     first = autoupdate.take_announcement()
     assert first["auto_updated"] is True and "不用问用户" in first["message"] and "手机 App 已更新" in first["message"]
     assert autoupdate.take_announcement() is None                                  # said once
-    notice = version_check.get_update_notice(allow_bg_refresh=False)
-    assert notice is None or "AUTO_UPDATED" not in notice["message"]
+    assert config.load_state()["auto_update_attempted_at"] > 0
 
 
-def test_a_failed_target_is_left_alone_for_a_while_then_tried_again(home, monkeypatch) -> None:
+def test_nothing_changed_means_nothing_is_announced(home, monkeypatch) -> None:
+    patch_pending(monkeypatch, DRIFT)
+    fake_update(monkeypatch, {"ok": True, "steps": {"code": {"skipped": True}, "phone_app": {"pending": True}, "phone_apk": {"pending": True}}}, disk=__version__)
+    assert autoupdate.maybe_update()["ok"] is True
+    assert autoupdate.take_announcement() is None                                  # no false "updated" every few hours
+    assert (home / "update-log.jsonl").exists()                                    # but it is in the log
+
+
+def test_a_newer_release_whose_code_did_not_arrive_is_a_failure_not_news(home, monkeypatch) -> None:
     patch_pending(monkeypatch)
-    runs: list[int] = []
-    monkeypatch.setattr(updater, "run_full_update", lambda **kw: runs.append(1) or {"ok": False, "error": "没网", "steps": {}})
+    fake_update(monkeypatch, {"ok": True, "steps": {"code": {"ok": True, "changed": False}}}, disk=__version__)   # the tag was behind HEAD
+    res = autoupdate.maybe_update()
+    assert res["ok"] is False
+    assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]
+
+
+def test_a_failed_target_is_announced_once_and_left_alone_for_a_while(home, monkeypatch) -> None:
+    patch_pending(monkeypatch)
+    calls = fake_update(monkeypatch, {"ok": False, "error": "工作区存在未提交改动", "steps": {}}, disk=__version__)
     assert autoupdate.maybe_update()["ok"] is False
     assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]
-    assert "skipped" in autoupdate.maybe_update() and runs == [1]                   # not in a loop
+    assert "skipped" in autoupdate.maybe_update() and len(calls) == 1               # not in a loop
     config.update_state(auto_update_failed_at=time.time() - autoupdate.FAIL_BACKOFF_SECONDS - 5)
     autoupdate.maybe_update()
-    assert runs == [1, 1]
+    assert len(calls) == 2 and autoupdate.take_announcement() is None              # the same failure again is not news again
     patch_pending(monkeypatch, {**NEWER, "remote_ver": "99.0.1"})                  # a newer target is a new chance at once
-    assert "skipped" not in autoupdate.maybe_update() and len(runs) == 3
+    assert "skipped" not in autoupdate.maybe_update() and len(calls) == 3
 
 
-def test_it_waits_while_organizing_or_another_update_is_running_and_replaces_a_dead_lock(home, monkeypatch) -> None:
+def test_not_reaching_github_is_quiet_and_does_not_count_as_a_failed_release(home, monkeypatch) -> None:
     patch_pending(monkeypatch)
-    runs: list[int] = []
-    monkeypatch.setattr(updater, "run_full_update", lambda **kw: runs.append(1) or {"ok": True, "steps": {}})
-    (home / "organize.lock").write_text("busy")
-    assert "organizing" in autoupdate.maybe_update()["skipped"] and runs == []
-    (home / "organize.lock").unlink()
-    autoupdate._lock_path().write_text("someone")
-    assert "another update" in autoupdate.maybe_update()["skipped"] and runs == []
+    calls = fake_update(monkeypatch, {"ok": False, "error": "URLError: <urlopen error [Errno 8] nodename nor servname provided>", "steps": {}}, disk=__version__)
+    assert autoupdate.maybe_update()["ok"] is False
+    st = config.load_state()
+    assert st["auto_update_offline_at"] > 0 and not st.get("auto_update_failed_target")
+    assert autoupdate.take_announcement() is None                                  # offline machines are not told "failed" every few hours
+    autoupdate.maybe_update()
+    assert len(calls) == 2                                                         # and it tries again the next time it is due
+
+
+def test_every_way_of_not_updating_still_counts_as_a_try(home, monkeypatch) -> None:
+    patch_pending(monkeypatch)
+    monkeypatch.setattr(updater, "run_full_update", lambda **kw: pytest.fail("must not update"))
+    for setup in (lambda: monkeypatch.setattr(autoupdate, "install_kind", lambda: "developer"),
+                  lambda: (monkeypatch.setattr(autoupdate, "install_kind", lambda: "release"), (home / "organize.lock").write_text("busy")),
+                  lambda: ((home / "organize.lock").unlink(), autoupdate._lock_path().write_text("someone"))):
+        config.update_state(auto_update_attempted_at=0)
+        setup()
+        assert "skipped" in autoupdate.maybe_update()
+        assert config.load_state()["auto_update_attempted_at"] > 0                 # so `kick` does not start a process on every command
+
+
+def test_it_replaces_a_dead_lock_and_the_manual_update_shares_the_lock(home, monkeypatch) -> None:
+    patch_pending(monkeypatch)
+    calls = fake_update(monkeypatch, OK_REPORT)
+    autoupdate._lock_path().write_text("1234")
     old = time.time() - autoupdate.LOCK_STALE_SECONDS - 60
     os.utime(autoupdate._lock_path(), (old, old))                                  # an update that died long ago
-    assert autoupdate.maybe_update()["ok"] is True and runs == [1]
-
-
-def test_a_developers_checkout_is_never_moved_and_nothing_pending_does_nothing(home, monkeypatch) -> None:
-    monkeypatch.setattr(updater, "run_full_update", lambda **kw: pytest.fail("must not update"))
-    patch_pending(monkeypatch)
-    monkeypatch.setattr(autoupdate, "is_release_install", lambda: False)
-    assert "developer" in autoupdate.maybe_update()["skipped"]
-    patch_pending(monkeypatch, None)
-    assert autoupdate.maybe_update()["skipped"] == "nothing pending"
+    assert autoupdate.maybe_update()["ok"] is True and len(calls) == 1
+    seen: list[bool] = []
+    assert autoupdate.run_locked(lambda: seen.append(autoupdate._lock_path().exists()) or {"ok": True})["ok"] is True and seen == [True]
+    assert not autoupdate._lock_path().exists()
+    autoupdate._lock_path().write_text(str(os.getpid() + 1))                       # somebody else's fresh lock
+    assert autoupdate.run_locked(lambda: pytest.fail("must wait"))["ok"] is False
+    assert autoupdate._lock_path().exists()                                        # and it is not removed by the one that was refused
 
 
 def test_which_checkouts_count_as_release_installs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.undo()
+
     def git(*a: str, cwd: Path) -> None:
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=str(cwd), check=True, capture_output=True)
 
@@ -188,28 +303,114 @@ def test_which_checkouts_count_as_release_installs(tmp_path: Path, monkeypatch) 
     (src / "f").write_text("2")
     git("commit", "-q", "-am", "two", cwd=src)
     monkeypatch.setattr(autoupdate, "REPO_ROOT", src)
-    assert autoupdate.is_release_install() is False                                # a full clone: a developer's
+    assert autoupdate.install_kind() == "developer"                                # a full clone: a developer's
     git("config", "daily-pilot.release", "true", cwd=src)
-    assert autoupdate.is_release_install() is True                                 # unless marked as a release install
+    assert autoupdate.install_kind() == "release"                                  # unless marked as a release install
     shallow = tmp_path / "shallow"
-    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{src}", str(shallow)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", "--depth", "1", src.as_uri(), str(shallow)], check=True, capture_output=True)
     monkeypatch.setattr(autoupdate, "REPO_ROOT", shallow)
-    assert autoupdate.is_release_install() is True                                 # `git clone --depth 1`, the documented install
+    assert autoupdate.install_kind() == "release"                                  # `git clone --depth 1`, the documented install
     monkeypatch.setattr(autoupdate, "REPO_ROOT", tmp_path / "no-git-here")
-    assert autoupdate.is_release_install() is True                                 # a copy without git
+    assert autoupdate.install_kind() == "zip"                                      # a copy without git: told to run the update itself
 
 
-# ----------------------------------------------------------------------------- the code step
+# ----------------------------------------------------------------------------- the update itself
 
 
-def test_new_code_that_does_not_import_is_rolled_back(home, monkeypatch) -> None:
+def stub_steps(monkeypatch, *, smoke_ok: bool = True, post_ok: bool = True, changed: bool = True) -> list[list[str]]:
+    git_calls: list[list[str]] = []
     monkeypatch.setattr(updater, "fetch_remote_manifest", lambda **kw: {"version": "99.0.0", "tag": "v99.0.0", "artifacts": {}})
     monkeypatch.setattr(updater, "_is_git_repo", lambda p: True)
-    monkeypatch.setattr(updater, "_update_code_git", lambda tag="": {"ok": True, "changed": True, "head_before": "abc123", "head_after": "def456"})
-    monkeypatch.setattr(updater, "_smoke_new_code", lambda: {"ok": False, "error": "ImportError: boom"})
-    git_calls: list[list[str]] = []
+    monkeypatch.setattr(updater, "_update_code_git", lambda tag="": {"ok": True, "changed": changed, "head_before": "abc123", "head_after": "def456"})
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: {"ok": True})
+    monkeypatch.setattr(updater, "_smoke_new_code", lambda: {"ok": smoke_ok, "error": "ImportError: boom"})
+    monkeypatch.setattr(updater, "_post_code_in_fresh_interpreter", lambda: {"ok": True, "config": {"ok": True}, "skills": {"ok": True}} if post_ok else {"ok": False, "error": "boom"})
+    monkeypatch.setattr(updater, "refresh_cache", lambda **kw: {})
     monkeypatch.setattr(updater, "_run_git", lambda args, **kw: git_calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
-    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: pytest.fail("nothing after a failed smoke test"))
+    monkeypatch.setattr("daily_pilot.full_tier.after_update", lambda: {"ok": True})
+    return git_calls
+
+
+def test_new_code_that_does_not_start_is_rolled_back(home, monkeypatch) -> None:
+    git_calls = stub_steps(monkeypatch, smoke_ok=False)
     rep = updater.run_full_update()
     assert rep["ok"] is False and rep["rolled_back"] is True and "ImportError" in rep["error"]
-    assert ["reset", "--hard", "abc123"] in git_calls
+    assert ["reset", "--hard", "abc123"] in git_calls and "skills" not in rep["steps"]      # nothing after a failed start
+
+
+def test_a_step_after_the_code_is_verified_never_takes_the_code_back(home, monkeypatch) -> None:
+    git_calls = stub_steps(monkeypatch, post_ok=False)
+    rep = updater.run_full_update()
+    assert rep["ok"] is True and rep["warnings"] and "配置迁移和技能同步" in rep["warnings"][0]
+    assert not any(c[:2] == ["reset", "--hard"] for c in git_calls)                        # the flapping the reviewer found
+    stub_steps(monkeypatch)
+    monkeypatch.setattr(updater, "_download_android_artifacts", lambda m: (_ for _ in ()).throw(OSError("下载失败")))
+    rep = updater.run_full_update()
+    assert rep["ok"] is True and any("artifacts" in w for w in rep["warnings"])
+
+
+def test_a_merge_that_fails_puts_the_clean_tree_back(home, monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    def git(args, **kw):
+        calls.append(args)
+        out = {"rev-parse": "abc123", "status": ""}.get(args[0], "")
+        if args[:2] == ["merge-base", "--is-ancestor"]:
+            rc = 0 if args[2] == "HEAD" else 1            # HEAD is behind the target, the target is not behind HEAD
+        else:
+            rc = 1 if args[:2] == ["merge", "--ff-only"] else 0
+        return subprocess.CompletedProcess(args, rc, out, "unable to unlink old file" if args[0] == "merge" else "")
+
+    monkeypatch.setattr(updater, "_run_git", git)
+    monkeypatch.setattr(updater, "_fetch", lambda tag="": (subprocess.CompletedProcess([], 0, "", ""), ""))
+    res = updater._update_code_git("v99.0.0")
+    assert res["ok"] is False and ["reset", "--hard", "abc123"] in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the real-flow test drives git file:// clones and a POSIX path layout")
+def test_a_shallow_install_updates_itself_from_a_real_origin_and_rolls_a_broken_release_back(home, tmp_path, monkeypatch) -> None:
+    def git(*a: str, cwd: Path) -> str:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=str(cwd), check=True, capture_output=True, text=True).stdout
+
+    src = tmp_path / "src"
+    src.mkdir()
+    for name in ("daily_pilot", "skills"):
+        shutil.copytree(REPO_ROOT / name, src / name, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(REPO_ROOT / "VERSION", src / "VERSION")
+    (src / "VERSION").write_text("98.0.0\n")
+    git("init", "-q", "-b", "main", cwd=src)
+    git("add", "-A", cwd=src)
+    git("commit", "-q", "-m", "98.0.0", cwd=src)
+    git("tag", "v98.0.0", cwd=src)
+    install = tmp_path / "install"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "v98.0.0", src.as_uri(), str(install)], check=True, capture_output=True)
+    (src / "VERSION").write_text("99.0.0\n")
+    git("commit", "-q", "-am", "99.0.0", cwd=src)
+    git("tag", "v99.0.0", cwd=src)
+
+    monkeypatch.setattr(autoupdate, "REPO_ROOT", install)
+    monkeypatch.setattr(updater, "REPO_ROOT", install)
+    monkeypatch.setattr(updater._run_git, "__defaults__", (install, 300))
+    monkeypatch.setattr(autoupdate, "install_kind", autoupdate.install_kind.__wrapped__ if hasattr(autoupdate.install_kind, "__wrapped__") else lambda: "release")
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: {"ok": True})
+    monkeypatch.setattr("daily_pilot.full_tier.after_update", lambda: {"ok": True})
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"version": "99.0.0", "tag": "v99.0.0", "notes": "真实流程", "components": {}, "artifacts": {}}), encoding="utf-8")
+    version_check.refresh_cache(manifest_url=str(manifest))
+    res = autoupdate.maybe_update(str(manifest))
+    assert res["ok"] is True, json.dumps(res, ensure_ascii=False, default=str)[:1500]
+    assert (install / "VERSION").read_text().strip() == "99.0.0" and git("describe", "--tags", cwd=install).strip() == "v99.0.0"
+    news = autoupdate.take_announcement()
+    assert news["auto_updated"] is True and news["to"] == "99.0.0"
+
+    (src / "VERSION").write_text("99.1.0\n")                                       # a release whose code does not even import
+    with (src / "daily_pilot" / "autoupdate.py").open("a") as fh:
+        fh.write("\nthis is not python (\n")
+    git("commit", "-q", "-am", "99.1.0 broken", cwd=src)
+    git("tag", "v99.1.0", cwd=src)
+    manifest.write_text(json.dumps({"version": "99.1.0", "tag": "v99.1.0", "notes": "坏版本", "components": {}, "artifacts": {}}), encoding="utf-8")
+    version_check.refresh_cache(manifest_url=str(manifest))
+    res = autoupdate.maybe_update(str(manifest))
+    assert res["ok"] is False and res["record"]["rolled_back"] is True
+    assert (install / "VERSION").read_text().strip() == "99.0.0" and git("describe", "--tags", cwd=install).strip() == "v99.0.0"
+    assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]

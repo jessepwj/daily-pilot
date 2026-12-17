@@ -148,4 +148,4 @@ daily-pilot doctor --json                 # 哪里红了、怎么修
 daily-pilot record schedule show --json   # 上次什么时候整理的、落了哪几天、定时还在不在
 daily-pilot verify --json                 # 逐项实测
 ```
-按结果修好，落下的日子按 `daily-pilot-record` 技能补上。`daily-pilot tier --json` 显示 `current` 是 `full` 的电脑，整理归完整档管：再看 `daily-pilot full doctor --json` 和 `daily-pilot full status --json`。命令输出里出现 `[daily-pilot:update]` 说明有新版本：先把手上的事做完，再告诉用户新版本改进了什么，他同意后运行 `daily-pilot update`（手机 App 也会跟着更新，手机上弹出的安装确认由你来点）。
+按结果修好，落下的日子按 `daily-pilot-record` 技能补上。`daily-pilot tier --json` 显示 `current` 是 `full` 的电脑，整理归完整档管：再看 `daily-pilot full doctor --json` 和 `daily-pilot full status --json`。命令输出里出现 `[daily-pilot:update]`：更新是自动且强制的，不用问用户同意。`[AUTO_UPDATED]` 是已经自动更新好了，先把手上的事做完，回复末尾告诉他一声更新到哪一版、改进了什么；`[UPDATE_AVAILABLE]` 如果写着「请你直接运行 `daily-pilot update`」就照做（这份不是 git 安装，或后台够不到 GitHub），再告诉他一声（手机 App 也会跟着更新，手机上弹出的安装确认由你来点）；`[AUTO_UPDATE_FAILED]` 把原因告诉他。

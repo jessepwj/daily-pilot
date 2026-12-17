@@ -19,17 +19,20 @@ from typing import Any
 from daily_pilot import __version__
 
 DEFAULT_GITHUB_MIRRORS = ["https://ghfast.top/"]
+DIRECT_ONLY = False      # set by the unattended background update: github.com only, no third-party mirror in the way of its code
 _MIRRORED_HOSTS = ("https://github.com/", "https://raw.githubusercontent.com/", "https://objects.githubusercontent.com/")
 
 
 def github_mirrors() -> list[str]:
+    if DIRECT_ONLY:
+        return []
     env = os.environ.get("DAILY_PILOT_GITHUB_MIRROR", "").strip()
     if env.lower() in ("off", "none", "0"):
         return []
     try:
         from daily_pilot.config import load_config
 
-        configured = load_config().get("update", {}).get("github_mirrors")
+        configured = (load_config().get("update") or {}).get("github_mirrors")
     except Exception:
         configured = None
     mirrors = [m.strip() for m in env.split(",") if m.strip()]

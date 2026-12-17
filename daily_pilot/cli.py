@@ -945,7 +945,7 @@ def _main(argv: list[str] | None = None) -> int:
                 {
                     "ok": refreshed.get("ok", False),
                     "current_version": __version__,
-                    "update_available": bool(notice),
+                    "update_available": bool(notice and notice.get("update_available")),
                     "update_notice": notice,
                     "cache": refreshed,
                 },
@@ -957,7 +957,7 @@ def _main(argv: list[str] | None = None) -> int:
             {
                 "ok": True,
                 "current_version": __version__,
-                "update_available": bool(notice),
+                "update_available": bool(notice and notice.get("update_available")),
                 "update_notice": notice,
             },
             as_json,
@@ -973,16 +973,17 @@ def _main(argv: list[str] | None = None) -> int:
                 as_json,
                 skip_update_notice=True,
             )
-        return _emit(
-            run_full_update(
+        from daily_pilot.autoupdate import run_locked
+
+        def _manual() -> dict[str, Any]:
+            return run_full_update(
                 manifest_url=args.manifest_url,
                 dry_run=args.dry_run,
                 skip_code=args.skip_code,
                 push_phone=not args.no_phone,
-            ),
-            as_json,
-            skip_update_notice=True,
-        )
+            )
+
+        return _emit(_manual() if args.dry_run else run_locked(_manual), as_json, skip_update_notice=True)
 
     return 1
 

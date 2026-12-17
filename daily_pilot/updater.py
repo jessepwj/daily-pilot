@@ -181,6 +181,8 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
 
     merge = _run_git(["merge", "--ff-only", ref])
     if merge.returncode != 0:
+        if head_before:
+            _run_git(["reset", "--hard", head_before])   # the tree was clean (or held only what an old update left): do not leave it half moved
         return {
             "ok": False,
             "method": "git",
@@ -309,15 +311,45 @@ def _smoke_new_code() -> dict[str, Any]:
     """The code that was just put in place can at least be imported by a fresh interpreter."""
     try:
         out = subprocess.run(
-            [sys.executable, "-c", "import daily_pilot.cli, daily_pilot.updater, daily_pilot.autoupdate; print('smoke-ok')"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120,
+            [sys.executable, "-c", "import daily_pilot.cli as c, daily_pilot.updater, daily_pilot.autoupdate; c.build_parser(); print('smoke-ok')"],
+            cwd=str(Path.home()), capture_output=True, text=True, timeout=120,
             env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "DAILY_PILOT_NO_BG_UPDATE_CHECK": "1"},
         )
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     if out.returncode == 0 and "smoke-ok" in out.stdout:
         return {"ok": True}
-    return {"ok": False, "error": (out.stderr or out.stdout).strip()[-300:] or f"退出码 {out.returncode}"}
+    lines = [ln.strip() for ln in (out.stderr or out.stdout).splitlines() if ln.strip()]
+    return {"ok": False, "error": " | ".join(lines[-3:])[:300] or f"退出码 {out.returncode}"}      # the last lines of the traceback: where and what
+
+
+def version_on_disk() -> str:
+    try:
+        return (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _post_code_in_fresh_interpreter() -> dict[str, Any]:
+    """Config migration and the skills, run by the NEW code (this process still has the old one loaded: a schema or
+    installer change in the release would otherwise be applied by yesterday's logic)."""
+    code = ("import json\n"
+            "from daily_pilot.config import migrate_config\n"
+            "from daily_pilot.skill_sync import install_skills\n"
+            "print('@@' + json.dumps({'config': migrate_config(), 'skills': install_skills()}, ensure_ascii=False, default=str))\n")
+    try:
+        out = subprocess.run([sys.executable, "-c", code], cwd=str(Path.home()), capture_output=True, text=True, timeout=300,
+                             env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    for ln in out.stdout.splitlines():
+        if ln.startswith("@@"):
+            try:
+                return {"ok": True, **json.loads(ln[2:])}
+            except ValueError:
+                break
+    lines = [x.strip() for x in (out.stderr or out.stdout).splitlines() if x.strip()]
+    return {"ok": False, "error": " | ".join(lines[-3:])[:300] or f"退出码 {out.returncode}"}
 
 
 def run_full_update(
@@ -363,13 +395,7 @@ def run_full_update(
             if not res.get("ok"):
                 report["ok"] = False
                 return report
-            if code_changed:
-                smoke = _smoke_new_code()
-                report["steps"]["smoke"] = smoke
-                if not smoke["ok"]:           # the new code does not even import: go back to the one that worked
-                    rb = _run_git(["reset", "--hard", head_before]) if head_before else None
-                    report.update(ok=False, rolled_back=bool(rb and rb.returncode == 0), error=f"新版代码自检没过：{smoke['error']}")
-                    return report
+
         else:
             # Support non-git ZIP/tarball installs seamlessly via manifest source_tarball or GitHub tag archive
             tb_url = ""
@@ -391,83 +417,17 @@ def run_full_update(
         report["steps"]["code"] = {"ok": True, "skipped": True, "reason": "up_to_date_or_skipped"}
 
     try:
-        # 2. Sync Python deps
+        # 2. Sync Python deps, then make sure the new code starts with them: until here a failure puts the old code back
         include_wx = bool(cfg.get("wechat", {}).get("enabled")) and os.name == "nt"
         deps_res = _sync_python_deps(include_wechat=include_wx)
         report["steps"]["deps"] = deps_res
         if not deps_res.get("ok"):
             raise RuntimeError(f"Dependency sync failed: {deps_res.get('error')}")
-
-        # 3. Migrate config schema
-        report["steps"]["config"] = migrate_config()
-
-        # 4. Sync ALL installed AI skills
-        report["steps"]["skills"] = install_skills()
-
-        # 5. Download Android APK & plfd.jar artifacts
-        dl = _download_android_artifacts(manifest)
-        report["steps"]["artifacts"] = dl
-
-        if "plfd_jar" in dl:
-            update_state(downloaded_plfd_version=dl["plfd_jar"]["version"])
-
-        if "companion_apk" in dl:
-            apk_ver = dl["companion_apk"]["version"]
-            apk_path = dl["companion_apk"]["path"]
-            update_state(downloaded_apk_version=apk_ver)
-            pushed = False
-            push_info: dict[str, Any] = {"pushed": False}
-            already = str(load_state().get("installed_apk_version") or "")
-            if apk_ver and already == apk_ver:
-                # The app did not change in this release: reinstalling the same one only costs a prompt on some
-                # phones and the permissions they take back after an install
-                push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，这次没变，不重装"}
-                push_phone = False
-                pushed = True
-            if push_phone:
-                try:
-                    from daily_pilot.phone.adb import connected_registered_serial, list_connected_devices
-                    from daily_pilot.phone.bridge import bridge_push_apk
-                    from daily_pilot.phone.companion import install_apk
-
-                    devs = [d for d in list_connected_devices() if d.get("state") == "device"]
-                    if devs:
-                        mine = connected_registered_serial()      # several devices connected: the app goes to the phone this computer was set up with
-                        pick = next((d for d in devs if d["serial"] == mine), devs[0])
-                        from daily_pilot.phone.companion import installed_app_version
-
-                        on_phone = installed_app_version(pick["serial"])
-                        if on_phone and on_phone == apk_ver:
-                            push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
-                            pushed = True
-                        else:
-                            push_info = install_apk(apk_path, serial=pick["serial"])
-                            pushed = bool(push_info.get("ok"))
-                    else:
-                        # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
-                        br = bridge_push_apk(apk_path)
-                        if br.get("ok"):
-                            push_info = br
-                            pushed = True
-                except Exception as exc:
-                    push_info = {"pushed": False, "error": str(exc)}
-            if pushed:
-                update_state(installed_apk_version=apk_ver, pending_phone_apk_update="")
-            else:
-                update_state(pending_phone_apk_update=apk_ver)
-                push_info["pending"] = True
-                push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
-            report["steps"]["phone_apk"] = push_info
-
-        # 6. New code: the full tier realigns the scheduled jobs it installed (never touches hand-made ones)
-        if code_changed:
-            from daily_pilot.full_tier import after_update
-
-            report["steps"]["full_tier"] = after_update()
-
-        # Refresh local version cache
-        refresh_cache(manifest_url=manifest_url, timeout=5.0)
-        return report
+        if code_changed and head_before and _is_git_repo(REPO_ROOT):
+            smoke = _smoke_new_code()
+            report["steps"]["smoke"] = smoke
+            if not smoke["ok"]:
+                raise RuntimeError(f"新版代码自检没过：{smoke['error']}")
     except Exception as exc:
         report["ok"] = False
         report["error"] = str(exc)
@@ -475,3 +435,100 @@ def run_full_update(
             rb = _run_git(["reset", "--hard", head_before])
             report["rolled_back"] = rb.returncode == 0
         return report
+
+    # From here the new code is in place and starts. A step that fails is reported (`warnings`) and picked up again by
+    # the next run (the skills and the phone app are compared with the code); it never takes the code back.
+    warnings: list[str] = []
+
+    def step(name: str, fn: Any) -> dict[str, Any]:
+        try:
+            res = fn()
+        except Exception as exc:
+            res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        report["steps"][name] = res
+        if isinstance(res, dict) and res.get("ok") is False:
+            warnings.append(f"{name}：{res.get('error') or '没做成'}")
+        return res
+
+    # 3-4. Migrate config schema + sync ALL installed AI skills (by the new code when the code changed)
+    if code_changed:
+        post = _post_code_in_fresh_interpreter()
+        report["steps"]["config"] = post.get("config") if post.get("ok") else post
+        report["steps"]["skills"] = post.get("skills") if post.get("ok") else post
+        if not post.get("ok"):
+            warnings.append(f"配置迁移和技能同步：{post.get('error')}")
+    else:
+        step("config", migrate_config)
+        step("skills", install_skills)
+
+    # 5. Download Android APK & plfd.jar artifacts
+    dl = step("artifacts", lambda: _download_android_artifacts(manifest))
+    if "plfd_jar" in dl:
+        update_state(downloaded_plfd_version=dl["plfd_jar"]["version"])
+
+    if "companion_apk" in dl:
+        apk_ver = dl["companion_apk"]["version"]
+        apk_path = dl["companion_apk"]["path"]
+        update_state(downloaded_apk_version=apk_ver)
+        pushed = False
+        push_info: dict[str, Any] = {"pushed": False}
+        already = str(load_state().get("installed_apk_version") or "")
+        if apk_ver and already == apk_ver:
+            # The app did not change in this release: reinstalling the same one only costs a prompt on some
+            # phones and the permissions they take back after an install
+            push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，这次没变，不重装"}
+            push_phone = False
+            pushed = True
+        if push_phone:
+            try:
+                from daily_pilot.phone.adb import connected_registered_serial, list_connected_devices
+                from daily_pilot.phone.bridge import bridge_push_apk
+                from daily_pilot.phone.companion import install_apk
+
+                devs = [d for d in list_connected_devices() if d.get("state") == "device"]
+                if devs:
+                    mine = connected_registered_serial()      # several devices connected: the app goes to the phone this computer was set up with
+                    pick = next((d for d in devs if d["serial"] == mine), devs[0])
+                    from daily_pilot.phone.companion import installed_app_version
+
+                    on_phone = installed_app_version(pick["serial"])
+                    if on_phone and on_phone == apk_ver:
+                        push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
+                        pushed = True
+                    else:
+                        push_info = install_apk(apk_path, serial=pick["serial"])
+                        pushed = bool(push_info.get("ok"))
+                else:
+                    # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
+                    br = bridge_push_apk(apk_path)
+                    if br.get("ok"):
+                        push_info = br
+                        pushed = True
+            except Exception as exc:
+                push_info = {"pushed": False, "error": str(exc)}
+        if pushed:
+            update_state(installed_apk_version=apk_ver, pending_phone_apk_update="")
+        else:
+            update_state(pending_phone_apk_update=apk_ver)
+            push_info["pending"] = True
+            push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
+        report["steps"]["phone_apk"] = push_info
+
+    # 6. New code: the full tier realigns the scheduled jobs it installed (never touches hand-made ones)
+    if code_changed:
+        def realign() -> dict[str, Any]:
+            from daily_pilot.full_tier import after_update
+
+            return after_update()
+
+        step("full_tier", realign)
+
+    # Refresh local version cache
+    try:
+        refresh_cache(manifest_url=manifest_url, timeout=5.0)
+    except Exception:
+        pass
+    report["version_on_disk"] = version_on_disk()
+    if warnings:
+        report["warnings"] = warnings
+    return report

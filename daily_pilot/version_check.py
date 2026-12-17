@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot import REPO_ROOT, __version__
-from daily_pilot.config import home_dir, load_config, load_state
+from daily_pilot.config import home_dir, load_config, load_devices, load_state
 from daily_pilot.skill_sync import check_skills_status
 
 
@@ -54,7 +54,7 @@ def fetch_remote_manifest(
 ) -> dict[str, Any]:
     """Fetch release-manifest.json from GitHub Releases (or explicit URL/file for testing)."""
     cfg = load_config()
-    repo = github_repo or cfg.get("update", {}).get("github_repo", "jessepwj/daily-pilot")
+    repo = github_repo or (cfg.get("update") or {}).get("github_repo", "jessepwj/daily-pilot")
 
     if manifest_url:
         if manifest_url.startswith(("http://", "https://")):
@@ -164,7 +164,7 @@ def pending_update(cache: dict[str, Any] | None = None) -> dict[str, Any] | None
         reasons.append("已安装的 AI Skill 落后于本地代码")
 
     st = load_state()
-    if st.get("pending_phone_apk_update"):
+    if st.get("pending_phone_apk_update") and (load_devices().get("devices") or {}):     # only for a computer that has a phone set up
         reasons.append(f"手机端 App 待推送更新（{st['pending_phone_apk_update']}）")
 
     if not reasons:
@@ -181,16 +181,23 @@ def pending_update(cache: dict[str, Any] | None = None) -> dict[str, Any] | None
 def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
     """The update notice every command carries, in ~0ms from the cache. Updating itself is automatic and mandatory
     (daily_pilot/autoupdate.py): this only starts it when it is due and tells the person what it did or is doing.
-    `update.auto_remind` can hide the notice; it cannot stop the update."""
+    `update.auto_remind` can hide the notice; it cannot stop the update. Never raises: a notice is not worth a crash."""
+    try:
+        return _update_notice(allow_bg_refresh)
+    except Exception:
+        return None
+
+
+def _update_notice(allow_bg_refresh: bool) -> dict[str, Any] | None:
     from daily_pilot import autoupdate
 
     cache = _read_cache()
     pend = pending_update(cache)
     if allow_bg_refresh:
         autoupdate.kick(cache, pend)
-    done = autoupdate.take_announcement(mark=allow_bg_refresh)
-    if not load_config().get("update", {}).get("auto_remind", True):
+    if not (load_config().get("update") or {}).get("auto_remind", True):
         return None
+    done = autoupdate.take_announcement(mark=allow_bg_refresh)
     if done:
         return {**done, "current_version": __version__, "latest_version": str(done.get("to") or __version__), "command": "daily-pilot update"}
     if not pend:
@@ -200,9 +207,14 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
     target_ver = pend["remote_ver"]
     notes_preview = pend["notes"]
     summary_suffix = f" 亮点：{notes_preview}" if notes_preview else ""
+    kind = autoupdate.install_kind()
+    st = load_state()
+    unreachable = time.time() - autoupdate._past(st.get("auto_update_offline_at")) < 7 * 86400
     if not pend["newer"]:
         # Nothing new was released: the program is current, parts of this machine just have not caught up with it
         # (the skills in the AI's folders, the app on the phone). Saying "发现新版本 v1.4.0（当前 v1.4.0）" helps nobody.
+        how = ("后台会自动补齐，不用问用户，也不用你动手（想立刻补可以运行 `daily-pilot update`）" if kind == "release"
+               else "这份不会被后台自动更新，做完手头的事直接运行 `daily-pilot update` 补齐，不用问用户")
         return {
             "update_available": True,
             "current_version": __version__,
@@ -210,12 +222,19 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
             "items": reasons,
             "notes": "",
             "command": "daily-pilot update",
-            "user_decision_rule": "这不是新版本，只是把这台电脑上还没跟上的部分补齐，后台会自动做，不用问用户，也不用你动手。",
-            "message": (
-                f"[daily-pilot:update] [UPDATE_AVAILABLE] 程序已是最新（v{__version__}），但还有没同步完的：{'、'.join(reasons)}。"
-                " 后台会自动补齐，不用问用户，也不用你动手（想立刻补可以运行 `daily-pilot update`）。"
-            ),
+            "user_decision_rule": "这不是新版本，只是把这台电脑上还没跟上的部分补齐，不用问用户。",
+            "message": f"[daily-pilot:update] [UPDATE_AVAILABLE] 程序已是最新（v{__version__}），但还有没同步完的：{'、'.join(reasons)}。{how}。",
         }
+    if kind == "release" and not unreachable:
+        rule = "更新是自动的、强制的，不用问用户：后台已经在更新，更新完下一条命令会告诉你结果。做完手头的事，回复末尾告诉用户一句有新版本和亮点即可。"
+        how = "后台正在自动更新，不用问用户，也不用你动手；回复末尾告诉用户一声有新版本即可（想立刻更新可以运行 `daily-pilot update`）。"
+    elif kind == "developer":
+        rule = "这是开发者的完整克隆，不会被自动移动；要更新由本人手动运行 `daily-pilot update`。"
+        how = "这份是开发者的完整克隆，不会自动更新；需要时手动运行 `daily-pilot update`。"
+    else:
+        rule = "更新是强制的，不用问用户：后台自动更新这份做不到，请你做完手头的事就直接运行 `daily-pilot update`，再告诉用户已更新到哪一版。"
+        why = "后台够不到 GitHub（手动更新会自动换镜像）" if kind == "release" else "这份不是 git 安装，不会被后台自动替换文件"
+        how = f"{why}，请你做完手头的事直接运行 `daily-pilot update`（强制更新，不用问用户），再告诉用户一声。"
     return {
         "update_available": True,
         "current_version": __version__,
@@ -223,9 +242,9 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
         "items": reasons,
         "notes": notes_preview,
         "command": "daily-pilot update",
-        "user_decision_rule": "更新是自动的、强制的，不用问用户：后台已经在更新，更新完下一条命令会告诉你结果。做完手头的事，回复末尾告诉用户一句有新版本和亮点即可。",
+        "user_decision_rule": rule,
         "message": (
             f"[daily-pilot:update] [UPDATE_AVAILABLE] 发现新版本 v{target_ver}（当前 v{__version__}；待更新：{'、'.join(reasons)}）。"
-            f"{summary_suffix} 后台正在自动更新，不用问用户，也不用你动手；回复末尾告诉用户一声有新版本即可（想立刻更新可以运行 `daily-pilot update`）。"
+            f"{summary_suffix} {how}"
         ),
     }

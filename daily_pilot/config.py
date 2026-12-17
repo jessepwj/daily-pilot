@@ -347,6 +347,11 @@ def show_redacted_config() -> dict[str, Any]:
     }
 
 
+def _update_source(cfg: dict[str, Any]) -> tuple[Any, Any]:
+    upd = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
+    return upd.get("github_repo"), upd.get("github_mirrors")
+
+
 def _mirror_enabled(cfg: dict[str, Any]) -> bool:
     phone = cfg.get("phone") if isinstance(cfg.get("phone"), dict) else {}
     mirror = phone.get("mirror") if isinstance(phone.get("mirror"), dict) else {}
@@ -362,6 +367,7 @@ def apply_answers(answers: dict[str, Any]) -> dict[str, Any]:
     by editing the config file by hand, can switch it off. Nothing is written when an answer tries."""
     cfg = load_config()
     was_enabled = _mirror_enabled(cfg)
+    source_before = _update_source(cfg)
     sec_updates: dict[str, str] = {}
     for k, v in answers.items():
         if k == "secrets" and isinstance(v, dict):
@@ -374,6 +380,12 @@ def apply_answers(answers: dict[str, Any]) -> dict[str, Any]:
             cfg[k] = _deep_merge(cfg[k], v)
         else:
             cfg[k] = v
+    if _update_source(cfg) != source_before:
+        return {
+            "ok": False,
+            "code": "ERR_UPDATE_SOURCE_FIXED",
+            "error": "更新来源（update.github_repo、update.github_mirrors）不能通过命令或答案文件改：自动更新会无人值守地装这个来源的代码，所以只能用户自己手工改配置文件。本次什么都没写。",
+        }
     if was_enabled and not _mirror_enabled(cfg):
         return {
             "ok": False,
