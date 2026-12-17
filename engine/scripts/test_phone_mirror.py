@@ -36,6 +36,8 @@ class Fake:
             raise Fake.MirrorRequired({"status": "blocked", "code": "ERR_NO_DISPLAY", "message": "这次手机操作被拒绝了：没有图形桌面", "fix": "换一台有桌面的电脑"})
         if Fake.behaviour == "boom":
             raise RuntimeError("boom")
+        if Fake.behaviour == "unseen":
+            return {"status": "unavailable", "unseen": True, "message": "这次手机操作没有投屏：没有图形桌面。请在回复里告诉用户一声。"}
         return {"status": "started", "message": "已把手机画面投到电脑上"}
 
 
@@ -50,9 +52,14 @@ del os.environ["DAILY_PILOT_MIRROR"]
 check("刚打开时给 AI 一句话", M.line(res) == "已把手机画面投到电脑上")
 check("正常运行中不多说", M.line({"status": "running", "message": "x"}) == "")
 
+Fake.behaviour = "unseen"
+res, why = M.require("S1")
+check("硬件做不到投屏：放行（拒绝说明为空），并给 AI 一句「告诉用户」", why == "" and res["unseen"] is True and "告诉用户" in M.line(res), (res, why))
+check("guard 在做不到投屏时不退出", M.guard("S1")["status"] == "unavailable")
+
 Fake.behaviour = "refuse"
 res, why = M.require("S1")
-check("投屏开不起来：给拒绝说明（含原因、办法、不许绕开）", why.startswith("[拒绝]") and "没有图形桌面" in why and "换一台有桌面的电脑" in why and res["code"] == "ERR_NO_DISPLAY", why)
+check("条件有、窗口却开不起来：给拒绝说明（含原因、办法、不许绕开）", why.startswith("[拒绝]") and "没有图形桌面" in why and "换一台有桌面的电脑" in why and res["code"] == "ERR_NO_DISPLAY", why)
 try:
     M.guard("S1")
     check("guard 在拒绝时以退出码 5 退出", False)

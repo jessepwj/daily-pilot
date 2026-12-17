@@ -3,7 +3,8 @@
 
 实现只有一份，在 Daily Pilot 的 daily_pilot/phone/mirror.py（scrcpy 只读窗口；窗口由人自己关，没开着就再弹；缺 scrcpy 会现场装固定版本）。
 这里只负责：按路径加载那份实现（engine 脚本是直接运行的，不一定能 import daily_pilot 包）、把配置（prconfig 的 phone.mirror）和 adb 路径交给它。
-铁律：投屏没开起来，这次手机操作就不做（返回拒绝说明，调用方照原样告诉本人，不许改用别的办法绕开）；也绝不通过投屏窗口去点、去输入。
+铁律：条件做得到（有 ADB、有桌面、scrcpy 有或能装）却没开起来，这次手机操作就不做（返回拒绝说明，调用方照原样告诉本人，不许改用别的办法绕开）；
+条件本来就做不到（只有无线桥接、没有桌面、没有 scrcpy 安装包）的不拦，结果里 status=unavailable、unseen=True，由 line() 提示 AI 告诉用户这次没投屏。也绝不通过投屏窗口去点、去输入。
 唯一的开关是产品配置文件里的 phone.mirror.enabled，只有本人手工改；engine 配置里的同名项、环境变量都不管用。
 """
 import importlib.util
@@ -69,7 +70,7 @@ def guard(dev, adb=None):
 
 
 def line(res):
-    """给 AI 看的一句话：只在刚打开、被关后重开时说；一切正常或被关掉时返回空串。"""
+    """给 AI 看的一句话：只在刚打开、被关后重开、这次做不到投屏时说；一切正常或被关掉时返回空串。"""
     try:
         if not res:
             return ""

@@ -276,16 +276,17 @@ def test_without_scrcpy_the_result_says_how_to_fix_and_nothing_is_downloaded(box
     assert "phone mirror install" in res["fix"]
 
 
-def test_without_adb_the_bridge_does_not_get_around_the_mirror(box, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_adb_only_the_bridge_is_used_and_the_operation_goes_on_but_says_nobody_sees_it(box, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": False, "code": "ERR_NO_ADB"})
     from daily_pilot.phone import bridge
 
-    monkeypatch.setattr(bridge, "bridge_tap", lambda **kw: pytest.fail("the wireless bridge must not be a way around the mirror"))
+    monkeypatch.setattr(bridge, "bridge_tap", lambda **kw: {"ok": True, "action": "tap", "transport": "companion_bridge"})
     mirror.reset()
-    with pytest.raises(mirror.MirrorRequired) as exc:
-        control.tap_xy(1, 2)
-    assert exc.value.result["code"] == "ERR_MIRROR_NEEDS_ADB" and exc.value.result["status"] == "blocked"
-    assert mirror.last_result()["code"] == "ERR_MIRROR_NEEDS_ADB"
+    res = control.tap_xy(1, 2)
+    assert res["ok"] is True  # the hardware cannot show it (scrcpy needs ADB): the operation is not held back
+    note = mirror.last_result()
+    assert note and note["status"] == "unavailable" and note["code"] == "ERR_MIRROR_NEEDS_ADB" and note["unseen"] is True
+    assert "告诉用户" in note["message"]
     assert box.starts() == []
 
 
@@ -431,6 +432,7 @@ def test_screen_commands_carry_the_mirror_result_and_are_refused_without_it(box,
     monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": SERIAL})
     monkeypatch.setattr(control, "run_adb", lambda *a, **k: ran.append(a) or __import__("subprocess").CompletedProcess([], 0, "", ""))
     monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
     monkeypatch.setattr(mirror, "install_scrcpy", lambda *a, **k: {"ok": False, "code": "ERR_MIRROR_DOWNLOAD", "error": "没网"})
     mirror.reset()
     out = run_cli(["phone", "tap", "--x", "1", "--y", "2"], capsys)
@@ -600,16 +602,24 @@ def test_require_refuses_when_the_window_cannot_come_up(box, monkeypatch: pytest
     assert box.require()["status"] == "started"       # as soon as scrcpy works again, operations are allowed again
 
 
-def test_require_refuses_without_adb_without_a_desktop_and_without_scrcpy(box, monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(mirror.MirrorRequired) as exc:
-        mirror.require(None, settings_override=box.override)
-    assert exc.value.result["code"] == "ERR_MIRROR_NEEDS_ADB"
-    monkeypatch.setattr(mirror, "no_display", lambda: True)
-    with pytest.raises(mirror.MirrorRequired) as exc:
-        box.require()
-    assert exc.value.result["code"] == "ERR_NO_DISPLAY" and "手工" in exc.value.result["fix"]
+def test_require_lets_the_operation_go_on_where_the_hardware_cannot_show_the_phone(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    res = mirror.require(None, settings_override=box.override)                    # a phone reached only through the wireless bridge
+    assert res["status"] == "unavailable" and res["unseen"] is True and res["code"] == "ERR_MIRROR_NEEDS_ADB"
+    monkeypatch.setattr(mirror, "no_display", lambda: True)                       # headless Linux
+    res = box.require()
+    assert res["status"] == "unavailable" and res["unseen"] is True and res["code"] == "ERR_NO_DISPLAY"
     monkeypatch.setattr(mirror, "no_display", lambda: False)
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)               # no official scrcpy package for this system
+    monkeypatch.setattr(mirror, "platform_key", lambda: None)
+    monkeypatch.setattr(mirror, "install_scrcpy", lambda *a, **k: pytest.fail("there is nothing to install"))
+    res = box.require()
+    assert res["status"] == "unavailable" and res["unseen"] is True and res["code"] == "ERR_MIRROR_UNSUPPORTED"
+    assert box.starts() == []
+
+
+def test_require_refuses_when_the_hardware_could_show_it_but_scrcpy_cannot_be_installed(box, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: None)
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
     monkeypatch.setattr(mirror, "install_scrcpy", lambda *a, **k: {"ok": False, "code": "ERR_MIRROR_DOWNLOAD", "error": "没网"})
     with pytest.raises(mirror.MirrorRequired) as exc:
         box.require()
@@ -624,12 +634,13 @@ def test_require_installs_the_pinned_scrcpy_on_the_spot_when_it_is_missing(box, 
     assert box.require()["status"] == "started" and state["installed"]
 
 
-def test_a_command_that_looks_at_or_moves_the_screen_never_reaches_the_phone_without_the_mirror(box, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_command_that_looks_at_or_moves_the_screen_never_reaches_the_phone_when_the_window_fails(box, monkeypatch: pytest.MonkeyPatch) -> None:
     ran: list[Any] = []
+    monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")                                   # the hardware is fine, the window does not come up
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
     monkeypatch.setattr(control, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": SERIAL})
     monkeypatch.setattr(control, "run_adb", lambda *a, **k: ran.append(a) or __import__("subprocess").CompletedProcess([], 0, "", ""))
     monkeypatch.setattr(control, "fast_screenshot", lambda *a, **k: ran.append("shot") or True)
-    monkeypatch.setattr(mirror, "no_display", lambda: True)
     mirror.reset()
     calls = [
         lambda: control.take_screenshot(SERIAL), lambda: control.look_screen(serial=SERIAL), lambda: control.tap_xy(1, 2, serial=SERIAL),
@@ -677,10 +688,18 @@ def test_the_engine_side_obeys_the_same_switch(box, monkeypatch: pytest.MonkeyPa
     res, why = pm.require(SERIAL, "/usr/bin/true")
     assert why == "" and res["status"] in ("started", "running")
     assert pm.require("", None) == (None, "")                                  # no phone configured: nothing to show, nothing to refuse
-    monkeypatch.setattr(mirror, "no_display", lambda: True)
+    monkeypatch.setattr(mirror, "no_display", lambda: True)                    # nothing can be shown: the operation goes on, unseen
     mirror.reset()
     res, why = pm.require(SERIAL, "/usr/bin/true")
-    assert why.startswith("[拒绝]") and "不要改用 adb" in why and res["code"] == "ERR_NO_DISPLAY"
+    assert why == "" and res["status"] == "unavailable" and res["unseen"] is True and "告诉用户" in pm.line(res)
+    assert pm.guard(SERIAL, "/usr/bin/true")["status"] == "unavailable"
+    monkeypatch.setattr(mirror, "no_display", lambda: False)                   # it could be shown but the window does not come up
+    monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")
+    mirror.stop_mirror()                                                       # the window opened above is closed, so a new one has to come up
+    assert wait_for(lambda: not mirror._find_existing(SERIAL))
+    mirror.reset()
+    res, why = pm.require(SERIAL, "/usr/bin/true")
+    assert why.startswith("[拒绝]") and "不要改用 adb" in why and res["code"] == "ERR_MIRROR_FAILED"
     with pytest.raises(SystemExit) as stop:
         pm.guard(SERIAL, "/usr/bin/true")
     assert stop.value.code == pm.REFUSED_EXIT

@@ -2,11 +2,14 @@
 
 The engine is scrcpy (a read-only window by default). Design rules:
 
-* Showing the phone is MANDATORY for anything that looks at or moves the phone's screen (`require`): when the window
+* Showing the phone is MANDATORY wherever the hardware allows it, for anything that looks at or moves the phone's
+  screen (`require`): when the window could be shown (ADB connection, a desktop, scrcpy present or installable) but
   cannot be put up, the operation is refused (`MirrorRequired`) instead of running unseen, so that whoever owns the
-  phone can always see what an AI did. Nothing an AI can run switches this off: there is no environment switch and no
-  command; only the person, by editing `phone.mirror.enabled` in the config file by hand. `ensure_mirror` / `note`
-  are the soft forms (setup, `mirror on`): they never raise and never wait.
+  phone can always see what an AI did. Where the machine or the phone cannot show it at all (wireless bridge only,
+  no desktop, no scrcpy package for this system) the operation goes on and the result says it was not mirrored.
+  Nothing an AI can run switches this off: there is no environment switch and no command; only the person, by
+  editing `phone.mirror.enabled` in the config file by hand. `ensure_mirror` / `note` are the soft forms (setup,
+  `mirror on`): they never raise and never wait.
 * One window per phone. A small state file (`<home>/mirror/<serial>.json`) records the scrcpy process; a scrcpy that
   somebody else started for the same phone is recognised and left alone.
 * The window is closed by the person, whenever they like. As long as an AI operates the phone and no window is up,
@@ -469,6 +472,17 @@ class MirrorRequired(Exception):
         super().__init__(str(result.get("message") or result.get("reason") or "手机画面没能投到电脑上"))
 
 
+def _unseen(code: str, reason: str, fix: str = "") -> dict[str, Any]:
+    """This phone / computer cannot show the phone's screen at all: the operation goes on, and says that nobody sees it."""
+    out = _res(
+        "unavailable", code=code, reason=reason, unseen=True,
+        message=f"这次手机操作没有投屏：{reason}。这是这台电脑或这部手机的条件做不到，所以没有拦操作，但用户看不到手机画面；请在回复里告诉用户一声。",
+    )
+    if fix:
+        out["fix"] = fix
+    return out
+
+
 def _blocked(code: str, reason: str, fix: str = "") -> dict[str, Any]:
     out = _res(
         "blocked", code=code, reason=reason, blocked=True,
@@ -519,10 +533,12 @@ def require(
 ) -> dict[str, Any]:
     """The forced form of `ensure_mirror`, for every operation that looks at or moves the phone's screen.
 
-    Returns once the phone's picture is on the computer. Raises `MirrorRequired` when it cannot be (no ADB connection,
-    no desktop, no scrcpy and none could be installed, the window did not come up): the caller must then not touch the
-    phone. The only way past it is the person setting `phone.mirror.enabled` to false in the config file by hand;
-    then the status is "off". Waits up to `wait` seconds (default READY_WAIT_SECONDS) for a window it just opened."""
+    Returns once the phone's picture is on the computer. Where the machine or the phone cannot show it at all (no ADB
+    connection, no desktop, no scrcpy package for this system) it returns status "unavailable" (`unseen`) and the
+    operation goes on. Where it could but did not (scrcpy could not be installed, the window did not come up) it raises
+    `MirrorRequired`: the caller must then not touch the phone. The only way past that is the person setting
+    `phone.mirror.enabled` to false in the config file by hand; then the status is "off". Waits up to `wait` seconds
+    (default READY_WAIT_SECONDS) for a window it just opened."""
     s = settings(settings_override)
     key = serial or ""
     if not s["enabled"]:
@@ -551,20 +567,21 @@ def require(
 def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | None, home: Path | str | None,
              adb: str | None, wait: float, install: bool) -> dict[str, Any]:
     if not serial:
-        raise MirrorRequired(_blocked("ERR_MIRROR_NEEDS_ADB", "手机现在走的是无线桥接（没有 ADB 连接），而投屏需要 ADB",
-                                      "用数据线连一次手机，或运行 `daily-pilot phone wireless` 打开无线 ADB"))
+        return _unseen("ERR_MIRROR_NEEDS_ADB", "手机现在走的是无线桥接（没有 ADB 连接），而投屏需要 ADB",
+                       "用数据线连一次手机，或运行 `daily-pilot phone wireless` 打开无线 ADB")
     if no_display():
-        raise MirrorRequired(_blocked("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面，没有地方显示手机画面",
-                                      "在有桌面的电脑上操作手机；确实要在没有桌面的机器上用，只能用户自己手工在配置文件里把 phone.mirror.enabled 改成 false"))
+        return _unseen("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面，没有地方显示手机画面")
     if not find_scrcpy(s):
-        why = "没有安装包可装" if platform_key() is None else ""
-        if install and platform_key() is not None:
+        if platform_key() is None:
+            return _unseen("ERR_MIRROR_UNSUPPORTED", f"{platform.system()} {platform.machine()} 没有官方现成的 scrcpy 安装包，系统里也没装",
+                            "用系统包管理器安装 scrcpy 后就能投屏")
+        why = "没有现场安装"
+        if install:
             got = install_scrcpy()
-            if not find_scrcpy(s):
-                why = str(got.get("error") or got.get("reason") or got.get("code") or "现场安装没成功")
+            why = str(got.get("error") or got.get("reason") or got.get("code") or "现场安装没成功")
         if not find_scrcpy(s):
             raise MirrorRequired(_blocked("ERR_NO_SCRCPY", f"这台电脑还没有投屏工具 scrcpy，现场安装也没成功（{why}）",
-                                          "运行 `daily-pilot phone mirror install` 看详细原因"))
+                                          "运行 `daily-pilot phone mirror install` 看详细原因，装好后再操作"))
     res = _ensure(serial, override, home, adb, True)
     status = res.get("status")
     if status == "running":

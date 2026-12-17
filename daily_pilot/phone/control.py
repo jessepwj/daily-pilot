@@ -20,8 +20,10 @@ from daily_pilot.phone.ocr import run_ocr
 
 def resolve_for_screen(serial: str | None = None) -> dict[str, Any]:
     """`resolve_target_serial` for anything that looks at or moves the phone's screen. The phone's picture must be on
-    the computer first (daily_pilot/phone/mirror.py `require`): when it cannot be, `MirrorRequired` is raised and the
-    operation does not happen at all (not even through the wireless bridge). The command reports the reason."""
+    the computer first (daily_pilot/phone/mirror.py `require`). Where the hardware allows it and the window still does
+    not come up, `MirrorRequired` is raised and the operation does not happen at all (not even through the wireless
+    bridge); where it cannot be shown at all (no ADB connection, no desktop) the operation goes on and the command's
+    `mirror` field says that nobody could see it."""
     from daily_pilot.phone import mirror
 
     target = resolve_target_serial(serial)
