@@ -4,6 +4,7 @@ controls the phone, never slows an operation down, and whatever goes wrong with 
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 import stat
@@ -21,6 +22,7 @@ from daily_pilot.phone import control, mirror
 # A serial no real phone or emulator has: the module recognises windows by scanning the process list for it, so a
 # real serial here would make these tests adopt (and, on teardown, kill) a real scrcpy that happens to be running.
 SERIAL = f"dp-test-{os.getpid()}"
+_SERIALS = itertools.count()   # each test gets its own, so a window still on its way out from the test before is never adopted
 
 FAKE_SCRCPY = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -33,21 +35,76 @@ if os.environ.get("FAKE_SCRCPY_FAIL"):
 time.sleep(120)
 """
 
+# The same stand-in for Windows, where a script cannot be started as scrcpy.exe: a real little exe, built once per test
+# run with the C# compiler that ships with Windows (.NET Framework), so the process really is called scrcpy.exe.
+FAKE_SCRCPY_CS = r"""
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+class FakeScrcpy {
+    static string J(string s) { return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\""); }
+    static int Main(string[] a) {
+        if (Array.IndexOf(a, "--version") >= 0) { Console.WriteLine("scrcpy 5.0.1 (stand-in)"); return 0; }
+        var log = Environment.GetEnvironmentVariable("FAKE_SCRCPY_LOG");
+        var parts = new string[a.Length];
+        for (int i = 0; i < a.Length; i++) parts[i] = "\"" + J(a[i]) + "\"";
+        File.AppendAllText(log, "{\"argv\": [" + string.Join(", ", parts) + "], \"adb\": \"" + J(Environment.GetEnvironmentVariable("ADB"))
+            + "\", \"sdl\": \"" + J(Environment.GetEnvironmentVariable("SDL_WINDOW_ACTIVATE_WHEN_SHOWN")) + "\"}\n", new UTF8Encoding(false));
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FAKE_SCRCPY_FAIL"))) { Console.WriteLine("ERROR: Could not find any ADB device"); return 1; }
+        Thread.Sleep(120000);
+        return 0;
+    }
+}
+"""
+
+
+@pytest.fixture(scope="session")
+def fake_exe(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    win = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    csc = next((p for p in (win / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+                            win / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe") if p.is_file()), None)
+    if csc is None:
+        pytest.skip("no C# compiler (.NET Framework csc.exe) to build the stand-in scrcpy.exe")
+    d = tmp_path_factory.mktemp("fake_scrcpy")
+    src, exe = d / "fake.cs", d / "scrcpy.exe"
+    src.write_text(FAKE_SCRCPY_CS, encoding="utf-8")
+    done = subprocess.run([str(csc), "/nologo", "/target:exe", f"/out:{exe}", str(src)], capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0 and exe.is_file(), done.stdout + done.stderr
+    return exe
+
+
+def make_fake(dest: Path, fake_exe: Path | None) -> Path:
+    """A stand-in scrcpy at `dest` (a script on macOS/Linux, the compiled exe on Windows)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if fake_exe is not None:
+        import shutil
+
+        shutil.copy(fake_exe, dest)
+    else:
+        dest.write_text(FAKE_SCRCPY)
+        dest.chmod(dest.stat().st_mode | stat.S_IXUSR)
+    return dest
+
+
+def fake_program(fake_exe: Path | None) -> bytes:
+    """What goes into a fake release archive as the scrcpy executable: it answers `--version`."""
+    return fake_exe.read_bytes() if fake_exe is not None else b"#!/bin/sh\necho scrcpy 5.0.1\n"
+
 
 @pytest.fixture()
-def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    if sys.platform == "win32":   # the stand-in scrcpy is a POSIX script and windows are found with `ps`; not verified on Windows
-        pytest.skip("screen mirror process tests run on macOS and Linux only")
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_exe: Path | None):
+    monkeypatch.setattr(sys.modules[__name__], "SERIAL", f"dp-test-{os.getpid()}-{next(_SERIALS)}")
     home = tmp_path / "dp_home"
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("DAILY_PILOT_HOME", str(home))
     monkeypatch.setenv("DAILY_PILOT_NO_BG_UPDATE_CHECK", "1")
     monkeypatch.delenv(mirror.ENV_SWITCH, raising=False)
     monkeypatch.delenv("FAKE_SCRCPY_FAIL", raising=False)
-    fake = tmp_path / "bin" / "scrcpy"
-    fake.parent.mkdir()
-    fake.write_text(FAKE_SCRCPY)
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    fake = make_fake(tmp_path / "bin" / mirror._exe(), fake_exe)
     log = tmp_path / "starts.jsonl"
     monkeypatch.setenv("FAKE_SCRCPY_LOG", str(log))
     monkeypatch.setattr(mirror.shutil, "which", lambda name, *a, **k: None)  # no scrcpy on PATH unless a test says so
@@ -61,7 +118,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     b = Box()
     b.home, b.fake, b.log = home, fake, log
     b.override = {"scrcpy_path": str(fake)}
-    b.starts = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    b.starts = lambda: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     b.ensure = lambda **kw: mirror.ensure_mirror(SERIAL, settings_override={**b.override, **kw.pop("override", {})}, adb="/usr/bin/true", **kw)
     yield b
     mirror.stop_mirror()
@@ -173,13 +230,10 @@ def test_two_callers_at_once_still_open_one_window(box) -> None:
     assert box.starts() == []
 
 
-def test_a_window_started_by_someone_else_for_the_same_phone_is_not_duplicated(box, tmp_path: Path) -> None:
+def test_a_window_started_by_someone_else_for_the_same_phone_is_not_duplicated(box, tmp_path: Path, fake_exe: Path | None) -> None:
     import subprocess
 
-    other = tmp_path / "other" / "scrcpy"
-    other.parent.mkdir()
-    other.write_text(FAKE_SCRCPY)
-    other.chmod(other.stat().st_mode | stat.S_IXUSR)
+    other = make_fake(tmp_path / "other" / mirror._exe(), fake_exe)
     proc = subprocess.Popen([str(other), "--serial", SERIAL, "--no-audio"])
     try:
         assert wait_for(lambda: len(box.starts()) == 1)
@@ -386,9 +440,9 @@ def fake_release(tmp_path: Path, members: dict[str, bytes]) -> Path:
     return archive
 
 
-def test_install_verifies_the_official_checksum_then_unpacks(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_install_verifies_the_official_checksum_then_unpacks(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_exe: Path | None) -> None:
     exe = mirror._exe()
-    archive = fake_release(tmp_path, {f"pkg/{exe}": b"#!/bin/sh\necho scrcpy 5.0.1\n", "pkg/scrcpy-server": b"x"})
+    archive = fake_release(tmp_path, {f"pkg/{exe}": fake_program(fake_exe), "pkg/scrcpy-server": b"x"})
     monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
     monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
     seen: list[str] = []
@@ -423,9 +477,9 @@ def test_install_refuses_paths_that_climb_out_of_the_folder(box, tmp_path: Path,
     assert not (tmp_path / "escape.txt").exists() and not mirror.installed_dir().exists()
 
 
-def test_a_failed_reinstall_keeps_the_working_copy(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_reinstall_keeps_the_working_copy(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_exe: Path | None) -> None:
     exe = mirror._exe()
-    archive = fake_release(tmp_path, {f"pkg/{exe}": b"#!/bin/sh\necho scrcpy 5.0.1\n", "pkg/scrcpy-server": b"x"})
+    archive = fake_release(tmp_path, {f"pkg/{exe}": fake_program(fake_exe), "pkg/scrcpy-server": b"x"})
     monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
     monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
     dl = lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {}

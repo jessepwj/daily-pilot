@@ -223,11 +223,35 @@ def _serial_in_command(tokens: list[str], serial: str) -> bool:
     return False
 
 
+def _find_existing_windows(serial: str, exclude: int) -> int:
+    """Windows has no `ps`: ask WMI for the scrcpy.exe processes and their command lines (about half a second, and only
+    asked when no window of ours is known to be up)."""
+    ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    script = "Get-CimInstance Win32_Process -Filter \"Name='scrcpy.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    try:
+        out = subprocess.run([str(ps), "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True,
+                             timeout=8, creationflags=0x08000000).stdout.strip()   # no console window
+        rows = json.loads(out) if out else []
+    except Exception:
+        return 0
+    for row in [rows] if isinstance(rows, dict) else rows:
+        try:
+            pid = int(row.get("ProcessId") or 0)
+            tokens = [t.strip('"') for t in str(row.get("CommandLine") or "").split()]
+        except Exception:
+            continue
+        if not pid or pid in (os.getpid(), exclude) or "--version" in tokens:
+            continue
+        if _serial_in_command(tokens, serial):
+            return pid
+    return 0
+
+
 def _find_existing(serial: str, exclude: int = 0) -> int:
-    """pid of a scrcpy window for this phone that was started by someone else (POSIX only), else 0.
+    """pid of a scrcpy window for this phone that was started by someone else, else 0.
     `exclude` is a window this module has just closed: while it is still on its way out it must not be taken for one."""
     if os.name == "nt":
-        return 0
+        return _find_existing_windows(serial, exclude)
     try:
         out = subprocess.run(["ps", "-wwaxo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
     except Exception:
