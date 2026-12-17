@@ -200,8 +200,8 @@ def default_config() -> dict[str, Any]:
             "github_repo": DEFAULT_GITHUB_REPO,
             # tried in order when github.com itself does not answer; [] turns mirrors off
             "github_mirrors": ["https://ghfast.top/"],
-            "check_interval_hours": 12,
-            "auto_remind": True,
+            "check_interval_hours": 12,   # how often the version is looked up (kept between 1 and 24: updating itself cannot be switched off)
+            "auto_remind": True,          # only hides the update notice in command output; the automatic update runs either way
             "channel": "stable",
         },
     }

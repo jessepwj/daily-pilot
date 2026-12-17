@@ -147,7 +147,7 @@ daily-pilot phone look                  # 看手机屏幕
 daily-pilot phone tap "发送"            # 在手机上点（电脑上会同时出现手机画面）
 daily-pilot phone mirror [on|status|install]       # 手机画面投到电脑：条件允许时强制开着（AI 动手机必弹，开不起来就拒绝操作；手机没有 ADB、电脑没桌面这类做不到的不拦）/ 看状态 / 装投屏工具
 daily-pilot wechat pull --hours 24      # 读最近 24 小时的微信（仅 Windows）
-daily-pilot update                      # 更新程序、使用说明和手机 App
+daily-pilot update                      # 立刻更新程序、使用说明和手机 App（平时不用你动手：Daily Pilot 会在后台自动更新自己，没有开关）
 ```
 
 - **记录存在哪**：一个 Obsidian 兼容的本地知识库文件夹（`wiki/daily`、`wiki/todos.md`、`wiki/decisions.md`、`wiki/people/`），兼容 `claude-obsidian`。已经有知识库的话，默认放进它里面单独的 `DailyPilot` 文件夹，不动原有内容。连环画在 `story/` 下，是纯 HTML，可以直接用浏览器打开。

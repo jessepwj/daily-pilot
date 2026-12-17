@@ -33,8 +33,10 @@ def _invalid_config() -> dict[str, Any]:
 
 
 def run_collect_tick() -> dict[str, Any]:
+    from daily_pilot.autoupdate import kick_from_schedule
     from daily_pilot.tiers import full_active
 
+    kick_from_schedule()          # the scheduled tick is what keeps an unused install up to date: starts the background update when due
     cfg = _collection_config()
     if full_active(cfg if cfg is not None else {}):
         # The full tier pulls the phone (and confirms its files for deletion), WeChat and the computer, and organizes

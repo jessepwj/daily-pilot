@@ -305,6 +305,21 @@ def _download_android_artifacts(manifest: dict[str, Any]) -> dict[str, Any]:
     return downloaded
 
 
+def _smoke_new_code() -> dict[str, Any]:
+    """The code that was just put in place can at least be imported by a fresh interpreter."""
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", "import daily_pilot.cli, daily_pilot.updater, daily_pilot.autoupdate; print('smoke-ok')"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "DAILY_PILOT_NO_BG_UPDATE_CHECK": "1"},
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if out.returncode == 0 and "smoke-ok" in out.stdout:
+        return {"ok": True}
+    return {"ok": False, "error": (out.stderr or out.stdout).strip()[-300:] or f"退出码 {out.returncode}"}
+
+
 def run_full_update(
     manifest_url: str | None = None,
     dry_run: bool = False,
@@ -348,6 +363,13 @@ def run_full_update(
             if not res.get("ok"):
                 report["ok"] = False
                 return report
+            if code_changed:
+                smoke = _smoke_new_code()
+                report["steps"]["smoke"] = smoke
+                if not smoke["ok"]:           # the new code does not even import: go back to the one that worked
+                    rb = _run_git(["reset", "--hard", head_before]) if head_before else None
+                    report.update(ok=False, rolled_back=bool(rb and rb.returncode == 0), error=f"新版代码自检没过：{smoke['error']}")
+                    return report
         else:
             # Support non-git ZIP/tarball installs seamlessly via manifest source_tarball or GitHub tag archive
             tb_url = ""

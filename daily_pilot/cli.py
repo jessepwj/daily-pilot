@@ -537,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_full.add_argument("rest", nargs=argparse.REMAINDER)
 
     # --- check-update (fast Ego-style check shortcut) ---
-    sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本，不自动更新")
+    sp_chk = sub.add_parser("check-update", help="快速检查 Daily Pilot（代码/Skill/手机 App）是否有新版本（更新本身是后台自动做的，不用你手动）")
     sp_chk.add_argument("--force", action="store_true", help="忽略 12 小时缓存，立即联网检查")
     sp_chk.add_argument("--manifest-url", default=None)
 
@@ -593,7 +593,9 @@ def _main(argv: list[str] | None = None) -> int:
 
     # Background silent update cache refresh (never prints anything)
     if args.cmd == "update" and args.check_bg:
-        refresh_cache(manifest_url=args.manifest_url, timeout=4.0)
+        from daily_pilot.autoupdate import run_background
+
+        run_background(manifest_url=args.manifest_url)      # refreshes the version cache, then updates when something is pending
         return 0
 
     if args.cmd == "doctor":

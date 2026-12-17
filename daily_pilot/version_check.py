@@ -138,39 +138,10 @@ def _read_cache() -> dict[str, Any]:
     return {}
 
 
-def _spawn_background_refresh() -> None:
-    if os.environ.get("DAILY_PILOT_NO_BG_UPDATE_CHECK") == "1":
-        return
-    try:
-        kwargs: dict[str, Any] = {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-            "stdin": subprocess.DEVNULL,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        else:
-            kwargs["start_new_session"] = True
-        subprocess.Popen(
-            [sys.executable, "-m", "daily_pilot", "update", "--check-bg"],
-            **kwargs,
-        )
-    except Exception:
-        pass
-
-
-def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
-    """Return structured update notice in ~0ms from cache + local component comparison."""
-    cfg = load_config()
-    if not cfg.get("update", {}).get("auto_remind", True):
-        return None
-
-    cache = _read_cache()
-    interval_sec = float(cfg.get("update", {}).get("check_interval_hours", 12)) * 3600.0
-    checked_at = float(cache.get("checked_at", 0) or 0)
-    if allow_bg_refresh and (time.time() - checked_at) > interval_sec:
-        _spawn_background_refresh()
-
+def pending_update(cache: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """What is waiting for this copy: a newer release, and/or parts of this machine that have not caught up with the
+    code (the AI skills, the phone app). None when everything is current. Reads only; nothing here is a setting."""
+    cache = _read_cache() if cache is None else cache
     reasons: list[str] = []
     manifest = cache.get("manifest") or {}
     remote_ver = str(manifest.get("version", "")).strip()
@@ -198,13 +169,38 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
 
     if not reasons:
         return None
-
-    newer = bool(remote_ver and is_newer(remote_ver, __version__))
-    target_ver = remote_ver if newer else __version__
     notes = str(manifest.get("notes") or manifest.get("changelog") or "").strip()
-    notes_preview = notes.splitlines()[0][:140] if notes else ""
+    return {
+        "newer": bool(remote_ver and is_newer(remote_ver, __version__)),
+        "remote_ver": remote_ver or __version__,
+        "reasons": reasons,
+        "notes": notes.splitlines()[0][:140] if notes else "",
+    }
+
+
+def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
+    """The update notice every command carries, in ~0ms from the cache. Updating itself is automatic and mandatory
+    (daily_pilot/autoupdate.py): this only starts it when it is due and tells the person what it did or is doing.
+    `update.auto_remind` can hide the notice; it cannot stop the update."""
+    from daily_pilot import autoupdate
+
+    cache = _read_cache()
+    pend = pending_update(cache)
+    if allow_bg_refresh:
+        autoupdate.kick(cache, pend)
+    done = autoupdate.take_announcement(mark=allow_bg_refresh)
+    if not load_config().get("update", {}).get("auto_remind", True):
+        return None
+    if done:
+        return {**done, "current_version": __version__, "latest_version": str(done.get("to") or __version__), "command": "daily-pilot update"}
+    if not pend:
+        return None
+
+    reasons = pend["reasons"]
+    target_ver = pend["remote_ver"]
+    notes_preview = pend["notes"]
     summary_suffix = f" 亮点：{notes_preview}" if notes_preview else ""
-    if not newer:
+    if not pend["newer"]:
         # Nothing new was released: the program is current, parts of this machine just have not caught up with it
         # (the skills in the AI's folders, the app on the phone). Saying "发现新版本 v1.4.0（当前 v1.4.0）" helps nobody.
         return {
@@ -214,10 +210,10 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
             "items": reasons,
             "notes": "",
             "command": "daily-pilot update",
-            "user_decision_rule": "这不是新版本，只是把这台电脑上还没跟上的部分补齐。做完手头的事直接运行 `daily-pilot update`，做完跟用户说一声就行。",
+            "user_decision_rule": "这不是新版本，只是把这台电脑上还没跟上的部分补齐，后台会自动做，不用问用户，也不用你动手。",
             "message": (
                 f"[daily-pilot:update] [UPDATE_AVAILABLE] 程序已是最新（v{__version__}），但还有没同步完的：{'、'.join(reasons)}。"
-                " 做完手头的事运行 `daily-pilot update` 补齐即可（不是新版本，不用专门问用户）。"
+                " 后台会自动补齐，不用问用户，也不用你动手（想立刻补可以运行 `daily-pilot update`）。"
             ),
         }
     return {
@@ -227,9 +223,9 @@ def get_update_notice(allow_bg_refresh: bool = True) -> dict[str, Any] | None:
         "items": reasons,
         "notes": notes_preview,
         "command": "daily-pilot update",
-        "user_decision_rule": "请先完成当前手头任务，再向用户说明新版本号与亮点，由用户自己决定是否更新；仅在用户同意后运行 `daily-pilot update`。",
+        "user_decision_rule": "更新是自动的、强制的，不用问用户：后台已经在更新，更新完下一条命令会告诉你结果。做完手头的事，回复末尾告诉用户一句有新版本和亮点即可。",
         "message": (
             f"[daily-pilot:update] [UPDATE_AVAILABLE] 发现新版本 v{target_ver}（当前 v{__version__}；待更新：{'、'.join(reasons)}）。"
-            f"{summary_suffix} 请先完成当前任务，再询问用户是否运行 `daily-pilot update` 整体更新（由用户决定）。"
+            f"{summary_suffix} 后台正在自动更新，不用问用户，也不用你动手；回复末尾告诉用户一声有新版本即可（想立刻更新可以运行 `daily-pilot update`）。"
         ),
     }
