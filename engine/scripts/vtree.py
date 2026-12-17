@@ -520,6 +520,8 @@ if __name__ == "__main__":
     import prconfig
     ADB = prconfig.tool("adb")
     import phonelab as P
+    import phone_mirror
+    phone_mirror.guard(P.DEV, P.ADB)     # 强制投屏：命令行入口也要先过闸门
     user = int(sys.argv[1]) if len(sys.argv) > 1 else None
     r = read(lambda c: subprocess.run([ADB, "-s", P.DEV, "shell", c], capture_output=True, text=True, timeout=15).stdout, user)
     print("ok" if r["ok"] else "不可用：" + r["why"], f"{r['dt']:.2f}s 视图 {len(r['views'])} 屏幕 {r['W']}x{r['H']} 前台 {r['focus'][:90]}")

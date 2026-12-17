@@ -342,4 +342,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import phone_mirror
+    phone_mirror.guard(P.DEV, P.ADB)     # 强制投屏：命令行入口（shot 等）也要先过闸门
     main()

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import apply_answers, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.phone.adb import run_adb
+from daily_pilot.phone.adb import resolve_target_serial, run_adb
 from daily_pilot.phone.control import look_screen, press_key, resolve_for_screen, swipe, tap_xy
 
 UNLOCK_SECRET_KEY = "PHONE_UNLOCK_PIN"
@@ -209,7 +209,7 @@ def _run_custom_steps(steps: list[dict[str, Any]], serial: str | None = None) ->
 
 def sleep_screen(serial: str | None = None) -> dict[str, Any]:
     """Turn screen off / re-lock phone cleanly after finishing an automated task."""
-    target = resolve_for_screen(serial)
+    target = resolve_target_serial(serial)      # not gated: locking the phone again protects it, so it is never held back by the mirror
     if target.get("ok"):
         p = run_adb(["shell", "input", "keyevent", "KEYCODE_SLEEP"], serial=target["serial"], timeout=8)
         return {"ok": p.returncode == 0, "action": "sleep", "transport": "adb"}

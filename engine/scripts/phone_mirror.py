@@ -66,6 +66,9 @@ def guard(dev, adb=None):
     if why:
         print(why)
         sys.exit(REFUSED_EXIT)
+    note = line(res)
+    if note:
+        print(note)         # 刚弹出窗口 / 这次做不到投屏：让调用的 AI 看到，并转告本人
     return res
 
 
@@ -79,3 +82,12 @@ def line(res):
     except Exception:
         pass
     return ""
+
+
+if __name__ == "__main__":
+    # python3 phone_mirror.py guard <设备> [adb]   给 shell 脚本用：投屏没开起来就打印拒绝说明并退出 5
+    if len(sys.argv) >= 3 and sys.argv[1] == "guard":
+        guard(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+        sys.exit(0)
+    print(__doc__)
+    sys.exit(2)

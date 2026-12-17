@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import home_dir, load_config, load_devices, upsert_device
-from daily_pilot.phone.adb import probe_device_info, resolve_target_serial, run_adb
+from daily_pilot.phone.adb import list_connected_devices, probe_device_info, resolve_target_serial, run_adb
 from daily_pilot.phone.brands import translate_adb_error
 from daily_pilot.phone.fastdev import fast_screenshot
 from daily_pilot.phone.ocr import run_ocr
@@ -27,6 +27,15 @@ def resolve_for_screen(serial: str | None = None) -> dict[str, Any]:
     from daily_pilot.phone import mirror
 
     target = resolve_target_serial(serial)
+    if not target.get("ok") and mirror.settings()["enabled"]:
+        try:
+            on_adb = [d["serial"] for d in list_connected_devices() if d.get("state") == "device"]
+        except Exception:
+            on_adb = []
+        if on_adb:      # a phone IS reachable over ADB (so it could be shown), just not the one asked for: do not slip to the bridge unseen
+            raise mirror.MirrorRequired(mirror._blocked(
+                "ERR_MIRROR_WRONG_TARGET", f"没找到你指定的手机，而电脑上有别的 ADB 手机在线（{', '.join(on_adb)}）；不走无线桥接，因为桥接的操作看不到画面",
+                "去掉 --serial，或换成在线手机的序列号，再重试"))
     mirror.require(target["serial"] if target.get("ok") else None)
     return target
 

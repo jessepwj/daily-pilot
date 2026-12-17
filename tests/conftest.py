@@ -12,6 +12,7 @@ import pytest
 def _mirror_is_up_unless_under_test(request, monkeypatch):
     if request.module.__name__.endswith("test_phone_mirror"):
         return
-    from daily_pilot.phone import mirror
+    from daily_pilot.phone import control, mirror
 
     monkeypatch.setattr(mirror, "require", lambda serial, **kw: {"status": "running", "serial": serial, "message": "test"})
+    monkeypatch.setattr(control, "list_connected_devices", lambda: [])     # never ask the real adb which phones are online

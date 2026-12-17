@@ -83,6 +83,8 @@ def ensure_unlocked(d=None):
     awake0, kg0 = awake, kg
     if awake and not kg:
         return True
+    import phone_mirror
+    phone_mirror.guard(d, ADB)       # 要唤醒、要划图案了：这也是动手机，先过投屏闸门（别的脚本把它当库用时也拦得住）
     cfg_path = os.path.join(ROOT, "scratch", "lockprobe", "pattern.json")
     if not awake:
         sh(d, "input keyevent KEYCODE_WAKEUP; sleep 1.2")
@@ -159,5 +161,6 @@ if __name__ == "__main__":
     import phone_conf
     import phone_mirror
     phone_conf.need_phone("unlock")          # 没配手机：「[跳过] …没配手机」退出码 0
-    phone_mirror.guard(device(), ADB)        # 强制投屏：画面没投到电脑上就不动手机（退出码 5）；只拦命令行入口
+    if "--sleep" not in sys.argv:            # 熄屏是保护动作，不受投屏限制
+        phone_mirror.guard(device(), ADB)    # 强制投屏：画面没投到电脑上就不动手机（退出码 5）；只拦命令行入口
     main()

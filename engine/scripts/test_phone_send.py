@@ -9,6 +9,8 @@ os.environ["PR__PHONE__CONTROL__ALLOW_SEND"] = "true"   # 这些测试测的是�
 os.environ.setdefault("PR__OWNER__NAME", "林知")   # 提示词里的主人名（虚构）；新机器没配 owner.name 时 build_system 会报缺项
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import phonelab as P
+import phone_mirror
+phone_mirror.require = lambda dev, adb=None: ({"status": "running"}, "")    # 这个测试不连手机，也不该起投屏窗口；投屏闸门有自己的测试 test_phone_mirror.py
 import portable
 os.chdir(P.ROOT)   # shot 路径白名单的相对路径按当前目录算（执行器的 cwd 就是 phone-lab）
 import wx

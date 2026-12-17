@@ -26,6 +26,7 @@ from daily_pilot.phone.adb import resolve_target_serial, run_adb
 from daily_pilot.phone.brands import translate_adb_error
 from daily_pilot.phone.companion import ctl_call
 from daily_pilot.phone.control import look_screen, read_sms_codes
+from daily_pilot.phone.mirror import MirrorRequired
 from daily_pilot.record.collector import run_collect_tick
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.vault import get_vault_dir, query_vault
@@ -110,7 +111,10 @@ def verify_phone(serial: str | None = None, require_wireless: bool = False, requ
         ))
 
     # 1. Real screen read (UI tree + screenshot/OCR over ADB, or PilotA11y UI tree + Android 11+ shot over Bridge)
-    view = look_screen(serial=None if via_bridge else dev_serial, with_ocr=True)
+    try:
+        view = look_screen(serial=None if via_bridge else dev_serial, with_ocr=True)
+    except MirrorRequired as exc:
+        view = {"ok": False, "error": str(exc.result.get("message", "")), "mirror": exc.result}
     shot_path = Path(view.get("screenshot", "")) if view.get("screenshot") else None
     shot_ok = bool(shot_path and shot_path.is_file() and shot_path.stat().st_size > 2000)
     readable_ok = (view.get("tree_count", 0) > 0) or (len(view.get("ocr_rows", [])) > 0)

@@ -9,4 +9,5 @@ out="${1:?用法: shot.sh <输出路径.jpg> [其他参数]}"; shift
 MC="$(command -v mobilecli || python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import phone_conf; print(phone_conf.mobilecli())" "$(dirname "$0")" 2>/dev/null)"
 [ -n "$MC" ] || { echo "shot.sh：mobilecli 没装（可选依赖，说明见 scripts/phone_conf.py 的 MOBILECLI_HINT）；截图请用 ph.py shot（走 adb）。" >&2; exit 127; }
 DEV="${MOBILECLI_DEVICE:-$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import devices; print(devices.cur()['usb'])" "$(dirname "$0")")}"
+python3 "$(dirname "$0")/phone_mirror.py" guard "$DEV" || exit $?     # 强制投屏：没开起来就不截图（退出码 5）
 exec "$MC" screenshot --device "$DEV" --max-size 800 --format jpeg --quality 60 --output "$out" "$@"

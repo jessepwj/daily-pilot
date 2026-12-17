@@ -55,7 +55,11 @@ check("正常运行中不多说", M.line({"status": "running", "message": "x"}) 
 Fake.behaviour = "unseen"
 res, why = M.require("S1")
 check("硬件做不到投屏：放行（拒绝说明为空），并给 AI 一句「告诉用户」", why == "" and res["unseen"] is True and "告诉用户" in M.line(res), (res, why))
-check("guard 在做不到投屏时不退出", M.guard("S1")["status"] == "unavailable")
+import contextlib, io
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _g = M.guard("S1")
+check("guard 在做不到投屏时不退出，并把「告诉用户」打印出来", _g["status"] == "unavailable" and "告诉用户" in _buf.getvalue(), _buf.getvalue())
 
 Fake.behaviour = "refuse"
 res, why = M.require("S1")

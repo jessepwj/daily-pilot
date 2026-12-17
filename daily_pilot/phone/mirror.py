@@ -145,6 +145,25 @@ def installed_dir() -> Path:
     return product_home() / "bin" / "scrcpy"
 
 
+_WORKS: dict[tuple[str, float], bool] = {}
+
+
+def _scrcpy_works(path: str) -> bool:
+    """The file at `path` answers `--version` like scrcpy (a stand-in script or a broken copy does not). Asked once per
+    file per process."""
+    try:
+        key = (path, Path(path).stat().st_mtime)
+    except OSError:
+        return False
+    if key not in _WORKS:
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=8)
+            _WORKS[key] = "scrcpy" in (out.stdout + out.stderr).lower()
+        except Exception:
+            _WORKS[key] = False
+    return _WORKS[key]
+
+
 def find_scrcpy(s: dict[str, Any] | None = None) -> str | None:
     """Configured path -> the copy `phone mirror install` put in bin/ -> PATH."""
     s = s or settings()
@@ -217,6 +236,8 @@ def _pid_is_scrcpy(pid: int) -> bool:
 
 
 def _serial_in_command(tokens: list[str], serial: str) -> bool:
+    if any(t in ("--no-window", "--no-playback", "-N") for t in tokens):   # a scrcpy that shows nothing is not a window up
+        return False
     for i, t in enumerate(tokens):
         if t in ("--serial", "-s") and i + 1 < len(tokens) and tokens[i + 1] == serial:
             return True
@@ -516,6 +537,11 @@ def _wait_ready(serial: str, home: Path | str | None, wait: float) -> str | None
         if alive and _log_ready(log):
             return None
         if pid and not alive:
+            if path.with_suffix(".lock").exists():      # another command is opening the window right now; the pid above is the one before
+                if time.time() < deadline:
+                    time.sleep(0.1)
+                    continue
+                return f"等了 {wait:g} 秒，窗口也没出现"
             return _log_errors(log) or "scrcpy 一启动就退出了"
         if time.time() >= deadline:
             return None if alive else f"等了 {wait:g} 秒，窗口也没出现"
@@ -564,6 +590,25 @@ def require(
     return _remember(key, res)
 
 
+INSTALL_RETRY_SECONDS = 300      # after a failed install inside an operation, do not download again for this long
+
+
+def _install_in_operation(home: Path | str | None) -> dict[str, Any]:
+    memo = _state_dir(home) / "install_failed.json"
+    st = _read_json(memo)
+    if time.time() - float(st.get("at") or 0) < INSTALL_RETRY_SECONDS:
+        return {"ok": False, "error": f"{st.get('error', '安装失败')}（刚试过，{INSTALL_RETRY_SECONDS // 60} 分钟内不再自动重试；现在运行 `daily-pilot phone mirror install` 可立刻再试）"}
+    got = install_scrcpy()
+    try:
+        if got.get("ok"):
+            memo.unlink(missing_ok=True)
+        else:
+            _write_json(memo, {"at": time.time(), "error": str(got.get("error") or got.get("code") or "安装失败")})
+    except Exception:
+        pass
+    return got
+
+
 def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | None, home: Path | str | None,
              adb: str | None, wait: float, install: bool) -> dict[str, Any]:
     if not serial:
@@ -577,7 +622,7 @@ def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | N
                             "用系统包管理器安装 scrcpy 后就能投屏")
         why = "没有现场安装"
         if install:
-            got = install_scrcpy()
+            got = _install_in_operation(home)
             why = str(got.get("error") or got.get("reason") or got.get("code") or "现场安装没成功")
         if not find_scrcpy(s):
             raise MirrorRequired(_blocked("ERR_NO_SCRCPY", f"这台电脑还没有投屏工具 scrcpy，现场安装也没成功（{why}）",
@@ -585,6 +630,11 @@ def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | N
     res = _ensure(serial, override, home, adb, True)
     status = res.get("status")
     if status == "running":
+        st = _read_json(_state_path(serial, home))
+        if not st.get("adopted") and time.time() - float(st.get("started_at") or 0) < wait and not _log_ready(_state_path(serial, home).with_suffix(".log")):
+            failure = _wait_ready(serial, home, wait)      # another command opened this window a moment ago: wait for it too
+            if failure is not None:
+                raise MirrorRequired(_blocked("ERR_MIRROR_FAILED", f"投屏窗口没起来：{failure}", "运行 `daily-pilot phone mirror status` 看原因"))
         return res
     if status in ("started", "starting"):
         failure = _wait_ready(serial, home, wait)
@@ -653,6 +703,9 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     scrcpy = find_scrcpy(s)
     if not scrcpy:
         return _unavailable("ERR_NO_SCRCPY", "这台电脑还没有投屏工具 scrcpy", "运行 `daily-pilot phone mirror install`")
+    if not _scrcpy_works(scrcpy):
+        return _unavailable("ERR_MIRROR_BAD_SCRCPY", f"{scrcpy} 不是能用的 scrcpy（运行 --version 没有按 scrcpy 回应）",
+                            "运行 `daily-pilot phone mirror install` 装官方版本，或检查配置里的 phone.mirror.scrcpy_path")
     if no_display():
         return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
 
@@ -743,6 +796,7 @@ def status(home: Path | str | None = None) -> dict[str, Any]:
         "ok": True,
         "enabled": bool(s["enabled"]),
         "forced": bool(s["enabled"]),     # while enabled, an operation on the phone's screen is refused when the window cannot be shown
+        "config_file": str(product_home() / "config.json"),   # the one place the person can switch it off, by hand
         "disabled_by": "config" if not s["enabled"] else "",
         "scrcpy": scrcpy or "", "scrcpy_version": version,
         "installable": platform_key() is not None,
