@@ -321,7 +321,7 @@ def _phone_name(serial: str, adb: str | None) -> str:
         pass
     if adb:
         try:
-            out = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=6).stdout
+            out = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=1.5).stdout   # the title is not worth waiting for
             for line in out.splitlines():
                 if line.startswith(serial + " ") or line.startswith(serial + "\t"):
                     m = re.search(r"model:(\S+)", line)
@@ -437,6 +437,16 @@ def note(serial: str | None, **kw: Any) -> dict[str, Any]:
     return _remember(memo_key, ensure_mirror(serial, **kw))
 
 
+def no_display() -> bool:
+    """Linux with no graphical session (ssh, service, CI): there is nowhere to put a window."""
+    return platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def note_unavailable(code: str, reason: str, fix: str = "") -> dict[str, Any]:
+    """Remember (for this command's `mirror` field) why the mirror could not come up, with the real reason."""
+    return _remember("", _unavailable(code, reason, fix))
+
+
 def note_no_adb(reason: str = "") -> dict[str, Any]:
     """The phone is reached through the companion app's wireless bridge (no ADB): scrcpy cannot mirror that."""
     why = "手机现在走的是无线桥接（没有 ADB 连接），投屏需要 ADB"
@@ -487,7 +497,7 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     scrcpy = find_scrcpy(s)
     if not scrcpy:
         return _unavailable("ERR_NO_SCRCPY", "这台电脑还没有投屏工具 scrcpy", "运行 `daily-pilot phone mirror install`")
-    if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if no_display():
         return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
 
     other = _find_existing(serial, exclude=replaced)
@@ -671,7 +681,10 @@ def install_scrcpy(force: bool = False, downloader: Any = None) -> dict[str, Any
             return {"ok": False, "code": "ERR_MIRROR_CHECKSUM", "error": "下载文件的校验值和官方发布的不一致，已丢弃", "expected": sha, "got": got}
         unpacked = work / "unpacked"
         unpacked.mkdir()
-        _safe_extract(archive, unpacked)
+        try:
+            _safe_extract(archive, unpacked)
+        except Exception as exc:
+            return {"ok": False, "code": "ERR_MIRROR_ARCHIVE", "error": f"安装包解不开或里面有不安全的路径，已丢弃：{exc}"}
         entries = [p for p in unpacked.iterdir()]
         root = entries[0] if len(entries) == 1 and entries[0].is_dir() else unpacked
         exe = root / _exe()
@@ -681,9 +694,18 @@ def install_scrcpy(force: bool = False, downloader: Any = None) -> dict[str, Any
             for p in root.iterdir():
                 if p.is_file() and p.name in ("scrcpy", "adb"):
                     p.chmod(p.stat().st_mode | 0o111)
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.move(str(root), str(target))
+        old = target.with_name(target.name + ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        had_old = target.exists()
+        if had_old:
+            os.replace(target, old)   # keep the working copy until the new one is in place
+        try:
+            shutil.move(str(root), str(target))
+        except Exception as exc:
+            if had_old and not target.exists():
+                os.replace(old, target)
+            return {"ok": False, "code": "ERR_MIRROR_INSTALL", "error": f"没能把新版放到位，已保留原来的：{exc}"}
+        shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     exe_path = target / _exe()

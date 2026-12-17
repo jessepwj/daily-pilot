@@ -27,7 +27,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 6. **手机画面会自动投到电脑上（只给用户看）**：
    - 你用 `phone look` / `tap` / `swipe` / `type` / `key` / `open` 等命令操作手机时，电脑上会自动弹出一个「Daily Pilot · 手机名」窗口，实时显示手机画面（命令结果里的 `mirror` 字段会说：`running` 已在显示、`started` 刚打开、`unavailable` 没开成及原因）。**第一次弹出时跟用户说一声：「手机画面已投到电脑上，我操作时先别碰手机」。**
    - 这个窗口是旁路，只负责显示：**操作手机的方式一点没变，一律用 daily-pilot 的 phone 命令（look、tap、swipe 这些）；绝对不要用电脑的鼠标、键盘或自动化工具去点投屏窗口来操作手机。** 投屏没开成（没装工具、没有 ADB、出错）也不影响你的操作，照常做完即可。
-   - 窗口由用户自己关，不关就一直开着；他关了以后，你下一次操作手机时会自动再弹出来。用户彻底不想要：`daily-pilot phone mirror off`（以后也不弹，`mirror on` 再打开）。无人值守的脚本不想弹窗：设环境变量 `DAILY_PILOT_MIRROR=off`。
+   - 窗口由用户自己关，不关就一直开着；他关了以后，你下一次操作手机时会自动再弹出来。用户彻底不想要：`daily-pilot phone mirror off`（用 daily-pilot 的 phone 命令操作手机时以后不再弹，已开着的窗口会关掉，`mirror on` 再打开）。`mirror off` 管不到完整档引擎的脚本（`ph.py`、`phonelab.run`、手机待办等无人值守的任务也会弹窗）：要让它们也不弹，设环境变量 `DAILY_PILOT_MIRROR=off`，或在引擎配置里把 `phone.mirror.enabled` 设成 false；它们自己开的窗口由用户手动关。窗口默认只读，但如果电脑上已经有别人用 scrcpy 开着这部手机的窗口，会沿用那个窗口，它能不能点取决于当初怎么开的。
    - 默认窗口**只能看、不能点、不能打字**，这样用户手快也点不到手机、不会和你抢屏。用户说「我想自己在电脑上点手机」，才由你运行 `daily-pilot setup set phone.mirror.allow_control=true`（用完改回 `false`）；下次操作手机时窗口会按新设置自动重开。这个开关是给用户本人用的，不是给你用的。
    - 提示没有投屏工具时，运行 `daily-pilot phone mirror install`（下载官方 scrcpy 并校验）。只有无线桥接（没有 ADB 连接）时投屏用不了，手机操作照常；用数据线连一次，或 `daily-pilot phone wireless` 打开无线 ADB 即可。其他配置（窗口大小位置、置顶）见 `daily-pilot phone mirror status` 的 `settings`，用 `daily-pilot setup set phone.mirror.window_height=700` 这样改。
 7. **收尾检查**：执行完操作后看一眼屏幕确认真正完成（例如发消息确认没有红色感叹号；涉及花钱或不可逆删除先给用户出选择题确认）。

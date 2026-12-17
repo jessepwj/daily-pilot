@@ -144,9 +144,14 @@ def _mirror_for_setup(serial: str | None) -> None:
         if phone_mirror.env_off() or not phone_mirror.settings()["enabled"]:
             return
         if not phone_mirror.find_scrcpy():
+            if phone_mirror.no_display():   # nowhere to put a window: do not download a tool that cannot be used
+                phone_mirror.note_unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面，所以没有装投屏工具")
+                return
             installed = phone_mirror.install_scrcpy()
-            if not installed.get("ok"):
-                phone_mirror.note(None)
+            if not installed.get("ok"):   # say what really went wrong, not "no ADB"
+                phone_mirror.note_unavailable(str(installed.get("code") or "ERR_MIRROR_INSTALL"),
+                                              str(installed.get("error") or "没能装上投屏工具"),
+                                              "运行 `daily-pilot phone mirror install` 看详细原因")
                 return
         target = resolve_target_serial(serial)
         if target.get("ok"):

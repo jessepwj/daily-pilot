@@ -414,9 +414,25 @@ def test_install_refuses_paths_that_climb_out_of_the_folder(box, tmp_path: Path,
     archive = fake_release(tmp_path, {"../escape.txt": b"x"})
     monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
     monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
-    with pytest.raises(ValueError):
-        mirror.install_scrcpy(downloader=lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {})
-    assert not (tmp_path / "escape.txt").exists()
+    res = mirror.install_scrcpy(downloader=lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {})
+    assert res["ok"] is False and res["code"] == "ERR_MIRROR_ARCHIVE"   # a message, not a stack trace
+    assert not (tmp_path / "escape.txt").exists() and not mirror.installed_dir().exists()
+
+
+def test_a_failed_reinstall_keeps_the_working_copy(box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = mirror._exe()
+    archive = fake_release(tmp_path, {f"pkg/{exe}": b"#!/bin/sh\necho scrcpy 5.0.1\n", "pkg/scrcpy-server": b"x"})
+    monkeypatch.setattr(mirror, "platform_key", lambda: "macos-aarch64")
+    monkeypatch.setitem(mirror.SCRCPY_ASSETS, "macos-aarch64", ("pkg.tar.gz", mirror._sha256(archive)))
+    dl = lambda url, dest, timeout=60.0: dest.write_bytes(archive.read_bytes()) or {}
+    assert mirror.install_scrcpy(downloader=dl)["ok"] is True
+    kept = mirror.installed_dir() / exe
+    assert kept.is_file()
+    real_move = mirror.shutil.move
+    monkeypatch.setattr(mirror.shutil, "move", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    res = mirror.install_scrcpy(force=True, downloader=dl)
+    monkeypatch.setattr(mirror.shutil, "move", real_move)
+    assert res["ok"] is False and res["code"] == "ERR_MIRROR_INSTALL" and kept.is_file()
 
 
 def test_install_reports_a_failed_download(box, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -458,6 +474,13 @@ def test_phone_setup_brings_up_the_mirror_and_a_failure_does_not_stop_the_setup(
     out = run_cli(["phone", "setup"], capsys)
     assert out["ok"] is True and calls == ["install_scrcpy", "install"]  # the app was installed regardless
     assert out["mirror"]["status"] == "unavailable"
+    assert out["mirror"]["code"] == "ERR_MIRROR_DOWNLOAD"   # the real reason, not "no ADB"
+    mirror.reset()
+    calls.clear()
+    monkeypatch.setattr(mirror, "no_display", lambda: True)   # ssh / service / CI: nothing is downloaded
+    out = run_cli(["phone", "setup"], capsys)
+    assert out["ok"] is True and calls == ["install"] and out["mirror"]["code"] == "ERR_NO_DISPLAY"
+    monkeypatch.setattr(mirror, "no_display", lambda: False)
     monkeypatch.setattr(mirror, "note", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     calls.clear()
     monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
