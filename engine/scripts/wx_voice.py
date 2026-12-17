@@ -172,4 +172,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import phone_mirror
+    phone_mirror.guard(P.DEV, P.ADB)     # 强制投屏：画面没投到电脑上就不动手机（退出码 5）；只拦命令行入口
     sys.exit(main())

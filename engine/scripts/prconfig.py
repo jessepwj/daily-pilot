@@ -534,7 +534,7 @@ HELP = {
     "phone.control.mobilecli_path": "mobilecli（可选，FSL 许可，不随仓库发）的路径；空 = 到 PATH 里找，找不到就退回 adb 和 OCR。",
     "phone.control.jev": "允许 go/pick 把最近几条聊天文字发给外部服务 Jev（TypeSafe）做决策，还要有 TYPESAFE_API_KEY。缺省 false。",
     "phone.control.avoid_minutes": "手机任务每小时避开的分钟段，如 5-12（和别的定时会话错开）；空 = 不避开。",
-    "phone.mirror.enabled": "手机操作时把手机画面投到电脑上（scrcpy 只读窗口）。缺省 true；环境变量 DAILY_PILOT_MIRROR=off 可临时关（无人值守脚本用）。窗口由人自己关，下次操作手机时没开着就会再弹出。",
+    "phone.mirror.enabled": "手机操作时把手机画面投到电脑上（scrcpy 只读窗口），强制：没开起来这次手机操作就不做。这里的 enabled 不起作用（防止被改掉），唯一的开关是产品配置文件 phone.mirror.enabled，只有本人手工改。窗口由人自己关，下次操作手机时没开着就会再弹出。",
     "phone.mirror.allow_control": "允许人在投屏窗口里手动点、打字操控手机（只给人用，AI 一律走 ph.py 等命令，不用鼠标点投屏窗口）。缺省 false：只能看不能点；改了以后下次操作手机时窗口按新设置重开。",
     "phone.mirror.always_on_top": "投屏窗口置顶：不抢键盘焦点，又不会被最大化的软件盖住。缺省 true。",
     "phone.mirror.window_height": "投屏窗口高度（像素）；0 = 让 scrcpy 自己定。",

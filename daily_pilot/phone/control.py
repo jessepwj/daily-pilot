@@ -19,19 +19,13 @@ from daily_pilot.phone.ocr import run_ocr
 
 
 def resolve_for_screen(serial: str | None = None) -> dict[str, Any]:
-    """`resolve_target_serial` for anything that looks at or moves the phone's screen: the phone's picture is also put
-    up on the computer (daily_pilot/phone/mirror.py). A failure there never changes what the operation does; the
-    command reports it in its `mirror` field."""
-    target = resolve_target_serial(serial)
-    try:
-        from daily_pilot.phone import mirror
+    """`resolve_target_serial` for anything that looks at or moves the phone's screen. The phone's picture must be on
+    the computer first (daily_pilot/phone/mirror.py `require`): when it cannot be, `MirrorRequired` is raised and the
+    operation does not happen at all (not even through the wireless bridge). The command reports the reason."""
+    from daily_pilot.phone import mirror
 
-        if target.get("ok"):
-            mirror.note(target["serial"])
-        else:
-            mirror.note_no_adb(str(target.get("code", "")))
-    except Exception:
-        pass
+    target = resolve_target_serial(serial)
+    mirror.require(target["serial"] if target.get("ok") else None)
     return target
 
 

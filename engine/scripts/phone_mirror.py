@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""phone_mirror：把手机画面投到电脑上（旁路，只给人看）。手机操作脚本（phonelab.run、ph.py）一动手机就调 ensure()。
+"""phone_mirror：把手机画面投到电脑上，而且是强制的。手机操作脚本（phonelab.run、ph.py、wx.py、unlock.py 等）一动手机就调 require()。
 
-实现只有一份，在 Daily Pilot 的 daily_pilot/phone/mirror.py（scrcpy 只读窗口；窗口由人自己关，没开着就再弹；找不到 scrcpy 不现场下载）。
+实现只有一份，在 Daily Pilot 的 daily_pilot/phone/mirror.py（scrcpy 只读窗口；窗口由人自己关，没开着就再弹；缺 scrcpy 会现场装固定版本）。
 这里只负责：按路径加载那份实现（engine 脚本是直接运行的，不一定能 import daily_pilot 包）、把配置（prconfig 的 phone.mirror）和 adb 路径交给它。
-铁律：任何出错都吞掉，绝不影响手机操作；也绝不通过投屏窗口去点、去输入。环境变量 DAILY_PILOT_MIRROR=off 关闭。
+铁律：投屏没开起来，这次手机操作就不做（返回拒绝说明，调用方照原样告诉本人，不许改用别的办法绕开）；也绝不通过投屏窗口去点、去输入。
+唯一的开关是产品配置文件里的 phone.mirror.enabled，只有本人手工改；engine 配置里的同名项、环境变量都不管用。
 """
 import importlib.util
 import os
+import sys
 
 _MOD = [None, False]
+REFUSED_EXIT = 5      # 和执行器模式的拒绝同一个退出码：这条命令被代码拦住了
 
 
 def _load():
@@ -28,23 +31,45 @@ def _load():
     return _MOD[0]
 
 
-def ensure(dev, adb=None):
-    """确保投屏窗口开着；返回结果字典（status: running/started/off/unavailable/failed…），出任何错返回 None。不等窗口出现。"""
+def _refusal(res):
+    """给 AI 和本人看的拒绝说明：原因、怎么办，以及不许绕开。"""
+    res = res or {}
+    text = "[拒绝] " + str(res.get("message") or "投屏没有开起来，这次手机操作没做。投屏是强制的，请如实告诉本人，不要改用 adb 或别的办法绕开。")
+    if res.get("fix"):
+        text += " 办法：" + str(res["fix"])
+    return text
+
+
+def require(dev, adb=None):
+    """强制投屏。返回 (结果字典, 拒绝说明)：拒绝说明为空 = 画面已在电脑上（或本人在配置文件里手工关了），可以动手机；
+    不为空 = 这次操作不能做，原样告诉本人。没配手机（dev 为空）时什么都不做。"""
     if not dev:
-        return None
+        return None, ""
+    mod = _load()
+    if mod is None:
+        return None, _refusal({"message": "投屏程序（daily_pilot/phone/mirror.py）找不到或加载不了，所以这次手机操作没做。投屏是强制的，请如实告诉本人，不要改用 adb 或别的办法绕开。"})
     try:
-        mod = _load()
-        if mod is None:
-            return None
         import prconfig
         state = prconfig.path("paths.state_dir") or None
-        return mod.note(dev, settings_override=dict(prconfig.get("phone.mirror")), home=state, adb=adb)
-    except Exception:
-        return None
+        override = {k: v for k, v in dict(prconfig.get("phone.mirror")).items() if k != "enabled"}   # 开关只认产品配置文件，engine 配置里的 enabled 不算
+        return mod.require(dev, settings_override=override, home=state, adb=adb), ""
+    except mod.MirrorRequired as exc:
+        return exc.result, _refusal(exc.result)
+    except Exception as exc:
+        return None, _refusal({"message": f"投屏检查自己出错了（{type(exc).__name__}: {exc}），所以这次手机操作没做。投屏是强制的，请如实告诉本人，不要改用 adb 或别的办法绕开。"})
+
+
+def guard(dev, adb=None):
+    """独立命令的入口用：投屏没开起来就打印拒绝说明并以退出码 5 退出；否则返回结果字典。"""
+    res, why = require(dev, adb)
+    if why:
+        print(why)
+        sys.exit(REFUSED_EXIT)
+    return res
 
 
 def line(res):
-    """给 AI 看的一句话：只在刚打开、被关后重开、没开成时说；一切正常或被关掉时返回空串。"""
+    """给 AI 看的一句话：只在刚打开、被关后重开时说；一切正常或被关掉时返回空串。"""
     try:
         if not res:
             return ""

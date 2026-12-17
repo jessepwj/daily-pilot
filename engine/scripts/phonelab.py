@@ -205,11 +205,10 @@ def run(args, timeout=90):
     t = time.time()
     if not DEV:     # 没配手机：不碰 adb 和 mobilecli
         return 0.0, _err(args, PC.NO_PHONE_MSG)
-    try:    # 手机画面同时投到电脑上（旁路，出错不影响操作；见 phone_mirror.py）
-        import phone_mirror
-        phone_mirror.ensure(DEV, ADB)
-    except Exception:
-        pass
+    import phone_mirror     # 强制：手机画面没投到电脑上，这次操作就不做（见 phone_mirror.py）
+    _res, _why = phone_mirror.require(DEV, ADB)
+    if _why:
+        return 0.0, _err(args, _why, rc=phone_mirror.REFUSED_EXIT)
     r = _fastdev_try(args, t)
     if r is not None:
         return r

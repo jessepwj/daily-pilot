@@ -2,15 +2,17 @@
 
 The engine is scrcpy (a read-only window by default). Design rules:
 
-* It must never slow down or break the phone operation it accompanies. `ensure_mirror` does not wait for the
-  window to appear, answers in a few tens of milliseconds when the window is already up, and turns every error into
-  a result that the caller reports; nothing is raised.
+* Showing the phone is MANDATORY for anything that looks at or moves the phone's screen (`require`): when the window
+  cannot be put up, the operation is refused (`MirrorRequired`) instead of running unseen, so that whoever owns the
+  phone can always see what an AI did. Nothing an AI can run switches this off: there is no environment switch and no
+  command; only the person, by editing `phone.mirror.enabled` in the config file by hand. `ensure_mirror` / `note`
+  are the soft forms (setup, `mirror on`): they never raise and never wait.
 * One window per phone. A small state file (`<home>/mirror/<serial>.json`) records the scrcpy process; a scrcpy that
   somebody else started for the same phone is recognised and left alone.
 * The window is closed by the person, whenever they like. As long as an AI operates the phone and no window is up,
   the next operation opens it again. Nothing closes it automatically.
-* scrcpy is never downloaded in the middle of a phone operation: when it is missing the result says so, and
-  `daily-pilot phone mirror install` fetches the pinned official release (checksum verified).
+* When scrcpy is missing the first forced operation fetches the pinned official release (checksum verified, the same
+  one `daily-pilot phone mirror install` installs); if that fails the operation is refused with the reason.
 
 Only the Python standard library is used at import time, so the engine can load this very file by its path.
 """
@@ -57,7 +59,8 @@ DEFAULTS: dict[str, Any] = {
     "scrcpy_path": "",        # empty: the copy installed by `phone mirror install`, then the one on PATH
 }
 
-ENV_SWITCH = "DAILY_PILOT_MIRROR"          # off / 0 / false / no: no window (unattended scripts)
+READY_WAIT_SECONDS = 8.0                   # a forced operation waits this long for the window to come up
+READY_MARKERS = ("Device:", "Renderer:", "Texture:")  # scrcpy 5.0.1 logs "[server] INFO: Device: ..." once it is connected to the phone; its window opens right after
 FAIL_BACKOFF_SECONDS = 30                  # after a failed start, do not try again for this long
 FAIL_WINDOW_SECONDS = 120                  # a process that died this soon after starting, with an ERROR in its log, failed to start
 MEMO_SECONDS = 3.0                         # one command touches the phone several times: ask once per this many seconds
@@ -129,10 +132,6 @@ def settings(override: dict[str, Any] | None = None) -> dict[str, Any]:
     merged["max_fps"] = _int_or(merged.get("max_fps"), DEFAULTS["max_fps"]) or 0
     merged["scrcpy_path"] = str(merged.get("scrcpy_path") or "")
     return merged
-
-
-def env_off() -> bool:
-    return os.environ.get(ENV_SWITCH, "").strip().lower() in ("off", "0", "false", "no")
 
 
 def _exe() -> str:
@@ -461,6 +460,124 @@ def note(serial: str | None, **kw: Any) -> dict[str, Any]:
     return _remember(memo_key, ensure_mirror(serial, **kw))
 
 
+class MirrorRequired(Exception):
+    """The phone's picture could not be put on the computer, so the operation must not run (see `require`).
+    `result` is the dict the command reports as `mirror` (status "blocked", `code`, `reason`, `fix`)."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        self.result = result
+        super().__init__(str(result.get("message") or result.get("reason") or "手机画面没能投到电脑上"))
+
+
+def _blocked(code: str, reason: str, fix: str = "") -> dict[str, Any]:
+    out = _res(
+        "blocked", code=code, reason=reason, blocked=True,
+        message=(f"这次手机操作被拒绝了：{reason}。投屏是强制的：AI 动手机时电脑上必须看得到手机画面，出了问题用户才知道它做了什么。"
+                 "请如实告诉用户这件事，不要改用 adb 或别的办法绕开。"),
+    )
+    if fix:
+        out["fix"] = fix
+    return out
+
+
+def _log_ready(log: Path) -> bool:
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return False
+    return any(m in text for m in READY_MARKERS)
+
+
+def _wait_ready(serial: str, home: Path | str | None, wait: float) -> str | None:
+    """None when the window is up; otherwise why it is not. A scrcpy that is alive but has not printed its window line
+    by the deadline counts as up (a slow machine), one that has exited does not."""
+    path = _state_path(serial, home)
+    log = path.with_suffix(".log")
+    deadline = time.time() + max(0.0, wait)
+    while True:
+        _reap()
+        st = _read_json(path)
+        pid = _int_or(st.get("pid"), 0) or 0
+        alive = bool(pid and _pid_is_scrcpy(pid))
+        if alive and _log_ready(log):
+            return None
+        if pid and not alive:
+            return _log_errors(log) or "scrcpy 一启动就退出了"
+        if time.time() >= deadline:
+            return None if alive else f"等了 {wait:g} 秒，窗口也没出现"
+        time.sleep(0.1)
+
+
+def require(
+    serial: str | None,
+    *,
+    settings_override: dict[str, Any] | None = None,
+    home: Path | str | None = None,
+    adb: str | None = None,
+    wait: float | None = None,
+    install: bool = True,
+) -> dict[str, Any]:
+    """The forced form of `ensure_mirror`, for every operation that looks at or moves the phone's screen.
+
+    Returns once the phone's picture is on the computer. Raises `MirrorRequired` when it cannot be (no ADB connection,
+    no desktop, no scrcpy and none could be installed, the window did not come up): the caller must then not touch the
+    phone. The only way past it is the person setting `phone.mirror.enabled` to false in the config file by hand;
+    then the status is "off". Waits up to `wait` seconds (default READY_WAIT_SECONDS) for a window it just opened."""
+    s = settings(settings_override)
+    key = serial or ""
+    if not s["enabled"]:
+        return _remember(key, _res("off", reason="配置 phone.mirror.enabled 为 false", message="投屏已被用户在配置文件里手工关掉（本次不弹窗）。"))
+    hit = _MEMO.get(key)
+    if hit and time.time() - hit[0] < MEMO_SECONDS and hit[1].get("status") in ("running", "started"):
+        _LAST.clear()
+        _LAST.update(hit[1])
+        return dict(hit[1])
+    try:
+        res = _require(serial, s, settings_override, home, adb, READY_WAIT_SECONDS if wait is None else wait, install)
+    except MirrorRequired as exc:
+        _MEMO.pop(key, None)
+        _LAST.clear()
+        _LAST.update(exc.result)
+        raise
+    except Exception as exc:
+        err = MirrorRequired(_blocked("ERR_MIRROR_INTERNAL", f"投屏程序自己出错了（{type(exc).__name__}: {exc}）"))
+        _MEMO.pop(key, None)
+        _LAST.clear()
+        _LAST.update(err.result)
+        raise err from exc
+    return _remember(key, res)
+
+
+def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | None, home: Path | str | None,
+             adb: str | None, wait: float, install: bool) -> dict[str, Any]:
+    if not serial:
+        raise MirrorRequired(_blocked("ERR_MIRROR_NEEDS_ADB", "手机现在走的是无线桥接（没有 ADB 连接），而投屏需要 ADB",
+                                      "用数据线连一次手机，或运行 `daily-pilot phone wireless` 打开无线 ADB"))
+    if no_display():
+        raise MirrorRequired(_blocked("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面，没有地方显示手机画面",
+                                      "在有桌面的电脑上操作手机；确实要在没有桌面的机器上用，只能用户自己手工在配置文件里把 phone.mirror.enabled 改成 false"))
+    if not find_scrcpy(s):
+        why = "没有安装包可装" if platform_key() is None else ""
+        if install and platform_key() is not None:
+            got = install_scrcpy()
+            if not find_scrcpy(s):
+                why = str(got.get("error") or got.get("reason") or got.get("code") or "现场安装没成功")
+        if not find_scrcpy(s):
+            raise MirrorRequired(_blocked("ERR_NO_SCRCPY", f"这台电脑还没有投屏工具 scrcpy，现场安装也没成功（{why}）",
+                                          "运行 `daily-pilot phone mirror install` 看详细原因"))
+    res = _ensure(serial, override, home, adb, True)
+    status = res.get("status")
+    if status == "running":
+        return res
+    if status in ("started", "starting"):
+        failure = _wait_ready(serial, home, wait)
+        if failure is None:
+            return res
+        raise MirrorRequired(_blocked("ERR_MIRROR_FAILED", f"投屏窗口没起来：{failure}", "运行 `daily-pilot phone mirror status` 看原因"))
+    reason = str(res.get("reason") or res.get("error") or res.get("message") or "投屏窗口没能打开")
+    raise MirrorRequired(_blocked(str(res.get("code") or "ERR_MIRROR_FAILED"), reason, str(res.get("fix") or "")))
+
+
 def no_display() -> bool:
     """Linux with no graphical session (ssh, service, CI): there is nowhere to put a window."""
     return platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -481,11 +598,9 @@ def note_no_adb(reason: str = "") -> dict[str, Any]:
 
 
 def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | str | None, adb: str | None, force: bool) -> dict[str, Any]:
-    if env_off():
-        return _res("off", reason=f"环境变量 {ENV_SWITCH}=off", message="投屏已被环境变量关掉（本次不弹窗）。")
     s = settings(override)
     if not s["enabled"]:
-        return _res("off", reason="配置 phone.mirror.enabled 为 false", message="投屏已在配置里关掉；`daily-pilot phone mirror on` 可重新打开。")
+        return _res("off", reason="配置 phone.mirror.enabled 为 false", message="投屏已被用户在配置文件里手工关掉（本次不弹窗）。")
     if not serial:
         return _unavailable("ERR_MIRROR_NEEDS_ADB", "没有可用的 ADB 连接", "运行 `daily-pilot phone devices` 看手机是否在线")
 
@@ -609,8 +724,9 @@ def status(home: Path | str | None = None) -> dict[str, Any]:
         })
     return {
         "ok": True,
-        "enabled": bool(s["enabled"]) and not env_off(),
-        "disabled_by": "env" if env_off() else ("config" if not s["enabled"] else ""),
+        "enabled": bool(s["enabled"]),
+        "forced": bool(s["enabled"]),     # while enabled, an operation on the phone's screen is refused when the window cannot be shown
+        "disabled_by": "config" if not s["enabled"] else "",
         "scrcpy": scrcpy or "", "scrcpy_version": version,
         "installable": platform_key() is not None,
         "windows": windows,
@@ -622,14 +738,15 @@ def status(home: Path | str | None = None) -> dict[str, Any]:
 def doctor_info() -> dict[str, Any]:
     """For `doctor`: can this computer show the phone? (never a failure, only a hint)"""
     s = settings()
-    if env_off() or not s["enabled"]:
-        return {"level": "green", "summary": "手机投屏已关闭（phone.mirror.enabled 或环境变量）", "fix": ""}
+    if not s["enabled"]:
+        return {"level": "yellow", "summary": "手机投屏被手工关掉了（配置 phone.mirror.enabled=false）：AI 操作手机时你看不到画面，也就不知道它做了什么",
+                "fix": "把配置文件里的 phone.mirror.enabled 改回 true（或删掉这一项）"}
     scrcpy = find_scrcpy(s)
     if scrcpy:
-        return {"level": "green", "summary": f"手机投屏可用：AI 操作手机时电脑上会出现手机画面（{scrcpy}）", "fix": ""}
+        return {"level": "green", "summary": f"手机投屏可用：AI 操作手机时电脑上必须出现手机画面，开不出来就拒绝操作（{scrcpy}）", "fix": ""}
     if platform_key() is None:
         return {"level": "yellow", "summary": "手机投屏不可用：这台电脑的系统没有现成的 scrcpy 安装包", "fix": "手动安装 scrcpy（Linux ARM 等可用系统包管理器）后再运行 `daily-pilot phone mirror status`"}
-    return {"level": "yellow", "summary": "还没有投屏工具 scrcpy，AI 操作手机时电脑上看不到手机画面（不影响手机操作）", "fix": "运行 `daily-pilot phone mirror install`"}
+    return {"level": "yellow", "summary": "还没有投屏工具 scrcpy：AI 第一次操作手机时会现场安装，装不上就拒绝这次操作", "fix": "运行 `daily-pilot phone mirror install` 先装好"}
 
 
 # ----------------------------------------------------------------------------- install

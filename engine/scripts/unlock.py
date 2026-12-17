@@ -156,4 +156,8 @@ def main():
 
 
 if __name__ == "__main__":
+    import phone_conf
+    import phone_mirror
+    phone_conf.need_phone("unlock")          # 没配手机：「[跳过] …没配手机」退出码 0
+    phone_mirror.guard(device(), ADB)        # 强制投屏：画面没投到电脑上就不动手机（退出码 5）；只拦命令行入口
     main()

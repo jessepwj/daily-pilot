@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""phone_mirror（投屏接入点）：出任何错都不影响手机操作、环境变量能关、配置从 prconfig 来、没有手机或找不到实现时静默。
-不碰手机、不起 scrcpy（环境变量关掉，或用假的实现）。
+"""phone_mirror（投屏接入点，强制）：没配手机时什么都不做；投屏没开起来就给拒绝说明（调用方据此不动手机）；
+engine 配置里的 enabled、环境变量都关不掉；配置从 prconfig 来；实现炸了、找不到实现也是拒绝，不是放行。
+不碰手机、不起 scrcpy（用假的实现）。
 """
 import os
 import sys
@@ -17,41 +18,54 @@ def check(name, ok, extra=""):
         FAILS.append(name)
 
 
-check("没有设备：什么都不做", M.ensure("") is None and M.ensure(None) is None)
-
-os.environ["DAILY_PILOT_MIRROR"] = "off"
-r = M.ensure("emulator-5554", "adb")
+check("没有设备：什么都不做、不拒绝", M.require("") == (None, "") and M.require(None) == (None, ""))
 mod = M._load()
 check("实现文件按路径找到（和产品共用同一份）", mod is not None and mod.__name__ == "dp_phone_mirror")
-check("环境变量 DAILY_PILOT_MIRROR=off：状态 off，不起窗口", bool(r) and r["status"] == "off", r)
-check("off 时不给 AI 多说一句", M.line(r) == "")
-
-del os.environ["DAILY_PILOT_MIRROR"]
 
 
 class Fake:
-    def note(self, serial, **kw):
+    class MirrorRequired(Exception):
+        def __init__(self, result):
+            self.result = result
+
+    behaviour = "up"
+
+    def require(self, serial, **kw):
         Fake.seen = (serial, kw)
+        if Fake.behaviour == "refuse":
+            raise Fake.MirrorRequired({"status": "blocked", "code": "ERR_NO_DISPLAY", "message": "这次手机操作被拒绝了：没有图形桌面", "fix": "换一台有桌面的电脑"})
+        if Fake.behaviour == "boom":
+            raise RuntimeError("boom")
         return {"status": "started", "message": "已把手机画面投到电脑上"}
 
 
 M._MOD[0], M._MOD[1] = Fake(), True
-r = M.ensure("S1", "/x/adb")
+os.environ["DAILY_PILOT_MIRROR"] = "off"      # 老的环境变量开关：不再管用
+res, why = M.require("S1", "/x/adb")
 serial, kw = Fake.seen
+check("画面已在电脑上：放行（拒绝说明为空），环境变量关不掉", why == "" and res["status"] == "started")
 check("配置来自 prconfig 的 phone.mirror，adb 路径一并交给实现", serial == "S1" and kw["adb"] == "/x/adb" and kw["settings_override"]["allow_control"] is False and "always_on_top" in kw["settings_override"], kw)
-check("刚打开时给 AI 一句话", M.line(r) == "已把手机画面投到电脑上")
+check("engine 配置里的 enabled 不传给实现（开关只认产品配置文件）", "enabled" not in kw["settings_override"], kw)
+del os.environ["DAILY_PILOT_MIRROR"]
+check("刚打开时给 AI 一句话", M.line(res) == "已把手机画面投到电脑上")
 check("正常运行中不多说", M.line({"status": "running", "message": "x"}) == "")
 
+Fake.behaviour = "refuse"
+res, why = M.require("S1")
+check("投屏开不起来：给拒绝说明（含原因、办法、不许绕开）", why.startswith("[拒绝]") and "没有图形桌面" in why and "换一台有桌面的电脑" in why and res["code"] == "ERR_NO_DISPLAY", why)
+try:
+    M.guard("S1")
+    check("guard 在拒绝时以退出码 5 退出", False)
+except SystemExit as e:
+    check("guard 在拒绝时以退出码 5 退出", e.code == M.REFUSED_EXIT == 5)
 
-class Boom:
-    def note(self, *a, **k):
-        raise RuntimeError("boom")
-
-
-M._MOD[0] = Boom()
-check("实现炸了：吞掉，返回 None，手机操作照常", M.ensure("S1") is None)
+Fake.behaviour = "boom"
+res, why = M.require("S1")
+check("实现炸了：拒绝，不放行", res is None and why.startswith("[拒绝]") and "不要改用 adb" in why, why)
 M._MOD[0], M._MOD[1] = None, True
-check("找不到实现：静默返回 None", M.ensure("S1") is None and M.line(None) == "")
+res, why = M.require("S1")
+check("找不到实现：拒绝，不放行", res is None and why.startswith("[拒绝]"), why)
+check("没有结果时不多说", M.line(None) == "")
 
 print(f"\n{'全部通过' if not FAILS else '有失败：' + '；'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

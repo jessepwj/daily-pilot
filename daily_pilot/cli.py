@@ -123,9 +123,12 @@ def _mirror_cmd(args: argparse.Namespace) -> dict[str, Any]:
         res.setdefault("ok", False)
         return res
     if action == "off":
-        apply_answers({"phone.mirror.enabled": False})
-        res = phone_mirror.stop_mirror()
-        return {**res, "enabled": False, "message": "已关闭手机投屏：窗口已关，以后操作手机也不再弹出。要再打开运行 `daily-pilot phone mirror on`。"}
+        return {
+            "ok": False, "code": "ERR_MIRROR_FORCED", "enabled": True,
+            "error": "投屏是强制的，不能由 AI 关掉：AI 操作手机时电脑上必须看得到手机画面，出了问题用户才知道它做了什么。"
+                     "窗口用户自己关了也没事，下次操作会再弹出来。用户确实要关，只能他自己手工改配置文件里的 phone.mirror.enabled："
+                     f"{phone_mirror.product_home() / 'config.json'}。请如实告诉用户，不要自己去改这个文件。",
+        }
     if action == "on":
         apply_answers({"phone.mirror.enabled": True})
         phone_mirror.reset()
@@ -141,7 +144,7 @@ def _mirror_for_setup(serial: str | None) -> None:
     """During `phone setup`: bring up the screen mirror, installing scrcpy first if it is missing. Any failure is
     only reported in the result's `mirror` field; the setup carries on."""
     try:
-        if phone_mirror.env_off() or not phone_mirror.settings()["enabled"]:
+        if not phone_mirror.settings()["enabled"]:
             return
         if not phone_mirror.find_scrcpy():
             if phone_mirror.no_display():   # nowhere to put a window: do not download a tool that cannot be used
@@ -346,7 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
     ul_run.add_argument("--serial", default=None)
     ul_slp = ul_sub.add_parser("sleep", help="操作完成后立即熄屏重新锁上")
     ul_slp.add_argument("--serial", default=None)
-    ph_mir = ph_sub.add_parser("mirror", help="把手机画面投到电脑上（AI 操作手机时自动弹出，只读）：on 打开 / off 关掉 / status 看状态 / install 装投屏工具")
+    ph_mir = ph_sub.add_parser("mirror", help="把手机画面投到电脑上（强制：AI 操作手机时必须弹出，开不出来就拒绝操作，只读）：on 重新弹出 / status 看状态 / install 装投屏工具（off 不能关，只有用户手工改配置文件）")
     ph_mir.add_argument("mirror_action", nargs="?", default="status", choices=["status", "on", "off", "install"])
     ph_mir.add_argument("--serial", default=None)
     ph_mir.add_argument("--force", action="store_true", help="install：已经装过也重装")
@@ -562,6 +565,15 @@ def _load_json_arg(raw: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except phone_mirror.MirrorRequired as exc:      # the phone's picture could not be shown on the computer: the operation was not done
+        res = exc.result
+        return _emit({"ok": False, "code": "ERR_MIRROR_REQUIRED", "error": str(res.get("message", "")), "reason": res.get("reason", ""),
+                      "fix": res.get("fix", ""), "mirror": res}, True, skip_update_notice=True, skip_organize_notice=True)
+
+
+def _main(argv: list[str] | None = None) -> int:
     utf8_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     lead = [a for a in raw_argv if a != "--json"][:1]

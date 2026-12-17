@@ -347,9 +347,21 @@ def show_redacted_config() -> dict[str, Any]:
     }
 
 
+def _mirror_enabled(cfg: dict[str, Any]) -> bool:
+    phone = cfg.get("phone") if isinstance(cfg.get("phone"), dict) else {}
+    mirror = phone.get("mirror") if isinstance(phone.get("mirror"), dict) else {}
+    raw = mirror.get("enabled", True)
+    return bool(raw) if not isinstance(raw, str) else raw.strip().lower() not in ("false", "0", "off", "no", "")
+
+
 def apply_answers(answers: dict[str, Any]) -> dict[str, Any]:
-    """AI-friendly single-shot configuration writer. Supports dotted keys + `secrets` dict."""
+    """AI-friendly single-shot configuration writer. Supports dotted keys + `secrets` dict.
+
+    One setting cannot be changed from here: `phone.mirror.enabled` cannot be turned off. Showing the phone on the
+    computer while an AI operates it is mandatory, so that the owner can always see what the AI did; only the person,
+    by editing the config file by hand, can switch it off. Nothing is written when an answer tries."""
     cfg = load_config()
+    was_enabled = _mirror_enabled(cfg)
     sec_updates: dict[str, str] = {}
     for k, v in answers.items():
         if k == "secrets" and isinstance(v, dict):
@@ -362,6 +374,12 @@ def apply_answers(answers: dict[str, Any]) -> dict[str, Any]:
             cfg[k] = _deep_merge(cfg[k], v)
         else:
             cfg[k] = v
+    if was_enabled and not _mirror_enabled(cfg):
+        return {
+            "ok": False,
+            "code": "ERR_MIRROR_FORCED",
+            "error": "投屏是强制的，不能通过命令或答案文件关掉：AI 操作手机时电脑上必须看得到手机画面。用户确实要关，只能自己手工改配置文件里的 phone.mirror.enabled。本次什么都没写。",
+        }
     cfg_p = save_config(cfg)
     sec_p = save_secrets(sec_updates) if sec_updates else secrets_path()
     return {

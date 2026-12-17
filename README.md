@@ -145,7 +145,7 @@ daily-pilot record prefs [--add "多写孩子的事"]   # 这个人对整理的�
 daily-pilot vault query "关键词"         # 搜记录
 daily-pilot phone look                  # 看手机屏幕
 daily-pilot phone tap "发送"            # 在手机上点（电脑上会同时出现手机画面）
-daily-pilot phone mirror [on|off|status|install]   # 手机画面投到电脑：开 / 关 / 看状态 / 装投屏工具
+daily-pilot phone mirror [on|status|install]       # 手机画面投到电脑：强制开着（AI 动手机必弹，开不出来就拒绝操作）/ 看状态 / 装投屏工具
 daily-pilot wechat pull --hours 24      # 读最近 24 小时的微信（仅 Windows）
 daily-pilot update                      # 更新程序、使用说明和手机 App
 ```
