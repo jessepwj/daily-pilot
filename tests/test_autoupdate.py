@@ -372,8 +372,11 @@ def test_a_shallow_install_updates_itself_from_a_real_origin_and_rolls_a_broken_
     def git(*a: str, cwd: Path) -> str:
         return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=str(cwd), check=True, capture_output=True, text=True).stdout
 
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)                            # no personal git settings: CI machines have none
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     src = tmp_path / "src"
     src.mkdir()
+    shutil.copy(REPO_ROOT / ".gitignore", src / ".gitignore")                      # as in the real repository: the .pyc files the checks leave are ignored
     for name in ("daily_pilot", "skills"):
         shutil.copytree(REPO_ROOT / name, src / name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(REPO_ROOT / "VERSION", src / "VERSION")
@@ -411,6 +414,6 @@ def test_a_shallow_install_updates_itself_from_a_real_origin_and_rolls_a_broken_
     manifest.write_text(json.dumps({"version": "99.1.0", "tag": "v99.1.0", "notes": "坏版本", "components": {}, "artifacts": {}}), encoding="utf-8")
     version_check.refresh_cache(manifest_url=str(manifest))
     res = autoupdate.maybe_update(str(manifest))
-    assert res["ok"] is False and res["record"]["rolled_back"] is True
+    assert res["ok"] is False and res["record"]["rolled_back"] is True, json.dumps(res, ensure_ascii=False, default=str)[:1500]
     assert (install / "VERSION").read_text().strip() == "99.0.0" and git("describe", "--tags", cwd=install).strip() == "v99.0.0"
     assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]
