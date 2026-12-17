@@ -204,7 +204,7 @@ def _pid_is_scrcpy(pid: int) -> bool:
     except OSError:
         return False
     try:
-        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "command="], capture_output=True, text=True, timeout=3)
+        out = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "command="], capture_output=True, text=True, timeout=3)   # -ww: never cut the command line (a long path would lose the word "scrcpy")
     except Exception:
         return True  # cannot ask: it is there, assume it is ours
     line = out.stdout.strip()
@@ -229,7 +229,7 @@ def _find_existing(serial: str, exclude: int = 0) -> int:
     if os.name == "nt":
         return 0
     try:
-        out = subprocess.run(["ps", "-axo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
+        out = subprocess.run(["ps", "-wwaxo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
     except Exception:
         return 0
     me = os.getpid()
