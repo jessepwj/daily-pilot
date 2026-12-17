@@ -497,3 +497,35 @@ def test_a_tap_the_phone_waits_for_is_announced_once(home, monkeypatch) -> None:
     config.update_state(auto_update_attempted_at=0)
     assert autoupdate.maybe_update()["ok"] is True
     assert autoupdate.take_announcement() is None                                           # the same wait is not news again
+
+
+def test_a_phone_that_refuses_an_install_without_a_tap_is_asked_the_normal_way_once(home, tmp_path, monkeypatch) -> None:
+    import hashlib
+
+    from daily_pilot.phone import adb, bridge
+
+    apk = tmp_path / "app.apk"
+    apk.write_bytes(b"PK\x03\x04apk")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"schema": 1, "version": "99.0.0", "tag": "v99.0.0", "components": {"android_apk_version": "2.0.0"},
+                                    "artifacts": {"companion_apk": {"version": "2.0.0", "url": str(apk), "sha256": hashlib.sha256(apk.read_bytes()).hexdigest()}}}), encoding="utf-8")
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [])
+    monkeypatch.setattr(bridge, "bridge_update_status", lambda: {"ok": True, "installed_name": "1.9.0", "state": "", "to_name": "", "silent_allowed": False})
+    answers = iter([
+        {"ok": True, "pushed": True, "outcome": "failed", "installed": False, "phone_state": {"reason": "系统安装失败（3）：INSTALL_FAILED_ABORTED: Permission denied"}},
+        {"ok": True, "pushed": True, "outcome": "needs_tap", "installed": False, "hint": "手机上点一下"},
+    ])
+    pushes: list[int] = []
+    monkeypatch.setattr(bridge, "bridge_push_apk", lambda path, **kw: pushes.append(1) or next(answers))
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: {"ok": True})
+    monkeypatch.setattr("daily_pilot.full_tier.after_update", lambda: {"ok": True})
+    rep = updater.run_full_update(manifest_url=str(manifest), skip_code=True, push_phone=True)
+    assert len(pushes) == 2                                                                  # the second send is the one the phone answers with a notice
+    assert rep["steps"]["phone_apk"]["needs_tap"] is True and config.load_state()["pending_phone_apk_update"] == "2.0.0"
+
+
+def test_a_failed_push_that_was_not_a_refused_silent_install_is_not_sent_again(home, tmp_path, monkeypatch) -> None:
+    waiting = {"ok": True, "pushed": True, "outcome": "failed", "installed": False, "phone_state": {"reason": "系统安装失败（3）：INSTALL_FAILED_ABORTED: User cancelled"}}
+    rep = _bridge_only_update(monkeypatch, tmp_path, waiting, {"ok": True, "installed_name": "1.9.0", "state": "failed", "to_name": "2.0.0", "silent_allowed": True})
+    assert rep["_push_kwargs"] == [{"expected_version": "2.0.0"}]                            # sent once: the phone is still willing to install without a tap, so it was the person who said no
+    assert rep["steps"]["phone_apk"]["pending"] is True and config.load_state()["pending_phone_apk_update"] == "2.0.0"

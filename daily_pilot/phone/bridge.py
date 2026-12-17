@@ -620,7 +620,8 @@ def bridge_update_status() -> dict[str, Any]:
         return {"ok": False, "error": str(res.get("error") or "手机没有回应")}
     upd = data.get("update") if isinstance(data.get("update"), dict) else {}
     return {"ok": True, "installed_name": str(data.get("installed_name") or ""), "state": str(upd.get("state") or ""),
-            "reason": str(upd.get("reason") or ""), "to_name": str(upd.get("to_name") or "")}
+            "reason": str(upd.get("reason") or ""), "to_name": str(upd.get("to_name") or ""),
+            "silent_allowed": data.get("silent_allowed")}       # False = the system refused an install without a tap, the app asks the person from now on
 
 
 def bridge_wait_update(expected: str, seconds: float = 25.0, step: float = 2.0) -> dict[str, Any]:

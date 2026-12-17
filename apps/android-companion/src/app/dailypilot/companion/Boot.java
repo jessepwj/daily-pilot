@@ -18,7 +18,7 @@ public class Boot extends BroadcastReceiver {
         try { c.startForegroundService(new Intent(c, CamService.class).setAction("boot")); }
         catch (Exception e) { Store.log(c, "开机拉起失败 " + e); }
         Migrate.run(app);                                          // 升级后只做一次的调整（见 Migrate）
-        if (why.equals("update")) Updater.afterReplaced(app);     // 自己装自己的新版之后：记「已装好」、撤通知、清推过来的 apk
+        if (why.equals("update")) { Updater.afterReplaced(app); SelfUpdate.afterReplaced(app); }     // 自己装自己的新版之后：记「已装好」、撤通知、清推过来的 apk；自更新记一笔
         // 前台服务刚起，进程不会被回收；线程是守护线程，不阻止进程退出
         Thread t = new Thread(new Runnable() {
             @Override public void run() {

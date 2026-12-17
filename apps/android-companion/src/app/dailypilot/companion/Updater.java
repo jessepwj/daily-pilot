@@ -57,6 +57,28 @@ final class Updater {
         try { return ConfigWatch.readObj(stateFile(c)); } catch (Throwable t) { return null; }
     }
 
+    // ---------- 免确认策略：有的系统（比如小米 HyperOS）直接拒绝「不点确认」的安装，记住以后就不再请求 ----------
+
+    private static File policyFile(Context c) { return new File(Store.root(c), "update_policy.json"); }
+
+    /** 这台手机是否可以请求「免确认安装」（缺省可以；系统拒绝过一次就记成不可以）。 */
+    static boolean silentAllowed(Context c) {
+        try {
+            JSONObject o = ConfigWatch.readObj(policyFile(c));
+            if (o == null || o.optBoolean("silent", true)) return true;
+            return System.currentTimeMillis() - o.optLong("t", 0) > 30L * 24 * 3600_000;     // 系统升级、厂商改了策略：30 天后再试一次
+        } catch (Throwable t) { return true; }
+    }
+
+    private static void forbidSilent(Context c, String why) {
+        try {
+            File tmp = new File(Store.root(c), "update_policy.json.tmp");
+            try (FileOutputStream w = new FileOutputStream(tmp)) { w.write(new JSONObject().put("silent", false).put("why", why).put("t", System.currentTimeMillis()).toString(1).getBytes("UTF-8")); }
+            tmp.renameTo(policyFile(c));
+            Store.log(c, "更新：系统拒绝免确认安装（" + why + "），以后改成请主人点一下确认");
+        } catch (Throwable t) { Store.log(c, "更新策略写入失败 " + t); }
+    }
+
     /** 写状态（整份覆盖），顺手写日志和时间线。 */
     static synchronized void writeState(Context c, JSONObject o) {
         try {
@@ -103,7 +125,10 @@ final class Updater {
     // ---------- 入口：Ctl install_update ----------
 
     /** arg = update/ 目录下的文件名（只要名字，不能带路径）；空 = 目录里最新的 .apk。返回给电脑的 JSON：ok、state、reason、from_*、to_*。 */
-    static synchronized JSONObject install(Context c, String arg) throws Exception {
+    static JSONObject install(Context c, String arg) throws Exception { return install(c, arg, silentAllowed(c)); }
+
+    /** silent=true：请求系统不弹确认（系统认才免确认；不认会发通知，有的系统直接拒绝，见 onInstallStatus）；false：普通方式，系统要主人点确认时发通知。 */
+    static synchronized JSONObject install(Context c, String arg, boolean silent) throws Exception {
         PackageManager pm = c.getPackageManager();
         int sigFlags = android.os.Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         PackageInfo own = pm.getPackageInfo(c.getPackageName(), sigFlags);
@@ -157,7 +182,8 @@ final class Updater {
         PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         sp.setAppPackageName(c.getPackageName());
         sp.setSize(copy.length());
-        if (android.os.Build.VERSION.SDK_INT >= 31) sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);   // 系统认才不弹确认；不认就走 UpdResult 发通知
+        boolean askSilent = silent && android.os.Build.VERSION.SDK_INT >= 31;
+        if (askSilent) sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);   // 系统认才不弹确认；不认就走 UpdResult 发通知
         int id = inst.createSession(sp);
         PackageInstaller.Session s = inst.openSession(id);
         try {
@@ -170,7 +196,7 @@ final class Updater {
             Intent it = new Intent(c, UpdResult.class).setAction(actionResult(c));
             int piFlags = (android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0) | PendingIntent.FLAG_UPDATE_CURRENT;
             PendingIntent pi = PendingIntent.getBroadcast(c, id, it, piFlags);   // 系统要往里塞结果，所以可变
-            st.put("state", "installing").put("session", id).put("silent_asked", true);
+            st.put("state", "installing").put("session", id).put("silent_asked", askSilent);
             writeState(c, st);
             s.commit(pi.getIntentSender());
         } catch (Throwable t) {
@@ -236,6 +262,11 @@ final class Updater {
         try {
             JSONObject st = readState(c);
             if (st == null) st = new JSONObject();
+            int sid = i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+            if (sid != -1 && st.has("session") && st.optInt("session", sid) != sid) {      // 旧会话（被新的顶掉、被作废）迟到的回报：不是当前这次的，不能改当前状态
+                Store.log(c, "更新：忽略旧会话 " + sid + " 的回报（当前 " + st.optInt("session") + "）状态 " + status);
+                return;
+            }
             switch (status) {
                 case PackageInstaller.STATUS_PENDING_USER_ACTION: {
                     @SuppressWarnings("deprecation")
@@ -252,7 +283,11 @@ final class Updater {
                     break;
                 default:
                     cancelNotification(c);
+                    boolean wasWaitingForTap = "pending_user".equals(st.optString("state"));          // 确认框已经摆给主人看过，之后的失败是他点了取消，不是系统拒绝
+                    boolean refusedSilent = status == PackageInstaller.STATUS_FAILURE_ABORTED && st.optBoolean("silent_asked") && "installing".equals(st.optString("state"));
                     st.put("state", "failed").put("status", status).put("reason", "系统安装失败（" + status + "）：" + (msg == null ? "" : msg));
+                    if (wasWaitingForTap) st.put("declined", true);
+                    if (refusedSilent) forbidSilent(c, msg == null ? "ABORTED" : msg);                  // 请求免确认、还没摆确认框就被系统直接拒绝：记住，下次不再请求
                     writeState(c, st);
                     break;
             }
@@ -321,6 +356,8 @@ final class Updater {
         r.put("sdk", Build.VERSION.SDK_INT);
         JSONObject st = readState(c);
         r.put("update", st == null ? JSONObject.NULL : st);
+        r.put("silent_allowed", silentAllowed(c));
+        r.put("selfupdate", SelfUpdate.readState(c));           // 手机自己查新版的状态：上次检查、最新版本、结果、失败次数、下次时间
         return r;
     }
 }

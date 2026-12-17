@@ -508,6 +508,10 @@ def run_full_update(
                         pushed = True
                     else:
                         br = bridge_push_apk(apk_path, expected_version=apk_ver)
+                        if br.get("outcome") == "failed" and bridge_update_status().get("silent_allowed") is False:
+                            # the system refused an install without a tap (some phones do, e.g. Xiaomi HyperOS); the app has noted
+                            # that and asks the person the normal way from now on: send it once more
+                            br = bridge_push_apk(apk_path, expected_version=apk_ver)
                         if not br.get("ok"):
                             push_info = {"pushed": False, "error": str(br.get("error") or (br.get("updater") or {}).get("error") or "")}
                         elif br.get("outcome") in ("installed", "handed_over"):
