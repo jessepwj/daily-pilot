@@ -242,7 +242,8 @@ def _summary(report: dict[str, Any]) -> dict[str, Any]:
         out["code"] = "changed" if code.get("changed") else ("skipped" if code.get("skipped") else "same")
     apk = steps.get("phone_apk") or {}
     if apk:
-        out["phone_app"] = "pushed" if apk.get("ok") or apk.get("pushed") else ("pending" if apk.get("pending") else ("already" if apk.get("skipped") else "not_pushed"))
+        out["phone_app"] = ("needs_tap" if apk.get("needs_tap") else "pushed" if apk.get("ok") or apk.get("pushed")
+                            else ("pending" if apk.get("pending") else ("already" if apk.get("skipped") else "not_pushed")))
     return out
 
 
@@ -283,9 +284,10 @@ def maybe_update(manifest_url: str | None = None) -> dict[str, Any]:
         if ok and pend["newer"] and disk and disk != str(pend["remote_ver"]):
             ok, error = False, f"代码没能更新到 v{pend['remote_ver']}（停在 v{disk}，新版的标签没取到或比这份旧）"
         summary = _summary(report)
-        changed = bool(disk and disk != __version__) or summary.get("phone_app") == "pushed"
-        offline = (not ok) and looks_offline(error)
         prev = st.get("last_auto_update") if isinstance(st.get("last_auto_update"), dict) else {}
+        tap_said = (prev.get("steps") or {}).get("phone_app") == "needs_tap" and bool(prev.get("announced"))    # the same wait for a tap is said once
+        changed = bool(disk and disk != __version__) or summary.get("phone_app") == "pushed" or (summary.get("phone_app") == "needs_tap" and not tap_said)
+        offline = (not ok) and looks_offline(error)
         to = disk or str(pend["remote_ver"])
         repeat = (not ok) and prev.get("to") == to and prev.get("ok") is False and bool(prev.get("announced"))
         record = {
@@ -337,7 +339,8 @@ def take_announcement(mark: bool = True) -> dict[str, Any] | None:
         return None
     notes = str(rec.get("notes") or "").strip()
     suffix = f" 亮点：{notes}" if notes else ""
-    app = {"pushed": "手机 App 已更新", "pending": "手机 App 等手机连上电脑后更新", "already": "手机 App 没变"}.get((rec.get("steps") or {}).get("phone_app", ""), "")
+    app = {"pushed": "手机 App 已更新", "pending": "手机 App 等手机连上电脑后更新", "already": "手机 App 没变",
+           "needs_tap": "手机 App 的新版已发到手机，但要在手机上点一下通知「Daily Pilot 新版已准备好」里的安装（或系统确认框）才装上，请告诉用户，或用 daily-pilot phone look / tap 帮他点"}.get((rec.get("steps") or {}).get("phone_app", ""), "")
     app = f"；{app}" if app else ""
     warn = ("；有一步没做完（" + "；".join(str(w) for w in rec.get("warnings") or [])[:160] + "），下次会自动补") if rec.get("warnings") else ""
     if rec.get("ok"):

@@ -500,10 +500,23 @@ def run_full_update(
                         pushed = bool(push_info.get("ok"))
                 else:
                     # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
-                    br = bridge_push_apk(apk_path)
-                    if br.get("ok"):
-                        push_info = br
+                    from daily_pilot.phone.bridge import bridge_update_status
+
+                    cur = bridge_update_status()
+                    if cur.get("ok") and cur.get("installed_name") == apk_ver:     # e.g. it was installed after a tap on the phone
+                        push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
                         pushed = True
+                    else:
+                        br = bridge_push_apk(apk_path, expected_version=apk_ver)
+                        if not br.get("ok"):
+                            push_info = {"pushed": False, "error": str(br.get("error") or (br.get("updater") or {}).get("error") or "")}
+                        elif br.get("outcome") in ("installed", "handed_over"):
+                            push_info = br
+                            pushed = True
+                        else:
+                            # handed to the phone but not installed: the system waits for a tap (needs_tap), or said no, or no answer yet.
+                            # It stays pending and is checked again next time; it is not recorded as installed
+                            push_info = {**br, "ok": False, "pushed": False, "pending": True, "needs_tap": br.get("outcome") == "needs_tap"}
             except Exception as exc:
                 push_info = {"pushed": False, "error": str(exc)}
         if pushed:
@@ -511,7 +524,8 @@ def run_full_update(
         else:
             update_state(pending_phone_apk_update=apk_ver)
             push_info["pending"] = True
-            push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
+            if not push_info.get("hint"):
+                push_info["hint"] = "手机当前未连接，新版 APK 已下载好，下次连接手机运行 `daily-pilot phone setup` 即可一键推送。"
         report["steps"]["phone_apk"] = push_info
 
     # 6. New code: the full tier realigns the scheduled jobs it installed (never touches hand-made ones)

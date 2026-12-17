@@ -417,3 +417,83 @@ def test_a_shallow_install_updates_itself_from_a_real_origin_and_rolls_a_broken_
     assert res["ok"] is False and res["record"]["rolled_back"] is True, json.dumps(res, ensure_ascii=False, default=str)[:1500]
     assert (install / "VERSION").read_text().strip() == "99.0.0" and git("describe", "--tags", cwd=install).strip() == "v99.0.0"
     assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]
+
+
+# ----------------------------------------------------------------------------- the phone app over the wireless bridge
+
+
+def _status(installed: str, state: str = "", to: str = "", reason: str = "") -> dict[str, Any]:
+    return {"ok": True, "transport": "companion_bridge", "data": {"ok": True, "installed_name": installed, "update": ({"state": state, "to_name": to, "reason": reason} if state else None)}}
+
+
+def test_the_bridge_push_waits_for_the_phone_to_say_whether_it_installed(monkeypatch) -> None:
+    from daily_pilot.phone import bridge
+
+    monkeypatch.setattr(bridge.time, "sleep", lambda s: None)
+    answers = iter([{"ok": False, "error": "refused"}, _status("1.9.0", "installing", "2.0.0"), _status("2.0.0", "installed", "2.0.0")])   # the app restarts: no answer, then the new version
+    monkeypatch.setattr(bridge, "bridge_ctl", lambda *a, **k: next(answers))
+    assert bridge.bridge_wait_update("2.0.0", seconds=30)["outcome"] == "installed"
+    monkeypatch.setattr(bridge, "bridge_ctl", lambda *a, **k: _status("1.9.0", "pending_user", "2.0.0", "系统要主人点一下确认"))
+    assert bridge.bridge_wait_update("2.0.0", seconds=30)["outcome"] == "needs_tap"          # the system waits for a tap on the phone
+    monkeypatch.setattr(bridge, "bridge_ctl", lambda *a, **k: _status("1.9.0", "pending_user", "1.8.0"))
+    assert bridge.bridge_wait_update("2.0.0", seconds=0)["outcome"] == "unknown"             # an old update's leftover state is not this one's answer
+    monkeypatch.setattr(bridge, "bridge_ctl", lambda *a, **k: _status("1.9.0", "failed", "2.0.0", "签名不对"))
+    assert bridge.bridge_wait_update("2.0.0", seconds=30)["outcome"] == "failed"
+    clock = [0.0]
+    monkeypatch.setattr(bridge.time, "time", lambda: clock.__setitem__(0, clock[0] + 10) or clock[0])
+    monkeypatch.setattr(bridge, "bridge_ctl", lambda *a, **k: _status("1.9.0", "installing", "2.0.0"))
+    assert bridge.bridge_wait_update("2.0.0", seconds=25)["outcome"] == "unknown"            # still installing when the wait ends
+
+
+def _bridge_only_update(monkeypatch, tmp_path: Path, push: dict[str, Any], on_phone: dict[str, Any]) -> dict[str, Any]:
+    import hashlib
+
+    apk = tmp_path / "app.apk"
+    apk.write_bytes(b"PK\x03\x04apk")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"schema": 1, "version": "99.0.0", "tag": "v99.0.0", "components": {"android_apk_version": "2.0.0"},
+                                    "artifacts": {"companion_apk": {"version": "2.0.0", "url": str(apk), "sha256": hashlib.sha256(apk.read_bytes()).hexdigest()}}}), encoding="utf-8")
+    from daily_pilot.phone import adb, bridge
+
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [])                          # no ADB: only the wireless bridge reaches the phone
+    monkeypatch.setattr(bridge, "bridge_update_status", lambda: on_phone)
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(bridge, "bridge_push_apk", lambda path, **kw: seen.append(kw) or dict(push))
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: {"ok": True})
+    monkeypatch.setattr("daily_pilot.full_tier.after_update", lambda: {"ok": True})
+    rep = updater.run_full_update(manifest_url=str(manifest), skip_code=True, push_phone=True)
+    rep["_push_kwargs"] = seen
+    return rep
+
+
+def test_a_bridge_install_that_waits_for_a_tap_is_not_recorded_as_installed(home, tmp_path, monkeypatch) -> None:
+    waiting = {"ok": True, "pushed": True, "outcome": "needs_tap", "installed": False, "hint": "手机上点一下"}
+    rep = _bridge_only_update(monkeypatch, tmp_path, waiting, {"ok": True, "installed_name": "1.9.0", "state": "pending_user", "to_name": "2.0.0", "reason": ""})
+    apk = rep["steps"]["phone_apk"]
+    assert apk["needs_tap"] is True and apk["pending"] is True and apk["pushed"] is False and apk["ok"] is False
+    assert rep["_push_kwargs"] == [{"expected_version": "2.0.0"}]                           # the answer is asked for
+    st = config.load_state()
+    assert st["pending_phone_apk_update"] == "2.0.0" and not st.get("installed_apk_version")   # so the next run checks again
+    assert autoupdate._summary(rep)["phone_app"] == "needs_tap"
+
+
+def test_a_bridge_install_that_went_through_and_one_a_tap_finished_later_are_both_done(home, tmp_path, monkeypatch) -> None:
+    done = {"ok": True, "pushed": True, "outcome": "installed", "installed": True}
+    rep = _bridge_only_update(monkeypatch, tmp_path, done, {"ok": True, "installed_name": "1.9.0", "state": "", "to_name": ""})
+    assert config.load_state()["installed_apk_version"] == "2.0.0" and not config.load_state().get("pending_phone_apk_update")
+    assert autoupdate._summary(rep)["phone_app"] == "pushed"
+    config.update_state(installed_apk_version="", pending_phone_apk_update="2.0.0")
+    rep = _bridge_only_update(monkeypatch, tmp_path, {"ok": False, "error": "must not push again"}, {"ok": True, "installed_name": "2.0.0", "state": "installed", "to_name": "2.0.0"})
+    assert rep["_push_kwargs"] == [] and config.load_state()["installed_apk_version"] == "2.0.0"      # the phone already has it: nothing is sent again
+
+
+def test_a_tap_the_phone_waits_for_is_announced_once(home, monkeypatch) -> None:
+    patch_pending(monkeypatch, DRIFT)                                                       # nothing newer: only the phone app is behind
+    tap = {"ok": True, "steps": {"code": {"skipped": True}, "phone_apk": {"ok": False, "pushed": False, "pending": True, "needs_tap": True}}}
+    fake_update(monkeypatch, tap, disk=__version__)
+    assert autoupdate.maybe_update()["ok"] is True
+    news = autoupdate.take_announcement()
+    assert news is not None and "点一下" in news["message"]
+    config.update_state(auto_update_attempted_at=0)
+    assert autoupdate.maybe_update()["ok"] is True
+    assert autoupdate.take_announcement() is None                                           # the same wait is not news again

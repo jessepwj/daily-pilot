@@ -611,8 +611,46 @@ def bridge_list_apps(query: str = "") -> dict[str, Any]:
         return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
 
 
-def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
-    """Wirelessly push a signed companion APK over LAN/Tailscale Bridge and invoke Android PackageInstaller self-update."""
+def bridge_update_status() -> dict[str, Any]:
+    """What the phone's app says about its own update (`update_status`): the version it runs now and the state of the
+    last update it was handed (installed / installing / pending_user = the system waits for a tap / failed / rejected)."""
+    res = bridge_ctl("update_status")
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    if not res.get("ok") or not data:
+        return {"ok": False, "error": str(res.get("error") or "手机没有回应")}
+    upd = data.get("update") if isinstance(data.get("update"), dict) else {}
+    return {"ok": True, "installed_name": str(data.get("installed_name") or ""), "state": str(upd.get("state") or ""),
+            "reason": str(upd.get("reason") or ""), "to_name": str(upd.get("to_name") or "")}
+
+
+def bridge_wait_update(expected: str, seconds: float = 25.0, step: float = 2.0) -> dict[str, Any]:
+    """After an APK was handed to the phone: wait until it is installed, or the system asks for a tap, or it failed.
+    `outcome`: installed / needs_tap / failed / unknown (no answer yet). While the app restarts itself the bridge does not
+    answer for a few seconds; that is not a failure."""
+    deadline = time.time() + max(0.0, seconds)
+    last: dict[str, Any] = {"ok": False}
+    while True:
+        st = bridge_update_status()
+        if st.get("ok"):
+            last = st
+            if expected and st["installed_name"] == expected:
+                return {"outcome": "installed", **st}
+            if st["to_name"] in ("", expected):
+                if st["state"] == "pending_user":
+                    return {"outcome": "needs_tap", **st}
+                if st["state"] in ("failed", "rejected"):
+                    return {"outcome": "failed", **st}
+        if time.time() >= deadline:
+            break
+        time.sleep(step)
+    return {"outcome": "unknown", **last}
+
+
+def bridge_push_apk(apk_path: str | Path, expected_version: str = "", wait_seconds: float = 25.0) -> dict[str, Any]:
+    """Wirelessly push a signed companion APK over LAN/Tailscale Bridge and invoke Android PackageInstaller self-update.
+    `ok`/`pushed` only say it was handed to the phone's installer. With `expected_version`, this also waits for the
+    answer: `outcome` installed / needs_tap (the system wants a tap on the phone: a notice "Daily Pilot 新版已准备好"
+    or a confirm box) / failed / unknown, and `installed` says whether the new version is really there."""
     p = Path(apk_path).expanduser().resolve()
     if not p.is_file():
         return {"ok": False, "error": f"APK 文件不存在：{p}"}
@@ -636,15 +674,31 @@ def bridge_push_apk(apk_path: str | Path) -> dict[str, Any]:
             raw = resp.read().decode("utf-8", errors="replace")
             obj = json.loads(raw)
         ok = bool(isinstance(obj, dict) and obj.get("ok"))
-        return {
+        out: dict[str, Any] = {
             "ok": ok,
             "pushed": ok,
             "transport": "companion_bridge",
             "address": ep["address"],
             "apk": str(p),
             "updater": obj,
-            "hint": "已通过免 ADB 无线通道把新版 APK 推给手机自更新。AI 请立刻用 daily-pilot phone look 检查屏幕，如弹出「Daily Pilot 新版已准备好」通知或系统「继续安装/安装/允许」确认框，直接用 daily-pilot phone tap 帮用户点掉并向用户说明即可（仅在系统安全弹窗拦截或需输入锁屏密码时再请用户手点）。" if ok else "",
         }
+        if not ok:
+            return out
+        outcome = "handed_over"
+        if expected_version and wait_seconds > 0:
+            waited = bridge_wait_update(expected_version, seconds=wait_seconds)
+            outcome = waited["outcome"]
+            out["phone_state"] = {k: waited.get(k, "") for k in ("installed_name", "state", "reason")}
+        out["outcome"] = outcome
+        out["installed"] = outcome == "installed"
+        out["hint"] = {
+            "installed": "新版手机 App 已装好。",
+            "needs_tap": "新版已发到手机，但系统要在手机上点一下才装：手机上有通知「Daily Pilot 新版已准备好，点一下安装」（或系统「继续安装/安装/允许」确认框），点一下就装上。AI 能用 daily-pilot phone look / tap 帮着点，碰到安全弹窗或锁屏密码再请用户手点。",
+            "failed": "手机拒绝或没装成：" + str((out.get("phone_state") or {}).get("reason") or "原因没有记录"),
+            "unknown": "新版已发到手机，但还没等到装好的回音；下次会再核对。",
+            "handed_over": "已通过免 ADB 无线通道把新版 APK 推给手机自更新；可再用 update_status 核对是否装上。",
+        }[outcome]
+        return out
     except Exception as exc:
         return {"ok": False, "pushed": False, "transport": "companion_bridge", "error": str(exc)}
 
