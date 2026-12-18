@@ -37,11 +37,19 @@ def find_adb() -> str | None:
             p = Path(root).expanduser() / "platform-tools" / exe
             if p.is_file():
                 return str(p)
-    for guess in (
+    guesses = [
+        Path.home() / ".local" / "bin" / exe,
+        Path.home() / ".local" / "share" / "platform-tools" / exe,
         Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / exe,
         Path.home() / "Android" / "Sdk" / "platform-tools" / exe,
         Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / exe,
-    ):
+    ]
+    if platform.system() != "Windows":
+        guesses.extend([
+            Path("/opt/homebrew/bin") / exe,
+            Path("/usr/local/bin") / exe,
+        ])
+    for guess in guesses:
         if guess.is_file():
             return str(guess)
     return None
@@ -367,16 +375,124 @@ def connected_registered_serial() -> str:
     return ""
 
 
+def is_private_lan_ip(host: str) -> bool:
+    """Return True for RFC 1918 / LAN private IPv4 addresses, excluding CGNAT/Tailscale 100.64.0.0/10."""
+    import ipaddress
+
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if addr.version != 4 or not addr.is_private or addr.is_loopback or addr.is_link_local:
+        return False
+    return not (ipaddress.IPv4Address("100.64.0.0") <= addr <= ipaddress.IPv4Address("100.127.255.255"))
+
+
+def host_reachable(host: str, port: int = 5555, timeout: float = 0.6) -> bool:
+    """Check directly from Python/ICMP whether *host* is reachable on the network."""
+    import socket
+    import subprocess
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        pass
+    if platform.system() != "Windows" and is_private_lan_ip(host):
+        ping_exe = "/sbin/ping" if platform.system() == "Darwin" else (shutil.which("ping") or "ping")
+        cmd = [ping_exe, "-c", "1", "-W", "800" if platform.system() == "Darwin" else "1", host]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=2.0)
+            return r.returncode == 0
+        except Exception:
+            return False
+    return False
+
+
+def kickstart_macos_adb_server() -> bool:
+    """Restart the macOS adb server via LaunchAgent (when available) to restore LAN access."""
+    import socket
+    import subprocess
+    import time
+
+    if platform.system() != "Darwin":
+        return False
+    adb = find_adb()
+    if not adb:
+        return False
+    subprocess.run([adb, "kill-server"], capture_output=True, text=True, timeout=5)
+    uid = os.getuid()
+    plist_dir = Path.home() / "Library" / "LaunchAgents"
+    candidates: list[Path] = []
+    if plist_dir.is_dir():
+        preferred = plist_dir / "app.dailypilot.adb.plist"
+        if preferred.is_file():
+            candidates.append(preferred)
+        for p in sorted(plist_dir.glob("*.plist")):
+            if p != preferred and p.stem.endswith((".adb", ".adb-server", "-adb")):
+                candidates.append(p)
+    restarted = False
+    for plist_path in candidates:
+        target = f"gui/{uid}/{plist_path.stem}"
+        try:
+            r = subprocess.run(["launchctl", "kickstart", "-k", target], capture_output=True, text=True, timeout=8)
+            if r.returncode != 0:
+                subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], capture_output=True, text=True, timeout=8)
+                r = subprocess.run(["launchctl", "kickstart", "-k", target], capture_output=True, text=True, timeout=8)
+            if r.returncode == 0:
+                restarted = True
+                break
+        except (OSError, subprocess.SubprocessError):
+            continue
+    if not restarted:
+        try:
+            r = subprocess.run([adb, "start-server"], capture_output=True, text=True, timeout=8)
+            restarted = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+    if restarted:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", 5037), timeout=0.15):
+                    break
+            except OSError:
+                time.sleep(0.1)
+    return restarted
+
+
 def _connect_registered(entry: dict[str, Any]) -> dict[str, Any]:
-    candidates: list[tuple[str, str]] = []
+    candidates: list[tuple[str, str, str]] = []
     if entry.get("lan_ip"):
-        candidates.append((f"{entry['lan_ip']}:5555", "lan"))
+        candidates.append((entry["lan_ip"], f"{entry['lan_ip']}:5555", "lan"))
     if entry.get("tailscale_ip"):
-        candidates.append((f"{entry['tailscale_ip']}:5555", "tailscale"))
+        candidates.append((entry["tailscale_ip"], f"{entry['tailscale_ip']}:5555", "tailscale"))
     last_err = "no devices/emulators found"
-    for addr, mode in candidates:
+    lan_blocked_err = ""
+    kickstarted = False
+    for host, addr, mode in candidates:
         p = run_adb(["connect", addr], timeout=6)
-        if p.returncode == 0 and ("connected to" in p.stdout.lower() or "already connected" in p.stdout.lower()):
+        out = (p.stdout + " " + p.stderr).strip()
+        low = out.lower()
+        if p.returncode == 0 and ("connected to" in low or "already connected" in low):
             return {"ok": True, "serial": addr, "transport": mode}
-        last_err = (p.stdout + " " + p.stderr).strip() or last_err
+        if mode == "lan" and "no route to host" in low and host_reachable(host, 5555):
+            if not kickstarted:
+                kickstarted = True
+                if kickstart_macos_adb_server():
+                    p2 = run_adb(["connect", addr], timeout=6)
+                    out2 = (p2.stdout + " " + p2.stderr).strip()
+                    low2 = out2.lower()
+                    if p2.returncode == 0 and ("connected to" in low2 or "already connected" in low2):
+                        return {"ok": True, "serial": addr, "transport": mode}
+                    out = out2 or out
+                    low = out.lower()
+            if "no route to host" in low:
+                lan_blocked_err = out
+                continue
+        last_err = out or last_err
+    if lan_blocked_err:
+        last_err = f"adb local network blocked: {lan_blocked_err}"
     return {"ok": False, **translate_adb_error(last_err, entry.get("brand_key", "generic"))}

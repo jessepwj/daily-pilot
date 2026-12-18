@@ -316,6 +316,13 @@ def translate_adb_error(stderr: str, brand_key: str = "generic") -> dict[str, An
             "user_action": "如果走无线连接，手机重启后无线端口会失效；请插一次 USB 线（或在手机 Daily Pilot App 点「开启无线恢复」），然后重试。",
             "raw": stderr.strip(),
         }
+    if "adb local network blocked" in low:
+        return {
+            "code": "ERR_ADB_LOCAL_NETWORK",
+            "title": "macOS 拦住了后台 adb 的局域网访问",
+            "user_action": "macOS 拦截了后台进程启动的 adb 访问局域网（No route to host）：如果是定时后台触发，请运行 `daily-pilot collect --install-schedule` 启用独立 adb 服务；也可在已授权的终端手动执行 `adb kill-server && adb start-server` 后重试。",
+            "raw": stderr.strip(),
+        }
     if "connection refused" in low or "failed to connect" in low:
         return {
             "code": "ERR_WIRELESS_5555_LOST",

@@ -104,6 +104,24 @@ PC.adb_targets = lambda d=None: []
 r = AE.ensure(D, adb="adb")
 check("没配 adb 通道：连不上，写明", not r.ok and "没配" in r.reason, r.reason)
 
+# ---- diagnose：局域网可达但 No route to host / Connection refused ----
+import adb_restore as _AR  # noqa: E402
+_orig_ae_run = AE._run
+_orig_ar_hr = _AR.host_reachable
+try:
+    AE._run = lambda cmd, timeout=12: (1, "")
+    _AR.host_reachable = lambda host, timeout=0.8: (True, False)
+    d_lan = {"ts_ip": "198.51.100.7", "lan": "192.0.2.8"}
+    msg_noroute = AE.diagnose(d_lan, "adb", "failed to connect to '192.0.2.8:5555': No route to host")
+    check("diagnose：私网断、局域网可达且 No route to host → 提示 macOS 本地网络拦截",
+          "局域网" in msg_noroute and "No route to host" in msg_noroute, msg_noroute)
+    msg_refused = AE.diagnose(d_lan, "adb", "failed to connect to '192.0.2.8:5555': Connection refused")
+    check("diagnose：私网断、局域网可达且端口被拒 → 提示同 Wi-Fi 自动恢复与恢复远程控制",
+          "局域网" in msg_refused and "恢复远程控制" in msg_refused, msg_refused)
+finally:
+    AE._run = _orig_ae_run
+    _AR.host_reachable = _orig_ar_hr
+
 # ---- 退役的手机不被清理任务连 ----
 import phone_cleanup as PCL  # noqa: E402
 seen = []

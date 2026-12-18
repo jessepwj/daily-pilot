@@ -259,6 +259,10 @@ def cmd_schedule(a) -> int:
             if _refuse_foreign(a, cfg, ctx):
                 return 2
             res = S.remove(cfg, ctx, only=only)
+            if not only and ctx.platform == "macos":
+                from sched import launchd as _mac_launchd
+                adb_ok, adb_msg = _mac_launchd.remove_adb_agent(ctx)
+                res.append({"action": "cleanup", "name": f"{ctx.prefix}.adb", "ok": adb_ok, "message": adb_msg})
             for r in res:
                 print(f"{'ok ' if r['ok'] else '失败'} " + (r["message"] if r["action"] == "cleanup" else f"卸载 {r['name']}：{r['message']}"))
             n_rm = sum(1 for r in res if r["action"] == "remove")
@@ -309,6 +313,10 @@ def _schedule_install(a, cfg, ctx: P.Context, only) -> int:
     if _refuse_foreign(a, cfg, ctx):
         return 2
     res = S.install(cfg, ctx, only=only)
+    if ctx.platform == "macos":
+        from sched import launchd as _mac_launchd
+        adb_ok, adb_msg = _mac_launchd.ensure_adb_agent(ctx)
+        res.append({"action": "install", "name": f"{ctx.prefix}.adb", "ok": adb_ok, "message": adb_msg})
     bad_n = 0
     for r in res:
         tag = {"install": "装", "remove": "卸", "off": "略"}.get(r["action"], r["action"])
@@ -332,6 +340,11 @@ def _align(cfg, ctx: P.Context, only=(), dry: bool = False) -> tuple:
         if names:
             results = S.install(cfg, ctx, only=names, self_job=os.environ.get("RIZHI_JOB") or None)
         results += S.remove_orphans(cfg, ctx, plan["orphans"])
+        if ctx.platform == "macos":
+            from sched import launchd as _mac_launchd
+            if not os.path.exists(_mac_launchd.adb_plist_path(ctx)):
+                adb_ok, adb_msg = _mac_launchd.ensure_adb_agent(ctx)
+                results.append({"action": "install", "name": f"{ctx.prefix}.adb", "ok": adb_ok, "message": adb_msg})
     return plan, results
 
 

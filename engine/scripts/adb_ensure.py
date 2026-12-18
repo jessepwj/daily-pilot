@@ -76,16 +76,29 @@ def _watchdog_since(d):
 
 
 def diagnose(d, adb, connect_out=""):
-    """连不上时的原因（一句人话）。先看私网通不通，再看 5555。"""
+    """连不上时的原因（一句人话）。先看私网通不通，再看局域网与 5555。"""
     ts_ip = d.get("ts_ip")
+    lan_ip = (d.get("lan") or "").split(":")[0].strip()
     in_net = None
     if ts_ip:
         ts = prconfig.tool("tailscale")
         _, out = _run([ts, "ping", "-c", "1", "--timeout", "3s", ts_ip], 12)
         in_net = bool(re.search(r"pong from", out))
+    low = connect_out.lower()
+    lan_alive = False
+    if lan_ip and (in_net is False or "no route to host" in low):
+        try:
+            import adb_restore
+            lan_alive, _ = adb_restore.host_reachable(lan_ip)
+        except Exception:
+            lan_alive = False
+    if lan_alive and "no route to host" in low:
+        return f"手机在局域网（{lan_ip} 可达），但 macOS 拦住了后台 adb 访问局域网（No route to host）：重装定时任务以启用独立 adb 服务，或在已授权终端执行 adb kill-server && adb start-server"
     if in_net is False:
+        if lan_alive and "refused" in low:
+            return f"手机在局域网（{lan_ip}），但 adb 端口 {PC.adb_port()} 被拒：手机重启或没电关机过，会在同 Wi-Fi 下自动恢复无线调试，也可在 App 里点「恢复远程控制」（或跑 adb_restore.py）"
         return "手机不在私网（Tailscale ping 不通）：多半是出门没网、关机或 Tailscale 被杀，不是 adb 的问题，回到网络后会自己通" + _watchdog_since(d)
-    if "refused" in connect_out.lower():
+    if "refused" in low:
         return f"手机在私网里，但 adb 端口 {PC.adb_port()} 被拒：手机重启或没电关机过，要在 App 里点「恢复远程控制」（或插线 adb tcpip {PC.adb_port()}，见 adb_restore.py）"
     if in_net:
         return "手机在私网里，但 adb 没回应：链路太差（绕海外中继）或手机在休眠，稍后再试" + (f"（adb 说：{connect_out.strip()[:80]}）" if connect_out.strip() else "")

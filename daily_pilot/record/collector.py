@@ -69,6 +69,8 @@ def run_collect_tick() -> dict[str, Any]:
                 if rst.get("ok"):
                     p_res = pull_companion_data()
                     p_res["auto_restored_wireless"] = True
+                elif rst.get("code") == "ERR_ADB_LOCAL_NETWORK":
+                    p_res = {**p_res, **rst}
             results["sources"]["phone"] = p_res
         except Exception as exc:
             results["sources"]["phone"] = {"ok": False, "error": str(exc)}

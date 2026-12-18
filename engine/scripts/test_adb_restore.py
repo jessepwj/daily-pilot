@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """adb_restore 与 ts_watchdog 局域网无 Tailscale 自愈测试（全桩，不碰真手机、不发包）。python3 scripts/test_adb_restore.py"""
 import os
+import plistlib
 import socket
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adb_restore as AR  # noqa: E402
 import ts_watchdog as W  # noqa: E402
+from sched import launchd as SL  # noqa: E402
+from sched import plan as SP  # noqa: E402
 
 FAILS = []
 
@@ -80,6 +84,7 @@ _orig_mdns = AR._mdns_ports
 _orig_scan = AR.scan
 _orig_tcp_open = AR.tcp_open
 _orig_sleep = AR.time.sleep
+_orig_kick = AR.kickstart_macos_adb
 try:
     AR._D.update({"lan": "192.0.2.8", "ts_ip": "198.51.100.7", "usb": "SERIAL01"})
     AR.time.sleep = lambda s: None
@@ -87,6 +92,7 @@ try:
     AR.scan = lambda ip=None: [44444] if ip == "198.51.100.7" else []
     AR.host_reachable = lambda h: (h == "198.51.100.7", False)
     AR.tcp_open = lambda port=None, host=None: True
+    AR.kickstart_macos_adb = lambda: False
     adb_calls = []
 
     def _fake_adb(*a, timeout=20):
@@ -111,7 +117,28 @@ try:
 
     AR.adb = lambda *a, timeout=20: "failed to connect to '192.0.2.8:43210': No route to host"
     ok, msg = AR.restore()
-    check("restore()：adb 报 No route to host 时给出本地网络权限提示", not ok and "No route to host" in msg, (ok, msg))
+    check("restore()：adb 报 No route to host 且重启未改善时给出本地网络权限提示", not ok and "No route to host" in msg, (ok, msg))
+
+    kick_calls = {"n": 0}
+
+    def _kick_ok():
+        kick_calls["n"] += 1
+        return True
+
+    def _adb_after_kick(*a, timeout=20):
+        if a[:1] == ("connect",) and kick_calls["n"] == 0:
+            return "failed to connect to '192.0.2.8:43210': No route to host"
+        if a[:1] == ("connect",):
+            return f"connected to {a[1]}"
+        if a[2:3] == ("get-state",):
+            return "device\n"
+        return "ok"
+
+    AR.kickstart_macos_adb = _kick_ok
+    AR.adb = _adb_after_kick
+    ok, msg = AR.restore()
+    check("restore()：首次 No route to host 时触发重拉 adb 服务并恢复成功",
+          ok and kick_calls["n"] == 1 and "43210" in msg, (ok, msg, kick_calls))
 finally:
     AR._D.clear()
     AR._D.update(_orig_D)
@@ -121,6 +148,7 @@ finally:
     AR.scan = _orig_scan
     AR.tcp_open = _orig_tcp_open
     AR.time.sleep = _orig_sleep
+    AR.kickstart_macos_adb = _orig_kick
 
 # 5. ts_watchdog.recover_down_detail()：Tailscale down 且 5555 丢失时在局域网自动调用 adb_restore 接手
 _orig_w_targets = W.adb_targets
@@ -130,6 +158,7 @@ _orig_w_ping = W.ping
 _orig_w_tsip = W.mac_ts_ip
 _orig_ar_hr = AR.host_reachable
 _orig_ar_res = AR.restore
+_orig_ar_kick = AR.kickstart_macos_adb
 try:
     W.adb_targets = lambda st: ["192.0.2.8:5555"]
     restored_state = {"done": False}
@@ -146,6 +175,7 @@ try:
     W.ping = lambda c: ("down", None)
     W.mac_ts_ip = lambda: "198.51.100.1"
     AR.host_reachable = lambda h: (True, False)
+    AR.kickstart_macos_adb = lambda: False
 
     def _ar_res(hosts=None):
         restored_state["done"] = True
@@ -156,12 +186,32 @@ try:
     check("ts_watchdog：Tailscale down + 5555 被拒时经局域网无线调试恢复 5555（即使开着别的 VPN）",
           adb_ok and not refused and "局域网无线调试接手" in msg and "com.example.clash" in msg, (msg, adb_ok, refused))
 
-    # No route to host 时明确提示
+    # No route to host 时触发重拉仍失败则明确提示
     restored_state["done"] = False
     W.run = lambda args, timeout: (1, "failed to connect to '192.0.2.8:5555': No route to host") if args[1:2] == ["connect"] else (1, "")
     msg, adb_ok, refused = W.recover_down_detail({})
     check("ts_watchdog：局域网可达但 adb 报 No route to host 时明确提示",
           not adb_ok and not refused and "No route to host" in msg, (msg, adb_ok, refused))
+
+    # No route to host 经 kickstart 重拉后恢复成功
+    kick_w = {"done": False}
+
+    def _kick_w():
+        kick_w["done"] = True
+        return True
+
+    def _w_run_kick(args, timeout):
+        if args[1:2] == ["connect"]:
+            return (0, "connected to 192.0.2.8:5555") if kick_w["done"] else (1, "failed to connect to '192.0.2.8:5555': No route to host")
+        if "echo ok" in args:
+            return (0, "ok\n") if kick_w["done"] else (1, "")
+        return 0, "0\n"
+
+    AR.kickstart_macos_adb = _kick_w
+    W.run = _w_run_kick
+    msg, adb_ok, refused = W.recover_down_detail({})
+    check("ts_watchdog：No route to host 触发重拉 adb 服务后自愈连接",
+          adb_ok and not refused and "重启本机 adb 服务" in msg, (msg, adb_ok, refused))
 finally:
     W.adb_targets = _orig_w_targets
     W.run = _orig_w_run
@@ -170,6 +220,43 @@ finally:
     W.mac_ts_ip = _orig_w_tsip
     AR.host_reachable = _orig_ar_hr
     AR.restore = _orig_ar_res
+    AR.kickstart_macos_adb = _orig_ar_kick
+
+# 6. launchd.ensure_adb_agent / remove_adb_agent：生成有效 plist 并在卸载时清理
+with tempfile.TemporaryDirectory() as tmp:
+    fake_adb = os.path.join(tmp, "adb")
+    with open(fake_adb, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 0\n")
+    agents_dir = os.path.join(tmp, "agents")
+    log_dir = os.path.join(tmp, "logs")
+    ctx = SP.Context(
+        platform="macos",
+        repo=tmp,
+        entry=os.path.join(tmp, "full.py"),
+        python="/usr/bin/python3",
+        prefix="com.example.dp",
+        log_dir=log_dir,
+        agents_dir=agents_dir,
+    )
+    cmds = []
+
+    def _fake_run(argv):
+        cmds.append(argv)
+        return 0, "", ""
+
+    ok, msg = SL.ensure_adb_agent(ctx, adb_path=fake_adb, run=_fake_run, uid=501)
+    plist_file = SL.adb_plist_path(ctx)
+    plist_data = plistlib.loads(open(plist_file, "rb").read()) if os.path.exists(plist_file) else {}
+    check("launchd.ensure_adb_agent：写 RunAtLoad + start-server plist 并执行 enable/bootstrap",
+          ok and plist_data.get("Label") == "com.example.dp.adb"
+          and plist_data.get("ProgramArguments") == [fake_adb, "start-server"]
+          and plist_data.get("RunAtLoad") is True
+          and any(c[:2] == ["launchctl", "bootstrap"] for c in cmds),
+          (ok, msg, plist_data, cmds))
+    ok_rm, msg_rm = SL.remove_adb_agent(ctx, run=_fake_run, uid=501)
+    check("launchd.remove_adb_agent：bootout 并删除 plist",
+          ok_rm and not os.path.exists(plist_file) and any(c[:2] == ["launchctl", "bootout"] for c in cmds),
+          (ok_rm, msg_rm))
 
 print(f"\n{'全部通过' if not FAILS else '有失败：' + '；'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

@@ -538,49 +538,162 @@ def enable_wireless(serial: str | None = None) -> dict[str, Any]:
     }
 
 
+def _adb_connected(stdout: str) -> bool:
+    low = stdout.lower()
+    return "connected" in low and "not connected" not in low and "disconnected" not in low
+
+
+def _discover_mdns_wireless_ports(host: str) -> list[int]:
+    """Use macOS dns-sd to locate _adb-tls-connect._tcp ports on LAN in ~1-3s without port scanning."""
+    import platform
+    import re
+    import subprocess
+
+    from daily_pilot.phone.adb import is_private_lan_ip
+
+    if platform.system() != "Darwin" or not is_private_lan_ip(host):
+        return []
+
+    def _run_bounded(cmd: list[str], wait_sec: float) -> str:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except OSError:
+            return ""
+        try:
+            out, _ = proc.communicate(timeout=wait_sec)
+            return out or ""
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                out, _ = proc.communicate(timeout=1.5)
+            except Exception:
+                proc.kill()
+                out = ""
+            return out or ""
+
+    out = _run_bounded(["dns-sd", "-B", "_adb-tls-connect._tcp", "local."], 1.5)
+    names: list[str] = []
+    for name in re.findall(r"_adb-tls-connect\._tcp\.\s+(\S+)", out):
+        if name not in names:
+            names.append(name)
+    ports: list[int] = []
+    for name in names[:4]:
+        l_out = _run_bounded(["dns-sd", "-L", name, "_adb-tls-connect._tcp", "local."], 1.2)
+        m = re.search(r"can be reached at\s+(\S+?):(\d+)", l_out)
+        if not m:
+            continue
+        target_host, port = m.group(1).rstrip("."), int(m.group(2))
+        ips: set[str] = set()
+        try:
+            for info in socket.getaddrinfo(target_host, None, socket.AF_INET):
+                ips.add(info[4][0])
+        except OSError:
+            pass
+        if ips and host in ips and port not in ports:
+            ports.append(port)
+    return ports
+
+
 def restore_wireless_after_reboot(ip: str | None = None, port_start: int = 32768, port_end: int = 61000) -> dict[str, Any]:
     """After phone reboot, scan Android wireless debugging port (auto-opened by companion Care.tick) and restore tcpip 5555."""
-    host = ip
-    if not host:
+    from daily_pilot.phone.adb import host_reachable, is_private_lan_ip, kickstart_macos_adb_server
+    from daily_pilot.phone.brands import translate_adb_error
+
+    brand_key = "generic"
+    if ip:
+        hosts = [ip]
+    else:
         reg = load_devices()
         default_alias = reg.get("default", "")
         entry = reg.get("devices", {}).get(default_alias, {})
-        host = entry.get("lan_ip") or entry.get("tailscale_ip")
-    if not host:
+        brand_key = entry.get("brand_key", "generic")
+        hosts = [h for h in (entry.get("lan_ip"), entry.get("tailscale_ip")) if h]
+        hosts = list(dict.fromkeys(hosts))
+    if not hosts:
         return {"ok": False, "error": "未找到已保存的手机 IP，请传入 --ip <手机局域网IP>"}
 
-    def _probe(port: int) -> int | None:
+    def _connect_with_kickstart(addr: str, timeout: int, did_kickstart: list[bool]) -> tuple[Any, str]:
+        proc = run_adb(["connect", addr], timeout=timeout)
+        err_text = (proc.stdout + " " + proc.stderr).strip()
+        if not (proc.returncode == 0 and _adb_connected(proc.stdout)):
+            if "no route to host" in err_text.lower() and not did_kickstart[0]:
+                did_kickstart[0] = True
+                if kickstart_macos_adb_server():
+                    proc = run_adb(["connect", addr], timeout=timeout)
+                    err_text = (proc.stdout + " " + proc.stderr).strip()
+        return proc, err_text
+
+    lan_blocked_err = ""
+    did_kickstart = [False]
+
+    for host in hosts:
+        if ip is None and (port_end - port_start) >= 1000 and not host_reachable(host, 5555):
+            continue
+
+        # Fast path: if 5555 already responds on TCP (e.g. only adb daemon lacked permission), connect directly.
         try:
-            with socket.create_connection((host, port), timeout=0.15):
-                return port
+            with socket.create_connection((host, 5555), timeout=0.6):
+                c5555, err5555 = _connect_with_kickstart(f"{host}:5555", timeout=8, did_kickstart=did_kickstart)
+                if c5555.returncode == 0 and _adb_connected(c5555.stdout):
+                    return {
+                        "ok": True,
+                        "discovered_port": 5555,
+                        "wireless_address": f"{host}:5555",
+                        "adb_wifi_closed": False,
+                        "already_open": True,
+                    }
+                if "no route to host" in err5555.lower():
+                    lan_blocked_err = err5555
         except OSError:
-            return None
+            pass
 
-    open_ports: list[int] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=256) as ex:
-        for res in ex.map(_probe, range(port_start, port_end)):
-            if res is not None:
-                open_ports.append(res)
+        def _probe(port: int, target_host: str = host) -> int | None:
+            try:
+                with socket.create_connection((target_host, port), timeout=0.15):
+                    return port
+            except OSError:
+                return None
 
-    for port in open_ports:
-        addr = f"{host}:{port}"
-        c = run_adb(["connect", addr], timeout=6)
-        if c.returncode == 0 and "connected" in c.stdout.lower():
-            run_adb(["tcpip", "5555"], serial=addr, timeout=10)
-            c2 = run_adb(["connect", f"{host}:5555"], timeout=8)
-            restored = "connected" in c2.stdout.lower()
-            if restored:
-                # Close temporary wireless debugging port once 5555 is back (clean hygiene)
-                run_adb(["shell", "settings", "put", "global", "adb_wifi_enabled", "0"], serial=f"{host}:5555", timeout=6)
-            run_adb(["disconnect", addr], timeout=5)
-            return {
-                "ok": restored,
-                "discovered_port": port,
-                "wireless_address": f"{host}:5555",
-                "adb_wifi_closed": restored,
-            }
+        open_ports: list[int] = []
+        if (port_end - port_start) >= 100 and is_private_lan_ip(host):
+            open_ports.extend(_discover_mdns_wireless_ports(host))
+
+        if not open_ports:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=256) as ex:
+                for res in ex.map(_probe, range(port_start, port_end)):
+                    if res is not None and res not in open_ports:
+                        open_ports.append(res)
+
+        for port in open_ports:
+            addr = f"{host}:{port}"
+            c, err_text = _connect_with_kickstart(addr, timeout=6, did_kickstart=did_kickstart)
+            if c.returncode == 0 and _adb_connected(c.stdout):
+                run_adb(["tcpip", "5555"], serial=addr, timeout=10)
+                c2 = run_adb(["connect", f"{host}:5555"], timeout=8)
+                restored = _adb_connected(c2.stdout)
+                if restored:
+                    # Close temporary wireless debugging port once 5555 is back (clean hygiene)
+                    run_adb(["shell", "settings", "put", "global", "adb_wifi_enabled", "0"], serial=f"{host}:5555", timeout=6)
+                run_adb(["disconnect", addr], timeout=5)
+                return {
+                    "ok": restored,
+                    "discovered_port": port,
+                    "wireless_address": f"{host}:5555",
+                    "adb_wifi_closed": restored,
+                }
+            if "no route to host" in err_text.lower() and is_private_lan_ip(host):
+                lan_blocked_err = err_text
+
+    if lan_blocked_err:
+        err_info = translate_adb_error(f"adb local network blocked: {lan_blocked_err}", brand_key)
+        return {
+            "ok": False,
+            **err_info,
+            "error": err_info.get("user_action", lan_blocked_err),
+        }
+
     return {
         "ok": False,
         "code": "ERR_WIRELESS_5555_LOST",
-        "error": f"未在 {host} 发现开放的无线调试端口。手机重启后连上 Wi-Fi 时 App 后台会自动打开无线调试，也可手动点一下 App 里的「恢复远程控制」再重试。",
+        "error": f"未在 {' / '.join(hosts)} 发现开放的无线调试端口。手机重启后连上 Wi-Fi 时 App 后台会自动打开无线调试，也可手动点一下 App 里的「恢复远程控制」再重试。",
     }

@@ -174,6 +174,55 @@ def tcp_open(port=None, host=None):
         return False
 
 
+def kickstart_macos_adb():
+    """macOS 下当后台进程唤醒的 adb daemon 报 No route to host 时，经 LaunchAgent 重拉 adb 服务。"""
+    if sys.platform != "darwin":
+        return False
+    try:
+        subprocess.run([ADB, "kill-server"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    uid = os.getuid()
+    agents_dir = os.path.expanduser("~/Library/LaunchAgents")
+    candidates = []
+    if os.path.isdir(agents_dir):
+        names = sorted(os.listdir(agents_dir))
+        for fname in names:
+            if fname.endswith((".adb.plist", ".adb-server.plist", "-adb.plist")):
+                candidates.append(os.path.join(agents_dir, fname))
+        candidates.sort(key=lambda p: (0 if os.path.basename(p) == "app.dailypilot.adb.plist" else 1, p))
+    restarted = False
+    for plist_path in candidates:
+        label = os.path.splitext(os.path.basename(plist_path))[0]
+        target = f"gui/{uid}/{label}"
+        try:
+            r = subprocess.run(["launchctl", "kickstart", "-k", target], capture_output=True, text=True, timeout=8)
+            if r.returncode != 0:
+                subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", plist_path], capture_output=True, text=True, timeout=8)
+                r = subprocess.run(["launchctl", "kickstart", "-k", target], capture_output=True, text=True, timeout=8)
+            if r.returncode == 0:
+                restarted = True
+                break
+        except (OSError, subprocess.SubprocessError):
+            continue
+    if not restarted:
+        try:
+            r = subprocess.run([ADB, "start-server"], capture_output=True, text=True, timeout=8)
+            restarted = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+    if restarted:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                s = socket.create_connection(("127.0.0.1", 5037), timeout=0.15)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+    return restarted
+
+
 def _try_connect_and_tcpip(host, port):
     tls = f"{host}:{port}"
     addr = f"{host}:{PORT}"
@@ -207,6 +256,17 @@ def restore(hosts=None):
     reachable_any = False
     noroute = None
     unmatched = []
+    kickstarted = False
+
+    def _attempt(host, p):
+        nonlocal kickstarted
+        st, msg = _try_connect_and_tcpip(host, p)
+        if st == "noroute" and not kickstarted:
+            kickstarted = True
+            if kickstart_macos_adb():
+                st, msg = _try_connect_and_tcpip(host, p)
+        return st, msg
+
     for host in cands:
         alive, already_open = host_reachable(host)
         if already_open:
@@ -217,7 +277,7 @@ def restore(hosts=None):
         tried = set()
         for p in _mdns_ports(host, _D.get("usb", "")):
             tried.add(p)
-            st, msg = _try_connect_and_tcpip(host, p)
+            st, msg = _attempt(host, p)
             if st == "ok":
                 return True, msg
             if st == "fail":
@@ -225,11 +285,11 @@ def restore(hosts=None):
             if st == "noroute":
                 noroute = (host, p)
                 break
-        if noroute:
+        if noroute and noroute[0] == host:
             continue
         ports = [p for p in scan(host) if p not in tried]
         for p in ports:
-            st, msg = _try_connect_and_tcpip(host, p)
+            st, msg = _attempt(host, p)
             if st == "ok":
                 return True, msg
             if st == "fail":

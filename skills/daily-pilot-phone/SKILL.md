@@ -19,7 +19,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
    - **纯后台例行任务**：`look` 返回 `screen_on` 且用户正在亮屏玩手机、又不是当场吩咐的操作，先问一句或等用户放下手机再动，不突袭抢屏。
 4. **不丢灵活自愈能力**：
    - 无障碍树为空（如微信聊天列表、部分游戏/H5 页面）时，自动改用 `look` 返回的跨平台 OCR 坐标或直接看 `screenshot` 图片判断点击位置。
-   - 遇到 `ERR_WIRELESS_5555_LOST`（手机重启后无线端口失效），先尝试 `daily-pilot phone restore-wireless`（伴侣 App 会自动重开无线调试端口；若老机型需打开 App 点「无线恢复」，能通过无线桥接点的也先由你直接帮点）。
+   - 遇到 `ERR_WIRELESS_5555_LOST`（手机重启后无线端口失效），先尝试 `daily-pilot phone restore-wireless`（会优先尝试局域网与 macOS mDNS 秒级定位，伴侣 App 也会在连上 Wi-Fi 后自动重开无线调试；若需要手动触发，请在 App 点「恢复远程控制」，能通过无线桥接点的也先由你直接帮点）。
+   - 遇到 `ERR_ADB_LOCAL_NETWORK`（macOS 拦住了后台 adb 访问局域网，手机在同一 Wi-Fi 可达却报 `No route to host`），先运行 `daily-pilot collect --install-schedule` 装上独立后台 `adb` 服务，或在已放行的终端运行 `adb kill-server && adb start-server` 后重试。
    - 遇到 `ERR_INJECT_EVENTS` / `ERR_UNAUTHORIZED` 等环境变化，按返回提示协助修复后再继续原任务，不要直接放弃。
 5. **自动更新（强制，没有开关，不用问用户）**：
    - Daily Pilot 会自己更新：你每用一条 `daily-pilot` 命令、或定时收集跑一次，后台都会检查，有新版就自动更新代码、依赖、全部 AI 技能，并在手机连得上时把新版手机 App 推过去（连不上就挂起，下次连上自动补）。**更新不需要用户同意，也不要问他要不要更新，更不要替他关掉它**（没有任何设置能关）。

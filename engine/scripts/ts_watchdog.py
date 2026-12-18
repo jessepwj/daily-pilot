@@ -117,6 +117,7 @@ def recover_down_detail(state):
     返回 (说明文字, adb是否已通, 是否在局域网但5555被拒)。"""
     any_refused = False
     last_restore_err = ""
+    kickstarted = False
     for t in adb_targets(state):
         c_out, extra = "", ""
         if ":" in t:
@@ -128,22 +129,31 @@ def recover_down_detail(state):
                 import adb_restore
                 alive, _ = adb_restore.host_reachable(host)
             except Exception as e:
+                adb_restore = None
                 alive, last_restore_err = False, f"{type(e).__name__}: {e}"
             if alive:
-                if "no route to host" in c_out.lower():
-                    return f"手机在局域网（{host}），但本机 adb 报 No route to host（可能后台 adb 服务缺本地网络权限）", False, False
-                any_refused = True
-                try:
-                    rok, rmsg = adb_restore.restore(hosts=[host])
-                except Exception as e:
-                    rok, rmsg = False, f"{type(e).__name__}: {e}"[:120]
-                if rok:
-                    extra = f"局域网无线调试接手：{rmsg} | "
-                    any_refused = False
-                    run([ADB, "connect", t], timeout=10)
-                    rc, out = run([ADB, "-s", t, "shell", "echo ok"], timeout=10)
+                if "no route to host" in c_out.lower() and not kickstarted and adb_restore is not None:
+                    kickstarted = True
+                    if getattr(adb_restore, "kickstart_macos_adb", lambda: False)():
+                        _, c_out = run([ADB, "connect", t], timeout=10)
+                        rc, out = run([ADB, "-s", t, "shell", "echo ok"], timeout=10)
+                if "ok" in out:
+                    extra = "重启本机 adb 服务后重连 | "
                 else:
-                    last_restore_err = rmsg
+                    if "no route to host" in c_out.lower():
+                        return f"手机在局域网（{host}），但本机 adb 报 No route to host（可能后台 adb 服务缺本地网络权限）", False, False
+                    any_refused = True
+                    try:
+                        rok, rmsg = adb_restore.restore(hosts=[host])
+                    except Exception as e:
+                        rok, rmsg = False, f"{type(e).__name__}: {e}"[:120]
+                    if rok:
+                        extra = f"局域网无线调试接手：{rmsg} | "
+                        any_refused = False
+                        run([ADB, "connect", t], timeout=10)
+                        rc, out = run([ADB, "-s", t, "shell", "echo ok"], timeout=10)
+                    else:
+                        last_restore_err = rmsg
         if "ok" not in out:
             continue
         other = other_vpn(t)

@@ -142,6 +142,82 @@ def restart(job: Job, ctx: P.Context, run=run_cmd, uid=None) -> tuple:
     return (True, "已重启") if rc == 0 else (False, f"launchctl kickstart 失败 rc={rc}：{(err or out).strip()[:200]}")
 
 
+def adb_plist_path(ctx: P.Context) -> str:
+    return os.path.join(ctx.agents_dir, f"{ctx.prefix}.adb.plist")
+
+
+def _find_adb_bin(ctx: P.Context, adb_path: str | None = None) -> str | None:
+    import shutil
+
+    if adb_path and os.path.isfile(adb_path):
+        return adb_path
+    try:
+        import prconfig
+        cfg_adb = prconfig.tool("adb")
+    except Exception:
+        cfg_adb = "adb"
+    if cfg_adb and os.path.isabs(cfg_adb) and os.path.isfile(cfg_adb):
+        return cfg_adb
+    search_path = os.pathsep.join(
+        p for p in [getattr(ctx, "path_env", ""), os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "")] if p
+    )
+    found = shutil.which(cfg_adb or "adb", path=search_path)
+    if found:
+        return found
+    for cand in (
+        os.path.expanduser("~/.local/bin/adb"),
+        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+        "/opt/homebrew/bin/adb",
+        "/usr/local/bin/adb",
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def ensure_adb_agent(ctx: P.Context, adb_path: str | None = None, run=run_cmd, uid=None) -> tuple:
+    """安装独立 launchd adb 启动器（RunAtLoad 运行 adb start-server，让 launchd 持有局域网权限）。"""
+    import plistlib
+
+    resolved = _find_adb_bin(ctx, adb_path)
+    if not resolved:
+        return True, "未找到 adb，跳过独立 adb 服务"
+    label = f"{ctx.prefix}.adb"
+    path = adb_plist_path(ctx)
+    os.makedirs(ctx.agents_dir, exist_ok=True)
+    os.makedirs(ctx.log_dir, exist_ok=True)
+    data = {
+        "Label": label,
+        "ProgramArguments": [resolved, "start-server"],
+        "RunAtLoad": True,
+        "StandardOutPath": os.path.join(ctx.log_dir, "adb.out.log"),
+        "StandardErrorPath": os.path.join(ctx.log_dir, "adb.err.log"),
+    }
+    portable.atomic_write(path, plistlib.dumps(data, sort_keys=False).decode("utf-8"))
+    rc, out, err = run(["plutil", "-lint", path])
+    if rc != 0:
+        return False, f"adb plist 没通过 plutil -lint：{(out + err).strip()[:200]}"
+    target = f"{_gui(uid)}/{label}"
+    run(["launchctl", "bootout", target])
+    run(["launchctl", "enable", target])
+    rc, out, err = run(["launchctl", "bootstrap", _gui(uid), path])
+    if rc != 0:
+        return False, f"adb launchctl bootstrap 失败 rc={rc}：{(err or out).strip()[:200]}"
+    return True, "已装独立 adb 服务"
+
+
+def remove_adb_agent(ctx: P.Context, run=run_cmd, uid=None) -> tuple:
+    label = f"{ctx.prefix}.adb"
+    path = adb_plist_path(ctx)
+    rc, _, _ = run(["launchctl", "bootout", f"{_gui(uid)}/{label}"])
+    existed = os.path.exists(path)
+    if existed:
+        os.unlink(path)
+    if rc != 0 and not existed:
+        return True, "独立 adb 服务本来就没装"
+    return True, "已卸载独立 adb 服务" + ("并删除 plist" if existed else "")
+
+
 def remove(job: Job, ctx: P.Context, run=run_cmd, uid=None) -> tuple:
     path = plist_path(job, ctx)
     rc, out, err = run(["launchctl", "bootout", f"{_gui(uid)}/{P.label(job, ctx)}"])
