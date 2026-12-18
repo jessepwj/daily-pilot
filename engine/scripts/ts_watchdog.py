@@ -112,17 +112,43 @@ def other_vpn(t):
     return pkgs[0] if pkgs else ""
 
 
-def recover_down(state):
-    """路径 down：经 USB 或局域网 adb 让手机的 Tailscale 回来。返回说明文字。"""
+def recover_down_detail(state):
+    """路径 down：经 USB 或局域网 adb 让手机的 Tailscale 回来；若 5555 端口丢了但手机在局域网，也尝试无线调试接手。
+    返回 (说明文字, adb是否已通, 是否在局域网但5555被拒)。"""
+    any_refused = False
+    last_restore_err = ""
     for t in adb_targets(state):
+        c_out, extra = "", ""
         if ":" in t:
-            run([ADB, "connect", t], timeout=10)
+            _, c_out = run([ADB, "connect", t], timeout=10)
         rc, out = run([ADB, "-s", t, "shell", "echo ok"], timeout=10)
+        if "ok" not in out and ":" in t:
+            host = t.split(":")[0]
+            try:
+                import adb_restore
+                alive, _ = adb_restore.host_reachable(host)
+            except Exception as e:
+                alive, last_restore_err = False, f"{type(e).__name__}: {e}"
+            if alive:
+                if "no route to host" in c_out.lower():
+                    return f"手机在局域网（{host}），但本机 adb 报 No route to host（可能后台 adb 服务缺本地网络权限）", False, False
+                any_refused = True
+                try:
+                    rok, rmsg = adb_restore.restore(hosts=[host])
+                except Exception as e:
+                    rok, rmsg = False, f"{type(e).__name__}: {e}"[:120]
+                if rok:
+                    extra = f"局域网无线调试接手：{rmsg} | "
+                    any_refused = False
+                    run([ADB, "connect", t], timeout=10)
+                    rc, out = run([ADB, "-s", t, "shell", "echo ok"], timeout=10)
+                else:
+                    last_restore_err = rmsg
         if "ok" not in out:
             continue
         other = other_vpn(t)
         if other:      # 手机正开着别的 VPN：私网暂停，不抢、不亮屏；本人把 Tailscale 点开后，下一轮看到路径通了就接上
-            return f"手机开着别的 VPN（{other}），私网暂停，不拉 Tailscale，经 {t} 仍可控制"
+            return f"{extra}手机开着别的 VPN（{other}），私网暂停，不拉 Tailscale，经 {t} 仍可控制", True, False
         acts = []
         _, n = run([ADB, "-s", t, "shell", "dumpsys connectivity | grep -c 'VPN:com.tailscale.ipn'"], timeout=15)
         if n.strip() in ("0", ""):
@@ -135,8 +161,15 @@ def recover_down(state):
             acts.append("手机 ping 电脑")
         path2, ms2 = ping(3)
         ok = path2 != "down"
-        return f"经 {t} 自救（{'、'.join(acts)}）→ {path2}" + (f" {ms2}ms 已恢复" if ok else " 没恢复")
-    return "手机不在局域网也没插线，无 adb 通道可自救（出门或关机；等手机自己的始终开启 VPN 重启它）"
+        return f"{extra}经 {t} 自救（{'、'.join(acts)}）→ {path2}" + (f" {ms2}ms 已恢复" if ok else " 没恢复"), True, False
+    if any_refused:
+        return f"手机在局域网但 {PC.adb_port()} 被拒（{last_restore_err}）", False, True
+    return "手机不在局域网也没插线，无 adb 通道可自救（出门或关机；等手机自己的始终开启 VPN 重启它）", False, False
+
+
+def recover_down(state):
+    """兼容旧调用：只返回说明文字。"""
+    return recover_down_detail(state)[0]
 
 
 REFUSED_ALERT = [int(float(h) * 3600) for h in prconfig.get("phone.watchdog.refused_alert_hours", [1, 7])]   # 5555 连不上多久提醒本人：缺省 1 小时一次，还没接回 7 小时再一次（最多两次）
@@ -309,10 +342,12 @@ def main():
         note += " | 手机不在私网（关机、没网或 Tailscale 被杀）"
         if time.time() - state.get("last_recover", 0) > 2 * 60:
             state["last_recover"] = time.time()
-            res = recover_down(state)
+            res, lan_adb_ok, lan_refused = recover_down_detail(state)
             note += " | " + res
             if "已恢复" in res:
                 path = "direct:recovered"
+            adb_back = adb_back or lan_adb_ok
+            refused = refused or lan_refused
 
     note += remote_alert(state, refused, adb_back)
 
