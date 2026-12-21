@@ -23,13 +23,14 @@ import android.os.VibratorManager;
  */
 final class AiReplyNotifier {
     static final String CH_AI_REPLY = "dp_ai_reply";
+    static final String CH_AI_REPLY_QUIET = "dp_ai_reply_quiet";
     private static final int NID_BASE = 7600;
 
     private AiReplyNotifier() { }
 
     private static int notifIdFor(String tool, String sessionId) {
         int h = ((tool == null ? "" : tool) + ":" + (sessionId == null ? "" : sessionId)).hashCode();
-        return NID_BASE + (Math.abs(h) % 90);
+        return NID_BASE + ((h & 0x7FFFFFFF) % 900);
     }
 
     private static void ensureChannel(NotificationManager nm) {
@@ -41,6 +42,15 @@ final class AiReplyNotifier {
             ch.enableVibration(false); // 由本类统一发一次微信式短双振，避免双重震动
             ch.enableLights(true);
             nm.createNotificationChannel(ch);
+        }
+        NotificationChannel quiet = nm.getNotificationChannel(CH_AI_REPLY_QUIET);
+        if (quiet == null) {
+            quiet = new NotificationChannel(CH_AI_REPLY_QUIET, "AI 回复记录（静默）", NotificationManager.IMPORTANCE_LOW);
+            quiet.setDescription("顶部悬浮横幅已展示时，仅在通知栏静默保留记录，不重复弹出系统抬头横幅");
+            quiet.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            quiet.setSound(null, null);
+            quiet.enableVibration(false);
+            nm.createNotificationChannel(quiet);
         }
     }
 
@@ -134,31 +144,6 @@ final class AiReplyNotifier {
         PendingIntent fullPi = PendingIntent.getActivity(app, nid + 100, popupIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        try {
-            NotificationManager nm = app.getSystemService(NotificationManager.class);
-            if (nm != null) {
-                ensureChannel(nm);
-                Notification.Builder b = new Notification.Builder(app, CH_AI_REPLY)
-                        .setSmallIcon(Notifs.statIcon(app))
-                        .setContentTitle(nTitle)
-                        .setContentText(nBody)
-                        .setStyle(new Notification.BigTextStyle().bigText(nBody))
-                        .setCategory(Notification.CATEGORY_MESSAGE)
-                        .setVisibility(Notification.VISIBILITY_PUBLIC)
-                        .setAutoCancel(true)
-                        .setContentIntent(openPi)
-                        .setColor(AiReplyBanner.toolColor(p.tool))
-                        .setShowWhen(true)
-                        .setWhen(System.currentTimeMillis());
-                if (!interactive || locked) {
-                    b.setFullScreenIntent(fullPi, true);
-                }
-                nm.notify(nid, b.build());
-            }
-        } catch (Throwable t) {
-            Store.log(app, "AiReplyNotifier 通知失败: " + t.getMessage());
-        }
-
         boolean popupOk = false;
         if (!interactive || locked) {
             wakeScreenBriefly(app);
@@ -173,6 +158,34 @@ final class AiReplyNotifier {
                 cancelForSession(app, p.tool, p.sessionId);
                 try { app.startActivity(openIntent); } catch (Throwable ignored) { }
             });
+        }
+
+        try {
+            NotificationManager nm = app.getSystemService(NotificationManager.class);
+            if (nm != null) {
+                ensureChannel(nm);
+                // When our own banner/lock popup already displayed, keep shade history silently
+                // so HyperOS does not show a second heads-up banner or launch a duplicate popup.
+                String channelId = popupOk ? CH_AI_REPLY_QUIET : CH_AI_REPLY;
+                Notification.Builder b = new Notification.Builder(app, channelId)
+                        .setSmallIcon(Notifs.statIcon(app))
+                        .setContentTitle(nTitle)
+                        .setContentText(nBody)
+                        .setStyle(new Notification.BigTextStyle().bigText(nBody))
+                        .setCategory(Notification.CATEGORY_MESSAGE)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setAutoCancel(true)
+                        .setContentIntent(openPi)
+                        .setColor(AiReplyBanner.toolColor(p.tool))
+                        .setShowWhen(true)
+                        .setWhen(System.currentTimeMillis());
+                if ((!interactive || locked) && !popupOk) {
+                    b.setFullScreenIntent(fullPi, true);
+                }
+                nm.notify(nid, b.build());
+            }
+        } catch (Throwable t) {
+            Store.log(app, "AiReplyNotifier 通知失败: " + t.getMessage());
         }
 
         Store.log(app, "AiReplyNotifier sent tool=" + p.tool + " kind=" + p.kind

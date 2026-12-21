@@ -194,6 +194,7 @@ final class PcHosts {
                         JSONObject raw = new JSONObject(txt);
                         root = copyWithSecrets(raw, false);
                         sCachedJson = root.toString();
+                        rebuildRouteCacheLocked(root);
                     }
                 } catch (Throwable ignored) {
                     root = new JSONObject();
@@ -225,6 +226,97 @@ final class PcHosts {
         return root;
     }
 
+    static final class HostRouteInfo {
+        final String id;
+        final String hubToken;
+        final String hubCertSha256;
+        final int hubPort;
+        final String[] lanIps;
+        final String tailscaleIp;
+        final boolean isDefault;
+
+        HostRouteInfo(String id, String hubToken, String hubCertSha256, int hubPort,
+                      String[] lanIps, String tailscaleIp, boolean isDefault) {
+            this.id = id;
+            this.hubToken = hubToken;
+            this.hubCertSha256 = hubCertSha256;
+            this.hubPort = hubPort;
+            this.lanIps = lanIps;
+            this.tailscaleIp = tailscaleIp;
+            this.isDefault = isDefault;
+        }
+    }
+
+    private static volatile HostRouteInfo[] sRouteCache = null;
+
+    private static void rebuildRouteCacheLocked(JSONObject root) {
+        JSONArray hosts = root == null ? null : root.optJSONArray("hosts");
+        if (hosts == null || hosts.length() == 0) {
+            sRouteCache = new HostRouteInfo[0];
+            return;
+        }
+        HostRouteInfo[] arr = new HostRouteInfo[hosts.length()];
+        int count = 0;
+        for (int i = 0; i < hosts.length(); i++) {
+            JSONObject h = hosts.optJSONObject(i);
+            if (h == null) continue;
+            JSONArray lanArr = h.optJSONArray("lan_ips");
+            String[] lans;
+            if (lanArr != null && lanArr.length() > 0) {
+                lans = new String[lanArr.length()];
+                for (int j = 0; j < lanArr.length(); j++) {
+                    lans[j] = lanArr.optString(j, "").trim();
+                }
+            } else {
+                lans = new String[0];
+            }
+            arr[count++] = new HostRouteInfo(
+                    h.optString("id", ""),
+                    h.optString("hub_token", "").trim(),
+                    h.optString("hub_cert_sha256", "").trim(),
+                    h.optInt("hub_port", DEFAULT_HUB_PORT),
+                    lans,
+                    h.optString("tailscale_ip", "").trim(),
+                    h.optBoolean("default_host", false)
+            );
+        }
+        sRouteCache = count == arr.length ? arr : Arrays.copyOf(arr, count);
+    }
+
+    static HostRouteInfo getRouteById(Context ctx, String hostId) {
+        HostRouteInfo[] cache = sRouteCache;
+        if (cache == null) {
+            synchronized (LOCK) {
+                cache = sRouteCache;
+                if (cache == null) {
+                    JSONObject root = loadLocked(ctx);
+                    rebuildRouteCacheLocked(root);
+                    cache = sRouteCache;
+                }
+            }
+        }
+        if (cache == null || cache.length == 0) return null;
+        if (hostId == null || hostId.trim().isEmpty()) {
+            for (HostRouteInfo info : cache) {
+                if (info.isDefault) return info;
+            }
+            return cache[0];
+        }
+        for (HostRouteInfo info : cache) {
+            if (hostId.equals(info.id)) return info;
+        }
+        return null;
+    }
+
+    static void clearLastHubRouteCache() {
+        synchronized (LOCK) {
+            sLastHubUrl = "";
+            sLastHubLink = "";
+            sLastHubRttMs = 0;
+            sLastHubFlushMs = 0L;
+        }
+    }
+
     private static void saveLocked(Context ctx, JSONObject root) throws Exception {
         File f = file(ctx);
         File parent = f.getParentFile();
@@ -232,6 +324,7 @@ final class PcHosts {
         File tmp = new File(f.getParentFile(), FILE_NAME + ".tmp");
         String plainJson = root.toString();
         sCachedJson = plainJson;
+        rebuildRouteCacheLocked(root);
         String diskJson = copyWithSecrets(root, true).toString(2);
         byte[] data = diskJson.getBytes("UTF-8");
         try (FileOutputStream fos = new FileOutputStream(tmp)) {

@@ -443,6 +443,9 @@ class _FakeAdapter:
         self.busy = busy
         self.sent: list[str] = []
         self.stopped: list[str] = []
+        self.created_opts: list[tuple[str, str]] = []
+        self.mode: str = "task"
+        self.model_live_calls: list[bool] = []
 
     def detect(self):
         return {"tool": self.tool, "installed": True, "running": True, "can_send": True}
@@ -464,9 +467,28 @@ class _FakeAdapter:
         self.stopped.append(session_id)
         return {"ok": True, "stopped": True}
 
-    def create_session(self, text, title="", attachments=None):
+    def create_session(self, text, title="", attachments=None, model="", mode=""):
         self.sent.append(text if not attachments else f"{text}|atts={len(attachments)}")
-        return {"ok": True, "session_id": f"{self.tool}-new", "transport": "fake"}
+        self.created_opts.append((model, mode))
+        return {"ok": True, "session_id": f"{self.tool}-new", "transport": "fake", "selected_model": model, "mode": mode}
+
+    def list_models(self, live=False):
+        self.model_live_calls.append(bool(live))
+        return {
+            "ok": True,
+            "tool": self.tool,
+            "current_model": "Demo Model",
+            "models": ["Demo Model", "Alt Model"],
+            "current_mode": self.mode,
+            "default_mode": "task",
+        }
+
+    def set_mode(self, mode):
+        if mode not in ("task", "chat"):
+            return {"ok": False, "error": f"bad mode: {mode}"}
+        changed = self.mode != mode
+        self.mode = mode
+        return {"ok": True, "tool": self.tool, "mode": mode, "changed": changed}
 
 
 def test_hub_server_auth_single_tool_stop_and_queue():
@@ -728,6 +750,47 @@ def test_hub_watch_check_and_codex_image_header_cleanup():
         fake.st = STATUS_IDLE
         r6 = check([dict(base_item, watch_id="w2", session_id="", sent_at_ms=1000, baseline_seq=0, baseline_preview="")])[0]
         assert r6["session_id"] == "claude-1" and r6["done"] is True
+
+        # Regression 1: NEVER re-notify stale baseline reply after 8s+ (even with saw_running=True)
+        fake.st = STATUS_IDLE
+        fake.msgs = [{"seq": 1, "role": "assistant", "markdown": "旧回复"}]
+        r7 = check([dict(base_item, watch_id="w3", sent_at_ms=now_ms - 15000, saw_running=True)])[0]
+        assert r7["done"] is False and r7["preview"] == ""
+
+        # Regression 2: NEVER notify previous assistant reply while a newer user turn is unanswered
+        fake.msgs = [
+            {"seq": 1, "role": "assistant", "markdown": "旧回复"},
+            {"seq": 2, "role": "assistant", "markdown": "已看过的新回复"},
+            {"seq": 3, "role": "user", "markdown": "刚发的新问题"},
+        ]
+        r8 = check([dict(base_item, watch_id="w4", sent_at_ms=now_ms - 10000, baseline_seq=1, baseline_preview="旧回复", saw_running=True)])[0]
+        assert r8["done"] is False
+
+        # Regression 3: Empty-body assistant reply after user turn reports explicit notice (never falls back to seq=2)
+        fake.msgs.append({"seq": 4, "role": "assistant", "markdown": "", "thinking": "long reasoning"})
+        r9 = check([dict(base_item, watch_id="w5", sent_at_ms=now_ms - 5000, baseline_seq=2, baseline_preview="已看过的新回复", saw_running=True)])[0]
+        assert r9["done"] is True and r9["kind"] == "done" and "未返回正文" in r9["preview"]
+        assert "已看过的新回复" not in r9["preview"]
+
+        # Regression 4: When baseline_seq already includes empty-body seq=4 (P0-1 fix), new send must NOT re-alert seq=4
+        r10 = check([dict(base_item, watch_id="w6", sent_at_ms=now_ms - 1000, baseline_seq=4, baseline_user_seq=3, baseline_preview="", saw_running=False)])[0]
+        assert r10["done"] is False and r10["preview"] == ""
+
+        # Regression 5: _inflight_sends prevents notifying turn #1 while queued turn #2 is being delivered (P1-2 fix)
+        service._inflight_sends.add(("claude", "claude-1"))
+        try:
+            r11 = check([dict(base_item, watch_id="w7", sent_at_ms=now_ms - 5000, baseline_seq=2, baseline_preview="已看过的新回复", saw_running=True)])[0]
+            assert r11["done"] is False and r11["queued_count"] >= 1
+        finally:
+            service._inflight_sends.discard(("claude", "claude-1"))
+
+        # Regression 6: Stale waiting_user/error BEFORE any new turn must NOT re-alert immediately (P1-4 fix)
+        fake.st = "waiting_user"
+        r12 = check([dict(base_item, watch_id="w8", sent_at_ms=now_ms - 1000, baseline_seq=4, baseline_user_seq=3, baseline_preview="", saw_running=False)])[0]
+        assert r12["done"] is False
+        fake.st = "error"
+        r13 = check([dict(base_item, watch_id="w9", sent_at_ms=now_ms - 1000, baseline_seq=4, baseline_user_seq=3, baseline_preview="", saw_running=False)])[0]
+        assert r13["done"] is False
         conn.close()
     finally:
         service.stop_worker()
@@ -1236,3 +1299,525 @@ def test_story_plan_files_respects_keep_days(tmp_path: Path):
     assert "2026-12-01.html" not in capped and "2026-12-02.html" not in capped
     assert {"2026-12-03.html", "2026-12-04.html", "2026-12-05.html"}.issubset(capped.keys())
     assert "comic/2026-12-03.html" not in capped and "comic/2026-12-04.html" in capped
+
+
+def test_hub_models_mode_and_new_forwarding():
+    import http.client
+
+    gem = _FakeAdapter("gemini", busy=False)
+    cd = _FakeAdapter("codex", busy=False)
+    server, _svc = create_server(
+        host="127.0.0.1",
+        port=0,
+        token="models-tok-0123456789",
+        adapters={"gemini": gem, "codex": cd},
+    )
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        hdr = {"X-DailyPilot-Token": "models-tok-0123456789", "Content-Type": "application/json"}
+
+        # GET /hub/models?tool=gemini (non-live & live)
+        conn.request("GET", "/hub/models?tool=gemini", headers=hdr)
+        r1 = conn.getresponse()
+        d1 = json.loads(r1.read().decode("utf-8"))
+        assert r1.status == 200 and d1["ok"] is True
+        assert d1["current_model"] == "Demo Model" and "Alt Model" in d1["models"]
+        assert d1["default_mode"] == "task" and gem.model_live_calls[-1] is False
+
+        conn.request("GET", "/hub/models?tool=gemini&live=1", headers=hdr)
+        r2 = conn.getresponse()
+        d2 = json.loads(r2.read().decode("utf-8"))
+        assert r2.status == 200 and d2["ok"] is True and gem.model_live_calls[-1] is True
+
+        # Unknown tool -> 404
+        conn.request("GET", "/hub/models?tool=unknown", headers=hdr)
+        r_unk = conn.getresponse()
+        r_unk.read()
+        assert r_unk.status == 404
+
+        # POST /hub/mode valid & invalid
+        conn.request("POST", "/hub/mode", body=json.dumps({"tool": "gemini", "mode": "chat"}).encode("utf-8"), headers=hdr)
+        rm = conn.getresponse()
+        dm = json.loads(rm.read().decode("utf-8"))
+        assert rm.status == 200 and dm["ok"] is True and dm["mode"] == "chat" and dm["changed"] is True
+
+        conn.request("POST", "/hub/mode", body=json.dumps({"tool": "gemini", "mode": "bogus"}).encode("utf-8"), headers=hdr)
+        rm_bad = conn.getresponse()
+        rm_bad.read()
+        assert rm_bad.status == 409
+
+        # POST /hub/new forwards model & mode
+        conn.request(
+            "POST",
+            "/hub/new",
+            body=json.dumps({"tool": "gemini", "text": "hi", "model": "Alt Model", "mode": "task"}).encode("utf-8"),
+            headers=hdr,
+        )
+        rn = conn.getresponse()
+        dn = json.loads(rn.read().decode("utf-8"))
+        assert rn.status == 200 and dn["ok"] is True
+        assert gem.created_opts == [("Alt Model", "task")]
+        assert dn["selected_model"] == "Alt Model" and dn["mode"] == "task"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gemini_adapter_defaults_task_mode_and_exposes_mode(monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters.gemini import GeminiAdapter
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    calls = {"new": [], "send": []}
+
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_status",
+        lambda ttl=2.0: {
+            "ok": True,
+            "running": True,
+            "hasComposer": True,
+            "windowTitle": "Gemini - 测试会话",
+            "currentModel": "Neon 高，选择模型",
+            "currentMode": "task",
+            "generating": False,
+            "sidebar": [],
+        },
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_read",
+        lambda: {
+            "ok": True,
+            "windowTitle": "Gemini - 测试会话",
+            "currentModel": "Neon 高，选择模型",
+            "currentMode": "task",
+            "generating": False,
+            "messages": [{"role": "assistant", "markdown": "你好"}],
+        },
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_new",
+        lambda mode="task", model="": (
+            calls["new"].append((mode, model)),
+            {"ok": True, "currentMode": mode, "selectedModel": model},
+        )[1],
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_send",
+        lambda text, force_clear=False, images=None: (
+            calls["send"].append(text),
+            {"ok": True, "transport": "gemini_desktop_ax"},
+        )[1],
+    )
+
+    ad = GeminiAdapter()
+    rows = ad.list_sessions(limit=5)
+    assert rows and rows[0]["mode"] == "task"
+
+    detail = ad.read_session("active", limit=10)
+    assert detail["ok"] is True and detail["mode"] == "task" and detail["session"]["mode"] == "task"
+
+    r_def = ad.create_session(text="默认任务模式")
+    assert r_def["ok"] is True and r_def["mode"] == "task"
+    r_chat = ad.create_session(text="切到对话", model="Carbon 高", mode="chat")
+    assert r_chat["ok"] is True and r_chat["mode"] == "chat" and r_chat["selected_model"] == "Carbon 高"
+    assert calls["new"] == [("task", ""), ("chat", "Carbon 高")]
+
+
+def test_gemini_adapter_auto_prepends_task_mentions(monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters import gemini as gemini_mod
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    monkeypatch.setattr(
+        gemini_mod,
+        "load_config",
+        lambda: {"pc_remote": {"gemini_task_mentions": ["@LocalHub", "my-workspace-rules"]}},
+    )
+    sent_texts: list[str] = []
+    cur_mode = {"v": "task"}
+
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_status",
+        lambda ttl=2.0: {"ok": True, "running": True, "hasComposer": True, "windowTitle": "Gemini - 测试", "currentMode": cur_mode["v"]},
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_new",
+        lambda mode="task", model="": {"ok": True, "currentMode": mode, "selectedModel": model},
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_send",
+        lambda text, force_clear=False, images=None: (
+            sent_texts.append(text),
+            {"ok": True, "transport": "gemini_desktop_ax"},
+        )[1],
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "model_list",
+        lambda tool, live=False: {"ok": True, "currentModel": "Neon 高", "currentMode": "task", "models": ["Neon 高"]},
+    )
+
+    ad = gemini_mod.GeminiAdapter()
+    ml = ad.list_models(live=False)
+    assert ml["task_mentions"] == ["@LocalHub", "@my-workspace-rules"]
+
+    # Default task mode prepends missing mentions
+    r1 = ad.create_session(text="打包项目并检查")
+    assert r1["ok"] is True and r1["applied_mentions"] == ["@LocalHub", "@my-workspace-rules"]
+    assert sent_texts[-1] == "@LocalHub @my-workspace-rules 打包项目并检查"
+
+    # Dedup already-present mention (case-insensitive)
+    r2 = ad.create_session(text="请用 @localhub 检查目录")
+    assert r2["applied_mentions"] == ["@my-workspace-rules"]
+    assert sent_texts[-1] == "@my-workspace-rules 请用 @localhub 检查目录"
+
+    # Chat mode does NOT prepend
+    r3 = ad.create_session(text="普通聊天", mode="chat")
+    assert "applied_mentions" not in r3 and sent_texts[-1] == "普通聊天"
+
+    # auto_mentions=False disables prepend even in task mode
+    r4 = ad.create_session(text="不自动加标签", mode="task", auto_mentions=False)
+    assert "applied_mentions" not in r4 and sent_texts[-1] == "不自动加标签"
+
+    # send_message does NOT auto-prepend by default (follow-up turns inherit Task mode & LocalHub)
+    cur_mode["v"] = "task"
+    s1 = ad.send_message("active", "继续执行")
+    assert "applied_mentions" not in s1 and sent_texts[-1] == "继续执行"
+
+    # Explicit auto_mentions=True still works if caller requests it
+    s1_exp = ad.send_message("active", "显式附带", auto_mentions=True)
+    assert s1_exp["applied_mentions"] == ["@LocalHub", "@my-workspace-rules"]
+    assert sent_texts[-1] == "@LocalHub @my-workspace-rules 显式附带"
+
+    cur_mode["v"] = "chat"
+    s2 = ad.send_message("active", "聊聊天气", auto_mentions=True)
+    assert "applied_mentions" not in s2 and sent_texts[-1] == "聊聊天气"
+
+    # read_session preserves collapsible steps even when markdown is empty
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_read",
+        lambda: {
+            "ok": True,
+            "windowTitle": "Gemini - 测试",
+            "currentModel": "Neon 高",
+            "currentMode": "task",
+            "generating": True,
+            "messages": [
+                {"role": "user", "markdown": "开始任务"},
+                {"role": "assistant", "markdown": "", "steps": [{"tool": "Gemini", "summary": "读取文件", "kind": "tool"}]},
+            ],
+        },
+    )
+    det = ad.read_session("active", limit=10)
+    assert det["ok"] is True and len(det["messages"]) == 2
+    assert det["messages"][1]["steps"] == [{"tool": "Gemini", "summary": "读取文件", "kind": "tool"}]
+
+
+def test_incremental_compact_lazy_step_and_long_poll(tmp_path: Path):
+    from daily_pilot.hub.models import compact_messages, slice_messages
+
+    msgs = [
+        {
+            "seq": 1,
+            "role": "assistant",
+            "markdown": "第一条回复",
+            "thinking": "长思考" * 300,
+            "steps": [{"tool": "Bash", "summary": "ls", "kind": "cmd", "detail": "ls -la", "output": "a\nb\nc"}],
+        },
+        {
+            "seq": 2,
+            "role": "user",
+            "markdown": "继续",
+            "steps": [],
+        },
+        {
+            "seq": 3,
+            "role": "assistant",
+            "markdown": "最新回复",
+            "thinking": "当前思考",
+            "steps": [{"tool": "Edit", "summary": "a.py", "kind": "diff", "diff": "+1\n-0"}],
+        },
+    ]
+
+    # compact keeps latest message full and marks historical heavy fields lazy
+    comp = compact_messages(msgs, keep_full_tail=1)
+    assert comp[0]["steps"][0].get("lazy") is True
+    assert "output" not in comp[0]["steps"][0]
+    assert comp[0].get("thinking_lazy") is True
+    assert comp[2]["steps"][0].get("diff") == "+1\n-0"
+
+    # slice_messages supports from_seq (>=), before_seq (<), and after_seq (>)
+    s_from, m_from = slice_messages(msgs, from_seq=2)
+    assert [x["seq"] for x in s_from] == [2, 3] and m_from["incremental"] is True
+    s_bef, m_bef = slice_messages(msgs, before_seq=3, limit=1)
+    assert [x["seq"] for x in s_bef] == [2] and m_bef["has_more"] is True
+
+    # HTTP integration: /hub/step, /hub/prefetch?exclude=&headers_only=1, and /hub/session?wait=2
+    class _RichAdapter(_FakeAdapter):
+        def __init__(self, name: str):
+            super().__init__(name, busy=False)
+            self.data = list(msgs)
+
+        def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0, from_seq: int = 0, before_seq: int = 0):
+            sliced, meta = slice_messages(self.data, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
+            return {
+                "ok": True,
+                "session": {"id": session_id, "title": "Rich", "status": "idle"},
+                "messages": sliced,
+                "status": "idle",
+                "can_send": True,
+                **meta,
+            }
+
+    a_codex = _RichAdapter("codex")
+    a_claude = _RichAdapter("claude")
+    server, svc = create_server(host="127.0.0.1", port=0, token="inc-tok-0123456789abcdef", adapters={"codex": a_codex, "claude": a_claude}, enable_tls=False)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        hdrs = {"X-DailyPilot-Token": "inc-tok-0123456789abcdef"}
+
+        def get(path: str, inm: str = ""):
+            h = dict(hdrs)
+            if inm:
+                h["If-None-Match"] = inm
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=h)
+            try:
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    return r.status, r.headers.get("ETag", ""), json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers.get("ETag", ""), {}
+
+        # Compact session & lazy step/thinking endpoints
+        st, etag, det = get("/hub/session?tool=codex&id=s1&limit=10&compact=1")
+        assert st == 200 and det["compact"] is True
+        assert det["messages"][0]["steps"][0]["lazy"] is True
+
+        st_s, _, step_d = get("/hub/step?tool=codex&id=s1&seq=1&step=0&kind=step")
+        assert st_s == 200 and step_d["output"] == "a\nb\nc" and step_d["detail"] == "ls -la"
+
+        st_t, _, th_d = get("/hub/step?tool=codex&id=s1&seq=1&kind=thinking")
+        assert st_t == 200 and th_d["thinking"] == "长思考" * 300
+
+        # Prefetch exclude + headers_only
+        st_p, _, pre = get("/hub/prefetch?exclude=codex&headers_only=1")
+        assert st_p == 200 and "codex" not in pre["tools"] and pre["tools"]["claude"]["detail"] is None
+
+        # Long-poll returns 304 on no change
+        st_d0, et_d0, _ = get("/hub/session?tool=codex&id=s1&from_seq=3&compact=1")
+        assert st_d0 == 200 and et_d0
+        t0 = time.monotonic()
+        st_lp, _, _ = get("/hub/session?tool=codex&id=s1&from_seq=3&compact=1&wait=1", inm=et_d0)
+        assert st_lp == 304 and (time.monotonic() - t0) >= 0.85
+
+        # Long-poll wakes up fast when new message arrives
+        def _append_soon():
+            time.sleep(0.25)
+            a_codex.data.append({"seq": 4, "role": "user", "markdown": "新消息", "steps": []})
+
+        threading.Thread(target=_append_soon, daemon=True).start()
+        t1 = time.monotonic()
+        st_wake, _, wake = get("/hub/session?tool=codex&id=s1&from_seq=3&compact=1&wait=3", inm=et_d0)
+        assert st_wake == 200 and (time.monotonic() - t1) < 1.5
+        assert [m["seq"] for m in wake["messages"]] == [3, 4]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gemini_stable_updated_ms_allows_304(monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters.gemini import GeminiAdapter
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    monkeypatch.setattr(
+        ax_bridge,
+        "gemini_read",
+        lambda: {
+            "ok": True,
+            "windowTitle": "Gemini - 稳定测试",
+            "currentModel": "Neon",
+            "currentMode": "task",
+            "generating": False,
+            "messages": [{"role": "assistant", "markdown": "你好"}],
+        },
+    )
+    ad = GeminiAdapter()
+    r1 = ad.read_session("active", limit=10)
+    ad._invalidate_read_cache()
+    time.sleep(0.02)
+    r2 = ad.read_session("active", limit=10)
+    assert r1["session"]["updated_ms"] == r2["session"]["updated_ms"]
+
+
+def test_antigravity_orchestrator_model_from_annotation(tmp_path: Path, monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
+
+    base = tmp_path / ".gemini" / "antigravity"
+    cid = "orch-cid-1"
+    (base / "annotations").mkdir(parents=True)
+    (base / "annotations" / f"{cid}.pbtxt").write_text(
+        'title:"日知测试" last_user_view_time:{seconds:1} pinned:true plan_execute:true',
+        encoding="utf-8",
+    )
+    log_dir = base / "brain" / cid / ".system_generated" / "logs"
+    log_dir.mkdir(parents=True)
+    rows = [
+        {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-21T14:00:00Z", "content": "开始规划"},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-21T14:00:05Z", "model": "gemini-4-neon-high", "content": "规划完成"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-12-21T14:00:10Z", "model": "gemini-helium-high", "content": "执行完成"},
+    ]
+    (log_dir / "transcript.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(ax_bridge, "antigravity_status", lambda ttl=4.0: {"ok": True, "activeTitle": "别的窗口", "selectedModel": "Gemini Hydrogen High"})
+    ad = AntigravityAdapter(base_dir=base)
+    res = ad.read_session(cid, limit=10)
+    assert res["ok"] is True
+    assert res["session"]["model"] == "Orchestrator · Neon High"
+    # Tail metadata helper also resolves Orchestrator label for sidebar list
+    prev, model = ad._tail_transcript_meta(cid)
+    assert "执行完成" in prev and model == "Orchestrator · Neon High"
+
+
+def test_gemini_watch_check_normalizes_markdown_baseline_and_claude_sticky_err(tmp_path: Path):
+    import http.client
+    from daily_pilot.hub.adapters.claude import ClaudeAdapter
+
+    # 1. Gemini markdown baseline_prev > 100 chars must NOT false-alert after 5.5s
+    long_md = "**加粗标题** " + ("这是一段很长的中文内容用来测试前缀超过一百字时的归一化比较，" * 5) + "[参考](https://example.com)"
+
+    class _GemFake(_FakeAdapter):
+        def __init__(self):
+            super().__init__("gemini", busy=False)
+
+        def read_session(self, session_id, limit=40, after_seq=0):
+            return {
+                "ok": True,
+                "session": {"id": session_id, "title": "G", "status": STATUS_IDLE},
+                "messages": [{"seq": 1, "role": "user", "markdown": "q"}, {"seq": 2, "role": "assistant", "markdown": long_md}],
+                "status": STATUS_IDLE,
+            }
+
+    server, service = create_server(host="127.0.0.1", port=0, token="secret-token-0123456789", adapters={"gemini": _GemFake()})
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        hdr = {"X-DailyPilot-Token": "secret-token-0123456789", "Content-Type": "application/json"}
+        now_ms = int(time.time() * 1000)
+        conn.request(
+            "POST",
+            "/hub/watch_check",
+            body=json.dumps({
+                "items": [{
+                    "watch_id": "g1", "tool": "gemini", "session_id": "active", "title": "G",
+                    "sent_at_ms": now_ms - 8000, "baseline_seq": 2, "baseline_user_seq": 1,
+                    "baseline_preview": long_md[:100], "saw_running": False,
+                }]
+            }).encode("utf-8"),
+            headers=hdr,
+        )
+        res = json.loads(conn.getresponse().read().decode("utf-8"))["results"][0]
+        assert res["done"] is False
+        conn.close()
+    finally:
+        service.stop_worker()
+        server.shutdown()
+        server.server_close()
+
+    # 2. Claude sticky api_error clears on subsequent user turn
+    ad = ClaudeAdapter()
+    state = {
+        "messages": [], "pending_steps": [], "pending_thinking": [], "step_by_use_id": {},
+        "seq": 0, "model": "sonnet", "title": "", "last_err": "", "pending_ask": False,
+        "pending_tool": False, "last_ts": 0,
+    }
+    chunk = "\n".join([
+        json.dumps({"type": "system", "subtype": "api_error", "timestamp": "2026-12-21T14:00:00Z"}),
+        json.dumps({"type": "user", "timestamp": "2026-12-21T14:01:00Z", "message": {"content": "重试一下"}}),
+    ])
+    ad._apply_chunk(state, chunk)
+    assert state["last_err"] == ""
+
+
+def test_antigravity_expands_truncated_thinking_and_system_msg(tmp_path: Path):
+    from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
+
+    base = tmp_path / ".gemini" / "antigravity"
+    cid = "trunc-cid"
+    log_dir = base / "brain" / cid / ".system_generated" / "logs"
+    log_dir.mkdir(parents=True)
+
+    full_sys = (
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+        "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T14:00:00Z sender=system priority=MESSAGE_PRIORITY_HIGH "
+        "content=这是一条很长的手机消息" + ("内容" * 80) + "\n</SYSTEM_MESSAGE>"
+    )
+    trunc_sys = full_sys[:80]  # missing closing </SYSTEM_MESSAGE>
+    full_th = "long thinking " * 40
+    trunc_th = full_th[:60]
+
+    tr_rows = [
+        {"step_index": 0, "type": "SYSTEM_MESSAGE", "created_at": "2026-12-21T14:00:00Z", "content": trunc_sys, "truncated_fields": ["content"]},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-21T14:00:05Z", "model": "gemini-4-neon-high", "content": "收到", "thinking": trunc_th, "truncated_fields": ["thinking"]},
+    ]
+    full_rows = [
+        {"step_index": 0, "type": "SYSTEM_MESSAGE", "created_at": "2026-12-21T14:00:00Z", "content": full_sys},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-21T14:00:05Z", "model": "gemini-4-neon-high", "content": "收到", "thinking": full_th},
+    ]
+    (log_dir / "transcript.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in tr_rows) + "\n", encoding="utf-8")
+    (log_dir / "transcript_full.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in full_rows) + "\n", encoding="utf-8")
+
+    ad = AntigravityAdapter(base_dir=base)
+    res = ad.read_session(cid, limit=10)
+    assert res["ok"] is True
+    assert len(res["messages"]) == 2
+    assert "这是一条很长的手机消息" in res["messages"][0]["markdown"]
+    assert len(res["messages"][1]["thinking"]) == len(full_th.strip())
+
+
+def test_antigravity_send_uses_desktop_ax_not_agentapi(monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    ad = AntigravityAdapter()
+    monkeypatch.setattr(ad, "discover_daemon", lambda: {"pid": 1, "http_port": 9999, "csrf_token": "tok"})
+    monkeypatch.setattr(ad, "_resolve_session_title", lambda sid, t="": t or "测试对话")
+
+    captured: dict = {}
+
+    def _fake_send(text="", title="", force_clear=False, images=None, steer=False):
+        captured.update({"text": text, "title": title, "force_clear": force_clear, "images": images, "steer": steer})
+        return {"ok": True, "transport": "antigravity_desktop_ax", "steered": steer, "frontmostUnchanged": True}
+
+    def _forbid_subproc(*a, **kw):
+        raise AssertionError("agentapi subprocess must NOT be called on macOS!")
+
+    monkeypatch.setattr(ax_bridge, "antigravity_send", _fake_send)
+    monkeypatch.setattr("subprocess.run", _forbid_subproc)
+
+    res = ad.send_message("cid-123", "正常用户输入", title="", force_clear=True, attachments=["/tmp/pic.jpg"], steer=True)
+    assert res["ok"] is True and res["transport"] == "antigravity_desktop_ax" and res["steered"] is True
+    assert captured == {
+        "text": "正常用户输入",
+        "title": "测试对话",
+        "force_clear": True,
+        "images": ["/tmp/pic.jpg"],
+        "steer": True,
+    }
+

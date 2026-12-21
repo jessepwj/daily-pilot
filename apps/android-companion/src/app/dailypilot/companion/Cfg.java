@@ -13,6 +13,7 @@ import java.util.List;
 /** 规则配置：files/config.json，Mac 用 adb push 改，每次循环重读。缺的字段用默认值。 */
 final class Cfg {
     boolean enabled = false;
+    boolean glassesLowPriority = false;
     String mac = "";                  // 眼镜蓝牙地址；空 = 没配眼镜，整套眼镜拍照不启用（只做录音、定位、通知这些手机侧记录）
     int windowStartMin = 7 * 60;      // 07:00 起拍（和全天录音一起开，本人 2026-10-16 定）
     int windowEndMin = 22 * 60;       // 22:00 止
@@ -76,6 +77,7 @@ final class Cfg {
             JSONObject o = new JSONObject(new String(b, "UTF-8"));
             g.raw = o;
             g.enabled = o.optBoolean("enabled", g.enabled);
+            g.glassesLowPriority = o.optBoolean("glasses_low_priority", g.glassesLowPriority);
             g.mac = o.optString("mac", g.mac);
             g.windowStartMin = hm(o.optString("window_start", "07:00"));
             g.windowEndMin = hm(o.optString("window_end", "22:00"));

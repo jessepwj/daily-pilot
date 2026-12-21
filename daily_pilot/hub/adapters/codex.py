@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     make_step,
+    slice_messages,
 )
 
 _HEARTBEAT_RE = re.compile(r"<heartbeat>.*?</heartbeat>", re.S | re.I)
@@ -154,6 +156,13 @@ def _open_ro(path: Path) -> sqlite3.Connection:
     return con
 
 
+def _cap_codex_steps(steps: list[dict[str, Any]], limit: int = 24) -> list[dict[str, Any]]:
+    if len(steps) <= limit:
+        return steps
+    skipped = len(steps) - limit
+    return [make_step("汇总", f"此前还有 {skipped} 步操作", kind="tool")] + steps[-limit:]
+
+
 class CodexAdapter:
     tool = "codex"
 
@@ -163,6 +172,9 @@ class CodexAdapter:
         else:
             env = os.environ.get("CODEX_HOME", "").strip()
             self.codex_home = Path(env).expanduser() if env else (Path.home() / ".codex")
+        self._cache_lock = threading.Lock()
+        self._read_cache: dict[str, dict[str, Any]] = {}
+        self._has_updated_col_cache: dict[str, bool] = {}
 
     @property
     def state_db(self) -> Path | None:
@@ -190,20 +202,47 @@ class CodexAdapter:
         except sqlite3.Error:
             return {}
 
-    def _latest_turn_status(self, thread_ids: list[str]) -> dict[str, tuple[str, str]]:
+    def _latest_turn_status(self, thread_ids: list[str], con: sqlite3.Connection | None = None) -> dict[str, tuple[str, str]]:
+        if not thread_ids:
+            return {}
         hdb = self.history_db
-        if not hdb or not thread_ids:
+        if con is None and not hdb:
             return {}
         out: dict[str, tuple[str, str]] = {}
+
+        def _query(c: sqlite3.Connection) -> None:
+            if len(thread_ids) == 1:
+                tid = thread_ids[0]
+                row = c.execute(
+                    "SELECT status, error_json FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                if row:
+                    out[tid] = (str(row["status"] or ""), str(row["error_json"] or ""))
+                return
+            ph = ",".join("?" for _ in thread_ids)
+            rows = c.execute(
+                f"""
+                SELECT tt.thread_id, tt.status, tt.error_json
+                FROM thread_turns tt
+                JOIN (
+                    SELECT thread_id, MAX(rollout_ordinal) AS max_ord
+                    FROM thread_turns
+                    WHERE thread_id IN ({ph})
+                    GROUP BY thread_id
+                ) m ON tt.thread_id = m.thread_id AND tt.rollout_ordinal = m.max_ord
+                """,
+                thread_ids,
+            ).fetchall()
+            for r in rows:
+                out[str(r["thread_id"])] = (str(r["status"] or ""), str(r["error_json"] or ""))
+
         try:
-            with contextlib.closing(_open_ro(hdb)) as con:
-                for tid in thread_ids:
-                    row = con.execute(
-                        "SELECT status, error_json FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
-                        (tid,),
-                    ).fetchone()
-                    if row:
-                        out[tid] = (str(row["status"] or ""), str(row["error_json"] or ""))
+            if con is not None:
+                _query(con)
+            elif hdb is not None:
+                with contextlib.closing(_open_ro(hdb)) as owned:
+                    _query(owned)
         except Exception:
             pass
         return out
@@ -305,7 +344,75 @@ class CodexAdapter:
                 break
         return sessions
 
-    def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+    def _apply_codex_row(
+        self,
+        row: sqlite3.Row,
+        messages: list[dict[str, Any]],
+        pending_steps: list[dict[str, Any]],
+        pending_thinking: list[str],
+        seq: int,
+        model: str,
+    ) -> int:
+        itype = str(row["item_type"] or "")
+        ts_ms = int(row["created_at_ms"] or 0)
+        try:
+            obj = json.loads(row["item_json"] or "{}")
+        except json.JSONDecodeError:
+            return seq
+        if itype == "userMessage":
+            txt = _clean_codex_user_text(_extract_item_text(obj))
+            if not txt:
+                return seq
+            if pending_steps or pending_thinking:
+                seq += 1
+                messages.append(
+                    make_message(
+                        seq=seq,
+                        role="assistant",
+                        markdown="",
+                        ts_ms=ts_ms,
+                        steps=_cap_codex_steps(list(pending_steps)),
+                        thinking="\n\n".join(pending_thinking),
+                        model=model,
+                    )
+                )
+                pending_steps.clear()
+                pending_thinking.clear()
+            seq += 1
+            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
+        elif itype == "agentMessage":
+            txt = _extract_item_text(obj).strip()
+            if txt:
+                seq += 1
+                messages.append(
+                    make_message(
+                        seq=seq,
+                        role="assistant",
+                        markdown=txt,
+                        ts_ms=ts_ms,
+                        steps=_cap_codex_steps(list(pending_steps)),
+                        thinking="\n\n".join(pending_thinking),
+                        model=model,
+                    )
+                )
+                pending_steps.clear()
+                pending_thinking.clear()
+        elif itype == "reasoning":
+            th = _extract_reasoning_text(obj)
+            if th:
+                pending_thinking.append(th)
+        elif itype in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"):
+            pending_steps.extend(_codex_steps_from_item(itype, obj))
+        return seq
+
+    def read_session(
+        self,
+        session_id: str,
+        limit: int = 40,
+        after_seq: int = 0,
+        from_seq: int = 0,
+        before_seq: int = 0,
+    ) -> dict[str, Any]:
         hdb = self.history_db
         sdb = self.state_db
         if not hdb:
@@ -341,81 +448,164 @@ class CodexAdapter:
             except Exception:
                 pass
 
-        turn_map = self._latest_turn_status([session_id])
-        t_status, t_err = turn_map.get(session_id, ("", ""))
-        status = STATUS_RUNNING if t_status == "inProgress" else (STATUS_ERROR if (t_status == "failed" or t_err) else STATUS_IDLE)
-
-        items: list[sqlite3.Row] = []
         try:
             with contextlib.closing(_open_ro(hdb)) as con:
-                items = con.execute(
-                    """
-                    SELECT item_type, item_json, created_at_ms
-                    FROM thread_items
-                    WHERE thread_id=?
-                    ORDER BY rollout_ordinal ASC
-                    """,
-                    (session_id,),
-                ).fetchall()
+                turn_map = self._latest_turn_status([session_id], con=con)
+                t_status, t_err = turn_map.get(session_id, ("", ""))
+                status = STATUS_RUNNING if t_status == "inProgress" else (STATUS_ERROR if (t_status == "failed" or t_err) else STATUS_IDLE)
+
+                hdb_key = str(hdb)
+                has_upd_col = self._has_updated_col_cache.get(hdb_key)
+                if has_upd_col is None:
+                    cols = {str(r[1]) for r in con.execute("PRAGMA table_info(thread_items)").fetchall()}
+                    has_upd_col = "updated_at_ordinal" in cols
+                    self._has_updated_col_cache[hdb_key] = has_upd_col
+
+                if has_upd_col:
+                    meta_row = con.execute(
+                        """
+                        SELECT
+                            (SELECT MAX(rollout_ordinal) FROM thread_items WHERE thread_id=?),
+                            (SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?)
+                        """,
+                        (session_id, session_id),
+                    ).fetchone()
+                else:
+                    meta_row = con.execute(
+                        """
+                        SELECT
+                            (SELECT MAX(rollout_ordinal) FROM thread_items WHERE thread_id=?),
+                            (SELECT COUNT(*) FROM thread_items WHERE thread_id=?)
+                        """,
+                        (session_id, session_id),
+                    ).fetchone()
+                max_ord = int(meta_row[0]) if (meta_row and meta_row[0] is not None) else -1
+                max_upd = int(meta_row[1]) if (meta_row and meta_row[1] is not None) else -1
+                upd_expr = "updated_at_ordinal" if has_upd_col else "rollout_ordinal AS updated_at_ordinal"
+
+                with self._cache_lock:
+                    cached = self._read_cache.get(session_id)
+                    if cached and cached["hdb"] == hdb_key and cached["model"] == model and cached["max_ord"] == max_ord and cached["max_upd"] == max_upd:
+                        base_messages = cached["messages"]
+                        pending_steps = cached["pending_steps"]
+                        pending_thinking = cached["pending_thinking"]
+                        seq = cached["seq"]
+                        can_use_inc = True
+                        need_full = False
+                    elif cached and cached["hdb"] == hdb_key and cached["model"] == model and max_ord >= cached["max_ord"] and max_upd > cached["max_upd"]:
+                        base_messages = None
+                        pending_steps = None
+                        pending_thinking = None
+                        seq = 0
+                        can_use_inc = True
+                        need_full = False
+                    else:
+                        base_messages = None
+                        pending_steps = None
+                        pending_thinking = None
+                        seq = 0
+                        can_use_inc = False
+                        need_full = True
+
+                if need_full:
+                    items = con.execute(
+                        f"""
+                        SELECT rollout_ordinal, item_type, item_json, created_at_ms, {upd_expr}
+                        FROM thread_items
+                        WHERE thread_id=?
+                        ORDER BY rollout_ordinal ASC
+                        """,
+                        (session_id,),
+                    ).fetchall()
+                    c_msgs: list[dict[str, Any]] = []
+                    c_steps: list[dict[str, Any]] = []
+                    c_think: list[str] = []
+                    c_seq = 0
+                    for row in items:
+                        c_seq = self._apply_codex_row(row, c_msgs, c_steps, c_think, c_seq, model)
+                    with self._cache_lock:
+                        if len(self._read_cache) >= 12:
+                            self._read_cache.pop(next(iter(self._read_cache)))
+                        self._read_cache[session_id] = {
+                            "hdb": hdb_key,
+                            "model": model,
+                            "max_ord": max_ord,
+                            "max_upd": max_upd,
+                            "messages": c_msgs,
+                            "pending_steps": c_steps,
+                            "pending_thinking": c_think,
+                            "seq": c_seq,
+                        }
+                    base_messages = c_msgs
+                    pending_steps = c_steps
+                    pending_thinking = c_think
+                    seq = c_seq
+                elif can_use_inc and base_messages is None:
+                    prev_max_ord = cached["max_ord"] if cached else -1
+                    prev_max_upd = cached["max_upd"] if cached else -1
+                    if has_upd_col:
+                        delta_rows = con.execute(
+                            """
+                            SELECT rollout_ordinal, item_type, item_json, created_at_ms, updated_at_ordinal
+                            FROM thread_items
+                            WHERE thread_id=? AND (updated_at_ordinal > ? OR rollout_ordinal > ?)
+                            ORDER BY rollout_ordinal ASC
+                            """,
+                            (session_id, prev_max_upd, prev_max_ord),
+                        ).fetchall()
+                    else:
+                        delta_rows = con.execute(
+                            """
+                            SELECT rollout_ordinal, item_type, item_json, created_at_ms, rollout_ordinal AS updated_at_ordinal
+                            FROM thread_items
+                            WHERE thread_id=? AND rollout_ordinal > ?
+                            ORDER BY rollout_ordinal ASC
+                            """,
+                            (session_id, prev_max_ord),
+                        ).fetchall()
+                    in_place_old = any(int(r["rollout_ordinal"]) <= prev_max_ord for r in delta_rows)
+                    if in_place_old:
+                        items = con.execute(
+                            f"""
+                            SELECT rollout_ordinal, item_type, item_json, created_at_ms, {upd_expr}
+                            FROM thread_items
+                            WHERE thread_id=?
+                            ORDER BY rollout_ordinal ASC
+                            """,
+                            (session_id,),
+                        ).fetchall()
+                        c_msgs = []
+                        c_steps = []
+                        c_think = []
+                        c_seq = 0
+                        for row in items:
+                            c_seq = self._apply_codex_row(row, c_msgs, c_steps, c_think, c_seq, model)
+                    else:
+                        c_msgs = list(cached["messages"])
+                        c_steps = list(cached["pending_steps"])
+                        c_think = list(cached["pending_thinking"])
+                        c_seq = int(cached["seq"])
+                        for row in delta_rows:
+                            c_seq = self._apply_codex_row(row, c_msgs, c_steps, c_think, c_seq, model)
+                    with self._cache_lock:
+                        self._read_cache[session_id] = {
+                            "hdb": hdb_key,
+                            "model": model,
+                            "max_ord": max_ord,
+                            "max_upd": max_upd,
+                            "messages": c_msgs,
+                            "pending_steps": c_steps,
+                            "pending_thinking": c_think,
+                            "seq": c_seq,
+                        }
+                    base_messages = c_msgs
+                    pending_steps = c_steps
+                    pending_thinking = c_think
+                    seq = c_seq
         except Exception as exc:
             return {"ok": False, "error": f"读取 Codex 会话失败：{exc}"}
 
-        messages: list[dict[str, Any]] = []
-        pending_steps: list[dict[str, Any]] = []
-        pending_thinking: list[str] = []
-        seq = 0
-        for row in items:
-            itype = str(row["item_type"] or "")
-            ts_ms = int(row["created_at_ms"] or 0)
-            try:
-                obj = json.loads(row["item_json"] or "{}")
-            except json.JSONDecodeError:
-                continue
-            if itype == "userMessage":
-                txt = _clean_codex_user_text(_extract_item_text(obj))
-                if not txt:
-                    continue
-                if pending_steps or pending_thinking:
-                    seq += 1
-                    messages.append(
-                        make_message(
-                            seq=seq,
-                            role="assistant",
-                            markdown="",
-                            ts_ms=ts_ms,
-                            steps=pending_steps,
-                            thinking="\n\n".join(pending_thinking),
-                            model=model,
-                        )
-                    )
-                    pending_steps = []
-                    pending_thinking = []
-                seq += 1
-                messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
-            elif itype == "agentMessage":
-                txt = _extract_item_text(obj).strip()
-                if txt:
-                    seq += 1
-                    messages.append(
-                        make_message(
-                            seq=seq,
-                            role="assistant",
-                            markdown=txt,
-                            ts_ms=ts_ms,
-                            steps=pending_steps,
-                            thinking="\n\n".join(pending_thinking),
-                            model=model,
-                        )
-                    )
-                    pending_steps = []
-                    pending_thinking = []
-            elif itype == "reasoning":
-                th = _extract_reasoning_text(obj)
-                if th:
-                    pending_thinking.append(th)
-            elif itype in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"):
-                pending_steps.extend(_codex_steps_from_item(itype, obj))
-
+        messages = list(base_messages or [])
         if pending_steps or pending_thinking:
             seq += 1
             messages.append(
@@ -424,7 +614,7 @@ class CodexAdapter:
                     role="assistant",
                     markdown="正在执行…" if status == STATUS_RUNNING else "",
                     ts_ms=messages[-1]["ts_ms"] if messages else upd_ms,
-                    steps=pending_steps,
+                    steps=_cap_codex_steps(list(pending_steps)),
                     thinking="\n\n".join(pending_thinking),
                     model=model,
                     status=STATUS_RUNNING if status == STATUS_RUNNING else STATUS_DONE,
@@ -434,13 +624,12 @@ class CodexAdapter:
             seq += 1
             messages.append(make_message(seq=seq, role="error", markdown=t_err[:600], ts_ms=upd_ms, status=STATUS_ERROR))
 
-        ax_st = ax_bridge.codex_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        ax_st = ax_bridge.codex_status(ttl=4.0) if platform.system() == "Darwin" else {}
         can_send = bool(ax_st.get("ok"))
 
-        if after_seq > 0:
-            sliced = [m for m in messages if m["seq"] > after_seq]
-        else:
-            sliced = messages[-limit:] if limit > 0 else messages
+        sliced, meta = slice_messages(
+            messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
+        )
 
         return {
             "ok": True,
@@ -458,10 +647,10 @@ class CodexAdapter:
                 send_mode="desktop_ax",
             ),
             "messages": sliced,
-            "total_messages": len(messages),
             "status": status,
             "can_send": can_send,
             "send_hint": "" if can_send else "请确认 Codex 桌面版已打开",
+            **meta,
         }
 
     def is_busy(self, session_id: str) -> bool:
@@ -495,9 +684,48 @@ class CodexAdapter:
         del session_id, title
         return ax_bridge.codex_stop()
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
-        del title
-        res = ax_bridge.codex_new(text=text, images=attachments)
+    def list_models(self, live: bool = False) -> dict[str, Any]:
+        cur = ""
+        ax_models: list[str] = []
+        if platform.system() == "Darwin":
+            ml = ax_bridge.model_list(self.tool, live=live)
+            if ml.get("ok"):
+                cur = str(ml.get("currentModel") or "").strip()
+                ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
+        seen: set[str] = set()
+        merged: list[str] = []
+        for m in ([cur] if cur else []) + ax_models:
+            if m and m not in seen:
+                seen.add(m)
+                merged.append(m)
+        cache_file = self.codex_home / "models_cache.json"
+        if cache_file.is_file():
+            try:
+                raw = json.loads(cache_file.read_text(encoding="utf-8", errors="replace"))
+                rows = raw.get("models") if isinstance(raw, dict) else raw
+                if isinstance(rows, list):
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        slug = str(item.get("display_name") or item.get("slug") or item.get("id") or "").strip()
+                        if slug and slug not in seen:
+                            seen.add(slug)
+                            merged.append(slug)
+            except Exception:
+                pass
+        return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
+        del title, mode
+        res = ax_bridge.codex_new(text=text, images=attachments, model=model)
         if res.get("ok"):
-            return {"ok": True, "session_id": "", "transport": res.get("transport", "codex_desktop_ax")}
+            out: dict[str, Any] = {
+                "ok": True,
+                "session_id": "",
+                "transport": res.get("transport", "codex_desktop_ax"),
+                "selected_model": str(res.get("selectedModel") or ""),
+            }
+            if res.get("modelWarning"):
+                out["model_warning"] = str(res["modelWarning"])
+            return out
         return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Codex 桌面新聊天失败"}

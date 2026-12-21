@@ -139,3 +139,26 @@ def test_simple_tier_pack_and_publish_continuity(tmp_path: Path, monkeypatch: py
     assert packed2["voice_commands_pending"] == 0
     md2 = Path(packed2["bundle_md"]).read_text(encoding="utf-8")
     assert "本日已处理过的语音关键词片段" in md2
+
+
+def test_natural_idea_triggers_with_fuzzy_off():
+    triggers = ["有个想法", "记一个想法", "记个想法", "有个灵感", "记个灵感"]
+    aliases = ["记下想法", "有个点子"]
+
+    # Exact hits
+    assert VC.match_trigger("我刚才突然有个想法，可以做个小工具", triggers, aliases, fuzzy=False)["match_type"] == "exact"
+    assert VC.match_trigger("记个想法，明天试一下新方案", triggers, aliases, fuzzy=False)["match_type"] == "exact"
+    assert VC.match_trigger("嗯有个灵感关于视频开头", triggers, aliases, fuzzy=False)["match_type"] == "exact"
+    assert VC.match_trigger("记下想法，回头整理成文档", triggers, aliases, fuzzy=False)["match_type"] == "alias"
+
+    # Homophone ASR errors still match with fuzzy=False
+    m_h1 = VC.match_trigger("有个想发回头写下来", triggers, aliases, fuzzy=False)
+    assert m_h1 and m_h1["match_type"] == "homophone" and m_h1["trigger"] == "有个想法"
+    m_h2 = VC.match_trigger("记个想发把界面简化", triggers, aliases, fuzzy=False)
+    assert m_h2 and m_h2["match_type"] == "homophone" and m_h2["trigger"] == "记个想法"
+    m_h3 = VC.match_trigger("油个铃感可以拍成短视频", triggers, aliases, fuzzy=False)
+    assert m_h3 and m_h3["match_type"] == "homophone" and m_h3["trigger"] == "有个灵感"
+
+    # Noisy 1-char-diff casual phrases must NOT match when fuzzy=False
+    for neg in ("我有个办法能省事", "这个看法挺客观", "今天完全没有灵感", "他有个说法不太对"):
+        assert VC.match_trigger(neg, triggers, aliases, fuzzy=False) is None, f"unexpected match for: {neg}"

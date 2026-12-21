@@ -112,8 +112,12 @@ svg{display:block;flex:none}
 
 /* Top App Switcher Bar */
 .topbar{flex:none;display:flex;align-items:center;gap:4px;padding:7px 6px 6px;background:var(--bar);z-index:10}
-.icon-btn{flex:none;width:32px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--ink)}
+.icon-btn{position:relative;flex:none;width:32px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--ink)}
 .icon-btn:active{background:var(--card2)}
+.nav-badge{position:absolute;top:1px;right:0;min-width:15px;height:15px;padding:0 4px;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:9.5px;font-weight:800;line-height:15px;text-align:center;display:none;box-shadow:0 0 0 1.5px var(--bar);pointer-events:none}
+.nav-badge.on{display:inline-block}
+.nav-badge.wait{background:var(--warn);color:#111827}
+.nav-badge.err{background:var(--bad);color:#FFFFFF}
 .app-tabs{flex:1;display:flex;align-items:center;gap:2px;padding:2.5px;border-radius:12px;background:var(--card2);min-width:0;overflow:hidden}
 .atab{flex:1 0 auto;height:32px;border-radius:9px;font-size:11.5px;font-weight:600;color:var(--sub);display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;min-width:0;padding:0 5px;transition:background .15s,color .15s}
 .atab.on{background:var(--card);color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.09)}
@@ -139,6 +143,10 @@ svg{display:block;flex:none}
 .meta-title{font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0;font-size:12.5px}
 html[data-ai="claude"] .meta-title{font-family:var(--serif);font-size:13.5px;letter-spacing:.01em}
 .meta-chip{padding:1.5px 6px;border-radius:6px;background:var(--card2);color:var(--sub);font-size:10.5px;font-weight:600;white-space:nowrap;flex:0 0 auto;max-width:62%;overflow:hidden;text-overflow:ellipsis}
+.meta-mode-btn{padding:1.5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--card2);color:var(--sub);font-size:10.5px;font-weight:700;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;gap:2px}
+.meta-mode-btn.task{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.meta-mode-btn.chat{background:var(--card2);border-color:var(--line);color:var(--sub)}
+.meta-mode-btn:disabled{opacity:.55}
 .meta-r{display:flex;align-items:center;gap:6px;flex:none;font-size:10.5px;color:var(--dim)}
 .meta-r .live-dot{width:6px;height:6px;border-radius:50%;background:var(--dim);display:inline-block}
 .meta-r .live-dot.ok{background:var(--ok)}
@@ -375,6 +383,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .fld input,.fld select,.fld textarea{width:100%;padding:8px 10px;border-radius:9px;background:var(--card);border:1px solid var(--line);font-size:14px;outline:none}
 .fld input,.fld select{height:38px;padding:0 10px}
 .fld-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fld-row{display:flex;align-items:center;gap:7px}
+.fld-row select{flex:1;min-width:0}
+.fld-row .btn{flex:none;height:38px}
+.seg-pills{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:3px;border-radius:10px;background:var(--card2);border:1px solid var(--line)}
+.seg-pill{height:32px;border-radius:7px;font-size:12.5px;font-weight:700;color:var(--sub);display:inline-flex;align-items:center;justify-content:center}
+.seg-pill.on{background:var(--accent);color:var(--accent-ink);box-shadow:0 1px 3px rgba(0,0,0,.10)}
+.chk-row{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:11.5px;color:var(--sub);font-weight:600}
+.chk-row input{width:15px;height:15px;accent-color:var(--accent);flex:none;margin:0}
 .sheet-acts{display:grid;grid-template-columns:1fr 1.3fr;gap:8px;margin-top:11px}
 .host-row{padding:10px;border-radius:10px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
 .host-row b{display:block;font-size:13.5px}
@@ -391,6 +407,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   <div class="topbar">
     <button type="button" class="icon-btn" id="btnSidebar" aria-label="会话列表">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h11"/></svg>
+      <span class="nav-badge" id="sidebarBadge" aria-hidden="true"></span>
     </button>
     <div class="app-tabs" id="appTabs">
       <button type="button" class="atab on" data-ai="claude">
@@ -421,6 +438,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       <span class="meta-title" id="metaTitle">正在连接…</span>
       <span class="meta-chip" id="metaModel" style="display:none"></span>
     </button>
+    <button type="button" class="meta-mode-btn" id="metaMode" style="display:none" aria-label="切换 Gemini 模式"></button>
     <div class="meta-r">
       <span class="live-dot off" id="liveDot"></span>
       <span id="metaLink"></span>
@@ -513,6 +531,24 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   <div class="sheet" role="dialog" aria-modal="true">
     <h3><span id="newModalTitle">新建对话</span><button type="button" class="btn soft sm" id="btnNewCancel">取消</button></h3>
     <div class="fld" id="newTitleWrap" style="display:none"><label>标题（可选）</label><input id="newTitle" placeholder="对话标题"></div>
+    <div class="fld" id="newModeWrap" style="display:none">
+      <label>模式（默认任务模式）</label>
+      <div class="seg-pills" id="newModePills">
+        <button type="button" class="seg-pill on" data-mode="task">任务模式</button>
+        <button type="button" class="seg-pill" data-mode="chat">对话模式</button>
+      </div>
+      <label class="chk-row" id="newAutoMentionsWrap" style="display:none">
+        <input type="checkbox" id="newAutoMentions" checked>
+        <span id="newAutoMentionsLabel">自动附带本地工具标签</span>
+      </label>
+    </div>
+    <div class="fld" id="newModelWrap">
+      <label>模型</label>
+      <div class="fld-row">
+        <select id="newModel"><option value="">跟随电脑当前</option></select>
+        <button type="button" class="btn soft sm" id="btnReloadModels">刷新</button>
+      </div>
+    </div>
     <div class="fld"><label>消息内容</label><textarea id="newPrompt" rows="4" placeholder="会直接在电脑上打开的真实软件里发起新对话…"></textarea></div>
     <div class="sheet-acts">
       <button type="button" class="btn soft" id="btnNewCancel2">取消</button>
@@ -639,7 +675,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var snapTimer = 0;
   var sidebarQuery = '';
   var openKeys = {};
-  var copyStore = [];
+  var copyStore = {};
+  var copyKeyPrefix = '';
+  var copyLocalIdx = 0;
+  var activePollReqId = 0;
+  var deltaEtagCache = {};
+  var hasMoreByKey = {};
   var lastPeekUrl = '';
   var pollTimer = 0;
   var visible = true;
@@ -650,6 +691,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var lastRttMs = 0;
   var loadingMore = false;
   var optimisticByKey = {}; // key: tool + ':' + sid -> [{_optId, markdown, images, ts_ms, state, errText, attLocalIds, isInterrupt}]
+  var sentThumbsBySeq = {}; // key: tool + ':' + sid + ':' + seq -> [dataUrl, ...]
   var optSeq = 1;
   var tmpQSeq = 1;
   var cancelledTmpIds = {};
@@ -668,7 +710,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   function normMatch(s) {
-    return String(s || '').replace(/\s+/g, '').slice(0, 24);
+    return String(s || '').replace(/^\s*\[已附图片\]\s*/g, '').replace(/\s+/g, '').slice(0, 24);
+  }
+  function stashSentThumbs(key, seq, images) {
+    if (!seq || !images || !images.length) return;
+    var sk = key + ':' + seq;
+    sentThumbsBySeq[sk] = images.slice();
+    var ks = Object.keys(sentThumbsBySeq);
+    if (ks.length > 40) {
+      for (var i = 0; i < ks.length - 40; i++) delete sentThumbsBySeq[ks[i]];
+    }
   }
   function getOptList(tool, sid) {
     var k = tool + ':' + sid;
@@ -684,18 +735,51 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (op.state === 'failed') return true;
       if (Date.now() - (op.ts_ms || 0) > 120000) return false;
       var om = normMatch(op.markdown);
-      if (!om) return op.state === 'uploading' || op.state === 'sending';
-      var hit = tailUsers.some(function (u) {
+      var matchedU = null;
+      if (!om) {
+        if (op.state === 'uploading' || op.state === 'sending') return true;
+        for (var j = tailUsers.length - 1; j >= 0; j--) {
+          var uj = tailUsers[j];
+          var txt = String(uj.markdown || '');
+          if (txt.indexOf('[已附图片]') >= 0 && (!uj.ts_ms || Math.abs((uj.ts_ms || 0) - (op.ts_ms || 0)) < 120000)) {
+            matchedU = uj;
+            break;
+          }
+        }
+        if (matchedU && op.images && op.images.length) stashSentThumbs(k, matchedU.seq, op.images);
+        return false;
+      }
+      for (var i = tailUsers.length - 1; i >= 0; i--) {
+        var u = tailUsers[i];
         var um = normMatch(u.markdown);
-        return um && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0);
-      });
-      return !hit;
+        if (um && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)) {
+          matchedU = u;
+          break;
+        }
+      }
+      if (matchedU) {
+        if (op.images && op.images.length) stashSentThumbs(k, matchedU.seq, op.images);
+        return false;
+      }
+      return true;
     });
   }
   function mergeOptimisticMsgs(tool, sid, serverMsgs) {
+    var k = tool + ':' + sid;
     var base = Array.isArray(serverMsgs) ? serverMsgs.slice() : [];
     pruneMatchedOptimistic(tool, sid, base);
-    var opts = optimisticByKey[tool + ':' + sid] || [];
+    for (var i = 0; i < base.length; i++) {
+      var m = base[i];
+      if (m && m.role === 'user' && (!m.images || !m.images.length) && m.seq > 0) {
+        var th = sentThumbsBySeq[k + ':' + m.seq];
+        if (th && th.length) {
+          var copy = Object.assign({}, m);
+          copy.images = th.slice();
+          base[i] = copy;
+        }
+      }
+    }
+    var opts = optimisticByKey[k] || [];
     opts.forEach(function (op) {
       base.push({
         seq: 900000 + (op.ts_ms % 90000),
@@ -743,6 +827,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           if (d && d.tool && d.id && Array.isArray(d.messages)) detailCache[k] = d;
         });
       }
+      if (snap.etags && typeof snap.etags === 'object') {
+        Object.keys(snap.etags).forEach(function (k) { etagCache[k] = snap.etags[k]; });
+      }
+      if (snap.bootstrapEtag && typeof snap.bootstrapEtag === 'object') {
+        Object.keys(snap.bootstrapEtag).forEach(function (k) { bootstrapEtag[k] = snap.bootstrapEtag[k]; });
+      }
     } catch (e) { }
   }
   function safeSliceMd(raw, maxLen) {
@@ -778,30 +868,39 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       can_send: d.can_send !== false, messages: msgs, queued_items: [], desktop_actions: [], desktop_queued: []
     };
   }
-  function saveSnapshotDebounced() {
+  function writeSnapshotNow() {
     clearTimeout(snapTimer);
-    snapTimer = setTimeout(function () {
-      try {
-        var sMap = {};
-        var dMap = {};
-        ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
-          sMap[t] = (sessionsByTool[t] || []).slice(0, 15).map(function (s) {
-            return {
-              id: s.id, tool: t, title: s.title, project: s.project, model: s.model, mode: s.mode,
-              status: s.status, last_preview: String(s.last_preview || '').slice(0, 90),
-              updated_ms: s.updated_ms || 0, pinned: !!s.pinned
-            };
-          });
-          var defId = activeSessionIdByTool[t] || (sMap[t][0] && sMap[t][0].id);
-          var key = defId ? (t + ':' + defId) : '';
-          if (key && detailCache[key]) {
-            var trimmed = trimDetailForSnap(detailCache[key]);
-            if (trimmed) dMap[key] = trimmed;
-          }
+    snapTimer = null;
+    try {
+      var sMap = {};
+      var dMap = {};
+      ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+        sMap[t] = (sessionsByTool[t] || []).slice(0, 15).map(function (s) {
+          return {
+            id: s.id, tool: t, title: s.title, project: s.project, model: s.model, mode: s.mode,
+            status: s.status, last_preview: String(s.last_preview || '').slice(0, 90),
+            updated_ms: s.updated_ms || 0, pinned: !!s.pinned
+          };
         });
-        safeSet('dp_ai_snap_v1', JSON.stringify({ ts: Date.now(), sessions: sMap, details: dMap }));
-      } catch (e) { }
-    }, 600);
+        var defId = activeSessionIdByTool[t] || (sMap[t][0] && sMap[t][0].id);
+        var key = defId ? (t + ':' + defId) : '';
+        if (key && detailCache[key]) {
+          var trimmed = trimDetailForSnap(detailCache[key]);
+          if (trimmed) dMap[key] = trimmed;
+        }
+      });
+      safeSet('dp_ai_snap_v1', JSON.stringify({
+        ts: Date.now(),
+        sessions: sMap,
+        details: dMap,
+        etags: etagCache,
+        bootstrapEtag: bootstrapEtag
+      }));
+    } catch (e) { }
+  }
+  function saveSnapshotDebounced() {
+    if (snapTimer) return;
+    snapTimer = setTimeout(writeSnapshotNow, 5000);
   }
   function pickDefaultRow(tool, rows) {
     if (!rows || !rows.length) return null;
@@ -822,15 +921,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       id: resolvedId,
       title: s.title || (detailCache[key] && detailCache[key].title) || TOOL_LABEL[tool],
       model: s.model || '',
-      mode: s.mode || '',
+      mode: res.mode || s.mode || (s.extra && s.extra.mode) || '',
       status: res.status || s.status || 'idle',
       can_send: res.can_send !== false,
       total_messages: res.total_messages || (res.messages ? res.messages.length : 0),
+      has_more: typeof res.has_more === 'boolean' ? res.has_more : ((res.total_messages || 0) > (res.messages ? res.messages.length : 0)),
       messages: res.messages || [],
       queued_items: filterPendingRemoved(res.queued_items),
       desktop_actions: Array.isArray(res.desktop_actions) ? res.desktop_actions : [],
       desktop_queued: Array.isArray(res.desktop_queued) ? res.desktop_queued : []
     };
+    hasMoreByKey[key] = d.has_more;
     detailCache[key] = d;
     if (res._etag) etagCache[key] = res._etag;
     return d;
@@ -845,11 +946,22 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     try { obj = JSON.parse(jsonStr); } catch (e) { obj = { ok: false, error: '响应解析失败' }; }
     fn(obj);
   };
-  function callHub(method, path, bodyObj) {
+  function cancelActivePoll() {
+    if (activePollReqId > 0) {
+      var rid = activePollReqId;
+      activePollReqId = 0;
+      delete pending[rid];
+      if (HAS && window.DP_PC && window.DP_PC.hubCancel) {
+        try { window.DP_PC.hubCancel(rid); } catch (e) { }
+      }
+    }
+  }
+  function callHub(method, path, bodyObj, onReqId) {
     return new Promise(function (resolve) {
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
       var id = reqSeq++;
       pending[id] = resolve;
+      if (typeof onReqId === 'function') onReqId(id);
       window.DP_PC.hubRequest(id, activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');
     });
   }
@@ -939,9 +1051,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
   function stashCopy(txt) {
-    var i = copyStore.length;
-    copyStore.push(String(txt == null ? '' : txt));
-    return i;
+    var k = copyKeyPrefix ? (copyKeyPrefix + ':' + (copyLocalIdx++)) : ('k' + (copyLocalIdx++));
+    copyStore[k] = String(txt == null ? '' : txt);
+    return k;
   }
   var toastTimer = 0;
   function toast(msg) {
@@ -968,6 +1080,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!ms) return '';
     var d = new Date(ms);
     return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  function fmtGeminiMode(m) {
+    var v = String(m || '').toLowerCase();
+    if (v === 'task') return '任务模式';
+    if (v === 'chat') return '对话模式';
+    return '';
   }
   function shortenModel(raw) {
     var s = String(raw || '').trim();
@@ -1007,23 +1125,40 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       try { window.DP_PC.setActiveSession(tool || activeTool || '', sid || ''); } catch (e) { }
     }
   }
+  function clearSessionEtags(tool, sid) {
+    if (!tool || !sid) return;
+    var k = tool + ':' + sid;
+    delete etagCache[k];
+    delete deltaEtagCache[k];
+    if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) lastEtag = '';
+  }
   function getBaselineAssistant(detail) {
     var bSeq = 0;
+    var bUserSeq = 0;
     var bPrev = '';
     if (detail && Array.isArray(detail.messages)) {
+      var isRun = detail.status === 'running';
       for (var i = detail.messages.length - 1; i >= 0; i--) {
         var m = detail.messages[i];
-        if (m && (m.role === 'assistant' || m.role === 'error')) {
+        if (!m || m._optId) continue;
+        var sq = m.seq && m.seq < 900000 ? Number(m.seq) : 0;
+        if (!bUserSeq && m.role === 'user' && sq > 0) {
+          bUserSeq = sq;
+        }
+        if (!bSeq && (m.role === 'assistant' || m.role === 'error') && sq > 0) {
           var md = String(m.markdown || '').trim();
-          if (md && md !== '正在思考与执行…' && md !== '正在执行…') {
-            bSeq = m.seq && m.seq < 900000 ? m.seq : 0;
-            bPrev = md.replace(/\s+/g, ' ').slice(0, 100);
-            break;
+          var isLivePlaceholder = isRun && (md === '正在思考与执行…' || md === '正在执行…');
+          if (!isLivePlaceholder) {
+            bSeq = sq;
+            if (md && md !== '正在思考与执行…' && md !== '正在执行…') {
+              bPrev = md.replace(/\s+/g, ' ').slice(0, 120);
+            }
           }
         }
+        if (bSeq && bUserSeq) break;
       }
     }
-    return { seq: bSeq, prev: bPrev };
+    return { seq: bSeq, user_seq: bUserSeq, prev: bPrev };
   }
   function watchReply(tool, sid, title, base) {
     if (!HAS || !window.DP_PC.watchSession || !activeHostId || !tool) return;
@@ -1034,6 +1169,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         session_id: sid || '',
         title: title || '',
         baseline_seq: (base && base.seq) || 0,
+        baseline_user_seq: (base && base.user_seq) || 0,
         baseline_preview: (base && base.prev) || ''
       }));
     } catch (e) { }
@@ -1047,7 +1183,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (sid) {
       activeSessionIdByTool[tool] = sid;
       safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
-      delete etagCache[tool + ':' + sid];
+      clearSessionEtags(tool, sid);
       delete bootstrapEtag[tool];
       if (activeTool === tool) {
         selectSession(tool, sid, title || TOOL_LABEL[tool]);
@@ -1060,9 +1196,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   window.dpPcVisible = function (on) {
     visible = !!on;
-    if (!visible) { saveDraft(); clearTimeout(pollTimer); }
-    else { loadLocalState(); applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); schedulePoll(700); }
+    if (!visible) { saveDraft(); writeSnapshotNow(); clearTimeout(pollTimer); cancelActivePoll(); }
+    else { loadLocalState(); applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); if (currentDetail) refreshCurrent(true); schedulePoll(450); }
   };
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') {
+      saveDraft();
+      writeSnapshotNow();
+      clearTimeout(pollTimer);
+      cancelActivePoll();
+    } else if (visible && currentDetail) {
+      schedulePoll(350);
+    }
+  });
   window.dpPcRefresh = function () {
     loadLocalState();
     applyTheme();
@@ -1275,7 +1421,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       if (isTmp) {
         cancelledTmpIds[qid] = true;
-        if (!currentDetail.queued_items.length) unwatchReply(tool, sid);
+        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
         syncSendBtn();
         return;
       }
@@ -1284,10 +1430,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resEdit && resEdit.ok) {
-        if (!currentDetail.queued_items.length) unwatchReply(tool, sid);
+        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
       } else if (resEdit && resEdit.code === 'queue_item_not_found') {
         toast('该消息刚刚已发出');
-        lastEtag = ''; delete etagCache[tool + ':' + sid];
+        clearSessionEtags(tool, sid);
         refreshCurrent(true);
       }
       return;
@@ -1296,7 +1442,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (action === 'cancel') {
       if (isTmp) {
         cancelledTmpIds[qid] = true;
-        if (!currentDetail.queued_items.length) unwatchReply(tool, sid);
+        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
         syncSendBtn();
         return;
       }
@@ -1305,10 +1451,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resCan && resCan.ok) {
-        if (!currentDetail.queued_items.length) unwatchReply(tool, sid);
+        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
       } else if (resCan && resCan.code === 'queue_item_not_found') {
         toast('该消息刚刚已发出');
-        lastEtag = ''; delete etagCache[tool + ':' + sid];
+        clearSessionEtags(tool, sid);
         refreshCurrent(true);
       } else if (targetItem && currentDetail && currentDetail.id === sid) {
         delete pendingRemovedQids[qid];
@@ -1326,7 +1472,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), state: 'sending', errText: '', isInterrupt: true };
         getOptList(tool, sid).push(optObj);
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
-        lastEtag = ''; delete etagCache[tool + ':' + sid];
+        clearSessionEtags(tool, sid);
         stickToBottom = true;
         renderStream(false, false);
       }
@@ -1343,7 +1489,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (optObj) optObj.state = 'sent';
         if (currentDetail && currentDetail.id === sid) {
           currentDetail.status = 'running';
-          lastEtag = ''; delete etagCache[tool + ':' + sid];
+          clearSessionEtags(tool, sid);
           currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
           watchReply(tool, sid, title, getBaselineAssistant(currentDetail));
           renderStream(true, false);
@@ -1379,8 +1525,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
     if (res && res.ok) {
       toast('已执行「' + label + '」');
-      lastEtag = '';
-      delete etagCache[currentDetail.tool + ':' + currentDetail.id];
+      clearSessionEtags(currentDetail.tool, currentDetail.id);
       setTimeout(function () { refreshCurrent(true); }, 650);
     } else {
       toast((res && res.error) || '执行桌面按钮失败');
@@ -1498,7 +1643,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }).join('') + '</div>';
   }
 
-  function renderToolCard(st, key) {
+  function renderToolCard(st, key, msgSeq, stepIdx) {
     var isOpen = !!openKeys[key];
     var icCls = st.is_error ? 'err' : (st.kind === 'cmd' ? 'cmd' : (st.kind === 'diff' ? 'diff' : ''));
     var icSvg = st.kind === 'cmd' ? SVG.cmd : (st.kind === 'diff' ? SVG.diff : (st.kind === 'read' ? SVG.read : (st.kind === 'search' ? SVG.search : SVG.tool)));
@@ -1508,22 +1653,28 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     } else if (typeof st.exit_code === 'number') {
       badge = '<span class="tool-badge' + (st.exit_code !== 0 ? ' del' : '') + '">exit ' + st.exit_code + '</span>';
     }
-    var hasBody = !!(st.detail || st.output || st.diff);
+    var isLazy = !!(st.lazy && !st.detail && !st.output && !st.diff);
+    var hasBody = isLazy || !!(st.detail || st.output || st.diff);
     var body = '';
     if (hasBody) {
       body += '<div class="tool-body">';
-      if (st.diff) {
-        body += '<div class="t-sec" style="padding:4px 0"><div class="t-lbl" style="padding:0 9px"><span>' + esc(st.file_path || 'Diff') + '</span><button type="button" data-copy-idx="' + stashCopy(st.diff) + '">复制</button></div>' + renderDiffHtml(st.diff) + '</div>';
-      }
-      if (st.detail) {
-        body += '<div class="t-sec"><div class="t-lbl"><span>' + (st.kind === 'cmd' ? '命令' : '参数') + '</span><button type="button" data-copy-idx="' + stashCopy(st.detail) + '">复制</button></div>' + esc(st.detail) + '</div>';
-      }
-      if (st.output) {
-        body += '<div class="t-sec t-out"><div class="t-lbl"><span>输出</span><button type="button" data-copy-idx="' + stashCopy(st.output) + '">复制</button></div>' + esc(st.output) + '</div>';
+      if (isLazy) {
+        body += '<div class="t-sec" style="color:var(--sub);font-size:12px">点击展开加载详情…</div>';
+      } else {
+        if (st.diff) {
+          body += '<div class="t-sec" style="padding:4px 0"><div class="t-lbl" style="padding:0 9px"><span>' + esc(st.file_path || 'Diff') + '</span><button type="button" data-copy-idx="' + stashCopy(st.diff) + '">复制</button></div>' + renderDiffHtml(st.diff) + '</div>';
+        }
+        if (st.detail) {
+          body += '<div class="t-sec"><div class="t-lbl"><span>' + (st.kind === 'cmd' ? '命令' : '参数') + '</span><button type="button" data-copy-idx="' + stashCopy(st.detail) + '">复制</button></div>' + esc(st.detail) + '</div>';
+        }
+        if (st.output) {
+          body += '<div class="t-sec t-out"><div class="t-lbl"><span>输出</span><button type="button" data-copy-idx="' + stashCopy(st.output) + '">复制</button></div>' + esc(st.output) + '</div>';
+        }
       }
       body += '</div>';
     }
-    return '<div class="tool-card' + (isOpen ? ' open' : '') + '" data-k="' + esc(key) + '">'
+    var lazyAttr = isLazy ? (' data-lazy="1" data-seq="' + esc(String(msgSeq || '')) + '" data-step="' + esc(String(stepIdx != null ? stepIdx : '')) + '" data-kind="step"') : '';
+    return '<div class="tool-card' + (isOpen ? ' open' : '') + '" data-k="' + esc(key) + '"' + lazyAttr + '>'
       + '<button type="button" class="tool-hd"' + (hasBody ? ' data-toggle="1"' : '') + '>'
       + '<span class="tool-ic ' + icCls + '">' + icSvg + '</span>'
       + '<span class="tool-sum">' + esc(st.summary || st.tool) + '</span>'
@@ -1532,119 +1683,195 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       + '</button>' + body + '</div>';
   }
 
-  function renderStream(silent, keepScrollAnchor) {
-    var stream = document.getElementById('stream');
-    if (!currentDetail) { showSkeleton(); return; }
-    var m = currentDetail;
-    notifyActiveSession(m.tool, m.id);
-    document.getElementById('metaTitle').textContent = m.title || TOOL_LABEL[m.tool];
-    var chipEl = document.getElementById('metaModel');
-    var shortMdl = shortenModel(m.model);
-    var chipTxt = [shortMdl, m.mode].filter(Boolean).join(' · ');
-    if (chipTxt) { chipEl.textContent = chipTxt; chipEl.style.display = 'inline-block'; }
-    else chipEl.style.display = 'none';
-    var dot = document.getElementById('liveDot');
-    dot.className = 'live-dot ' + (m.status === 'running' ? 'run' : (lastLinkLabel ? 'ok' : 'off'));
-    document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
-    syncSendBtn();
+  function messageSig(msg, mi, tool, isLastRunning) {
+    var md = String(msg.markdown || '');
+    var th = String(msg.thinking || '');
+    var steps = msg.steps || [];
+    var sSig = '';
+    for (var i = 0; i < steps.length; i++) {
+      var st = steps[i] || {};
+      sSig += (st.lazy ? 'L' : 'F') + (st.is_error ? 'E' : '') + (st.output ? st.output.length : 0) + (st.diff ? st.diff.length : 0) + ',';
+    }
+    return [
+      msg.seq != null ? msg.seq : ('i' + mi),
+      msg.role || '',
+      tool || '',
+      md.length,
+      md.slice(-40),
+      th.length,
+      msg.thinking_lazy ? 'L' : 'F',
+      steps.length,
+      sSig,
+      msg.images ? msg.images.length : 0,
+      msg._optState || '',
+      msg._optErr || '',
+      msg.tag || '',
+      isLastRunning ? 'R' : ''
+    ].join('|');
+  }
 
-    var msgs = m.messages || [];
-    if (msgs.length === 0) {
-      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || TOOL_LABEL[m.tool]) + '</h2><p>这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。</p></div>';
-      return;
-    }
+  function detailSummarySig(d) {
+    if (!d) return '';
+    var msgs = d.messages || [];
+    var last1 = msgs.length ? messageSig(msgs[msgs.length - 1], msgs.length - 1, d.tool, d.status === 'running') : '';
+    var last2 = msgs.length > 1 ? messageSig(msgs[msgs.length - 2], msgs.length - 2, d.tool, false) : '';
+    var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length; }).join(',');
+    var da = (d.desktop_actions || []).map(function (x) { return x.label || ''; }).join(',');
+    var dq = (d.desktop_queued || []).length;
+    return [d.id, d.status, d.mode, d.model, d.total_messages, msgs.length, last2, last1, qi, da, dq].join('#');
+  }
 
-    if (document.visibilityState !== 'hidden' && m.tool && m.id) {
-      markSessionSeen(m.tool, m.id, m.updated_ms || 0);
+  function buildMessageHtml(msg, mi, m) {
+    var seq = String(msg.seq != null ? msg.seq : mi);
+    var role = msg.role === 'user' ? 'user' : (msg.role === 'error' ? 'error' : 'assistant');
+    var sig = messageSig(msg, mi, m.tool, m.status === 'running' && mi === (m.messages || []).length - 1);
+    copyKeyPrefix = 'm' + seq;
+    copyLocalIdx = 0;
+    var html = '<div class="msg ' + role + '" data-msg-seq="' + esc(seq) + '" data-sig="' + esc(sig) + '">';
+    if (msg.tag) html += '<div class="msg-tag">' + esc(msg.tag) + '</div>';
+    if (role === 'assistant' && m.tool === 'gemini' && msg.markdown) {
+      html += '<div class="a-head">' + SVG.brand.gemini.replace('18', '14').replace('18', '14') + '<span>Gemini</span></div>';
     }
-    var prevScrollH = stream.scrollHeight;
-    var prevScrollT = stream.scrollTop;
-    var prevNearBottom = stickToBottom || (stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120);
-    copyStore = [];
-    var html = '';
-    var total = m.total_messages || msgs.length;
-    if (total > msgs.length && msgs.length < 240) {
-      var remain = total - msgs.length;
-      html += '<div class="load-more-wrap"><button type="button" class="load-more-btn" id="btnLoadMore">'
-        + (loadingMore ? '加载中…' : '↑ 加载更早消息（还有 ' + remain + ' 条）') + '</button></div>';
+    if (msg.thinking) {
+      var tk = 'th:' + seq;
+      var tkOpen = !!openKeys[tk];
+      var tLazy = msg.thinking_lazy ? (' data-lazy="1" data-seq="' + esc(seq) + '" data-kind="thinking"') : '';
+      var tLabel = msg.thinking_lazy ? ('思考过程（展开加载全文）') : '思考过程';
+      html += '<div class="think-card' + (tkOpen ? ' open' : '') + '" data-k="' + esc(tk) + '"' + tLazy + '>'
+        + '<button type="button" class="think-hd" data-toggle="1"><span class="think-hd-l">' + SVG.think + '<span>' + tLabel + '</span></span><span data-chev="1">' + (tkOpen ? SVG.chevU : SVG.chevD) + '</span></button>'
+        + '<div class="think-body">' + esc(msg.thinking) + '</div></div>';
     }
-    msgs.forEach(function (msg, mi) {
-      var seq = String(msg.seq != null ? msg.seq : mi);
-      var role = msg.role === 'user' ? 'user' : (msg.role === 'error' ? 'error' : 'assistant');
-      html += '<div class="msg ' + role + '">';
-      if (msg.tag) html += '<div class="msg-tag">' + esc(msg.tag) + '</div>';
-      if (role === 'assistant' && m.tool === 'gemini' && msg.markdown) {
-        html += '<div class="a-head">' + SVG.brand.gemini.replace('18', '14').replace('18', '14') + '<span>Gemini</span></div>';
-      }
-      if (msg.thinking) {
-        var tk = 'th:' + seq;
-        var tkOpen = !!openKeys[tk];
-        html += '<div class="think-card' + (tkOpen ? ' open' : '') + '" data-k="' + esc(tk) + '">'
-          + '<button type="button" class="think-hd" data-toggle="1"><span class="think-hd-l">' + SVG.think + '<span>思考过程</span></span><span data-chev="1">' + (tkOpen ? SVG.chevU : SVG.chevD) + '</span></button>'
-          + '<div class="think-body">' + esc(msg.thinking) + '</div></div>';
-      }
-      if (msg.steps && msg.steps.length > 0) {
-        html += '<div class="tools-wrap">';
-        if (msg.steps.length <= 3) {
-          msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si); });
-        } else {
-          var gk = 'grp:' + seq;
-          var gOpen = !!openKeys[gk];
-          var diffCnt = 0, addSum = 0, delSum = 0, errCnt = 0;
-          msg.steps.forEach(function (st) {
-            if (st.kind === 'diff') { diffCnt++; addSum += (st.added || 0); delSum += (st.removed || 0); }
-            if (st.is_error) errCnt++;
-          });
-          var summary = '已执行 ' + msg.steps.length + ' 步' + (diffCnt ? (' · 改 ' + diffCnt + ' 文件') : '') + (errCnt ? (' · ' + errCnt + ' 错') : '');
-          var rightBadges = '';
-          if (addSum || delSum) rightBadges += '<span class="tool-badge add">+' + addSum + '</span><span class="tool-badge del">-' + delSum + '</span>';
-          html += '<div class="tool-group' + (gOpen ? ' open' : '') + '" data-k="' + esc(gk) + '">'
-            + '<button type="button" class="tool-group-hd" data-toggle="1">'
-            + '<span class="tg-l">' + SVG.tool + '<span>' + esc(summary) + '</span></span>'
-            + '<span class="tg-r">' + rightBadges + '<span data-chev="1">' + (gOpen ? SVG.chevU : SVG.chevD) + '</span></span></button>'
-            + '<div class="tool-group-items">';
-          msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si); });
-          html += '</div></div>';
-        }
-        html += '</div>';
-      }
-      if (msg.images && msg.images.length > 0) {
-        html += '<div class="msg-imgs">';
-        msg.images.forEach(function (src) {
-          html += '<img class="msg-img" src="' + esc(src) + '" alt="图片" data-msg-img="' + stashCopy(src) + '">';
+    if (msg.steps && msg.steps.length > 0) {
+      html += '<div class="tools-wrap">';
+      if (msg.steps.length <= 3) {
+        msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si, seq, si); });
+      } else {
+        var gk = 'grp:' + seq;
+        var gOpen = !!openKeys[gk];
+        var diffCnt = 0, addSum = 0, delSum = 0, errCnt = 0;
+        msg.steps.forEach(function (st) {
+          if (st.kind === 'diff') { diffCnt++; addSum += (st.added || 0); delSum += (st.removed || 0); }
+          if (st.is_error) errCnt++;
         });
-        html += '</div>';
-      }
-      if (msg.markdown) {
-        if (role === 'user') html += '<div class="u-bub">' + esc(msg.markdown) + '</div>';
-        else if (role === 'error') html += '<div class="err-box">' + esc(msg.markdown) + '</div>';
-        else html += '<div class="a-body">' + renderMd(msg.markdown) + '</div>';
-        if (msg._optState === 'uploading') {
-          html += '<div class="msg-foot"><span class="opt-status">上传图片中…</span></div>';
-        } else if (msg._optState === 'sending') {
-          html += '<div class="msg-foot"><span class="opt-status">' + (msg._optErr ? esc(msg._optErr) : '发送中…') + '</span></div>';
-        } else if (msg._optState === 'failed') {
-          html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button></div>';
-        } else {
-          html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span><button type="button" data-copy-idx="' + stashCopy(msg.markdown) + '">' + SVG.copy + '<span>复制</span></button></div>';
-        }
-      } else if (msg.images && msg.images.length > 0) {
-        if (msg._optState === 'uploading') html += '<div class="msg-foot"><span class="opt-status">上传图片中…</span></div>';
-        else if (msg._optState === 'sending') html += '<div class="msg-foot"><span class="opt-status">发送中…</span></div>';
-        else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">发送失败</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button></div>';
-        else html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span></div>';
+        var summary = '已执行 ' + msg.steps.length + ' 步' + (diffCnt ? (' · 改 ' + diffCnt + ' 文件') : '') + (errCnt ? (' · ' + errCnt + ' 错') : '');
+        var rightBadges = '';
+        if (addSum || delSum) rightBadges += '<span class="tool-badge add">+' + addSum + '</span><span class="tool-badge del">-' + delSum + '</span>';
+        html += '<div class="tool-group' + (gOpen ? ' open' : '') + '" data-k="' + esc(gk) + '">'
+          + '<button type="button" class="tool-group-hd" data-toggle="1">'
+          + '<span class="tg-l">' + SVG.tool + '<span>' + esc(summary) + '</span></span>'
+          + '<span class="tg-r">' + rightBadges + '<span data-chev="1">' + (gOpen ? SVG.chevU : SVG.chevD) + '</span></span></button>'
+          + '<div class="tool-group-items">';
+        msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si, seq, si); });
+        html += '</div></div>';
       }
       html += '</div>';
-    });
-    stream.innerHTML = html;
+    }
+    if (msg.images && msg.images.length > 0) {
+      html += '<div class="msg-imgs">';
+      msg.images.forEach(function (src) {
+        html += '<img class="msg-img" src="' + esc(src) + '" alt="图片" data-msg-img="' + stashCopy(src) + '">';
+      });
+      html += '</div>';
+    }
+    if (msg.markdown) {
+      if (role === 'user') html += '<div class="u-bub">' + esc(msg.markdown) + '</div>';
+      else if (role === 'error') html += '<div class="err-box">' + esc(msg.markdown) + '</div>';
+      else html += '<div class="a-body">' + renderMd(msg.markdown) + '</div>';
+      if (msg._optState === 'uploading') {
+        html += '<div class="msg-foot"><span class="opt-status">上传图片中…</span></div>';
+      } else if (msg._optState === 'sending') {
+        html += '<div class="msg-foot"><span class="opt-status">' + (msg._optErr ? esc(msg._optErr) : '发送中…') + '</span></div>';
+      } else if (msg._optState === 'failed') {
+        html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button></div>';
+      } else {
+        html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span><button type="button" data-copy-idx="' + stashCopy(msg.markdown) + '">' + SVG.copy + '<span>复制</span></button></div>';
+      }
+    } else if (msg.images && msg.images.length > 0) {
+      if (msg._optState === 'uploading') html += '<div class="msg-foot"><span class="opt-status">上传图片中…</span></div>';
+      else if (msg._optState === 'sending') html += '<div class="msg-foot"><span class="opt-status">发送中…</span></div>';
+      else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">发送失败</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button></div>';
+      else html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span></div>';
+    } else if (role === 'assistant' && !msg.markdown && (msg.thinking || msg.thinking_lazy || (msg.steps && msg.steps.length > 0)) && !(m.status === 'running' && mi === (m.messages || []).length - 1)) {
+      html += '<div class="msg-foot"><span class="opt-status">本轮模型未返回正文（仅思考/步骤）</span></div>';
+    }
+    html += '</div>';
+    copyKeyPrefix = '';
+    return html;
+  }
 
-    stream.querySelectorAll('[data-opt-retry]').forEach(function (b) {
-      b.onclick = function () { retryOptimisticMsg(b.getAttribute('data-opt-retry')); };
+  function makeElFromHtml(html) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    return tmp.firstElementChild;
+  }
+
+  function loadLazyDetail(box) {
+    if (!currentDetail || !HAS || box.getAttribute('data-loading') === '1') return;
+    var seqStr = box.getAttribute('data-seq');
+    var kind = box.getAttribute('data-kind') || 'step';
+    var stepStr = box.getAttribute('data-step');
+    var seq = parseInt(seqStr, 10);
+    if (!seq) return;
+    box.setAttribute('data-loading', '1');
+    var url = '/hub/step?tool=' + encodeURIComponent(currentDetail.tool)
+      + '&id=' + encodeURIComponent(currentDetail.id)
+      + '&seq=' + seq
+      + '&kind=' + encodeURIComponent(kind);
+    if (kind === 'step' && stepStr !== '') url += '&step=' + encodeURIComponent(stepStr);
+    callHub('GET', url, null).then(function (r) {
+      box.removeAttribute('data-loading');
+      if (!r || !r.ok || !currentDetail) {
+        if (r && r.error) toast(r.error);
+        return;
+      }
+      var msg = (currentDetail.messages || []).find(function (x) { return Number(x.seq) === seq; });
+      if (!msg) return;
+      if (kind === 'thinking') {
+        msg.thinking = r.thinking || '';
+        msg.thinking_lazy = false;
+        box.removeAttribute('data-lazy');
+        var tb = box.querySelector('.think-body');
+        if (tb) tb.textContent = msg.thinking;
+        var lbl = box.querySelector('.think-hd-l span');
+        if (lbl) lbl.textContent = '思考过程';
+      } else {
+        var idx = parseInt(stepStr, 10);
+        if (msg.steps && msg.steps[idx]) {
+          var st = msg.steps[idx];
+          ['detail', 'output', 'diff', 'file_path', 'added', 'removed', 'exit_code', 'is_error'].forEach(function (k) {
+            if (r[k] !== undefined) st[k] = r[k];
+          });
+          st.lazy = false;
+          copyKeyPrefix = 'm' + seq + ':s' + idx;
+          copyLocalIdx = 0;
+          var nextEl = makeElFromHtml(renderToolCard(st, box.getAttribute('data-k') || ('st:' + seq + ':' + idx), seq, idx));
+          copyKeyPrefix = '';
+          if (nextEl && box.parentNode) box.parentNode.replaceChild(nextEl, box);
+        }
+      }
+      // Keep parent message data-sig in sync so next poll doesn't overwrite lazily-loaded content
+      var msgEl = document.querySelector('#stream .msg[data-msg-seq="' + seq + '"]');
+      if (msgEl) {
+        var mi = (currentDetail.messages || []).indexOf(msg);
+        msgEl.setAttribute('data-sig', messageSig(msg, mi, currentDetail.tool, currentDetail.status === 'running' && mi === (currentDetail.messages || []).length - 1));
+      }
     });
-    stream.querySelectorAll('[data-opt-edit]').forEach(function (b) {
-      b.onclick = function () {
+  }
+
+  function bindStreamDelegationOnce() {
+    var stream = document.getElementById('stream');
+    if (!stream || stream.getAttribute('data-delegated') === '1') return;
+    stream.setAttribute('data-delegated', '1');
+    stream.addEventListener('click', function (ev) {
+      var target = ev.target;
+      if (!target || !target.closest) return;
+      if (target.closest('#btnLoadMore')) { loadEarlier(); return; }
+      var rb = target.closest('[data-opt-retry]');
+      if (rb) { retryOptimisticMsg(rb.getAttribute('data-opt-retry')); return; }
+      var eb = target.closest('[data-opt-edit]');
+      if (eb) {
         if (!currentDetail) return;
-        var oid = b.getAttribute('data-opt-edit');
+        var oid = eb.getAttribute('data-opt-edit');
         var list = getOptList(currentDetail.tool, currentDetail.id);
         var hit = list.find(function (x) { return x._optId === oid; });
         if (hit) {
@@ -1655,33 +1882,155 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           currentDetail.messages = currentDetail.messages.filter(function (x) { return x._optId !== oid; });
           renderStream(true, false);
         }
-      };
-    });
-
-    var lm = document.getElementById('btnLoadMore');
-    if (lm) lm.onclick = loadEarlier;
-    stream.querySelectorAll('[data-toggle="1"]').forEach(function (btn) {
-      btn.onclick = function () {
-        var box = btn.parentElement;
+        return;
+      }
+      var cb = target.closest('[data-copy-idx]');
+      if (cb) {
+        var t = copyStore[cb.getAttribute('data-copy-idx')];
+        if (t != null) copyText(t);
+        return;
+      }
+      var im = target.closest('[data-msg-img]');
+      if (im) {
+        var src = copyStore[im.getAttribute('data-msg-img')];
+        if (src) openAnyImg(src);
+        return;
+      }
+      var tg = target.closest('[data-toggle="1"]');
+      if (tg) {
+        var box = tg.parentElement;
         var k = box.getAttribute('data-k');
         var isOpen = box.classList.toggle('open');
         if (isOpen) openKeys[k] = true; else delete openKeys[k];
-        var chev = btn.querySelector('[data-chev="1"]');
+        var chev = tg.querySelector('[data-chev="1"]');
         if (chev) chev.innerHTML = isOpen ? SVG.chevU : SVG.chevD;
-      };
+        if (isOpen && box.getAttribute('data-lazy') === '1') loadLazyDetail(box);
+      }
     });
-    stream.querySelectorAll('[data-copy-idx]').forEach(function (b) {
-      b.onclick = function () {
-        var t = copyStore[+b.getAttribute('data-copy-idx')];
-        if (t != null) copyText(t);
-      };
-    });
-    stream.querySelectorAll('[data-msg-img]').forEach(function (im) {
-      im.onclick = function () {
-        var src = copyStore[+im.getAttribute('data-msg-img')];
-        if (src) openAnyImg(src);
-      };
-    });
+  }
+
+  function renderStream(silent, keepScrollAnchor) {
+    bindStreamDelegationOnce();
+    var stream = document.getElementById('stream');
+    if (!currentDetail) { showSkeleton(); return; }
+    var m = currentDetail;
+    notifyActiveSession(m.tool, m.id);
+    document.getElementById('metaTitle').textContent = m.title || TOOL_LABEL[m.tool];
+    var chipEl = document.getElementById('metaModel');
+    var modeEl = document.getElementById('metaMode');
+    var shortMdl = shortenModel(m.model);
+    if (m.tool === 'gemini') {
+      if (shortMdl) { chipEl.textContent = shortMdl; chipEl.style.display = 'inline-block'; }
+      else chipEl.style.display = 'none';
+      if (modeEl) {
+        var gm = String(m.mode || '').toLowerCase();
+        var gmLabel = fmtGeminiMode(gm);
+        if (gmLabel) {
+          modeEl.textContent = gmLabel + ' ⇄';
+          modeEl.setAttribute('data-mode', gm);
+          modeEl.className = 'meta-mode-btn ' + (gm === 'task' ? 'task' : 'chat');
+          modeEl.style.display = 'inline-flex';
+        } else {
+          modeEl.style.display = 'none';
+        }
+      }
+    } else {
+      if (modeEl) modeEl.style.display = 'none';
+      var chipTxt = [shortMdl, m.mode].filter(Boolean).join(' · ');
+      if (chipTxt) { chipEl.textContent = chipTxt; chipEl.style.display = 'inline-block'; }
+      else chipEl.style.display = 'none';
+    }
+    var dot = document.getElementById('liveDot');
+    dot.className = 'live-dot ' + (m.status === 'running' ? 'run' : (lastLinkLabel ? 'ok' : 'off'));
+    document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+    syncSendBtn();
+
+    var msgs = m.messages || [];
+    var sessionKey = m.tool + ':' + m.id;
+    if (msgs.length === 0) {
+      stream.setAttribute('data-session-key', '');
+      copyStore = {};
+      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || TOOL_LABEL[m.tool]) + '</h2><p>这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。</p></div>';
+      return;
+    }
+
+    if (document.visibilityState !== 'hidden' && m.tool && m.id) {
+      markSessionSeen(m.tool, m.id, m.updated_ms || 0);
+    }
+    var prevScrollH = stream.scrollHeight;
+    var prevScrollT = stream.scrollTop;
+    var prevNearBottom = stickToBottom || (stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120);
+
+    var serverCount = 0;
+    for (var ci = 0; ci < msgs.length; ci++) { if (!msgs[ci]._optId) serverCount++; }
+    var total = m.total_messages || serverCount;
+    var hasMore = (typeof m.has_more === 'boolean') ? m.has_more : (total > serverCount);
+    var remain = Math.max(0, total - serverCount);
+    var loadMoreHtml = hasMore
+      ? ('<div class="load-more-wrap" id="loadMoreWrap"><button type="button" class="load-more-btn" id="btnLoadMore">'
+        + (loadingMore ? '加载中…' : ('↑ 加载更早消息' + (remain > 0 ? ('（还有 ' + remain + ' 条）') : ''))) + '</button></div>')
+      : '';
+
+    var canPatch = stream.getAttribute('data-session-key') === sessionKey && !stream.querySelector('.skel-wrap, .center-state');
+    if (!canPatch) {
+      copyStore = {};
+      stream.setAttribute('data-session-key', sessionKey);
+      var allHtml = loadMoreHtml;
+      for (var fi = 0; fi < msgs.length; fi++) allHtml += buildMessageHtml(msgs[fi], fi, m);
+      stream.innerHTML = allHtml;
+    } else {
+      var lmWrap = document.getElementById('loadMoreWrap');
+      if (loadMoreHtml) {
+        var newLm = makeElFromHtml(loadMoreHtml);
+        if (lmWrap) {
+          if (lmWrap.innerHTML !== newLm.innerHTML) lmWrap.innerHTML = newLm.innerHTML;
+        } else {
+          stream.insertBefore(newLm, stream.firstChild);
+        }
+      } else if (lmWrap) {
+        lmWrap.parentNode.removeChild(lmWrap);
+      }
+
+      var existing = {};
+      var oldNodes = stream.querySelectorAll('.msg[data-msg-seq]');
+      for (var oi = 0; oi < oldNodes.length; oi++) {
+        existing[oldNodes[oi].getAttribute('data-msg-seq')] = oldNodes[oi];
+      }
+      var keepSeqs = {};
+      var cursor = document.getElementById('loadMoreWrap');
+      cursor = cursor ? cursor.nextElementSibling : stream.firstElementChild;
+
+      for (var mi = 0; mi < msgs.length; mi++) {
+        var msg = msgs[mi];
+        var seqStr = String(msg.seq != null ? msg.seq : mi);
+        var sig = messageSig(msg, mi, m.tool, m.status === 'running' && mi === msgs.length - 1);
+        keepSeqs[seqStr] = true;
+        var el = existing[seqStr];
+        if (el) {
+          if (el.getAttribute('data-sig') !== sig) {
+            var repl = makeElFromHtml(buildMessageHtml(msg, mi, m));
+            if (el === cursor) cursor = el.nextElementSibling;
+            el.parentNode.replaceChild(repl, el);
+            el = repl;
+          }
+          if (el !== cursor) {
+            stream.insertBefore(el, cursor || null);
+          } else {
+            cursor = el.nextElementSibling;
+          }
+        } else {
+          var fresh = makeElFromHtml(buildMessageHtml(msg, mi, m));
+          stream.insertBefore(fresh, cursor || null);
+        }
+      }
+      for (var k in existing) {
+        if (Object.prototype.hasOwnProperty.call(existing, k) && !keepSeqs[k]) {
+          var rem = existing[k];
+          if (rem.parentNode) rem.parentNode.removeChild(rem);
+        }
+      }
+    }
+
     if (keepScrollAnchor) {
       stream.scrollTop = Math.max(0, stream.scrollHeight - prevScrollH + prevScrollT);
       syncToBottomBtn();
@@ -1758,15 +2107,146 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (s.status === 'running') return '<span class="si run" title="正在工作">' + SVG.stRun + '</span>';
     if (s.status === 'waiting_user') return '<span class="si wait" title="等你确认">' + SVG.stWait + '</span>';
     if (s.status === 'error') return '<span class="si err" title="出错">' + SVG.stErr + '</span>';
-    if (isSessionUnread(tool, s)) return '<span class="si unread" title="有新回复未看"><i></i></span>';
-    if (s.status === 'done') return '<span class="si done" title="已结束（已看）">' + SVG.stDone + '</span>';
+    if (hasRecentAlert(tool, s.id)) return '<span class="si unread" title="刚刚完成"><i></i></span>';
+    if (s.status === 'done') return '<span class="si done" title="已结束">' + SVG.stDone + '</span>';
     return '<span class="si idle" title="空闲"><i></i></span>';
+  }
+
+  var ALERT_TTL_MS = 5 * 60 * 1000;
+  var recentAlertsByKey = {};
+  var alertExpiryTimer = null;
+
+  function pruneExpiredAlerts() {
+    var now = Date.now();
+    var nextAt = 0;
+    var removed = false;
+    Object.keys(recentAlertsByKey).forEach(function (k) {
+      var a = recentAlertsByKey[k];
+      if (!a || a.expiresAt <= now) {
+        delete recentAlertsByKey[k];
+        removed = true;
+      } else if (!nextAt || a.expiresAt < nextAt) {
+        nextAt = a.expiresAt;
+      }
+    });
+    if (alertExpiryTimer) {
+      clearTimeout(alertExpiryTimer);
+      alertExpiryTimer = null;
+    }
+    if (nextAt > 0) {
+      alertExpiryTimer = setTimeout(function () {
+        alertExpiryTimer = null;
+        pruneExpiredAlerts();
+        syncSidebarBadge();
+        updateTabDotsFromStatus(summarizeLocalToolStatuses());
+        if (document.getElementById('leftMask').classList.contains('on')) renderSidebar();
+      }, Math.max(500, nextAt - now + 80));
+    }
+    return removed;
+  }
+
+  function recordRecentAlert(tool, s, kind) {
+    if (!tool || !s || !s.id) return false;
+    if (currentDetail && currentDetail.tool === tool && currentDetail.id === s.id) return false;
+    var k = tool + ':' + s.id;
+    recentAlertsByKey[k] = {
+      tool: tool,
+      id: s.id,
+      title: String(s.title || '会话'),
+      kind: kind || 'done',
+      expiresAt: Date.now() + ALERT_TTL_MS
+    };
+    pruneExpiredAlerts();
+    return true;
+  }
+
+  function clearAlertsForTool(tool) {
+    var changed = false;
+    Object.keys(recentAlertsByKey).forEach(function (k) {
+      if (recentAlertsByKey[k] && recentAlertsByKey[k].tool === tool) {
+        delete recentAlertsByKey[k];
+        changed = true;
+      }
+    });
+    if (changed) {
+      pruneExpiredAlerts();
+      syncSidebarBadge();
+      updateTabDotsFromStatus(summarizeLocalToolStatuses());
+    }
+  }
+
+  function clearAlertForSession(tool, sid) {
+    var k = tool + ':' + sid;
+    if (recentAlertsByKey[k]) {
+      delete recentAlertsByKey[k];
+      pruneExpiredAlerts();
+      syncSidebarBadge();
+      updateTabDotsFromStatus(summarizeLocalToolStatuses());
+    }
+  }
+
+  function hasRecentAlert(tool, sid) {
+    pruneExpiredAlerts();
+    var a = recentAlertsByKey[tool + ':' + sid];
+    return !!(a && a.expiresAt > Date.now());
+  }
+
+  function isSessionAttentionOrUnread(tool, s) {
+    if (!s || s.status === 'running') return '';
+    if (currentDetail && currentDetail.tool === tool && currentDetail.id === s.id) return '';
+    pruneExpiredAlerts();
+    var a = recentAlertsByKey[tool + ':' + s.id];
+    if (!a || a.expiresAt <= Date.now()) return '';
+    return a.kind || 'done';
+  }
+
+  function syncSidebarBadge() {
+    var el = document.getElementById('sidebarBadge');
+    if (!el) return;
+    pruneExpiredAlerts();
+    var count = 0;
+    var hasErr = false;
+    var hasWait = false;
+    Object.keys(recentAlertsByKey).forEach(function (k) {
+      var a = recentAlertsByKey[k];
+      if (!a || a.tool !== activeTool) return;
+      if (currentDetail && currentDetail.tool === a.tool && currentDetail.id === a.id) return;
+      count++;
+      if (a.kind === 'err') hasErr = true;
+      else if (a.kind === 'wait') hasWait = true;
+    });
+    if (count > 0) {
+      el.textContent = count > 9 ? '9+' : String(count);
+      el.className = 'nav-badge on' + (hasErr ? ' err' : (hasWait ? ' wait' : ''));
+      el.setAttribute('title', count + ' 个其他会话刚刚结束或待处理（5 分钟内自动消失）');
+    } else {
+      el.textContent = '';
+      el.className = 'nav-badge';
+    }
+  }
+
+  function summarizeLocalToolStatuses() {
+    var out = {};
+    ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+      var list = sessionsByTool[t] || [];
+      var st = 'idle';
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (!s) continue;
+        if (s.status === 'running') { st = 'running'; break; }
+        if (s.status === 'error') st = 'error';
+        else if (s.status === 'waiting_user' && st !== 'error') st = 'waiting_user';
+      }
+      out[t] = st;
+    });
+    return out;
   }
 
   function renderSidebar() {
     var box = document.getElementById('ldList');
     var list = sessionsByTool[activeTool] || [];
     seedSeenIfNeeded(activeTool, list);
+    syncSidebarBadge();
     var q = sidebarQuery.trim().toLowerCase();
     if (q) {
       list = list.filter(function (s) {
@@ -1793,7 +2273,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var h = '<div class="proj-hd"><span style="display:inline-flex;align-items:center;gap:4px">' + (isPin ? SVG.pin : '') + esc(label) + '</span><span>' + items.length + '</span></div>';
       items.forEach(function (s) {
         var on = currentDetail && currentDetail.tool === activeTool && currentDetail.id === s.id;
-        var unread = isSessionUnread(activeTool, s);
+        var unread = hasRecentAlert(activeTool, s.id);
         h += '<button type="button" class="s-item' + (on ? ' on' : '') + (unread ? ' unread' : '') + '" data-sid="' + esc(s.id) + '" data-stitle="' + esc(s.title) + '">'
           + '<div class="s-item-t">' + statusIconHtml(activeTool, s)
           + '<b>' + esc(s.title) + '</b><span class="tm">' + esc(ago(s.updated_ms)) + '</span></div>'
@@ -1818,9 +2298,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   function toolHasUnread(tool) {
-    var list = sessionsByTool[tool] || [];
-    for (var i = 0; i < list.length; i++) {
-      if (isSessionUnread(tool, list[i])) return true;
+    pruneExpiredAlerts();
+    var keys = Object.keys(recentAlertsByKey);
+    for (var i = 0; i < keys.length; i++) {
+      var a = recentAlertsByKey[keys[i]];
+      if (a && a.tool === tool && a.expiresAt > Date.now()) return true;
     }
     return false;
   }
@@ -1842,7 +2324,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function runPrefetchOnce() {
     if (prefetchedOnce || !HAS || !activeHostId) return;
     prefetchedOnce = true;
-    callHub('GET', '/hub/prefetch?limit=12', null).then(function (r) {
+    var pUrl = '/hub/prefetch?limit=10&exclude=' + encodeURIComponent(activeTool || '');
+    if (lastLinkLabel === 'Tailscale') pUrl += '&headers_only=1';
+    callHub('GET', pUrl, null).then(function (r) {
       if (!r || !r.ok || !r.tools) return;
       if (r.tools_status) updateTabDotsFromStatus(r.tools_status);
       Object.keys(r.tools).forEach(function (t) {
@@ -1860,17 +2344,71 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         }
       });
       if (document.getElementById('leftMask').classList.contains('on')) renderSidebar();
+      else syncSidebarBadge();
       saveSnapshotDebounced();
+    });
+  }
+
+  var sessionsEtagByTool = {};
+  var lastSessionsPollAt = 0;
+  var prevSessionStatusByKey = {};
+
+  function trackSessionsAndNotify(tool, rows) {
+    if (!Array.isArray(rows)) return;
+    seedSeenIfNeeded(tool, rows);
+    var finishedNow = null;
+    rows.forEach(function (s) {
+      if (!s || !s.id) return;
+      var k = tool + ':' + s.id;
+      var prevSt = prevSessionStatusByKey[k];
+      var curSt = String(s.status || 'idle');
+      var isCurrent = currentDetail && currentDetail.tool === tool && currentDetail.id === s.id;
+      if (!isCurrent && prevSt === 'running' && curSt !== 'running') {
+        var kind = curSt === 'waiting_user' ? 'wait' : (curSt === 'error' ? 'err' : 'done');
+        if (recordRecentAlert(tool, s, kind)) {
+          finishedNow = { title: String(s.title || '会话'), status: curSt };
+        }
+      }
+      prevSessionStatusByKey[k] = curSt;
+    });
+    sessionsByTool[tool] = rows;
+    if (tool === activeTool) {
+      syncSidebarBadge();
+      if (document.getElementById('leftMask').classList.contains('on')) renderSidebar();
+    }
+    updateTabDotsFromStatus(summarizeLocalToolStatuses());
+    if (finishedNow && tool === activeTool) {
+      var label = finishedNow.status === 'waiting_user' ? '等你确认' : (finishedNow.status === 'error' ? '执行出错' : '已完成');
+      toast('「' + finishedNow.title.slice(0, 14) + '」' + label + '，点左上角切换');
+    }
+  }
+
+  function pollOtherSessionsIfDue() {
+    if (!visible || !HAS || !activeHostId || !activeTool) return;
+    var now = Date.now();
+    if (now - lastSessionsPollAt < 9500) return;
+    lastSessionsPollAt = now;
+    var t = activeTool;
+    var url = '/hub/sessions?tool=' + encodeURIComponent(t) + '&limit=35';
+    if (sessionsEtagByTool[t]) url += '&_inm=' + encodeURIComponent(sessionsEtagByTool[t]);
+    callHub('GET', url, null).then(function (r) {
+      if (!r || !r.ok) return;
+      if (r._etag) sessionsEtagByTool[t] = r._etag;
+      if (!r.not_modified && Array.isArray(r.sessions)) {
+        trackSessionsAndNotify(t, r.sessions);
+      }
     });
   }
 
   async function switchApp(tool) {
     saveDraft();
+    cancelActivePoll();
     activeTool = tool;
     safeSet('dp_ai_tool', tool);
     openKeys = {};
     stickToBottom = true;
     msgLimit = 18;
+    syncSidebarBadge();
     sidebarQuery = '';
     var sInp = document.getElementById('ldSearch');
     var sClr = document.getElementById('ldSearchClr');
@@ -1917,6 +2455,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       lastEtag = '';
       document.getElementById('metaTitle').textContent = '加载 ' + TOOL_LABEL[tool] + '…';
       document.getElementById('metaModel').style.display = 'none';
+      document.getElementById('metaMode').style.display = 'none';
       if (cachedRows.length) renderSidebar();
       var guessId = activeSessionIdByTool[tool] || (cachedTarget ? cachedTarget.id : '');
       if (guessId) restoreDraft(tool, guessId);
@@ -1926,7 +2465,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     // Single round-trip bootstrap replaces sequential /hub/sessions -> /hub/session
     var bUrl = '/hub/bootstrap?tool=' + encodeURIComponent(tool)
       + (cachedTarget ? ('&id=' + encodeURIComponent(cachedTarget.id)) : '')
-      + '&limit=' + msgLimit;
+      + '&limit=' + msgLimit + '&compact=1';
     if (hadCache && bootstrapEtag[tool]) bUrl += '&_inm=' + encodeURIComponent(bootstrapEtag[tool]);
 
     var bRes = await callHub('GET', bUrl, null);
@@ -1941,7 +2480,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       lastLinkLabel = bRes._link || lastLinkLabel;
       lastRttMs = bRes._rtt_ms || lastRttMs;
       if (!bRes.not_modified) {
-        if (Array.isArray(bRes.sessions)) sessionsByTool[tool] = bRes.sessions;
+        if (Array.isArray(bRes.sessions)) {
+          bRes.sessions.forEach(function (sr) {
+            if (sr && sr.id) prevSessionStatusByKey[tool + ':' + sr.id] = String(sr.status || 'idle');
+          });
+          sessionsByTool[tool] = bRes.sessions;
+          seedSeenIfNeeded(tool, bRes.sessions);
+        }
         if (bRes.tools_status) updateTabDotsFromStatus(bRes.tools_status);
         var updatedDetail = (bRes.detail && bRes.detail.ok && bRes.active_id)
           ? cacheDetailPayload(tool, bRes.active_id, bRes.detail)
@@ -1951,14 +2496,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           renderSidebar();
           if (updatedDetail) {
             updatedDetail.messages = mergeOptimisticMsgs(tool, updatedDetail.id, updatedDetail.messages);
-            var changed = !hadCache || !currentDetail || currentDetail.id !== updatedDetail.id
-              || updatedDetail.status !== currentDetail.status
-              || JSON.stringify(updatedDetail.messages) !== JSON.stringify(currentDetail.messages)
-              || JSON.stringify(updatedDetail.queued_items) !== JSON.stringify(currentDetail.queued_items)
-              || JSON.stringify(updatedDetail.desktop_actions) !== JSON.stringify(currentDetail.desktop_actions);
+            var changed = !hadCache || !currentDetail || detailSummarySig(updatedDetail) !== detailSummarySig(currentDetail);
             currentDetail = updatedDetail;
             activeSessionIdByTool[tool] = updatedDetail.id;
             safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
+            markSessionSeen(tool, updatedDetail.id, Date.now());
+            syncSidebarBadge();
             lastEtag = etagCache[tool + ':' + updatedDetail.id] || '';
             if (!hadCache) restoreDraft(tool, updatedDetail.id);
             if (changed) renderStream(hadCache, false);
@@ -2000,12 +2543,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   async function selectSession(tool, sid, title) {
     saveDraft();
+    cancelActivePoll();
     var myEpoch = ++loadEpoch;
     activeSessionIdByTool[tool] = sid;
     safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
     openKeys = {};
     stickToBottom = true;
     msgLimit = 18;
+    clearAlertForSession(tool, sid);
     var key = tool + ':' + sid;
     var cached = detailCache[key];
     if (cached) {
@@ -2028,48 +2573,139 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
   }
 
+  function mergeIncomingMessages(existing, incoming, isIncremental) {
+    var base = (existing || []).filter(function (x) { return !x._optId; });
+    if (!isIncremental) return incoming || [];
+    var bySeq = {};
+    var order = [];
+    for (var i = 0; i < base.length; i++) {
+      var s0 = Number(base[i].seq || 0);
+      if (s0 > 0) { bySeq[s0] = base[i]; order.push(s0); }
+    }
+    for (var j = 0; j < (incoming || []).length; j++) {
+      var nm = incoming[j];
+      var s1 = Number(nm.seq || 0);
+      if (s1 <= 0) continue;
+      if (bySeq[s1]) {
+        var oldM = bySeq[s1];
+        if (nm.thinking_lazy && oldM.thinking && !oldM.thinking_lazy) {
+          nm.thinking = oldM.thinking;
+          nm.thinking_lazy = false;
+        }
+        if (Array.isArray(nm.steps) && Array.isArray(oldM.steps)) {
+          for (var si = 0; si < nm.steps.length && si < oldM.steps.length; si++) {
+            if (nm.steps[si].lazy && !oldM.steps[si].lazy && (oldM.steps[si].detail || oldM.steps[si].output || oldM.steps[si].diff)) {
+              nm.steps[si] = oldM.steps[si];
+            }
+          }
+        }
+        bySeq[s1] = nm;
+      } else {
+        bySeq[s1] = nm;
+        order.push(s1);
+      }
+    }
+    order.sort(function (a, b) { return a - b; });
+    return order.map(function (sq) { return bySeq[sq]; });
+  }
+
+  function findFirstServerSeq(msgs) {
+    for (var i = 0; i < (msgs || []).length; i++) {
+      var m = msgs[i];
+      if (m && !m._optId && Number(m.seq || 0) > 0) return Number(m.seq);
+    }
+    return 0;
+  }
+
+  function findLastServerSeq(msgs) {
+    for (var i = (msgs || []).length - 1; i >= 0; i--) {
+      var m = msgs[i];
+      if (m && !m._optId && Number(m.seq || 0) > 0) return Number(m.seq);
+    }
+    return 0;
+  }
+
   async function loadEarlier() {
     if (!currentDetail || loadingMore || !HAS) return;
+    var firstSeq = findFirstServerSeq(currentDetail.messages);
+    if (firstSeq <= 1) {
+      currentDetail.has_more = false;
+      renderStream(true, true);
+      return;
+    }
     loadingMore = true;
-    msgLimit = Math.min(240, msgLimit + 40);
-    lastEtag = '';
+    renderStream(true, true);
     var myEpoch = loadEpoch;
-    var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool) + '&id=' + encodeURIComponent(currentDetail.id) + '&limit=' + msgLimit;
+    var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool)
+      + '&id=' + encodeURIComponent(currentDetail.id)
+      + '&before_seq=' + firstSeq + '&limit=30&compact=1';
     var res = await callHub('GET', url, null);
     loadingMore = false;
     if (myEpoch !== loadEpoch || !currentDetail) return;
     if (res && res.ok && !res.not_modified) {
-      if (res._etag) lastEtag = res._etag;
-      currentDetail.messages = res.messages || currentDetail.messages;
+      var earlier = res.messages || [];
+      var existing = (currentDetail.messages || []).filter(function (x) { return !x._optId; });
+      var seenSeq = {};
+      var combined = [];
+      for (var i = 0; i < earlier.length; i++) {
+        var sq = Number(earlier[i].seq || 0);
+        if (sq > 0 && !seenSeq[sq]) { seenSeq[sq] = true; combined.push(earlier[i]); }
+      }
+      for (var j = 0; j < existing.length; j++) {
+        var sq2 = Number(existing[j].seq || 0);
+        if (sq2 > 0 && !seenSeq[sq2]) { seenSeq[sq2] = true; combined.push(existing[j]); }
+      }
+      combined.sort(function (a, b) { return Number(a.seq || 0) - Number(b.seq || 0); });
+      currentDetail.messages = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, combined);
       currentDetail.total_messages = res.total_messages || currentDetail.messages.length;
+      currentDetail.has_more = typeof res.has_more === 'boolean' ? res.has_more : (earlier.length >= 30);
+      hasMoreByKey[currentDetail.tool + ':' + currentDetail.id] = currentDetail.has_more;
       renderStream(true, true);
     } else {
+      renderStream(true, true);
       toast((res && res.error) || '加载失败');
     }
   }
 
   async function refreshCurrent(silent, epochOverride) {
-    if (!currentDetail || !HAS) return;
+    if (!currentDetail || !HAS) return { usedLongPoll: false, ok: false };
     var myEpoch = epochOverride != null ? epochOverride : loadEpoch;
-    var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool) + '&id=' + encodeURIComponent(currentDetail.id) + '&limit=' + msgLimit;
-    if (silent && lastEtag) url += '&_inm=' + encodeURIComponent(lastEtag);
-    var res = await callHub('GET', url, null);
-    if (myEpoch !== loadEpoch || !currentDetail) return;
+    var cKey = currentDetail.tool + ':' + currentDetail.id;
+    var lastSrvSeq = silent ? findLastServerSeq(currentDetail.messages) : 0;
+    var useIncremental = silent && lastSrvSeq > 0;
+    var waitSec = (useIncremental && visible && document.visibilityState !== 'hidden') ? (currentDetail.status === 'running' ? 8 : 10) : 0;
+    var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool) + '&id=' + encodeURIComponent(currentDetail.id);
+    if (useIncremental) {
+      url += '&from_seq=' + lastSrvSeq + '&compact=1';
+      if (waitSec > 0 && deltaEtagCache[cKey]) url += '&wait=' + waitSec + '&_inm=' + encodeURIComponent(deltaEtagCache[cKey]);
+      else if (deltaEtagCache[cKey]) url += '&_inm=' + encodeURIComponent(deltaEtagCache[cKey]);
+    } else {
+      url += '&limit=' + msgLimit + '&compact=1';
+      if (silent && lastEtag) url += '&_inm=' + encodeURIComponent(lastEtag);
+    }
+    var usedLongPoll = waitSec > 0 && !!deltaEtagCache[cKey];
+    var res = await callHub('GET', url, null, function (rid) {
+      if (usedLongPoll) { cancelActivePoll(); activePollReqId = rid; }
+    });
+    if (usedLongPoll && activePollReqId) activePollReqId = 0;
+    if (myEpoch !== loadEpoch || !currentDetail) return { usedLongPoll: usedLongPoll, ok: false };
+    if (res && res.cancelled) return { usedLongPoll: usedLongPoll, ok: true, cancelled: true };
     if (res && res.ok) {
       markNetOk();
       lastLinkLabel = res._link || lastLinkLabel;
-      lastRttMs = res._rtt_ms || lastRttMs;
-      if (res._etag) lastEtag = res._etag;
+      if (!usedLongPoll && res._rtt_ms) lastRttMs = res._rtt_ms;
+      if (useIncremental && res._etag) deltaEtagCache[cKey] = res._etag;
+      else if (res._etag) lastEtag = res._etag;
       if (res.not_modified) {
         document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
         var dot = document.getElementById('liveDot');
         dot.className = 'live-dot ' + (currentDetail.status === 'running' ? 'run' : 'ok');
-        return;
+        return { usedLongPoll: usedLongPoll, ok: true };
       }
       var s = res.session || {};
-      var mergedMsgs = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, res.messages || []);
+      var nextBaseMsgs = mergeIncomingMessages(currentDetail.messages, res.messages || [], !!res.incremental);
+      var mergedMsgs = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, nextBaseMsgs);
       var nextQ = filterPendingRemoved(res.queued_items);
-      // Preserve in-flight optimistic tmp_ queue cards until server confirms them
       (currentDetail.queued_items || []).forEach(function (qi) {
         if (String(qi.id).indexOf('tmp_') === 0 && !cancelledTmpIds[qi.id] && !sendNowTmpIds[qi.id] && !pendingRemovedQids[qi.id]) {
           nextQ.push(qi);
@@ -2077,24 +2713,32 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       });
       var nextDa = Array.isArray(res.desktop_actions) ? res.desktop_actions : [];
       var nextDq = Array.isArray(res.desktop_queued) ? res.desktop_queued : [];
-      var changed = !silent || res.status !== currentDetail.status || mergedMsgs.length !== currentDetail.messages.length
-        || JSON.stringify(mergedMsgs) !== JSON.stringify(currentDetail.messages)
-        || JSON.stringify(nextQ) !== JSON.stringify(currentDetail.queued_items || [])
-        || JSON.stringify(nextDa) !== JSON.stringify(currentDetail.desktop_actions || [])
-        || JSON.stringify(nextDq) !== JSON.stringify(currentDetail.desktop_queued || []);
+      var nextMode = res.mode || s.mode || (s.extra && s.extra.mode) || '';
+      var nextModel = s.model || '';
+      var nextStatus = res.status || s.status || 'idle';
+      var nextTotal = res.total_messages || nextBaseMsgs.length;
+      var prevSig = detailSummarySig(currentDetail);
       currentDetail.title = s.title || currentDetail.title;
-      currentDetail.model = s.model || '';
-      currentDetail.mode = s.mode || '';
-      currentDetail.status = res.status || s.status || 'idle';
+      currentDetail.model = nextModel;
+      currentDetail.mode = nextMode;
+      currentDetail.status = nextStatus;
       currentDetail.can_send = res.can_send !== false;
-      currentDetail.total_messages = res.total_messages || (res.messages ? res.messages.length : 0);
+      currentDetail.total_messages = nextTotal;
+      if (!res.incremental && typeof res.has_more === 'boolean') {
+        currentDetail.has_more = res.has_more;
+        hasMoreByKey[cKey] = res.has_more;
+      } else if (hasMoreByKey[cKey] !== undefined) {
+        currentDetail.has_more = hasMoreByKey[cKey];
+      }
       currentDetail.messages = mergedMsgs;
       currentDetail.queued_items = nextQ;
       currentDetail.desktop_actions = nextDa;
       currentDetail.desktop_queued = nextDq;
-      var cKey = currentDetail.tool + ':' + currentDetail.id;
+      var changed = !silent || detailSummarySig(currentDetail) !== prevSig;
       detailCache[cKey] = currentDetail;
-      if (res._etag) etagCache[cKey] = res._etag;
+      if (!useIncremental && res._etag) etagCache[cKey] = res._etag;
+      markSessionSeen(currentDetail.tool, currentDetail.id, Math.max(Number(s.updated_ms || 0), Date.now()));
+      syncSidebarBadge();
       saveSnapshotDebounced();
       if (!silent || changed) renderStream(silent, false);
       else {
@@ -2102,8 +2746,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         document.getElementById('liveDot').className = 'live-dot ' + (currentDetail.status === 'running' ? 'run' : 'ok');
         syncSendBtn();
       }
+      return { usedLongPoll: usedLongPoll, ok: true };
     } else {
       markNetFail(silent);
+      return { usedLongPoll: usedLongPoll, ok: false };
     }
   }
 
@@ -2113,9 +2759,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var myEpoch = loadEpoch;
     pollTimer = setTimeout(function () {
       if (!visible || !currentDetail || myEpoch !== loadEpoch) return;
-      refreshCurrent(true, myEpoch).then(function () {
-        if (visible && currentDetail && myEpoch === loadEpoch) {
-          schedulePoll(currentDetail.status === 'running' ? 2200 : 10000);
+      pollOtherSessionsIfDue();
+      refreshCurrent(true, myEpoch).then(function (meta) {
+        if (!visible || !currentDetail || myEpoch !== loadEpoch) return;
+        if (meta && meta.cancelled) return;
+        if (failStreak > 0) {
+          var backoff = Math.min(15000, 2200 * Math.pow(2, Math.min(3, failStreak - 1)));
+          schedulePoll(backoff);
+        } else if (meta && meta.usedLongPoll) {
+          schedulePoll(currentDetail.status === 'running' ? 250 : 600);
+        } else {
+          schedulePoll(currentDetail.status === 'running' ? 1800 : 8000);
         }
       });
     }, ms);
@@ -2129,6 +2783,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   async function triggerStopCurrent() {
     if (!currentDetail || sending) return;
+    cancelActivePoll();
     sending = true; syncSendBtn();
     var sr = await callHub('POST', '/hub/stop', {
       tool: currentDetail.tool,
@@ -2138,8 +2793,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     sending = false; syncSendBtn();
     if (sr && sr.ok) {
       toast('已停止生成');
-      lastEtag = '';
-      delete etagCache[currentDetail.tool + ':' + currentDetail.id];
+      clearSessionEtags(currentDetail.tool, currentDetail.id);
       refreshCurrent(true);
     } else {
       toast((sr && sr.error) || '未检测到可停止按钮');
@@ -2159,8 +2813,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (attLocalIds && attLocalIds.length > 0) {
       optObj.state = 'uploading';
       if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) renderStream(true, false);
-      for (var i = 0; i < attLocalIds.length; i++) {
-        var up = await callUpload(attLocalIds[i]);
+      var upResults = await Promise.all(attLocalIds.map(callUpload));
+      for (var i = 0; i < upResults.length; i++) {
+        var up = upResults[i];
         if (!up || !up.ok || !up.attachment_id) {
           optObj.state = 'failed';
           optObj.errText = (up && up.error) || '图片上传失败';
@@ -2187,7 +2842,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (res && res.ok) {
       markNetOk();
       optObj.state = 'sent';
-      delete etagCache[tool + ':' + sid];
+      clearSessionEtags(tool, sid);
       watchReply(tool, sid, title, replyBase);
       if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
         currentDetail.status = 'running';
@@ -2229,6 +2884,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var attLocalIds = atts.map(function (a) { return a.local_id; }).filter(Boolean);
     var isRunning = currentDetail.status === 'running';
     var replyBase = getBaselineAssistant(currentDetail);
+    // Cancel any in-flight wait=10 long-poll so its stale idle response cannot overwrite 'running'
+    cancelActivePoll();
 
     // 0ms instant clear input & drafts so user can immediately type next message
     inp.value = '';
@@ -2238,8 +2895,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     pendingAtts = [];
     renderAttStrip();
     autoGrow(inp);
-    lastEtag = '';
-    delete etagCache[tool + ':' + sid];
+    clearSessionEtags(tool, sid);
 
     if (isRunning) {
       // 0ms optimistic queue card in #queueBar
@@ -2250,8 +2906,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       syncSendBtn();
 
       var uploadedIds = [];
-      for (var i = 0; i < attLocalIds.length; i++) {
-        var up = await callUpload(attLocalIds[i]);
+      var qUpResults = await Promise.all(attLocalIds.map(callUpload));
+      for (var i = 0; i < qUpResults.length; i++) {
+        var up = qUpResults[i];
         if (!up || !up.ok || !up.attachment_id) {
           if (currentDetail && currentDetail.id === sid) {
             currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
@@ -2290,9 +2947,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
               if (pendingOpt) pendingOpt.state = 'sent';
               if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
                 currentDetail.status = 'running';
-                lastEtag = ''; delete etagCache[tool + ':' + sid];
+                clearSessionEtags(tool, sid);
                 currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
-                watchReply(tool, sid, title, replyBase);
+                watchReply(tool, sid, title, getBaselineAssistant(currentDetail));
                 renderStream(true, false);
                 schedulePoll(1200);
               }
@@ -2377,10 +3034,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function openLeft() {
     document.getElementById('leftMask').classList.add('on');
     syncBackState();
+    clearAlertsForTool(activeTool);
     renderSidebar();
-    if (HAS && activeHostId) {
-      callHub('GET', '/hub/sessions?tool=' + encodeURIComponent(activeTool) + '&limit=45', null).then(function (r) {
-        if (r && r.ok && !r.not_modified) { sessionsByTool[activeTool] = r.sessions || []; renderSidebar(); }
+    if (HAS && activeHostId && (Date.now() - lastSessionsPollAt >= 3000 || !(sessionsByTool[activeTool] || []).length)) {
+      lastSessionsPollAt = Date.now();
+      var sUrl = '/hub/sessions?tool=' + encodeURIComponent(activeTool) + '&limit=35';
+      if (sessionsEtagByTool[activeTool]) sUrl += '&_inm=' + encodeURIComponent(sessionsEtagByTool[activeTool]);
+      callHub('GET', sUrl, null).then(function (r) {
+        if (r && r.ok) {
+          if (r._etag) sessionsEtagByTool[activeTool] = r._etag;
+          if (!r.not_modified && Array.isArray(r.sessions)) {
+            sessionsByTool[activeTool] = r.sessions;
+            renderSidebar();
+          }
+        }
       });
     }
   }
@@ -2524,6 +3191,28 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   });
   document.getElementById('btnSidebar').onclick = openLeft;
   document.getElementById('btnMetaOpen').onclick = openLeft;
+  document.getElementById('metaMode').onclick = async function (e) {
+    e.stopPropagation();
+    if (!currentDetail || currentDetail.tool !== 'gemini') return;
+    var btn = this;
+    var curMode = String(currentDetail.mode || 'task').toLowerCase();
+    var nextMode = curMode === 'task' ? 'chat' : 'task';
+    btn.disabled = true;
+    var res = await callHub('POST', '/hub/mode', { tool: 'gemini', mode: nextMode });
+    btn.disabled = false;
+    if (res && res.ok) {
+      var resolved = String(res.mode || nextMode).toLowerCase();
+      currentDetail.mode = resolved;
+      var cKey = currentDetail.tool + ':' + currentDetail.id;
+      if (detailCache[cKey]) detailCache[cKey].mode = resolved;
+      clearSessionEtags(currentDetail.tool, currentDetail.id);
+      delete bootstrapEtag['gemini'];
+      renderStream(true, true);
+      toast(resolved === 'task' ? '已切换为任务模式' : '已切换为对话模式');
+    } else {
+      toast((res && res.error) || '切换模式失败');
+    }
+  };
   document.getElementById('leftMask').onclick = function (e) { if (e.target === e.currentTarget) closeLeft(); };
   document.getElementById('ldSearch').oninput = function () {
     sidebarQuery = this.value;
@@ -2551,8 +3240,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('imgFull').onclick = function () { this.classList.toggle('zoomed'); };
 
   document.getElementById('btnRefresh').onclick = function () {
-    lastEtag = '';
-    if (currentDetail) delete etagCache[currentDetail.tool + ':' + currentDetail.id];
+    if (currentDetail) clearSessionEtags(currentDetail.tool, currentDetail.id);
+    else lastEtag = '';
     delete bootstrapEtag[activeTool];
     refreshCurrent(false);
   };
@@ -2586,15 +3275,123 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     syncToBottomBtn();
   };
 
+  var newSelectedMode = 'task';
+  var geminiTaskMentions = [];
+  var modelsCacheByTool = {};
+  var modelReqEpoch = 0;
+
+  function loadSavedNewModels() {
+    try { return JSON.parse(safeGet('dp_ai_new_model_v1', '{}')) || {}; } catch (e) { return {}; }
+  }
+  function saveNewModelPref(tool, modelVal) {
+    var map = loadSavedNewModels();
+    map[tool] = modelVal || '';
+    safeSet('dp_ai_new_model_v1', JSON.stringify(map));
+  }
+  function syncNewModeUI() {
+    var wrap = document.getElementById('newModeWrap');
+    var mWrap = document.getElementById('newAutoMentionsWrap');
+    var mLbl = document.getElementById('newAutoMentionsLabel');
+    if (!wrap) return;
+    if (activeTool === 'gemini') {
+      wrap.style.display = 'block';
+      wrap.querySelectorAll('.seg-pill').forEach(function (p) {
+        p.classList.toggle('on', p.getAttribute('data-mode') === newSelectedMode);
+      });
+      if (mWrap && mLbl) {
+        if (newSelectedMode === 'task' && geminiTaskMentions.length > 0) {
+          mLbl.textContent = '自动附带 ' + geminiTaskMentions.join(' ');
+          mWrap.style.display = 'flex';
+        } else {
+          mWrap.style.display = 'none';
+        }
+      }
+    } else {
+      wrap.style.display = 'none';
+      if (mWrap) mWrap.style.display = 'none';
+    }
+  }
+  function renderModelOptions(tool, data, loading) {
+    var sel = document.getElementById('newModel');
+    if (!sel) return;
+    var cur = (data && data.current_model) ? String(data.current_model).trim() : '';
+    var list = (data && Array.isArray(data.models)) ? data.models : [];
+    var savedMap = loadSavedNewModels();
+    var want = savedMap[tool] || '';
+    var html = '<option value="">' + esc(cur ? ('跟随电脑当前（' + cur + '）') : (loading ? '加载模型中…' : '跟随电脑当前')) + '</option>';
+    var foundWant = false;
+    list.forEach(function (m) {
+      var mv = String(m || '').trim();
+      if (!mv) return;
+      if (mv === want) foundWant = true;
+      var label = mv === cur ? (mv + '（当前）') : mv;
+      html += '<option value="' + esc(mv) + '">' + esc(label) + '</option>';
+    });
+    sel.innerHTML = html;
+    sel.value = foundWant ? want : '';
+  }
+  async function loadModelsForNew(tool, live) {
+    var myM = ++modelReqEpoch;
+    var btn = document.getElementById('btnReloadModels');
+    if (btn && live) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    if (!HAS) {
+      var demo = {
+        claude: { current_model: 'Sonnet 5.5 Extra', models: ['Sonnet 5.5 Extra', 'Opus 5.5', 'Fable 5.2'] },
+        codex: { current_model: 'GPT-6.1 Terra 极高', models: ['GPT-6.1 Terra 极高', 'GPT-6.1-Sol', 'GPT-6-Luna'] },
+        antigravity: { current_model: 'Orchestrator Gemini Neon High', models: ['Orchestrator Gemini Neon High', 'gemini-4-neon-high', 'gemini-4-hydrogen-high'] },
+        gemini: { current_model: 'Neon 高', models: ['Neon 高', 'Carbon 高', '自动', '氦 高'], current_mode: 'task', task_mentions: ['@LocalHub', '@my-workspace-rules'] }
+      }[tool] || { current_model: '', models: [] };
+      if (tool === 'gemini' && Array.isArray(demo.task_mentions)) {
+        geminiTaskMentions = demo.task_mentions;
+        syncNewModeUI();
+      }
+      modelsCacheByTool[tool] = demo;
+      renderModelOptions(tool, demo, false);
+      if (btn) { btn.disabled = false; btn.textContent = '刷新'; }
+      return;
+    }
+    var url = '/hub/models?tool=' + encodeURIComponent(tool) + (live ? '&live=1' : '');
+    var res = await callHub('GET', url, null);
+    if (btn && myM === modelReqEpoch) { btn.disabled = false; btn.textContent = '刷新'; }
+    if (myM !== modelReqEpoch || activeTool !== tool) return;
+    if (res && res.ok) {
+      if (tool === 'gemini' && Array.isArray(res.task_mentions)) {
+        geminiTaskMentions = res.task_mentions;
+        syncNewModeUI();
+      }
+      modelsCacheByTool[tool] = res;
+      renderModelOptions(tool, res, false);
+    } else if (!modelsCacheByTool[tool]) {
+      renderModelOptions(tool, null, false);
+    }
+  }
   function openNew() {
     var saved = {};
     try { saved = JSON.parse(safeGet('dp_ai_new_draft_v1', '{}')) || {}; } catch (e) { saved = {}; }
+    document.getElementById('newModalTitle').textContent = '新建 ' + (TOOL_LABEL[activeTool] || '') + ' 对话';
     document.getElementById('newPrompt').value = saved.prompt || '';
     document.getElementById('newTitle').value = saved.title || '';
+    newSelectedMode = 'task';
+    var chk = document.getElementById('newAutoMentions');
+    if (chk) chk.checked = true;
+    var cached = modelsCacheByTool[activeTool];
+    if (activeTool === 'gemini' && cached && Array.isArray(cached.task_mentions)) {
+      geminiTaskMentions = cached.task_mentions;
+    }
+    syncNewModeUI();
+    renderModelOptions(activeTool, cached || null, !cached);
     openModal('newModal');
+    loadModelsForNew(activeTool, false);
   }
   document.getElementById('newPrompt').oninput = saveNewDraft;
   document.getElementById('newTitle').oninput = saveNewDraft;
+  document.getElementById('btnReloadModels').onclick = function () { loadModelsForNew(activeTool, true); };
+  document.querySelectorAll('#newModePills .seg-pill').forEach(function (p) {
+    p.onclick = function () {
+      newSelectedMode = p.getAttribute('data-mode') || 'task';
+      syncNewModeUI();
+    };
+  });
   document.getElementById('btnNew').onclick = openNew;
   document.getElementById('btnLdNew').onclick = function () { closeLeft(); openNew(); };
   document.getElementById('btnNewCancel').onclick = function () { closeModal('newModal'); };
@@ -2602,8 +3399,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('btnNewSubmit').onclick = async function () {
     var txt = document.getElementById('newPrompt').value.trim();
     if (!txt) { toast('请输入内容'); return; }
+    var selModel = document.getElementById('newModel').value;
+    saveNewModelPref(activeTool, selModel);
+    var payload = { tool: activeTool, title: document.getElementById('newTitle').value.trim(), text: txt };
+    if (selModel) payload.model = selModel;
+    if (activeTool === 'gemini') {
+      payload.mode = newSelectedMode || 'task';
+      var chkM = document.getElementById('newAutoMentions');
+      payload.auto_mentions = chkM ? !!chkM.checked : true;
+    }
     var btn = this; btn.disabled = true; btn.textContent = '发送中…';
-    var res = await callHub('POST', '/hub/new', { tool: activeTool, title: document.getElementById('newTitle').value.trim(), text: txt });
+    var res = await callHub('POST', '/hub/new', payload);
     btn.disabled = false; btn.textContent = '发送';
     if (res && res.ok) {
       safeSet('dp_ai_new_draft_v1', '');
@@ -2612,7 +3418,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       watchReply(activeTool, res.session_id || '', newT || TOOL_LABEL[activeTool], { seq: 0, prev: '' });
       if (res.session_id) selectSession(activeTool, res.session_id, newT || TOOL_LABEL[activeTool]);
       else switchApp(activeTool);
-      toast('已在电脑端新建对话');
+      var warn = [res.mode_warning, res.model_warning].filter(Boolean).join('；');
+      toast(warn ? ('已新建对话（' + warn + '）') : '已在电脑端新建对话');
     } else {
       toast((res && res.error) || '新建失败');
     }

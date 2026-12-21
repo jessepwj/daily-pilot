@@ -95,4 +95,4 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
   - 默认关闭；只有用户明确需要无人值守解锁时，才先向用户说明注意事项（① 锁屏属安全窗口截屏黑屏，需靠 PIN 文本输入、九宫格中线扫点或现场校准一次后存成步骤脚本；② 密码仅存本机受保护文件，绝不写进知识库或聊天记录；③ **单次解锁失败绝不自动重试**，防止连续错 5 次触发系统倒计时锁机，失败会记诊断到 `unlock_fail.jsonl`）。
   - 配置命令：`daily-pilot phone unlock config --mode pin --pin 1234`（或 `--mode pattern` / `--mode swipe` / `--mode script --steps-json steps.json`），校准跑通一次 `daily-pilot phone unlock run --json` 后即可稳定复用，操作完可用 `daily-pilot phone unlock sleep --json` 重新锁屏。
 - **AI 应用镜像 Hub（`daily-pilot pc hub`）边界**：仅支持 macOS 桌面端（依赖辅助功能 Accessibility 权限，且受系统隐私权限约束）；所有 AX 写操作（发消息、排队、停止、新建、切会话）串行加锁保护剪贴板并标记暂态敏感类型（`TransientType` / `ConcealedType`），绝不触碰密码、验证码或生产环境配置。
-- **出门 5G 远程控制**：如果用户想带手机出门用 5G 也能远程控制，运行 `daily-pilot phone remote-setup --json` 引导配通 Tailscale（并提醒单 VPN 冲突）。AI 眼镜等外设仅在用户主动问起时再展开。
+- **出门 5G 远程控制**：如果用户想带手机出门用 5G 也能远程控制，运行 `daily-pilot phone remote-setup --json` 引导配通 Tailscale（并提醒单 VPN 冲突）。若 4G/5G 远程偏慢（常因绕道海外公共 DERP 或本机代理 TUN 干扰），先告知**不要买 Tailscale 会员（不提速）**，再按 `daily-pilot-setup` 技能的 `references/remote-derp-acceleration.md` 做延迟诊断、代理分流、IPv6 或自建私有 DERP 中继加速（用户有服务器或愿意租轻量机即可部署）。AI 眼镜等外设仅在用户主动问起时再展开。

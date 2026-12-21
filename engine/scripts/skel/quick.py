@@ -314,8 +314,8 @@ def build_prompt(day, start, end, docs, ledger, vc_cands=None):
         vc_lines = VC.render_section(vc_cands, heading="===== 语音关键词预扫（程序检出，需逐条裁决） =====")
         vc_lines.append(
             "对上面每条「待裁决」的 VC-... 片段，请结合全段材料在 JSON 里增加 \"voice_commands\" 数组（每条一项）：\n"
-            "  - 确认为本人正式下达的语音任务：{\"cmd_id\": \"VC-...\", \"verdict\": \"accept\", \"text\": \"不超过40字的任务简述\", \"what\": \"完整具体要求与上下文\", \"quote\": \"原话\"}\n"
-            "  - 误触/视频外放/非本人/闲聊举例/讨论此功能或已改口取消：{\"cmd_id\": \"VC-...\", \"verdict\": \"ignore\", \"reason\": \"一句原因\"}\n"
+            "  - 确认为本人正式下达的语音任务，或本人明确说要记下/展开整理的想法与灵感：{\"cmd_id\": \"VC-...\", \"verdict\": \"accept\", \"text\": \"不超过40字的简述（想法可前缀「记想法：」）\", \"what\": \"完整具体要求与上下文；若只是想法/灵感且无执行指令，写清整理归档即可、不要执行有风险操作\", \"quote\": \"原话\"}\n"
+            "  - 误触/视频外放/非本人/闲聊举例（如「这个看法」）/讨论此功能或已改口取消：{\"cmd_id\": \"VC-...\", \"verdict\": \"ignore\", \"reason\": \"一句原因\"}\n"
             "已处理过的 VC-... 不要重复写进 todos 或 voice_commands。"
         )
         vc_block = "\n\n" + "\n".join(vc_lines)

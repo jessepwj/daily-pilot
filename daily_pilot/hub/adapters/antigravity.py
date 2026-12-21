@@ -28,6 +28,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     make_step,
+    slice_messages,
     unified_diff_text,
 )
 
@@ -214,15 +215,76 @@ def _format_selected_model(raw: str) -> str:
     return s.strip()
 
 
+def _format_plan_model(raw: str) -> str:
+    """Format raw transcript planning model name (e.g. 'gemini-4-neon-high' -> 'Neon High')."""
+    s = re.sub(r"^gemini-(?:\d+(?:\.\d+)?-)?", "", (raw or "").strip(), flags=re.I)
+    s = re.sub(r"-tiered(?=-|$)", "", s, flags=re.I)
+    parts = [p for p in re.split(r"[\s_\-]+", s) if p]
+    out: list[str] = []
+    for p in parts:
+        pl = p.lower()
+        if pl in ("xhigh", "extrahigh"):
+            out.append("XHigh")
+        else:
+            out.append(p.capitalize())
+    return " ".join(out).strip()
+
+
+_PLAN_EXEC_RE = re.compile(r"\bplan_execute\s*:\s*true\b")
+
+
 class AntigravityAdapter:
     tool = "antigravity"
 
     def __init__(self, base_dir: Path | None = None) -> None:
         self.base_dir = Path(base_dir) if base_dir else (Path.home() / ".gemini" / "antigravity")
         self._cache_lock = threading.Lock()
-        self._read_cache: dict[tuple[str, int, int, int, int, bool], dict[str, Any]] = {}
+        self._read_cache: dict[str, dict[str, Any]] = {}
+        self._full_index_cache: dict[str, dict[str, Any]] = {}
         self._tail_cache: dict[tuple[str, int, int], tuple[str, str]] = {}
         self._conv_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._ann_cache: dict[tuple[str, int], bool] = {}
+        self._selected_model_cache: dict[str, str] = {}
+        self._session_locks: dict[str, threading.Lock] = {}
+
+    def _session_lock(self, session_id: str) -> threading.Lock:
+        with self._cache_lock:
+            lk = self._session_locks.get(session_id)
+            if lk is None:
+                if len(self._session_locks) >= 64:
+                    self._session_locks.pop(next(iter(self._session_locks)))
+                lk = threading.Lock()
+                self._session_locks[session_id] = lk
+            return lk
+
+    def _read_annotation_plan_execute(self, session_id: str) -> bool:
+        """Check annotations/<session_id>.pbtxt for `plan_execute:true` (Orchestrator mode)."""
+        ann_path = self.base_dir / "annotations" / f"{session_id}.pbtxt"
+        try:
+            st = ann_path.stat()
+        except OSError:
+            return False
+        ck = (session_id, int(st.st_mtime_ns))
+        with self._cache_lock:
+            hit = self._ann_cache.get(ck)
+        if hit is not None:
+            return hit
+        try:
+            txt = ann_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        is_pe = bool(_PLAN_EXEC_RE.search(txt))
+        with self._cache_lock:
+            if len(self._ann_cache) >= 128:
+                self._ann_cache.pop(next(iter(self._ann_cache)))
+            self._ann_cache[ck] = is_pe
+        return is_pe
+
+    def _format_orchestrator_model(self, session_id: str, last_plan_model: str) -> str:
+        if not self._read_annotation_plan_execute(session_id):
+            return ""
+        pm = _format_plan_model(last_plan_model)
+        return f"Orchestrator · {pm}" if pm else "Orchestrator · Neon"
 
     def _tail_transcript_meta(self, conv_id: str) -> tuple[str, str]:
         """Return (latest_assistant_preview, latest_model) from the tail of transcript.jsonl."""
@@ -247,6 +309,8 @@ class AntigravityAdapter:
             lines = lines[1:]
         preview = ""
         model = ""
+        plan_model = ""
+        is_pe = self._read_annotation_plan_execute(conv_id)
         for line in reversed(lines):
             line = line.strip()
             if not line:
@@ -256,19 +320,34 @@ class AntigravityAdapter:
             except json.JSONDecodeError:
                 continue
             typ = obj.get("type")
-            if not model and typ == "PLANNER_RESPONSE" and obj.get("model"):
-                model = str(obj["model"])
+            if typ == "PLANNER_RESPONSE" and obj.get("model"):
+                m_str = str(obj["model"])
+                if not model:
+                    model = m_str
+                if not plan_model and "helium" not in m_str.lower():
+                    plan_model = m_str
             if not preview and typ == "PLANNER_RESPONSE":
                 txt = str(obj.get("content") or "").strip()
                 if txt:
                     preview = clean_preview(txt)
-            if preview and model:
+            if preview and model and (not is_pe or plan_model):
                 break
+        if is_pe:
+            with self._cache_lock:
+                cached_pm = (self._read_cache.get(conv_id) or {}).get("last_plan_model", "")
+                cached_sel = self._selected_model_cache.get(conv_id, "")
+            if cached_sel:
+                display_model = cached_sel
+            else:
+                pm = _format_plan_model(plan_model or cached_pm)
+                display_model = f"Orchestrator · {pm}" if pm else "Orchestrator · Neon"
+        else:
+            display_model = model
         with self._cache_lock:
             if len(self._tail_cache) >= 64:
                 self._tail_cache.pop(next(iter(self._tail_cache)))
-            self._tail_cache[ck] = (preview, model)
-        return preview, model
+            self._tail_cache[ck] = (preview, display_model)
+        return preview, display_model
 
     @property
     def db_path(self) -> Path:
@@ -330,8 +409,8 @@ class AntigravityAdapter:
             "tool": self.tool,
             "installed": installed,
             "running": daemon is not None,
-            "can_send": bool(daemon and self.agentapi_bin.is_file()),
-            "send_mode": "conversation_service",
+            "can_send": bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
+            "send_mode": "desktop_ax" if platform.system() == "Darwin" else "agentapi",
         }
 
     def _read_db_summary_one(self, conversation_id: str) -> dict[str, Any]:
@@ -417,8 +496,8 @@ class AntigravityAdapter:
                         status=status,
                         last_preview=preview,
                         updated_ms=upd,
-                        can_send=bool(self.agentapi_bin.is_file()),
-                        send_mode="agentapi",
+                        can_send=bool(daemon) if platform.system() == "Darwin" else bool(self.agentapi_bin.is_file()),
+                        send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
                         pinned=bool(ann.get("pinned")),
                     )
             except Exception:
@@ -440,39 +519,86 @@ class AntigravityAdapter:
                 status=status,
                 last_preview=tail_prev or _strip_user_text(str(r.get("preview") or "")),
                 updated_ms=iso_to_ms(r.get("last_modified_time")),
-                can_send=bool(daemon and self.agentapi_bin.is_file()),
-                send_mode="agentapi",
+                can_send=bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
+                send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
             )
 
         items = sorted(merged.values(), key=lambda x: (0 if x["pinned"] else 1, -x["updated_ms"]))
         return items[:limit]
 
-    def _load_full_map(self, conv_id: str, needed_steps: set[int]) -> dict[int, dict[str, Any]]:
-        if not needed_steps:
-            return {}
+    def _read_full_step(self, conv_id: str, step_idx: int) -> dict[str, Any] | None:
         full_path = self.brain_dir / conv_id / ".system_generated" / "logs" / "transcript_full.jsonl"
         if not full_path.is_file():
-            return {}
-        found: dict[int, dict[str, Any]] = {}
+            return None
         try:
-            with full_path.open("r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    idx = obj.get("step_index")
-                    if idx in needed_steps:
-                        found[int(idx)] = obj
-                        if len(found) >= len(needed_steps):
-                            break
+            st = full_path.stat()
         except OSError:
-            pass
-        return found
+            return None
+        ino = int(getattr(st, "st_ino", 0))
+        size = int(st.st_size)
 
-    def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+        with self._cache_lock:
+            idx_state = self._full_index_cache.get(conv_id)
+            if idx_state is None or idx_state["ino"] != ino or size < idx_state["offset"]:
+                idx_state = {"ino": ino, "offset": 0, "steps": {}}
+                if len(self._full_index_cache) >= 12:
+                    self._full_index_cache.pop(next(iter(self._full_index_cache)))
+                self._full_index_cache[conv_id] = idx_state
+
+            if size > idx_state["offset"]:
+                try:
+                    with full_path.open("rb") as f:
+                        f.seek(idx_state["offset"])
+                        pos = idx_state["offset"]
+                        while True:
+                            line = f.readline()
+                            if not line:
+                                break
+                            if not line.endswith(b"\n"):
+                                # Only consume a non-newline trailing line if it parses as complete JSON
+                                try:
+                                    obj = json.loads(line)
+                                except Exception:
+                                    break
+                                si = obj.get("step_index")
+                                if isinstance(si, int):
+                                    idx_state["steps"][si] = (pos, len(line))
+                                pos += len(line)
+                                break
+                            if b'"step_index"' in line:
+                                try:
+                                    obj = json.loads(line)
+                                    si = obj.get("step_index")
+                                    if isinstance(si, int):
+                                        idx_state["steps"][si] = (pos, len(line))
+                                except Exception:
+                                    pass
+                            pos += len(line)
+                        idx_state["offset"] = pos
+                except OSError:
+                    pass
+
+            loc = idx_state["steps"].get(step_idx)
+
+        if not loc:
+            return None
+        pos, length = loc
+        try:
+            with full_path.open("rb") as f:
+                f.seek(pos)
+                raw = f.read(length)
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    def read_session(
+        self,
+        session_id: str,
+        limit: int = 40,
+        after_seq: int = 0,
+        from_seq: int = 0,
+        before_seq: int = 0,
+    ) -> dict[str, Any]:
         if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id or session_id.startswith("-"):
             return {"ok": False, "error": "无效的会话 ID"}
 
@@ -508,7 +634,6 @@ class AntigravityAdapter:
                 status = STATUS_RUNNING if rs in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING") else STATUS_IDLE
 
         tr_path = self.brain_dir / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-        full_path = self.brain_dir / session_id / ".system_generated" / "logs" / "transcript_full.jsonl"
         if not tr_path.is_file():
             return {
                 "ok": True,
@@ -518,64 +643,31 @@ class AntigravityAdapter:
                     title=title or "未命名对话",
                     project=proj,
                     status=status,
-                    can_send=bool(daemon and self.agentapi_bin.is_file()),
-                    send_mode="agentapi",
+                    can_send=bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
+                    send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
                 ),
                 "messages": [],
+                "total_messages": 0,
+                "incremental": False,
+                "has_more": False,
+                "first_seq": 0,
+                "last_seq": 0,
                 "status": status,
-                "can_send": bool(daemon and self.agentapi_bin.is_file()),
+                "can_send": bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
             }
 
-        fast_tail = limit <= 20
         try:
             tr_st = tr_path.stat()
-            full_st = full_path.stat() if full_path.is_file() else None
-            cache_key: tuple[str, int, int, int, int, bool] | None = (
-                session_id,
-                tr_st.st_mtime_ns,
-                tr_st.st_size,
-                full_st.st_mtime_ns if full_st else 0,
-                full_st.st_size if full_st else 0,
-                fast_tail,
-            )
         except OSError:
-            cache_key = None
+            return {"ok": False, "error": "读取 Antigravity 转录失败"}
 
-        with self._cache_lock:
-            cached = self._read_cache.get(cache_key) if cache_key else None
-        if cached is not None:
-            messages = cached["messages"]
-            last_model = cached["last_model"]
-            last_preview = cached["last_preview"]
-        else:
-            parsed = self._parse_transcript(session_id, tr_path, status, fast_tail=fast_tail)
-            if parsed is None:
-                return {"ok": False, "error": "读取 Antigravity 转录失败"}
-            messages, last_model, last_preview = parsed
-            if cache_key:
-                with self._cache_lock:
-                    if len(self._read_cache) >= 12:
-                        self._read_cache.pop(next(iter(self._read_cache)))
-                    self._read_cache[cache_key] = {
-                        "messages": messages,
-                        "last_model": last_model,
-                        "last_preview": last_preview,
-                    }
+        messages, last_model, last_preview = self._read_transcript_incremental(session_id, tr_path, tr_st, status)
 
-        # Keep live running placeholder synced even when transcript file hasn't grown yet
-        if status == STATUS_RUNNING and messages and messages[-1]["role"] == "assistant" and not messages[-1]["markdown"]:
-            messages = list(messages)
-            last_m = dict(messages[-1])
-            last_m["markdown"] = "正在思考与执行…"
-            last_m["status"] = STATUS_RUNNING
-            messages[-1] = last_m
+        sliced, meta = slice_messages(
+            messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
+        )
 
-        if after_seq > 0:
-            sliced = [m for m in messages if m["seq"] > after_seq]
-        else:
-            sliced = messages[-limit:] if limit > 0 else messages
-
-        can_send = bool(daemon and self.agentapi_bin.is_file())
+        can_send = bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file())
         resolved_title = title or "未命名对话"
         desktop_actions: list[dict[str, Any]] = []
         desktop_queued: list[str] = []
@@ -588,9 +680,18 @@ class AntigravityAdapter:
                     desktop_actions = list(ax_st.get("desktopActions") or [])
                     desktop_queued = list(ax_st.get("desktopQueued") or [])
                     selected_model = _format_selected_model(str(ax_st.get("selectedModel") or ""))
+                    if selected_model:
+                        with self._cache_lock:
+                            if len(self._selected_model_cache) >= 64:
+                                self._selected_model_cache.pop(next(iter(self._selected_model_cache)))
+                            self._selected_model_cache[session_id] = selected_model
             except Exception:
                 pass
-        display_model = selected_model or last_model
+        with self._cache_lock:
+            last_plan_model = str((self._read_cache.get(session_id) or {}).get("last_plan_model") or "")
+            cached_selected = self._selected_model_cache.get(session_id, "")
+        orchestrator_model = self._format_orchestrator_model(session_id, last_plan_model)
+        display_model = selected_model or orchestrator_model or cached_selected or last_model
         return {
             "ok": True,
             "session": make_session(
@@ -603,16 +704,235 @@ class AntigravityAdapter:
                 last_preview=clean_preview(last_preview),
                 updated_ms=messages[-1]["ts_ms"] if messages else iso_to_ms(db_row.get("last_modified_time")),
                 can_send=can_send,
-                send_mode="agentapi",
+                send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
             ),
             "messages": sliced,
-            "total_messages": len(messages),
             "status": status,
             "can_send": can_send,
             "desktop_actions": desktop_actions,
             "desktop_queued": desktop_queued,
             "send_hint": "" if can_send else "未检测到正在运行的 Antigravity 桌面端",
+            **meta,
         }
+
+    def _read_transcript_incremental(
+        self, session_id: str, tr_path: Path, tr_st: os.stat_result, status: str
+    ) -> tuple[list[dict[str, Any]], str, str]:
+        ino = int(getattr(tr_st, "st_ino", 0))
+        size = int(tr_st.st_size)
+        skip_tools = {"update_focus", "update_steps"}
+
+        def _cap_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if len(steps) <= 24:
+                return steps
+            skipped = len(steps) - 24
+            return [make_step("汇总", f"此前还有 {skipped} 步操作", kind="tool")] + steps[-24:]
+
+        with self._session_lock(session_id):
+            with self._cache_lock:
+                state = self._read_cache.get(session_id)
+                if state is None or state["ino"] != ino or size < state["offset"]:
+                    state = {
+                        "ino": ino,
+                        "offset": 0,
+                        "messages": [],
+                        "pending_steps": [],
+                        "pending_thinking": [],
+                        "unpaired_tool_calls": [],
+                        "last_model": "",
+                        "last_plan_model": "",
+                        "seq": 0,
+                        "last_preview": "",
+                    }
+                    if len(self._read_cache) >= 12:
+                        self._read_cache.pop(next(iter(self._read_cache)))
+                    self._read_cache[session_id] = state
+
+            new_chunk = b""
+            if size > state["offset"]:
+                try:
+                    with tr_path.open("rb") as f:
+                        f.seek(state["offset"])
+                        chunk = f.read(size - state["offset"])
+                    nl = chunk.rfind(b"\n")
+                    if nl == len(chunk) - 1:
+                        new_chunk = chunk
+                    else:
+                        head = chunk[: nl + 1] if nl >= 0 else b""
+                        tail_b = chunk[nl + 1 :]
+                        tail_ok = False
+                        if tail_b.strip():
+                            try:
+                                json.loads(tail_b)
+                                tail_ok = True
+                            except Exception:
+                                tail_ok = False
+                        if tail_ok:
+                            new_chunk = chunk
+                        elif head:
+                            new_chunk = head
+                except OSError:
+                    new_chunk = b""
+
+            if new_chunk:
+                rows_to_apply: list[dict[str, Any]] = []
+                consumed_bytes = 0
+                raw_lines = new_chunk.splitlines(keepends=True)
+                for raw_ln_b in raw_lines:
+                    raw_ln = raw_ln_b.decode("utf-8", errors="ignore")
+                    if not raw_ln.strip():
+                        consumed_bytes += len(raw_ln_b)
+                        continue
+                    try:
+                        obj = json.loads(raw_ln)
+                    except json.JSONDecodeError:
+                        consumed_bytes += len(raw_ln_b)
+                        continue
+                    # Expand truncated_fields (incl. thinking & SYSTEM_MESSAGE) BEFORE filtering
+                    tf = obj.get("truncated_fields") or []
+                    si = obj.get("step_index")
+                    if (
+                        any(k in tf for k in ("content", "tool_calls", "thinking"))
+                        and isinstance(si, int)
+                    ):
+                        full_obj = self._read_full_step(session_id, si)
+                        if full_obj:
+                            obj = full_obj
+                        elif (tr_path.parent / "transcript_full.jsonl").is_file():
+                            # Wait for transcript_full.jsonl flush on the next poll instead of caching truncated row
+                            break
+                    consumed_bytes += len(raw_ln_b)
+                    t = obj.get("type")
+                    if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
+                        rows_to_apply.append(obj)
+                    elif t == "SYSTEM_MESSAGE" and _extract_agentapi_user_text(str(obj.get("content") or "")):
+                        rows_to_apply.append(obj)
+
+                with self._cache_lock:
+                    state["offset"] += consumed_bytes
+                    messages: list[dict[str, Any]] = state["messages"]
+                    pending_steps: list[dict[str, Any]] = state["pending_steps"]
+                    pending_thinking: list[str] = state["pending_thinking"]
+                    unpaired_tool_calls: list[dict[str, Any]] = state["unpaired_tool_calls"]
+                    last_model: str = state["last_model"]
+                    last_plan_model: str = state.get("last_plan_model", "")
+                    seq: int = state["seq"]
+                    last_preview: str = state["last_preview"]
+
+                    def _flush_unpaired() -> None:
+                        for tc in unpaired_tool_calls:
+                            if str(tc.get("name") or "") not in skip_tools:
+                                pending_steps.append(_build_ag_step(tc))
+                        unpaired_tool_calls.clear()
+
+                    for row in rows_to_apply:
+                        typ = row.get("type")
+                        ts_ms = iso_to_ms(row.get("created_at"))
+                        if typ in ("USER_INPUT", "SYSTEM_MESSAGE"):
+                            if typ == "USER_INPUT":
+                                txt = _strip_user_text(str(row.get("content") or ""))
+                            else:
+                                txt = _extract_agentapi_user_text(str(row.get("content") or ""))
+                            if not txt:
+                                continue
+                            _flush_unpaired()
+                            if pending_steps or pending_thinking:
+                                seq += 1
+                                messages.append(
+                                    make_message(
+                                        seq=seq,
+                                        role="assistant",
+                                        markdown="",
+                                        ts_ms=ts_ms,
+                                        steps=_cap_steps(list(pending_steps)),
+                                        thinking="\n\n".join(pending_thinking),
+                                        model=last_model,
+                                        status=STATUS_DONE,
+                                    )
+                                )
+                                pending_steps.clear()
+                                pending_thinking.clear()
+                            seq += 1
+                            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
+                            last_preview = txt
+                        elif typ == "PLANNER_RESPONSE":
+                            _flush_unpaired()
+                            if row.get("model"):
+                                last_model = str(row["model"])
+                                if "helium" not in last_model.lower():
+                                    last_plan_model = last_model
+                            th = str(row.get("thinking") or "").strip()
+                            if th:
+                                pending_thinking.append(th)
+                            content = str(row.get("content") or "").strip()
+                            if content:
+                                seq += 1
+                                messages.append(
+                                    make_message(
+                                        seq=seq,
+                                        role="assistant",
+                                        markdown=content,
+                                        ts_ms=ts_ms,
+                                        steps=_cap_steps(list(pending_steps)),
+                                        thinking="\n\n".join(pending_thinking),
+                                        model=last_model,
+                                        status=STATUS_DONE,
+                                    )
+                                )
+                                pending_steps.clear()
+                                pending_thinking.clear()
+                                last_preview = content
+                            # Keep newly issued tool calls queued for subsequent GENERIC outputs
+                            for tc in (row.get("tool_calls") or []):
+                                if isinstance(tc, dict):
+                                    unpaired_tool_calls.append(tc)
+                        elif typ == "GENERIC":
+                            if unpaired_tool_calls:
+                                tc = unpaired_tool_calls.pop(0)
+                                if str(tc.get("name") or "") in skip_tools:
+                                    continue
+                                out_txt = str(row.get("content") or "").strip()
+                                ex_code = row.get("exit_code")
+                                if ex_code is not None:
+                                    try:
+                                        ex_code = int(ex_code)
+                                    except (TypeError, ValueError):
+                                        ex_code = None
+                                pending_steps.append(_build_ag_step(tc, output_text=out_txt, exit_code=ex_code))
+
+                    state["last_model"] = last_model
+                    state["last_plan_model"] = last_plan_model
+                    state["seq"] = seq
+                    state["last_preview"] = last_preview
+
+            with self._cache_lock:
+                view_messages = list(state["messages"])
+                live_steps = list(state["pending_steps"])
+                for tc in state["unpaired_tool_calls"]:
+                    if str(tc.get("name") or "") not in skip_tools:
+                        live_steps.append(_build_ag_step(tc))
+                if live_steps or state["pending_thinking"]:
+                    view_messages.append(
+                        make_message(
+                            seq=state["seq"] + 1,
+                            role="assistant",
+                            markdown="" if status != STATUS_RUNNING else "正在思考与执行…",
+                            ts_ms=view_messages[-1]["ts_ms"] if view_messages else 0,
+                            steps=_cap_steps(live_steps),
+                            thinking="\n\n".join(state["pending_thinking"]),
+                            model=state["last_model"],
+                            status=STATUS_RUNNING if status == STATUS_RUNNING else STATUS_DONE,
+                        )
+                    )
+                elif status == STATUS_RUNNING and view_messages and view_messages[-1]["role"] == "assistant" and not view_messages[-1]["markdown"]:
+                    last_m = dict(view_messages[-1])
+                    last_m["markdown"] = "正在思考与执行…"
+                    last_m["status"] = STATUS_RUNNING
+                    view_messages[-1] = last_m
+                last_model = state["last_model"]
+                last_preview = state["last_preview"]
+
+        return view_messages, last_model, last_preview
 
     @staticmethod
     def _titles_match(a: str, b: str) -> bool:
@@ -633,152 +953,12 @@ class AntigravityAdapter:
     def _parse_transcript(
         self, session_id: str, tr_path: Path, status: str, fast_tail: bool = False
     ) -> tuple[list[dict[str, Any]], str, str] | None:
-        raw_rows: list[dict[str, Any]] = []
+        del fast_tail
         try:
-            with tr_path.open("r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    t = obj.get("type")
-                    if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
-                        raw_rows.append(obj)
-                    elif t == "SYSTEM_MESSAGE" and _extract_agentapi_user_text(str(obj.get("content") or "")):
-                        raw_rows.append(obj)
+            tr_st = tr_path.stat()
         except OSError:
             return None
-
-        # Expand truncated content AND tool_calls (for edit_file/write_file inline diffs) on recent rows
-        trunc_steps: set[int] = set()
-        expand_n = 25 if fast_tail else 35
-        recent_content_rows = [
-            r for r in raw_rows if r.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE", "PLANNER_RESPONSE")
-        ][-expand_n:]
-        for r in recent_content_rows:
-            tf = r.get("truncated_fields") or []
-            if ("content" in tf or "tool_calls" in tf) and isinstance(r.get("step_index"), int):
-                trunc_steps.add(int(r["step_index"]))
-        full_map = self._load_full_map(session_id, trunc_steps)
-
-        skip_tools = {"update_focus", "update_steps"}
-        messages: list[dict[str, Any]] = []
-        pending_steps: list[dict[str, Any]] = []
-        pending_thinking: list[str] = []
-        unpaired_tool_calls: list[dict[str, Any]] = []
-        last_model = ""
-        seq = 0
-
-        def _flush_unpaired() -> None:
-            for tc in unpaired_tool_calls:
-                if str(tc.get("name") or "") not in skip_tools:
-                    pending_steps.append(_build_ag_step(tc))
-            unpaired_tool_calls.clear()
-
-        def _cap_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            if len(steps) <= 24:
-                return steps
-            skipped = len(steps) - 24
-            return [make_step("汇总", f"此前还有 {skipped} 步操作", kind="tool")] + steps[-24:]
-
-        for row in raw_rows:
-            step_idx = row.get("step_index")
-            if isinstance(step_idx, int) and step_idx in full_map:
-                row = full_map[step_idx]
-            typ = row.get("type")
-            ts_ms = iso_to_ms(row.get("created_at"))
-
-            if typ in ("USER_INPUT", "SYSTEM_MESSAGE"):
-                if typ == "USER_INPUT":
-                    txt = _strip_user_text(str(row.get("content") or ""))
-                else:
-                    txt = _extract_agentapi_user_text(str(row.get("content") or ""))
-                if not txt:
-                    continue
-                _flush_unpaired()
-                if pending_steps or pending_thinking:
-                    seq += 1
-                    messages.append(
-                        make_message(
-                            seq=seq,
-                            role="assistant",
-                            markdown="",
-                            ts_ms=ts_ms,
-                            steps=_cap_steps(pending_steps),
-                            thinking="\n\n".join(pending_thinking),
-                            model=last_model,
-                            status=STATUS_DONE,
-                        )
-                    )
-                    pending_steps = []
-                    pending_thinking = []
-                seq += 1
-                messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
-
-            elif typ == "PLANNER_RESPONSE":
-                _flush_unpaired()
-                if row.get("model"):
-                    last_model = str(row["model"])
-                th = str(row.get("thinking") or "").strip()
-                if th:
-                    pending_thinking.append(th)
-                tcs = row.get("tool_calls") or []
-                for tc in tcs:
-                    if isinstance(tc, dict):
-                        unpaired_tool_calls.append(tc)
-                content = str(row.get("content") or "").strip()
-                if content:
-                    _flush_unpaired()
-                    seq += 1
-                    messages.append(
-                        make_message(
-                            seq=seq,
-                            role="assistant",
-                            markdown=content,
-                            ts_ms=ts_ms,
-                            steps=_cap_steps(pending_steps),
-                            thinking="\n\n".join(pending_thinking),
-                            model=last_model,
-                            status=STATUS_DONE,
-                        )
-                    )
-                    pending_steps = []
-                    pending_thinking = []
-
-            elif typ == "GENERIC":
-                if unpaired_tool_calls:
-                    tc = unpaired_tool_calls.pop(0)
-                    if str(tc.get("name") or "") in skip_tools:
-                        continue
-                    out_txt = str(row.get("content") or "").strip()
-                    ex_code = row.get("exit_code")
-                    if ex_code is not None:
-                        try:
-                            ex_code = int(ex_code)
-                        except (TypeError, ValueError):
-                            ex_code = None
-                    pending_steps.append(_build_ag_step(tc, output_text=out_txt, exit_code=ex_code))
-
-        _flush_unpaired()
-        if pending_steps or pending_thinking:
-            seq += 1
-            messages.append(
-                make_message(
-                    seq=seq,
-                    role="assistant",
-                    markdown="" if status != STATUS_RUNNING else "正在思考与执行…",
-                    ts_ms=messages[-1]["ts_ms"] if messages else 0,
-                    steps=_cap_steps(pending_steps),
-                    thinking="\n\n".join(pending_thinking),
-                    model=last_model,
-                    status=STATUS_RUNNING if status == STATUS_RUNNING else STATUS_DONE,
-                )
-            )
-
-        last_preview = next((m["markdown"] for m in reversed(messages) if m["markdown"]), "")
-        return messages, last_model, last_preview
+        return self._read_transcript_incremental(session_id, tr_path, tr_st, status)
 
     def _format_attachments_prompt(self, text: str, attachments: list[str] | None) -> str:
         imgs = [str(p) for p in (attachments or []) if p]
@@ -788,16 +968,49 @@ class AntigravityAdapter:
         body = text.strip() if text and text.strip() else "请查看并分析上面附带的图片。"
         return f"[手机附带图片，请直接用 read_file 查看以下本地图片文件：\n{lines}]\n\n{body}"
 
-    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
-        del title, force_clear
+    def send_message(
+        self,
+        session_id: str,
+        text: str,
+        title: str = "",
+        force_clear: bool = False,
+        attachments: list[str] | None = None,
+        steer: bool = False,
+    ) -> dict[str, Any]:
         if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id or session_id.startswith("-"):
             return {"ok": False, "code": "invalid_session_id", "error": "无效的会话 ID"}
         with self._cache_lock:
             self._conv_cache.pop(session_id, None)
-        text = self._format_attachments_prompt(text, attachments)
         daemon = self.discover_daemon()
         if not daemon:
             return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行"}
+
+        # Primary path on macOS: normal desktop composer input (produces real USER_INPUT bubble + real image paste)
+        if platform.system() == "Darwin":
+            resolved_title = self._resolve_session_title(session_id, title)
+            res = ax_bridge.antigravity_send(
+                text=text,
+                title=resolved_title,
+                force_clear=force_clear,
+                images=attachments,
+                steer=steer,
+            )
+            if res.get("ok"):
+                return {
+                    "ok": True,
+                    "transport": res.get("transport", "antigravity_desktop_ax"),
+                    "queued": False,
+                    "status": STATUS_RUNNING,
+                    "steered": bool(res.get("steered")),
+                    "frontmost_unchanged": res.get("frontmostUnchanged"),
+                }
+            return {
+                "ok": False,
+                "code": res.get("code", "ax_failed"),
+                "error": res.get("error") or "发送到 Antigravity 桌面端失败",
+            }
+
+        text = self._format_attachments_prompt(text, attachments)
         if not self.agentapi_bin.is_file():
             return {"ok": False, "code": "agentapi_missing", "error": "未找到 Antigravity agentapi 工具"}
         env = dict(os.environ)
@@ -889,11 +1102,50 @@ class AntigravityAdapter:
             "error": res.get("error") or f"触发按钮「{label}」失败",
         }
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
+    def list_models(self, live: bool = False) -> dict[str, Any]:
+        cur = ""
+        ax_models: list[str] = []
+        if platform.system() == "Darwin":
+            ml = ax_bridge.model_list(self.tool, live=live)
+            if ml.get("ok"):
+                cur = str(ml.get("currentModel") or "").strip()
+                ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
+        seen: set[str] = set()
+        merged: list[str] = []
+        for m in ([cur] if cur else []) + ax_models:
+            if m and m not in seen:
+                seen.add(m)
+                merged.append(m)
+        try:
+            for tr in sorted(self.brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))[-20:]:
+                try:
+                    for line in tr.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if '"model"' not in line:
+                            continue
+                        obj = json.loads(line)
+                        mv = str(obj.get("model") or "").strip()
+                        if mv and mv not in seen:
+                            seen.add(mv)
+                            merged.append(mv)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
+        del mode
         daemon = self.discover_daemon()
         if not daemon:
             return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行"}
         text = self._format_attachments_prompt(text, attachments)
+        model_warning = ""
+        selected_model = ""
+        if model and platform.system() == "Darwin":
+            mr = ax_bridge.model_set(self.tool, model)
+            selected_model = str(mr.get("currentModel") or "")
+            if not mr.get("ok"):
+                model_warning = str(mr.get("error") or f"未能切换模型至 {model}")
         payload: dict[str, Any] = {"prompt": [{"text": text}]}
         if title:
             payload["title"] = title
@@ -902,7 +1154,15 @@ class AntigravityAdapter:
             conv = res.get("conversation") or {}
             cid = str(conv.get("id") or "")
             if cid:
-                return {"ok": True, "session_id": cid, "transport": "antigravity_conversation_service"}
+                out: dict[str, Any] = {
+                    "ok": True,
+                    "session_id": cid,
+                    "transport": "antigravity_conversation_service",
+                    "selected_model": selected_model,
+                }
+                if model_warning:
+                    out["model_warning"] = model_warning
+                return out
             return {"ok": False, "error": "创建对话未返回会话 ID"}
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="ignore")[:200]

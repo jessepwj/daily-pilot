@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import platform
+import re
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from daily_pilot.config import load_config
 from daily_pilot.hub import ax_bridge
 from daily_pilot.hub.models import (
     STATUS_IDLE,
@@ -17,6 +22,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     now_ms,
+    slice_messages,
 )
 
 
@@ -35,6 +41,24 @@ class GeminiAdapter:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._read_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
+        self._list_sig: tuple[str, int] = ("", 0)
+        self._read_sig: dict[str, tuple[str, int]] = {}
+
+    def _stable_ts(self, kind: str, payload: Any) -> int:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.blake2s(raw, digest_size=8).hexdigest()
+        if kind == "list":
+            if self._list_sig[0] == digest and self._list_sig[1] > 0:
+                return self._list_sig[1]
+            ts = now_ms()
+            self._list_sig = (digest, ts)
+            return ts
+        prev = self._read_sig.get(kind)
+        if prev and prev[0] == digest and prev[1] > 0:
+            return prev[1]
+        ts = now_ms()
+        self._read_sig[kind] = (digest, ts)
+        return ts
 
     def _invalidate_read_cache(self) -> None:
         self._read_cache = (0.0, "", {})
@@ -68,9 +92,26 @@ class GeminiAdapter:
         raw_win_title = str(st.get("windowTitle") or "Gemini").strip()
         active_title = _strip_gemini_win_title(raw_win_title)
         model = str(st.get("currentModel") or "").replace("，选择模型", "").strip()
+        cur_mode = str(st.get("currentMode") or "").strip().lower()
         preview = str(st.get("lastPreview") or "")
         can_send = bool(st.get("ok") and st.get("hasComposer"))
-        base_ts = now_ms()
+        sidebar_titles = [
+            (str(item.get("title") or "").strip(), str(item.get("status") or ""))
+            for item in (st.get("sidebar") or [])
+            if str(item.get("title") or "").strip()
+        ]
+        base_ts = self._stable_ts(
+            "list",
+            {
+                "title": active_title,
+                "model": model,
+                "mode": cur_mode,
+                "status": cur_status,
+                "preview": clean_preview(preview),
+                "can_send": can_send,
+                "sidebar": sidebar_titles,
+            },
+        )
 
         out: list[dict[str, Any]] = [
             make_session(
@@ -79,12 +120,13 @@ class GeminiAdapter:
                 title=active_title,
                 project="当前对话",
                 model=model,
+                mode=cur_mode,
                 status=cur_status,
                 last_preview=clean_preview(preview),
                 updated_ms=base_ts,
                 can_send=can_send,
                 send_mode="desktop_ax",
-                extra={"is_active": True},
+                extra={"is_active": True, "mode": cur_mode},
             )
         ]
         seen = {active_title}
@@ -112,16 +154,25 @@ class GeminiAdapter:
                 break
         return out
 
-    def read_session(self, session_id: str = "active", limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+    def read_session(
+        self,
+        session_id: str = "active",
+        limit: int = 40,
+        after_seq: int = 0,
+        from_seq: int = 0,
+        before_seq: int = 0,
+    ) -> dict[str, Any]:
         if platform.system() != "Darwin":
             return {"ok": False, "error": "Gemini 桌面控制当前仅支持 macOS"}
         with self._lock:
             cache_key = session_id or self.SESSION_ID
             now = time.monotonic()
-            if after_seq == 0 and self._read_cache[2] and self._read_cache[1] == cache_key and now - self._read_cache[0] < 2.5:
+            if self._read_cache[2] and self._read_cache[1] == cache_key and now - self._read_cache[0] < 1.8:
                 cached = dict(self._read_cache[2])
                 msgs = cached.get("messages") or []
-                cached["messages"] = msgs[-limit:] if limit > 0 else msgs
+                sliced, meta = slice_messages(msgs, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
+                cached["messages"] = sliced
+                cached.update(meta)
                 return cached
             if session_id and session_id != self.SESSION_ID:
                 cur_st = ax_bridge.gemini_status(ttl=1.0)
@@ -146,17 +197,24 @@ class GeminiAdapter:
             for idx, m in enumerate(data.get("messages") or [], start=1):
                 role = str(m.get("role") or "assistant")
                 txt = str(m.get("markdown") or "").replace("\ufffc", "").strip()
-                if not txt:
+                steps = m.get("steps") if isinstance(m.get("steps"), list) else None
+                if not txt and not steps:
                     continue
-                messages.append(make_message(seq=idx, role=role, markdown=txt))
-
-            if after_seq > 0:
-                sliced = [m for m in messages if m["seq"] > after_seq]
-            else:
-                sliced = messages[-limit:] if limit > 0 else messages
+                messages.append(make_message(seq=idx, role=role, markdown=txt, steps=steps))
 
             title = _strip_gemini_win_title(str(data.get("windowTitle") or "Gemini"))
             model = str(data.get("currentModel") or "").replace("，选择模型", "").strip()
+            cur_mode = str(data.get("currentMode") or "").strip().lower()
+            stable_upd = self._stable_ts(
+                f"read:{cache_key}",
+                {
+                    "title": title,
+                    "model": model,
+                    "mode": cur_mode,
+                    "status": status,
+                    "messages": messages,
+                },
+            )
             full_res = {
                 "ok": True,
                 "session": make_session(
@@ -165,12 +223,15 @@ class GeminiAdapter:
                     title=title,
                     project="当前对话",
                     model=model,
+                    mode=cur_mode,
                     status=status,
                     last_preview=clean_preview(messages[-1]["markdown"] if messages else ""),
-                    updated_ms=now_ms(),
+                    updated_ms=stable_upd,
                     can_send=True,
                     send_mode="desktop_ax",
+                    extra={"mode": cur_mode},
                 ),
+                "mode": cur_mode,
                 "messages": messages,
                 "total_messages": len(messages),
                 "status": status,
@@ -179,7 +240,9 @@ class GeminiAdapter:
             }
             self._read_cache = (time.monotonic(), cache_key, full_res)
             out = dict(full_res)
+            sliced, meta = slice_messages(messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
             out["messages"] = sliced
+            out.update(meta)
             return out
 
     def is_busy(self, session_id: str = "active") -> bool:
@@ -188,7 +251,65 @@ class GeminiAdapter:
             return False
         return bool(ax_bridge.gemini_status(ttl=1.5).get("generating"))
 
-    def _send_locked(self, session_id: str, text: str, force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
+    def get_task_mentions(self) -> list[str]:
+        """Return configured or auto-discovered @mentions to prepend in Gemini Task mode."""
+        cfg = load_config()
+        raw = (cfg.get("pc_remote") or {}).get("gemini_task_mentions")
+        if isinstance(raw, list):
+            out: list[str] = []
+            for item in raw:
+                tok = str(item or "").strip()
+                if not tok:
+                    continue
+                if not tok.startswith("@"):
+                    tok = "@" + tok
+                if tok not in out:
+                    out.append(tok)
+            return out
+        if platform.system() != "Darwin":
+            return []
+        discovered: list[str] = []
+        try:
+            proc = subprocess.run(
+                ["defaults", "read", "com.google.GeminiMacOS"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if proc.returncode == 0 and re.search(r"mcpTool_localhub-[^\s=\"]*_enabled\s*=\s*1", proc.stdout or "", re.I):
+                discovered.append("@LocalHub")
+        except Exception:
+            pass
+        snap = Path.home() / ".local" / "share" / "gemini-local-master-hub" / "data" / "workspace-rules-snapshot.md"
+        if snap.is_file():
+            discovered.append("@my-workspace-rules")
+        return discovered
+
+    def _apply_task_mentions(self, text: str, mode: str, auto_mentions: bool = True) -> tuple[str, list[str]]:
+        if not auto_mentions or (mode or "").strip().lower() != "task":
+            return text, []
+        body = (text or "").strip()
+        if not body:
+            return text, []
+        low_body = body.lower()
+        to_add: list[str] = []
+        for m in self.get_task_mentions():
+            if m.lower() not in low_body:
+                to_add.append(m)
+        if not to_add:
+            return text, []
+        return f"{' '.join(to_add)} {body}", to_add
+
+    def _send_locked(
+        self,
+        session_id: str,
+        text: str,
+        force_clear: bool = False,
+        attachments: list[str] | None = None,
+        auto_mentions: bool = True,
+        mode: str = "",
+        already_prepended: list[str] | None = None,
+    ) -> dict[str, Any]:
         self._invalidate_read_cache()
         if session_id and session_id != self.SESSION_ID:
             cur_st = ax_bridge.gemini_status(ttl=1.0)
@@ -200,9 +321,16 @@ class GeminiAdapter:
                         "code": sel.get("code", "select_failed"),
                         "error": sel.get("error") or f"无法切换到「{session_id}」，已中止发送以避免发错会话",
                     }
-        res = ax_bridge.gemini_send(text=text, force_clear=force_clear, images=attachments)
+        applied: list[str] = list(already_prepended or [])
+        send_text = text
+        if auto_mentions and not applied:
+            eff_mode = (mode or "").strip().lower()
+            if not eff_mode and platform.system() == "Darwin":
+                eff_mode = str(ax_bridge.gemini_status(ttl=1.0).get("currentMode") or "").strip().lower()
+            send_text, applied = self._apply_task_mentions(text, eff_mode, auto_mentions=True)
+        res = ax_bridge.gemini_send(text=send_text, force_clear=force_clear, images=attachments)
         if res.get("ok"):
-            return {
+            out: dict[str, Any] = {
                 "ok": True,
                 "transport": res.get("transport", "gemini_desktop_ax"),
                 "queued": False,
@@ -211,12 +339,31 @@ class GeminiAdapter:
                 "pasted_images": int(res.get("pastedImages") or 0),
                 "paste_method": res.get("pasteMethod", "none"),
             }
+            if applied:
+                out["applied_mentions"] = applied
+            return out
         return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Gemini 桌面发送失败"}
 
-    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
+    def send_message(
+        self,
+        session_id: str,
+        text: str,
+        title: str = "",
+        force_clear: bool = False,
+        attachments: list[str] | None = None,
+        auto_mentions: bool = False,
+        mode: str = "",
+    ) -> dict[str, Any]:
         del title
         with self._lock:
-            return self._send_locked(session_id, text, force_clear=force_clear, attachments=attachments)
+            return self._send_locked(
+                session_id,
+                text,
+                force_clear=force_clear,
+                attachments=attachments,
+                auto_mentions=auto_mentions,
+                mode=mode,
+            )
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
         del session_id, title
@@ -224,11 +371,91 @@ class GeminiAdapter:
             self._invalidate_read_cache()
             return ax_bridge.gemini_stop()
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
-        del title
+    def list_models(self, live: bool = False) -> dict[str, Any]:
+        cur = ""
+        cur_mode = ""
+        models: list[str] = []
+        if platform.system() == "Darwin":
+            ml = ax_bridge.model_list(self.tool, live=live)
+            if not live and ml.get("ok") and not (ml.get("models") or []) and not self.is_busy():
+                ml_live = ax_bridge.model_list(self.tool, live=True)
+                if ml_live.get("ok"):
+                    ml = ml_live
+            if ml.get("ok"):
+                cur = str(ml.get("currentModel") or "").strip()
+                cur_mode = str(ml.get("currentMode") or "").strip().lower()
+                models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
+        seen: set[str] = set()
+        merged: list[str] = []
+        for m in ([cur] if cur else []) + models:
+            if m and m not in seen:
+                seen.add(m)
+                merged.append(m)
+        return {
+            "ok": True,
+            "tool": self.tool,
+            "current_model": cur,
+            "models": merged,
+            "current_mode": cur_mode or "task",
+            "default_mode": "task",
+            "task_mentions": self.get_task_mentions(),
+            "modes": [
+                {"id": "task", "label": "任务模式"},
+                {"id": "chat", "label": "对话模式"},
+            ],
+        }
+
+    def set_mode(self, mode: str) -> dict[str, Any]:
+        if platform.system() != "Darwin":
+            return {"ok": False, "error": "Gemini 模式切换当前仅支持 macOS"}
+        want = (mode or "task").strip().lower()
+        if want not in ("task", "chat"):
+            return {"ok": False, "error": f"不支持的 Gemini 模式：{mode}"}
         with self._lock:
             self._invalidate_read_cache()
-            new_res = ax_bridge.gemini_new()
+            res = ax_bridge.gemini_mode(want)
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "tool": self.tool,
+                "mode": str(res.get("currentMode") or want),
+                "changed": bool(res.get("changed")),
+            }
+        return {"ok": False, "error": str(res.get("error") or "切换 Gemini 模式失败")}
+
+    def create_session(
+        self,
+        text: str,
+        title: str = "",
+        attachments: list[str] | None = None,
+        model: str = "",
+        mode: str = "",
+        auto_mentions: bool = True,
+    ) -> dict[str, Any]:
+        del title
+        want_mode = (mode or "task").strip().lower()
+        if want_mode not in ("task", "chat"):
+            want_mode = "task"
+        with self._lock:
+            self._invalidate_read_cache()
+            new_res = ax_bridge.gemini_new(mode=want_mode, model=model)
             if not new_res.get("ok"):
                 return {"ok": False, "error": new_res.get("error") or "Gemini 新建对话失败"}
-            return self._send_locked(self.SESSION_ID, text, attachments=attachments)
+            eff_mode = str(new_res.get("currentMode") or want_mode).strip().lower()
+            send_text, applied = self._apply_task_mentions(text, eff_mode if eff_mode in ("task", "chat") else want_mode, auto_mentions=auto_mentions)
+            sent = self._send_locked(
+                self.SESSION_ID,
+                send_text,
+                attachments=attachments,
+                auto_mentions=False,
+                mode=eff_mode,
+                already_prepended=applied,
+            )
+            if sent.get("ok"):
+                sent["mode"] = eff_mode or want_mode
+                sent["selected_model"] = str(new_res.get("selectedModel") or "")
+                if new_res.get("modeWarning"):
+                    sent["mode_warning"] = str(new_res["modeWarning"])
+                if new_res.get("modelWarning"):
+                    sent["model_warning"] = str(new_res["modelWarning"])
+            return sent

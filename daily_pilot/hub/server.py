@@ -33,7 +33,13 @@ from typing import Any
 from daily_pilot.config import home_dir, load_config, load_secrets, save_secrets
 from daily_pilot.hub import ax_bridge
 from daily_pilot.hub.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
-from daily_pilot.hub.models import ATTENTION_STATUSES, STATUS_RUNNING, sort_sessions
+from daily_pilot.hub.models import (
+    ATTENTION_STATUSES,
+    STATUS_RUNNING,
+    compact_messages,
+    slice_messages,
+    sort_sessions,
+)
 
 HUB_VERSION = "1.0.0"
 HUB_DEFAULT_PORT = 18766
@@ -441,7 +447,7 @@ class HubService:
             self._warm_once()
         except Exception:
             pass
-        while not self._stop_evt.wait(3.0):
+        while not self._stop_evt.wait(8.0):
             if self._last_client_ts <= 0.0 or (time.monotonic() - self._last_client_ts) >= 90.0:
                 continue
             try:
@@ -526,6 +532,12 @@ class HubService:
     def queued_count(self, tool: str, session_id: str) -> int:
         with self._queue_lock:
             return sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id)
+
+    def has_pending_send(self, tool: str, session_id: str) -> tuple[bool, int]:
+        with self._queue_lock:
+            q_cnt = sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id)
+            inflight = (tool, session_id) in self._inflight_sends
+            return (q_cnt > 0 or inflight), (q_cnt if q_cnt > 0 else (1 if inflight else 0))
 
     def list_queued(self, tool: str, session_id: str) -> list[dict[str, Any]]:
         """Return sanitized queued items for UI (never exposes host file paths)."""
@@ -685,17 +697,109 @@ class HubService:
             "peek_available": self._peek_probe_cache[1] if self._peek_probe_cache[0] else None,
         }
 
-    def read_session(self, tool: str, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+    def read_session(
+        self,
+        tool: str,
+        session_id: str,
+        limit: int = 40,
+        after_seq: int = 0,
+        from_seq: int = 0,
+        before_seq: int = 0,
+        compact: bool = False,
+    ) -> dict[str, Any]:
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "error": f"未知的 AI 工具：{tool}"}
-        res = adapter.read_session(session_id=session_id, limit=max(1, min(300, limit)), after_seq=max(0, after_seq))
+        eff_limit = max(1, min(300, limit))
+        eff_after = max(0, after_seq)
+        eff_from = max(0, from_seq)
+        eff_before = max(0, before_seq)
+        try:
+            res = adapter.read_session(
+                session_id=session_id,
+                limit=eff_limit,
+                after_seq=eff_after,
+                from_seq=eff_from,
+                before_seq=eff_before,
+            )
+        except TypeError:
+            res = adapter.read_session(session_id=session_id, limit=eff_limit, after_seq=eff_after)
+            if res.get("ok") and (eff_from > 0 or eff_before > 0):
+                sliced, meta = slice_messages(
+                    list(res.get("messages") or []),
+                    limit=eff_limit,
+                    after_seq=eff_after,
+                    from_seq=eff_from,
+                    before_seq=eff_before,
+                )
+                res = dict(res)
+                res["messages"] = sliced
+                res.update(meta)
         if res.get("ok"):
+            res = dict(res)
+            msgs = list(res.get("messages") or [])
+            if compact:
+                res["messages"] = compact_messages(msgs, keep_full_tail=0 if eff_before > 0 else 1)
+                res["compact"] = True
+            else:
+                res["messages"] = msgs
             qitems = self.list_queued(tool, session_id)
             res["queued_items"] = qitems
             res["queued_count"] = len(qitems)
             res["can_stop"] = callable(getattr(adapter, "stop_session", None))
         return res
+
+    def read_step(
+        self,
+        tool: str,
+        session_id: str,
+        seq: int,
+        step_idx: int = -1,
+        kind: str = "step",
+    ) -> dict[str, Any]:
+        if seq <= 0:
+            return {"ok": False, "error": "无效的消息序号"}
+        res = self.read_session(tool, session_id, limit=1, before_seq=seq + 1, compact=False)
+        if not res.get("ok"):
+            return res
+        target = None
+        for m in res.get("messages") or []:
+            if int(m.get("seq") or 0) == seq:
+                target = m
+                break
+        if target is None:
+            res_all = self.read_session(tool, session_id, limit=300, compact=False)
+            for m in res_all.get("messages") or []:
+                if int(m.get("seq") or 0) == seq:
+                    target = m
+                    break
+        if target is None:
+            return {"ok": False, "error": "未找到对应的消息"}
+        if kind == "thinking":
+            return {
+                "ok": True,
+                "tool": tool,
+                "session_id": session_id,
+                "seq": seq,
+                "kind": "thinking",
+                "thinking": str(target.get("thinking") or ""),
+            }
+        steps = target.get("steps") or []
+        if step_idx < 0 or step_idx >= len(steps):
+            return {"ok": False, "error": "未找到对应的步骤"}
+        st = steps[step_idx] or {}
+        out: dict[str, Any] = {
+            "ok": True,
+            "tool": tool,
+            "session_id": session_id,
+            "seq": seq,
+            "step": step_idx,
+            "kind": "step",
+        }
+        for k in ("tool", "summary", "detail", "output", "diff", "file_path", "added", "removed", "exit_code", "is_error"):
+            if k in st:
+                out[k] = st[k]
+        return out
 
     @staticmethod
     def _pick_default_session(rows: list[dict[str, Any]], want_id: str = "") -> dict[str, Any] | None:
@@ -726,18 +830,18 @@ class HubService:
                     states[t] = "waiting_user"
         return states
 
-    def bootstrap(self, tool: str, session_id: str = "", limit: int = 18, fresh: bool = False) -> dict[str, Any]:
+    def bootstrap(self, tool: str, session_id: str = "", limit: int = 18, fresh: bool = False, compact: bool = False) -> dict[str, Any]:
         """Single round-trip load: returns sessions list, default/selected detail, and 4-AI status dots."""
         t = (tool or "").strip().lower()
         if t not in self.adapters:
             return {"ok": False, "error": f"未知的 AI 工具：{t}"}
-        s_res = self.list_sessions(tool=t, limit=40, fresh=fresh)
+        s_res = self.list_sessions(tool=t, limit=35, fresh=fresh)
         rows = s_res.get("sessions") or []
         picked = self._pick_default_session(rows, session_id)
         active_id = str(picked.get("id") or "") if picked else ""
         detail: dict[str, Any] | None = None
         if active_id:
-            detail = self.read_session(t, active_id, limit=max(1, min(120, limit)))
+            detail = self.read_session(t, active_id, limit=max(1, min(120, limit)), compact=compact)
         # Pull cached status dots for all 4 tools without triggering foreground AX waits
         rows_by_tool: dict[str, list[dict[str, Any]]] = {t: rows}
         with self._cache_lock:
@@ -755,34 +859,45 @@ class HubService:
             "cert_sha256": self.cert_sha256,
         }
 
-    def prefetch_all(self, limit: int = 12) -> dict[str, Any]:
-        """One-shot gzipped warm-up of all 4 AI apps' sessions and default conversation tails."""
+    def prefetch_all(self, limit: int = 12, exclude: str = "", headers_only: bool = False, compact: bool = True) -> dict[str, Any]:
+        """One-shot gzipped warm-up of AI apps' sessions and optional compact conversation tails."""
         lim = max(1, min(30, int(limit)))
+        excl = (exclude or "").strip().lower()
         tools_out: dict[str, Any] = {}
         rows_by_tool: dict[str, list[dict[str, Any]]] = {}
+
+        targets = [name for name in self.adapters if name != excl]
 
         def _load_one(name: str) -> tuple[str, list[dict[str, Any]], str, dict[str, Any] | None]:
             s_res = self.list_sessions(tool=name, limit=25)
             rows = s_res.get("sessions") or []
             picked = self._pick_default_session(rows)
             aid = str(picked.get("id") or "") if picked else ""
-            detail = self.read_session(name, aid, limit=lim) if aid else None
+            detail = None
+            if aid and not headers_only:
+                detail = self.read_session(name, aid, limit=lim, compact=compact)
             return name, rows, aid, detail
 
-        with ThreadPoolExecutor(max_workers=max(1, len(self.adapters))) as ex:
-            futs = [ex.submit(_load_one, name) for name in self.adapters]
-            for fut in as_completed(futs):
-                try:
-                    name, rows, aid, detail = fut.result()
-                    rows_by_tool[name] = rows
-                    tools_out[name] = {
-                        "sessions": rows,
-                        "active_id": aid,
-                        "detail": detail if (detail and detail.get("ok")) else None,
-                    }
-                except Exception as exc:
-                    # Keep partial success across tools
-                    pass
+        if targets:
+            with ThreadPoolExecutor(max_workers=max(1, len(targets))) as ex:
+                futs = [ex.submit(_load_one, name) for name in targets]
+                for fut in as_completed(futs):
+                    try:
+                        name, rows, aid, detail = fut.result()
+                        rows_by_tool[name] = rows
+                        tools_out[name] = {
+                            "sessions": rows,
+                            "active_id": aid,
+                            "detail": detail if (detail and detail.get("ok")) else None,
+                        }
+                    except Exception:
+                        pass
+
+        if excl:
+            with self._cache_lock:
+                tc = self._tool_cache.get(excl)
+                if tc:
+                    rows_by_tool[excl] = tc[1]
 
         return {
             "ok": True,
@@ -955,17 +1070,28 @@ class HubService:
                 }
             interrupted = True
 
+        auto_mentions = bool(body.get("auto_mentions"))
         k = (tool, session_id)
         with self._queue_lock:
             self._inflight_sends.add(k)
         try:
-            res = adapter.send_message(
-                session_id=session_id,
-                text=text,
-                title=title,
-                force_clear=force_clear,
-                attachments=attachments or None,
-            )
+            try:
+                res = adapter.send_message(
+                    session_id=session_id,
+                    text=text,
+                    title=title,
+                    force_clear=force_clear,
+                    attachments=attachments or None,
+                    auto_mentions=auto_mentions,
+                )
+            except TypeError:
+                res = adapter.send_message(
+                    session_id=session_id,
+                    text=text,
+                    title=title,
+                    force_clear=force_clear,
+                    attachments=attachments or None,
+                )
         finally:
             with self._queue_lock:
                 self._inflight_sends.discard(k)
@@ -1062,10 +1188,40 @@ class HubService:
             self.invalidate_sessions(tool)
         return res
 
+    def list_models(self, tool: str, live: bool = False) -> dict[str, Any]:
+        t = (tool or "").strip().lower()
+        adapter = self.adapters.get(t)
+        if not adapter:
+            return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{t}"}
+        fn = getattr(adapter, "list_models", None)
+        if not callable(fn):
+            return {"ok": True, "tool": t, "current_model": "", "models": []}
+        try:
+            return fn(live=live)
+        except TypeError:
+            return fn()
+
+    def set_mode(self, body: dict[str, Any]) -> dict[str, Any]:
+        tool = str(body.get("tool") or "").strip().lower()
+        mode = str(body.get("mode") or "").strip().lower()
+        adapter = self.adapters.get(tool)
+        if not adapter:
+            return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
+        fn = getattr(adapter, "set_mode", None)
+        if not callable(fn):
+            return {"ok": False, "code": "unsupported", "error": f"{tool} 暂不支持模式切换"}
+        res = fn(mode)
+        if res.get("ok"):
+            self.invalidate_sessions(tool)
+        return res
+
     def create_session(self, body: dict[str, Any]) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
         title = str(body.get("title") or "").strip()
         text = str(body.get("text") or "").strip()
+        model = str(body.get("model") or "").strip()
+        mode = str(body.get("mode") or "").strip().lower()
+        auto_mentions = True if "auto_mentions" not in body else bool(body.get("auto_mentions"))
         attachments, att_err = self.resolve_attachments(body.get("attachment_ids"))
         if att_err:
             return {"ok": False, "code": "invalid_attachment", "error": att_err}
@@ -1074,7 +1230,26 @@ class HubService:
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
-        res = adapter.create_session(text=text, title=title, attachments=attachments or None)
+        try:
+            res = adapter.create_session(
+                text=text,
+                title=title,
+                attachments=attachments or None,
+                model=model,
+                mode=mode,
+                auto_mentions=auto_mentions,
+            )
+        except TypeError:
+            try:
+                res = adapter.create_session(
+                    text=text,
+                    title=title,
+                    attachments=attachments or None,
+                    model=model,
+                    mode=mode,
+                )
+            except TypeError:
+                res = adapter.create_session(text=text, title=title, attachments=attachments or None)
         if res.get("ok"):
             self.invalidate_sessions(tool)
         return res
@@ -1114,7 +1289,9 @@ class HubService:
             title = str(raw.get("title") or "").strip()
             sent_at_ms = int(raw.get("sent_at_ms") or 0)
             baseline_seq = int(raw.get("baseline_seq") or 0)
+            baseline_user_seq = int(raw.get("baseline_user_seq") or 0)
             baseline_prev = str(raw.get("baseline_preview") or "").strip()
+            norm_base_prev = _plain_preview(baseline_prev, 110) if baseline_prev else ""
             saw_running = bool(raw.get("saw_running"))
             if tool not in self.adapters:
                 continue
@@ -1123,11 +1300,14 @@ class HubService:
             if not sid:
                 try:
                     rows = self.list_sessions(tool=tool, limit=5, fresh=True).get("sessions") or []
-                    for r in rows:
-                        if int(r.get("updated_ms") or 0) >= max(0, sent_at_ms - 8000):
-                            sid = str(r.get("id") or "")
-                            title = title or str(r.get("title") or "")
-                            break
+                    cutoff = max(0, sent_at_ms - 1500)
+                    candidates = [r for r in rows if int(r.get("updated_ms") or 0) >= cutoff]
+                    running_cands = [r for r in candidates if str(r.get("status") or "") == STATUS_RUNNING]
+                    pick_list = running_cands or candidates
+                    if pick_list:
+                        r0 = pick_list[0]
+                        sid = str(r0.get("id") or "")
+                        title = title or str(r0.get("title") or "")
                 except Exception:
                     pass
                 if not sid:
@@ -1138,8 +1318,8 @@ class HubService:
                     })
                     continue
 
-            q_cnt = self.queued_count(tool, sid)
-            if q_cnt > 0:
+            has_pending, q_cnt = self.has_pending_send(tool, sid)
+            if has_pending:
                 results.append({
                     "watch_id": wid, "tool": tool, "session_id": sid, "title": title,
                     "status": "running", "saw_running": True, "done": False,
@@ -1162,40 +1342,72 @@ class HubService:
             if status == STATUS_RUNNING:
                 saw_running = True
 
-            latest_seq = baseline_seq
-            preview = ""
-            for m in reversed(res.get("messages") or []):
+            msgs = res.get("messages") or []
+            last_user_seq = 0
+            latest_asst_any: dict[str, Any] | None = None
+            for m in msgs:
                 role = str(m.get("role") or "")
-                if role not in ("assistant", "error"):
-                    continue
-                md = str(m.get("markdown") or "").strip()
-                if not md or md in ("正在思考与执行…", "正在执行…"):
-                    continue
-                latest_seq = int(m.get("seq") or 0)
-                preview = _plain_preview(md, 110)
-                break
+                seq_val = int(m.get("seq") or 0)
+                if role == "user":
+                    if seq_val > last_user_seq:
+                        last_user_seq = seq_val
+                elif role in ("assistant", "error"):
+                    latest_asst_any = m
+
+            latest_seq = int(latest_asst_any.get("seq") or 0) if latest_asst_any else 0
+            raw_md = str(latest_asst_any.get("markdown") or "").strip() if latest_asst_any else ""
+            has_md = bool(raw_md and raw_md not in ("正在思考与执行…", "正在执行…"))
+            has_thinking_or_steps = bool(
+                latest_asst_any
+                and (
+                    str(latest_asst_any.get("thinking") or "").strip()
+                    or latest_asst_any.get("thinking_lazy")
+                    or (latest_asst_any.get("steps") or [])
+                )
+            )
 
             age_ms = max(0, now_ms - sent_at_ms) if sent_at_ms > 0 else 0
+            is_after_user = latest_seq >= last_user_seq
+            has_new_user = baseline_user_seq > 0 and last_user_seq > baseline_user_seq
+            cur_plain = _plain_preview(raw_md, 110) if has_md else ""
+            if baseline_seq == 0 and baseline_user_seq == 0:
+                is_new_turn = bool(latest_asst_any) and is_after_user
+            elif latest_seq > baseline_seq and is_after_user:
+                is_new_turn = True
+            elif (
+                tool == "gemini"
+                and is_after_user
+                and has_md
+                and cur_plain[:80] != norm_base_prev[:80]
+                and (saw_running or age_ms >= 5500)
+            ):
+                is_new_turn = True
+            else:
+                is_new_turn = False
+
+            if is_new_turn and has_md:
+                preview = cur_plain
+            elif is_new_turn and has_thinking_or_steps:
+                preview = "本轮已结束（模型仅输出思考/步骤，未返回正文）"
+            else:
+                preview = ""
+
             done = False
             kind = ""
             if status == "waiting_user":
-                done = True
-                kind = "waiting_user"
-                if not preview:
-                    preview = "等待你确认或回复"
+                if is_new_turn or has_new_user or saw_running or (baseline_seq == 0 and baseline_user_seq == 0):
+                    done = True
+                    kind = "waiting_user"
+                    if not preview:
+                        preview = "等待你确认或回复"
             elif status == "error":
-                done = True
-                kind = "error"
-                if not preview:
-                    preview = "会话执行出错，点开查看详情"
+                if is_new_turn or has_new_user or saw_running or (baseline_seq == 0 and baseline_user_seq == 0):
+                    done = True
+                    kind = "error"
+                    if not preview:
+                        preview = "会话执行出错，点开查看详情"
             elif status in ("idle", "done"):
-                if latest_seq > baseline_seq and preview:
-                    done = True
-                    kind = "done"
-                elif saw_running and age_ms >= 3500 and preview and (preview != baseline_prev or age_ms >= 8000):
-                    done = True
-                    kind = "done"
-                elif age_ms >= 5500 and preview and preview != baseline_prev:
+                if is_new_turn and preview:
                     done = True
                     kind = "done"
 
@@ -1327,16 +1539,25 @@ def make_handler(service: HubService):
                     return
                 if path == "/hub/bootstrap":
                     fresh = qstr("fresh").lower() in ("1", "true", "yes")
+                    compact = qstr("compact").lower() in ("1", "true", "yes")
                     res = service.bootstrap(
                         tool=qstr("tool").lower(),
                         session_id=qstr("id"),
                         limit=qint("limit", 18),
                         fresh=fresh,
+                        compact=compact,
                     )
                     self._send_json(200 if res.get("ok") else 404, res, allow_etag=bool(res.get("ok")))
                     return
                 if path == "/hub/prefetch":
-                    res = service.prefetch_all(limit=qint("limit", 12))
+                    headers_only = qstr("headers_only").lower() in ("1", "true", "yes")
+                    compact = qstr("compact", "1").lower() in ("1", "true", "yes")
+                    res = service.prefetch_all(
+                        limit=qint("limit", 12),
+                        exclude=qstr("exclude"),
+                        headers_only=headers_only,
+                        compact=compact,
+                    )
                     self._send_json(200, res, allow_etag=True)
                     return
                 if path == "/hub/sessions":
@@ -1352,13 +1573,66 @@ def make_handler(service: HubService):
                     self._send_json(200, res, allow_etag=True)
                     return
                 if path == "/hub/session":
+                    tool = qstr("tool").lower()
+                    sid = qstr("id")
+                    lim = qint("limit", 40)
+                    after_seq = qint("after_seq", 0)
+                    from_seq = qint("from_seq", 0)
+                    before_seq = qint("before_seq", 0)
+                    compact = qstr("compact").lower() in ("1", "true", "yes")
+                    wait_s = max(0.0, min(12.0, float(qint("wait", 0))))
+                    inm = (self.headers.get("If-None-Match") or "").strip()
+
                     res = service.read_session(
+                        tool=tool,
+                        session_id=sid,
+                        limit=lim,
+                        after_seq=after_seq,
+                        from_seq=from_seq,
+                        before_seq=before_seq,
+                        compact=compact,
+                    )
+                    if res.get("ok") and wait_s > 0 and inm and before_seq == 0:
+                        try:
+                            self.request.settimeout(max(30.0, wait_s + 15.0))
+                        except OSError:
+                            pass
+                        deadline = time.monotonic() + wait_s
+                        while time.monotonic() < deadline and not service._stop_evt.is_set():
+                            raw_chk = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                            etag_chk = '"' + hashlib.blake2s(raw_chk, digest_size=8).hexdigest() + '"'
+                            if inm != etag_chk and inm != f"W/{etag_chk}":
+                                break
+                            time.sleep(0.3)
+                            if service._stop_evt.is_set():
+                                break
+                            res = service.read_session(
+                                tool=tool,
+                                session_id=sid,
+                                limit=lim,
+                                after_seq=after_seq,
+                                from_seq=from_seq,
+                                before_seq=before_seq,
+                                compact=compact,
+                            )
+                            if not res.get("ok"):
+                                break
+                    self._send_json(200 if res.get("ok") else 404, res, allow_etag=bool(res.get("ok")))
+                    return
+                if path == "/hub/step":
+                    res = service.read_step(
                         tool=qstr("tool").lower(),
                         session_id=qstr("id"),
-                        limit=qint("limit", 40),
-                        after_seq=qint("after_seq", 0),
+                        seq=qint("seq", 0),
+                        step_idx=qint("step", -1),
+                        kind=qstr("kind", "step").lower(),
                     )
                     self._send_json(200 if res.get("ok") else 404, res, allow_etag=bool(res.get("ok")))
+                    return
+                if path == "/hub/models":
+                    live = qstr("live").lower() in ("1", "true", "yes")
+                    res = service.list_models(tool=qstr("tool").lower(), live=live)
+                    self._send_json(200 if res.get("ok") else 404, res)
                     return
                 if path == "/hub/windows":
                     self._send_json(200, service.list_windows())
@@ -1413,6 +1687,10 @@ def make_handler(service: HubService):
             try:
                 if path == "/hub/send":
                     res = service.send_message(body)
+                    self._send_json(200 if res.get("ok") else 409, res)
+                    return
+                if path == "/hub/mode":
+                    res = service.set_mode(body)
                     self._send_json(200 if res.get("ok") else 409, res)
                     return
                 if path == "/hub/new":

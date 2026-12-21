@@ -24,6 +24,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     make_step,
+    slice_messages,
     unified_diff_text,
 )
 
@@ -194,7 +195,7 @@ class ClaudeAdapter:
         self._cache_lock = threading.Lock()
         self._reg_cache: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
         self._file_index: dict[str, Path] = {}
-        self._read_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._read_cache: dict[str, dict[str, Any]] = {}
         self._tail_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
 
     def _load_registry(self, ttl: float = 15.0) -> dict[str, dict[str, Any]]:
@@ -342,7 +343,7 @@ class ClaudeAdapter:
             status = STATUS_ERROR
         elif pending_ask:
             status = STATUS_WAITING_USER
-        elif (pending_tool and age_s < 120) or age_s < 6:
+        elif (pending_tool and age_s < 300) or age_s < 6:
             status = STATUS_RUNNING
 
         res_tail = {
@@ -441,56 +442,41 @@ class ClaudeAdapter:
 
         return sessions
 
-    def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+    def read_session(
+        self,
+        session_id: str,
+        limit: int = 40,
+        after_seq: int = 0,
+        from_seq: int = 0,
+        before_seq: int = 0,
+    ) -> dict[str, Any]:
         path = self._find_session_file(session_id)
         if not path:
             return {"ok": False, "error": "未找到对应的 Claude 会话记录"}
 
         reg = self._load_registry()
         r = reg.get(session_id) or {}
-        title = str(r.get("title") or "").strip()
+        reg_title = str(r.get("title") or "").strip()
         proj = Path(str(r.get("cwd") or "")).name or "默认项目"
-        model = _valid_model(r.get("model"))
+        reg_model = _valid_model(r.get("model"))
         mode = str(r.get("mode") or "")
 
         try:
             st = path.stat()
-            cache_key = (str(path), st.st_mtime_ns, st.st_size)
         except OSError:
-            cache_key = None
+            return {"ok": False, "error": "无法读取 Claude 会话文件"}
 
-        with self._cache_lock:
-            cached = self._read_cache.get(cache_key) if cache_key else None
-        if cached is not None:
-            messages = cached["messages"]
-            last_err = cached["last_err"]
-            pending_ask = cached["pending_ask"]
-            model = cached["model"] or model
-            title = title or cached["title"]
-            tail = cached["tail"]
-        else:
-            messages, last_err, pending_ask, model, title, tail = self._parse_session_file(path, title, model)
-            if cache_key:
-                with self._cache_lock:
-                    if len(self._read_cache) >= 12:
-                        self._read_cache.pop(next(iter(self._read_cache)))
-                    self._read_cache[cache_key] = {
-                        "messages": messages,
-                        "last_err": last_err,
-                        "pending_ask": pending_ask,
-                        "model": model,
-                        "title": title,
-                        "tail": tail,
-                    }
+        messages, last_err, pending_ask, model, title, tail_status, updated_ms = self._read_incremental(
+            path, st, reg_title, reg_model
+        )
 
-        status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail["status"])
-        ax_st = ax_bridge.claude_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail_status)
+        ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" else {}
         can_send = bool(ax_st.get("ok"))
 
-        if after_seq > 0:
-            sliced = [m for m in messages if m["seq"] > after_seq]
-        else:
-            sliced = messages[-limit:] if limit > 0 else messages
+        sliced, meta = slice_messages(
+            messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
+        )
 
         return {
             "ok": True,
@@ -503,158 +489,243 @@ class ClaudeAdapter:
                 mode=mode,
                 status=status,
                 last_preview=clean_preview(messages[-1]["markdown"] if messages else ""),
-                updated_ms=tail["updated_ms"],
+                updated_ms=updated_ms,
                 can_send=can_send,
                 send_mode="desktop_ax",
             ),
             "messages": sliced,
-            "total_messages": len(messages),
             "status": status,
             "can_send": can_send,
             "send_hint": "" if can_send else "请确认 Claude 桌面版已打开",
+            **meta,
         }
 
-    def _parse_session_file(
-        self, path: Path, init_title: str, init_model: str
-    ) -> tuple[list[dict[str, Any]], str, bool, str, str, dict[str, Any]]:
-        title = init_title
-        model = init_model
-        messages: list[dict[str, Any]] = []
-        pending_steps: list[dict[str, Any]] = []
-        pending_thinking: list[str] = []
-        step_by_use_id: dict[str, dict[str, Any]] = {}
-        seq = 0
-        last_err = ""
-        pending_ask = False
+    def _read_incremental(
+        self, path: Path, st: os.stat_result, init_title: str, init_model: str
+    ) -> tuple[list[dict[str, Any]], str, bool, str, str, str, int]:
+        pkey = str(path)
+        ino = int(getattr(st, "st_ino", 0))
+        size = int(st.st_size)
+        mtime_ms = int(st.st_mtime * 1000)
 
-        try:
-            with path.open("r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    typ = obj.get("type")
-                    ts_ms = iso_to_ms(obj.get("timestamp"))
-                    if typ == "custom-title" and obj.get("customTitle"):
-                        title = str(obj["customTitle"]).strip()
-                    elif typ == "attachment":
-                        att = obj.get("attachment") or {}
-                        if att.get("type") == "queued_command":
-                            raw_q = att.get("prompt") or ""
-                            txt_q, _, _, _ = _extract_claude_blocks(raw_q)
-                            clean_q, tag_q = _format_user_content(txt_q)
-                            if clean_q:
-                                seq += 1
-                                messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送"))
-                    elif typ == "user":
-                        msg = obj.get("message") or {}
-                        content = msg.get("content")
-                        if isinstance(content, list):
-                            had_result = False
-                            for b in content:
-                                if isinstance(b, dict) and b.get("type") == "tool_result":
-                                    had_result = True
-                                    uid = str(b.get("tool_use_id") or "")
-                                    if uid and uid in step_by_use_id:
-                                        res_txt = _tool_result_text(b.get("content"))
-                                        if res_txt:
-                                            step_by_use_id[uid]["output"] = res_txt[:6000]
-                                        if b.get("is_error"):
-                                            step_by_use_id[uid]["is_error"] = True
-                            if had_result and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-                                pending_ask = False
-                                continue
-                        raw_u, _, _, _ = _extract_claude_blocks(content)
-                        clean_u, tag_u = _format_user_content(raw_u)
-                        if not clean_u:
-                            continue
-                        if pending_steps or pending_thinking:
-                            seq += 1
-                            messages.append(
-                                make_message(
-                                    seq=seq,
-                                    role="assistant",
-                                    markdown="",
-                                    ts_ms=ts_ms,
-                                    steps=pending_steps,
-                                    thinking="\n\n".join(pending_thinking),
-                                    model=model,
-                                )
-                            )
-                            pending_steps = []
-                            pending_thinking = []
-                        seq += 1
-                        messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u))
-                    elif typ == "assistant":
-                        msg = obj.get("message") or {}
-                        m_name = _valid_model(msg.get("model"))
-                        if m_name:
-                            model = m_name
-                        txt, step_pairs, thoughts, is_ask = _extract_claude_blocks(msg.get("content"))
-                        pending_thinking.extend(thoughts)
-                        for uid, st in step_pairs:
-                            pending_steps.append(st)
-                            if uid:
-                                step_by_use_id[uid] = st
-                        if is_ask:
-                            pending_ask = True
-                        if txt.strip():
-                            if "API Error:" in txt:
-                                last_err = txt.strip()
-                                seq += 1
-                                messages.append(
-                                    make_message(
-                                        seq=seq,
-                                        role="error",
-                                        markdown=txt.strip(),
-                                        ts_ms=ts_ms,
-                                        steps=pending_steps,
-                                        thinking="\n\n".join(pending_thinking),
-                                        model=model,
-                                        status=STATUS_ERROR,
-                                    )
-                                )
-                                pending_steps = []
-                                pending_thinking = []
-                            else:
-                                last_err = ""
-                                seq += 1
-                                messages.append(
-                                    make_message(
-                                        seq=seq,
-                                        role="assistant",
-                                        markdown=txt.strip(),
-                                        ts_ms=ts_ms,
-                                        steps=pending_steps,
-                                        thinking="\n\n".join(pending_thinking),
-                                        model=model,
-                                    )
-                                )
-                                pending_steps = []
-                                pending_thinking = []
-        except OSError:
-            pass
+        with self._cache_lock:
+            state = self._read_cache.get(pkey)
+            if state is None or state["ino"] != ino or size < state["offset"]:
+                state = {
+                    "ino": ino,
+                    "offset": 0,
+                    "title": "",
+                    "model": "",
+                    "messages": [],
+                    "pending_steps": [],
+                    "pending_thinking": [],
+                    "step_by_use_id": {},
+                    "seq": 0,
+                    "last_err": "",
+                    "pending_ask": False,
+                    "pending_tool": False,
+                    "last_ts": 0,
+                    "last_preview": "",
+                }
+                if len(self._read_cache) >= 14:
+                    self._read_cache.pop(next(iter(self._read_cache)))
+                self._read_cache[pkey] = state
 
-        if pending_steps or pending_thinking:
-            seq += 1
-            messages.append(
-                make_message(
-                    seq=seq,
-                    role="assistant",
-                    markdown="",
-                    ts_ms=messages[-1]["ts_ms"] if messages else 0,
-                    steps=pending_steps,
-                    thinking="\n\n".join(pending_thinking),
-                    model=model,
-                    status=STATUS_WAITING_USER if pending_ask else STATUS_DONE,
+            if size > state["offset"]:
+                try:
+                    with path.open("rb") as f:
+                        f.seek(state["offset"])
+                        chunk = f.read(size - state["offset"])
+                    nl = chunk.rfind(b"\n")
+                    if nl == len(chunk) - 1:
+                        complete = chunk
+                    else:
+                        head = chunk[: nl + 1] if nl >= 0 else b""
+                        tail_b = chunk[nl + 1 :]
+                        tail_ok = False
+                        if tail_b.strip():
+                            try:
+                                json.loads(tail_b)
+                                tail_ok = True
+                            except Exception:
+                                tail_ok = False
+                        complete = chunk if tail_ok else head
+                    if complete:
+                        self._apply_chunk(state, complete.decode("utf-8", errors="ignore"))
+                        state["offset"] += len(complete)
+                except OSError:
+                    pass
+
+            view_messages = list(state["messages"])
+            if state["pending_steps"] or state["pending_thinking"]:
+                view_messages.append(
+                    make_message(
+                        seq=state["seq"] + 1,
+                        role="assistant",
+                        markdown="",
+                        ts_ms=view_messages[-1]["ts_ms"] if view_messages else state["last_ts"],
+                        steps=list(state["pending_steps"]),
+                        thinking="\n\n".join(state["pending_thinking"]),
+                        model=state["model"] or init_model,
+                        status=STATUS_WAITING_USER if state["pending_ask"] else STATUS_DONE,
+                    )
                 )
-            )
-        tail = self._tail_summary(path)
-        return messages, last_err, pending_ask, model, title, tail
+            last_err = state["last_err"]
+            pending_ask = state["pending_ask"]
+            pending_tool = state["pending_tool"]
+            model = state["model"] or init_model
+            title = init_title or state["title"]
+            updated_ms = max(state["last_ts"], mtime_ms)
+
+        age_s = max(0.0, time.time() - st.st_mtime)
+        if last_err:
+            tail_status = STATUS_ERROR
+        elif pending_ask:
+            tail_status = STATUS_WAITING_USER
+        elif (pending_tool and age_s < 300) or age_s < 6:
+            tail_status = STATUS_RUNNING
+        else:
+            tail_status = STATUS_IDLE
+        return view_messages, last_err, pending_ask, model, title, tail_status, updated_ms
+
+    def _apply_chunk(self, state: dict[str, Any], text: str) -> None:
+        messages: list[dict[str, Any]] = state["messages"]
+        pending_steps: list[dict[str, Any]] = state["pending_steps"]
+        pending_thinking: list[str] = state["pending_thinking"]
+        step_by_use_id: dict[str, dict[str, Any]] = state["step_by_use_id"]
+        seq: int = state["seq"]
+        model: str = state["model"]
+        title: str = state["title"]
+        last_err: str = state["last_err"]
+        pending_ask: bool = state["pending_ask"]
+        pending_tool: bool = state["pending_tool"]
+        last_ts: int = state["last_ts"]
+
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            typ = obj.get("type")
+            ts_ms = iso_to_ms(obj.get("timestamp"))
+            if ts_ms > last_ts:
+                last_ts = ts_ms
+            if typ == "custom-title" and obj.get("customTitle"):
+                title = str(obj["customTitle"]).strip()
+            elif typ == "system" and obj.get("subtype") == "api_error":
+                last_err = "API Error"
+            elif typ == "attachment":
+                att = obj.get("attachment") or {}
+                if att.get("type") == "queued_command":
+                    raw_q = att.get("prompt") or ""
+                    txt_q, _, _, _ = _extract_claude_blocks(raw_q)
+                    clean_q, tag_q = _format_user_content(txt_q)
+                    if clean_q:
+                        seq += 1
+                        messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送"))
+            elif typ == "user":
+                msg = obj.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    had_result = False
+                    for b in content:
+                        if isinstance(b, dict) and b.get("type") == "tool_result":
+                            had_result = True
+                            uid = str(b.get("tool_use_id") or "")
+                            if uid and uid in step_by_use_id:
+                                res_txt = _tool_result_text(b.get("content"))
+                                if res_txt:
+                                    step_by_use_id[uid]["output"] = res_txt[:6000]
+                                if b.get("is_error"):
+                                    step_by_use_id[uid]["is_error"] = True
+                    if had_result:
+                        pending_tool = False
+                        pending_ask = False
+                    if had_result and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                        continue
+                raw_u, _, _, _ = _extract_claude_blocks(content)
+                clean_u, tag_u = _format_user_content(raw_u)
+                if not clean_u:
+                    continue
+                last_err = ""
+                if pending_steps or pending_thinking:
+                    seq += 1
+                    messages.append(
+                        make_message(
+                            seq=seq,
+                            role="assistant",
+                            markdown="",
+                            ts_ms=ts_ms,
+                            steps=list(pending_steps),
+                            thinking="\n\n".join(pending_thinking),
+                            model=model,
+                        )
+                    )
+                    pending_steps.clear()
+                    pending_thinking.clear()
+                seq += 1
+                messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u))
+            elif typ == "assistant":
+                msg = obj.get("message") or {}
+                m_name = _valid_model(msg.get("model"))
+                if m_name:
+                    model = m_name
+                txt, step_pairs, thoughts, is_ask = _extract_claude_blocks(msg.get("content"))
+                pending_thinking.extend(thoughts)
+                for uid, st_obj in step_pairs:
+                    pending_steps.append(st_obj)
+                    if uid:
+                        step_by_use_id[uid] = st_obj
+                if is_ask:
+                    pending_ask = True
+                if step_pairs or thoughts:
+                    last_err = ""
+                pending_tool = bool(step_pairs) and msg.get("stop_reason") == "tool_use"
+                if txt.strip():
+                    if "API Error:" in txt:
+                        last_err = txt.strip()
+                        seq += 1
+                        messages.append(
+                            make_message(
+                                seq=seq,
+                                role="error",
+                                markdown=txt.strip(),
+                                ts_ms=ts_ms,
+                                steps=list(pending_steps),
+                                thinking="\n\n".join(pending_thinking),
+                                model=model,
+                                status=STATUS_ERROR,
+                            )
+                        )
+                        pending_steps.clear()
+                        pending_thinking.clear()
+                    else:
+                        last_err = ""
+                        seq += 1
+                        messages.append(
+                            make_message(
+                                seq=seq,
+                                role="assistant",
+                                markdown=txt.strip(),
+                                ts_ms=ts_ms,
+                                steps=list(pending_steps),
+                                thinking="\n\n".join(pending_thinking),
+                                model=model,
+                            )
+                        )
+                        pending_steps.clear()
+                        pending_thinking.clear()
+
+        state["seq"] = seq
+        state["model"] = model
+        state["title"] = title
+        state["last_err"] = last_err
+        state["pending_ask"] = pending_ask
+        state["pending_tool"] = pending_tool
+        state["last_ts"] = last_ts
 
     def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
         if not title:
@@ -698,9 +769,41 @@ class ClaudeAdapter:
         del session_id, title
         return ax_bridge.claude_stop()
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
-        del title
-        res = ax_bridge.claude_new(text=text, images=attachments)
+    def list_models(self, live: bool = False) -> dict[str, Any]:
+        cur = ""
+        models: list[str] = []
+        if platform.system() == "Darwin":
+            ml = ax_bridge.model_list(self.tool, live=live)
+            if ml.get("ok"):
+                cur = str(ml.get("currentModel") or "").strip()
+                models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
+        seen: set[str] = set()
+        merged: list[str] = []
+        for m in ([cur] if cur else []) + models:
+            if m and m not in seen:
+                seen.add(m)
+                merged.append(m)
+        try:
+            for s in self.list_sessions(30):
+                raw = str(s.get("model") or "").strip()
+                if raw and raw not in seen:
+                    seen.add(raw)
+                    merged.append(raw)
+        except Exception:
+            pass
+        return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
+        del title, mode
+        res = ax_bridge.claude_new(text=text, images=attachments, model=model)
         if res.get("ok"):
-            return {"ok": True, "session_id": "", "transport": res.get("transport", "claude_desktop_ax")}
+            out: dict[str, Any] = {
+                "ok": True,
+                "session_id": "",
+                "transport": res.get("transport", "claude_desktop_ax"),
+                "selected_model": str(res.get("selectedModel") or ""),
+            }
+            if res.get("modelWarning"):
+                out["model_warning"] = str(res["modelWarning"])
+            return out
         return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面新建对话失败"}

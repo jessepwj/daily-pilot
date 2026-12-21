@@ -331,11 +331,15 @@ final class SelfTest {
         if (!d.enabled) { r.ok("glasses_link", "眼镜拍照已关闭，不检查连接"); return; }
         if (d.st == null) return;
         if (!g.isNull("disconnected_s")) {
-            long s = g.optLong("disconnected_s", 0);
-            String text = "眼镜已 " + Report.durText(s) + "没连上：" + g.optString("link_text", "原因不明");
-            if (s >= 60 * 60) r.bad("glasses_down", "red", "glasses", text, "reschedule_alarm", null, "确认眼镜开机、在身边，点首页「重新连接眼镜」；还不行 app.py glasses kick 或 app.py restart");
-            else if (s >= 10 * 60) r.bad("glasses_down", "yellow", "glasses", text, "reschedule_alarm", null, "确认眼镜开机、在身边，点首页「重新连接眼镜」");
-            else r.ok("glasses_link", "眼镜暂时没连上，但才 " + Report.durText(s) + "，在正常波动内");
+            if (d.glassesLowPriority) {
+                r.ok("glasses_link", "眼镜未连接（低权重模式，戴上会自动重连）");
+            } else {
+                long s = g.optLong("disconnected_s", 0);
+                String text = "眼镜已 " + Report.durText(s) + "没连上：" + g.optString("link_text", "原因不明");
+                if (s >= 60 * 60) r.bad("glasses_down", "red", "glasses", text, "reschedule_alarm", null, "确认眼镜开机、在身边，点首页「重新连接眼镜」；还不行 app.py glasses kick 或 app.py restart");
+                else if (s >= 10 * 60) r.bad("glasses_down", "yellow", "glasses", text, "reschedule_alarm", null, "确认眼镜开机、在身边，点首页「重新连接眼镜」");
+                else r.ok("glasses_link", "眼镜暂时没连上，但才 " + Report.durText(s) + "，在正常波动内");
+            }
         } else if (d.allowed) r.ok("glasses_link", "眼镜已连接");
         else r.ok("glasses_link", "现在" + g.optString("mode_text", "停拍") + "，眼镜不连是正常的");
 

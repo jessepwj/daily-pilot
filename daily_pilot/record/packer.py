@@ -464,6 +464,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
                 day,
                 vc_cfg.get("triggers") or [],
                 vc_cfg.get("aliases") or [],
+                fuzzy=bool(vc_cfg.get("fuzzy", True)),
             )
             vc_candidates = VC.annotate_candidates(found, state=vc_state, ledger_items=ctx.get("open_todos") or [])
         except Exception:

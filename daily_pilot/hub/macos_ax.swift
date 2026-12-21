@@ -983,8 +983,19 @@ func runClaudeNew() {
         jsonPrint(["ok": false, "code": "new_button_not_found", "error": "未找到 Claude 新建对话按钮"])
         exit(4)
     }
+    let wantModel = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
+    var modelWarning = ""
+    var selectedModel = ""
+    if !wantModel.isEmpty {
+        let mr = setAppModel(tool: "claude", app: app, appEl: appEl, win: win, target: wantModel)
+        selectedModel = mr.current
+        if !mr.ok { modelWarning = mr.error }
+        usleep(220_000)
+    } else {
+        selectedModel = currentAppModelLabel(tool: "claude", win: win)
+    }
     guard let comp = findElectronComposer(win) else {
         jsonPrint(["ok": false, "code": "composer_not_found", "error": "新建后未找到 Claude 输入框"])
         exit(4)
@@ -1016,6 +1027,8 @@ func runClaudeNew() {
     jsonPrint([
         "ok": sub.submitted,
         "transport": "claude_desktop_ax",
+        "selectedModel": selectedModel,
+        "modelWarning": modelWarning,
         "injectMethod": injMethod,
         "pasteMethod": pasteMethod,
         "pastedImages": pastedCount,
@@ -1175,8 +1188,19 @@ func runCodexNew() {
         jsonPrint(["ok": false, "code": "new_button_not_found", "error": "未找到 Codex 新聊天按钮"])
         exit(4)
     }
+    let wantModel = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
+    var modelWarning = ""
+    var selectedModel = ""
+    if !wantModel.isEmpty {
+        let mr = setAppModel(tool: "codex", app: app, appEl: appEl, win: win, target: wantModel)
+        selectedModel = mr.current
+        if !mr.ok { modelWarning = mr.error }
+        usleep(220_000)
+    } else {
+        selectedModel = currentAppModelLabel(tool: "codex", win: win)
+    }
     guard let comp = findElectronComposer(win) else {
         jsonPrint(["ok": false, "code": "composer_not_found", "error": "新建后未找到 Codex 输入框"])
         exit(4)
@@ -1208,6 +1232,8 @@ func runCodexNew() {
     jsonPrint([
         "ok": sub.submitted,
         "transport": "codex_desktop_ax",
+        "selectedModel": selectedModel,
+        "modelWarning": modelWarning,
         "injectMethod": injMethod,
         "pasteMethod": pasteMethod,
         "pastedImages": pastedCount,
@@ -1254,10 +1280,29 @@ func inspectGeminiState(_ win: AXUIElement) -> (generating: Bool, approval: Stri
     let winFrame = copyFrame(win) ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
     let inputFrame = findGeminiPrompt(win).flatMap { copyFrame($0) }
     let maxY = (inputFrame?.minY ?? (winFrame.maxY - 90)) - 4
+    let minColX: Double
+    let maxColX: Double
+    if let inf = inputFrame {
+        minColX = Double(inf.minX) - 260.0
+        maxColX = Double(inf.maxX) + 240.0
+    } else if winFrame.width > 1200 {
+        minColX = Double(winFrame.minX) + 240.0
+        maxColX = Double(winFrame.maxX) - 340.0
+    } else {
+        minColX = Double(winFrame.minX) + 220.0
+        maxColX = Double(winFrame.maxX)
+    }
 
-    var rawItems: [(y: Double, x: Double, w: Double, text: String, roleHint: String)] = []
+    var rawItems: [(y: Double, x: Double, w: Double, text: String, kind: String)] = []
     var seenTexts: Set<String> = []
     let noisePrefixes = ["Gemini 是一款 AI", "Gemini is an AI", "发起新对话", "重新生成", "复制", "赞", "踩"]
+    let overviewHeadings: Set<String> = ["概览", "进度", "文件和文件夹", "来源", "技能和应用", "Overview", "Progress", "Files and folders", "Skills and apps"]
+    let transientStatuses: Set<String> = ["正在等待输入", "Waiting for input", "等待输入"]
+
+    func isApprovalText(_ s: String) -> Bool {
+        let low = s.lowercased()
+        return s.contains("要授予对") || s.contains("要允许 Gemini") || low.contains("allow gemini") || low.contains("grant access")
+    }
 
     walkBFS(win, maxNodes: 3200, maxDepth: 32) { el, depth in
         let role = copyString(el, kAXRoleAttribute) ?? ""
@@ -1267,7 +1312,7 @@ func inspectGeminiState(_ win: AXUIElement) -> (generating: Bool, approval: Stri
         let help = (copyString(el, kAXHelpAttribute) ?? "").lowercased()
 
         if role == "AXButton" {
-            if approval.isEmpty && (rawDesc.contains("要允许 Gemini 使用") || desc.contains("allow gemini to use")) {
+            if approval.isEmpty && isApprovalText(rawDesc) {
                 approval = rawDesc
             }
             if !ident.hasPrefix("tab_stop_") && (
@@ -1285,32 +1330,52 @@ func inspectGeminiState(_ win: AXUIElement) -> (generating: Bool, approval: Stri
         let y = Double(frame?.minY ?? 0)
         let x = Double(frame?.minX ?? 0)
         let w = Double(frame?.width ?? 0)
+        let h = Double(frame?.height ?? 0)
         if frame != nil && y >= Double(maxY) { return true }
-        // Exclude narrow left sidebar items
-        if frame != nil && winFrame.width > 600 && (x - Double(winFrame.minX)) < 220 && w < 240 {
+        // Exclude both left sidebar and right-side Agent Overview pane
+        if frame != nil && (x < minColX || x > maxColX) {
+            return true
+        }
+        if ident == "agent_work_pane_initial_focus_target" || ident == "overviewFilesAndFoldersSection" {
             return true
         }
 
         if role == "AXHeading" && depth >= 6 {
             let v = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXValueAttribute) ?? rawDesc).trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !seenTexts.contains(v) {
+            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !overviewHeadings.contains(v) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
                 seenTexts.insert(v)
-                rawItems.append((y, x - Double(winFrame.minX), w, v, "user"))
+                if isApprovalText(v) {
+                    if approval.isEmpty { approval = v }
+                    rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
+                } else {
+                    rawItems.append((y, x - Double(winFrame.minX), w, v, "user"))
+                }
             }
         } else if role == "AXTextArea" && !isSettable(el, kAXValueAttribute) {
             if let v = copyString(el, kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines), v.count >= 1 {
-                if !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !seenTexts.contains(v) {
+                if !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
                     seenTexts.insert(v)
+                    if approval.isEmpty && isApprovalText(v) { approval = v }
                     rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
                 }
             }
         } else if role == "AXStaticText" && depth >= 8 {
             let v = (copyString(el, kAXValueAttribute) ?? rawDesc).trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !seenTexts.contains(v) {
+            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !overviewHeadings.contains(v) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
                 seenTexts.insert(v)
-                let relCenter = (x - Double(winFrame.minX)) + w / 2.0
-                let hint = (w < Double(winFrame.width) * 0.55 && relCenter > Double(winFrame.width) * 0.56) ? "user" : "assistant"
-                rawItems.append((y, x - Double(winFrame.minX), w, v, hint))
+                if isApprovalText(v) {
+                    if approval.isEmpty { approval = v }
+                    rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
+                } else {
+                    let isCompactStep = (depth >= 10 && h > 0 && h <= 38 && !v.contains("\n") && v.count <= 140)
+                    if isCompactStep {
+                        rawItems.append((y, x - Double(winFrame.minX), w, v, "step"))
+                    } else {
+                        let relCenter = (x - Double(winFrame.minX)) + w / 2.0
+                        let hint = (w < Double(winFrame.width) * 0.55 && relCenter > Double(winFrame.width) * 0.56) ? "user" : "assistant"
+                        rawItems.append((y, x - Double(winFrame.minX), w, v, hint))
+                    }
+                }
             }
         }
         return true
@@ -1318,13 +1383,48 @@ func inspectGeminiState(_ win: AXUIElement) -> (generating: Bool, approval: Stri
 
     rawItems.sort { $0.y < $1.y }
     var msgs: [[String: Any]] = []
-    for (idx, it) in rawItems.enumerated() {
-        msgs.append([
-            "seq": idx + 1,
-            "role": it.roleHint,
-            "markdown": it.text,
-        ])
+    var pendingSteps: [[String: Any]] = []
+
+    func flushPendingSteps() {
+        if !pendingSteps.isEmpty {
+            msgs.append([
+                "seq": msgs.count + 1,
+                "role": "assistant",
+                "markdown": "",
+                "steps": pendingSteps,
+            ])
+            pendingSteps = []
+        }
     }
+
+    for it in rawItems {
+        if it.kind == "step" {
+            pendingSteps.append([
+                "tool": "Gemini",
+                "summary": it.text,
+                "kind": "tool",
+            ])
+        } else if it.kind == "assistant" {
+            var entry: [String: Any] = [
+                "seq": msgs.count + 1,
+                "role": "assistant",
+                "markdown": it.text,
+            ]
+            if !pendingSteps.isEmpty {
+                entry["steps"] = pendingSteps
+                pendingSteps = []
+            }
+            msgs.append(entry)
+        } else {
+            flushPendingSteps()
+            msgs.append([
+                "seq": msgs.count + 1,
+                "role": "user",
+                "markdown": it.text,
+            ])
+        }
+    }
+    flushPendingSteps()
     return (generating, approval, currentModel, msgs)
 }
 
@@ -1374,6 +1474,7 @@ func geminiSidebarItems(_ win: AXUIElement) -> [[String: Any]] {
 
 func runGeminiStatus() {
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
         jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开", "running": true])
         exit(2)
@@ -1389,6 +1490,7 @@ func runGeminiStatus() {
         "windowTitle": copyString(win, kAXTitleAttribute) ?? "Gemini",
         "minimized": copyBool(win, kAXMinimizedAttribute) ?? false,
         "currentModel": st.currentModel,
+        "currentMode": geminiCurrentMode(appEl, win: win),
         "hasComposer": input != nil,
         "inputEmpty": val.isEmpty,
         "generating": st.generating,
@@ -1450,6 +1552,7 @@ func runGeminiSelect() {
 
 func runGeminiRead() {
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
         jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
         exit(2)
@@ -1459,6 +1562,7 @@ func runGeminiRead() {
         "ok": true,
         "windowTitle": copyString(win, kAXTitleAttribute) ?? "Gemini",
         "currentModel": st.currentModel,
+        "currentMode": geminiCurrentMode(appEl, win: win),
         "generating": st.generating,
         "awaitingApproval": !st.approval.isEmpty,
         "approvalPrompt": st.approval,
@@ -1583,7 +1687,9 @@ func runGeminiSend() {
 }
 
 func runGeminiNew() {
+    let wantMode = (argValue("--mode") ?? "task").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
         jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
         exit(2)
@@ -1601,8 +1707,456 @@ func runGeminiNew() {
             break
         }
     }
-    jsonPrint(["ok": ready, "transport": "gemini_desktop_ax"])
+    let wantModel = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    var modeWarning = ""
+    var curMode = geminiCurrentMode(appEl, win: win)
+    if ready && (wantMode == "task" || wantMode == "chat") && curMode != wantMode {
+        let mr = switchGeminiMode(appEl: appEl, win: win, target: wantMode)
+        curMode = mr.mode
+        if !mr.ok { modeWarning = mr.error }
+        else if curMode != wantMode { modeWarning = "未能确认切换至 \(wantMode) 模式" }
+    }
+    var modelWarning = ""
+    var selectedModel = currentAppModelLabel(tool: "gemini", win: win)
+    if ready && !wantModel.isEmpty {
+        let mm = setGeminiModelViaMenu(appEl: appEl, win: win, target: wantModel)
+        selectedModel = mm.current
+        if !mm.ok { modelWarning = mm.error }
+    }
+    var out: [String: Any] = ["ok": ready, "transport": "gemini_desktop_ax", "currentMode": curMode, "selectedModel": selectedModel]
+    if !modeWarning.isEmpty { out["modeWarning"] = modeWarning }
+    if !modelWarning.isEmpty { out["modelWarning"] = modelWarning }
+    jsonPrint(out)
     if !ready { exit(5) }
+}
+
+// MARK: - Gemini Mode & Unified Model Picker
+
+func findGeminiViewMenuItem(_ appEl: AXUIElement, titles: [String]) -> (item: AXUIElement, matched: String)? {
+    guard let mb = copyAttr(appEl, kAXMenuBarAttribute) else { return nil }
+    guard let topItems = copyAttr(mb as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+    for top in topItems {
+        let tt = (copyString(top, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tt == "显示" || tt == "View" || tt.contains("显示") || tt.contains("View") else { continue }
+        guard let subMenu = (copyAttr(top, kAXChildrenAttribute) as? [AXUIElement])?.first,
+              let subItems = copyAttr(subMenu, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+        for si in subItems {
+            let st = (copyString(si, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if titles.contains(where: { st == $0 || st.contains($0) }) {
+                return (si, st)
+            }
+        }
+    }
+    return nil
+}
+
+func geminiCurrentMode(_ appEl: AXUIElement, win: AXUIElement? = nil) -> String {
+    let resolvedWin: AXUIElement? = win ?? NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first.flatMap { primaryWindow($0, excludeTitles: geminiSettingsTitles) }
+    if let w = resolvedWin {
+        var toggleHelp = ""
+        var compDesc = ""
+        var hasFolderBtn = false
+        var hasAgentPane = false
+        walkBFS(w, maxNodes: 2400, maxDepth: 22) { el, _ in
+            let role = copyString(el, kAXRoleAttribute) ?? ""
+            let ident = copyString(el, kAXIdentifierAttribute) ?? ""
+            let desc = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let help = (copyString(el, kAXHelpAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if (ident == "chat-input-mode-assign" || ident == "chat-input-mode-ask") && !help.isEmpty {
+                toggleHelp = help
+            }
+            if ident == "agent_work_pane_initial_focus_target" || ident == "overviewFilesAndFoldersSection" {
+                hasAgentPane = true
+            }
+            if role == "AXButton" && (desc == "文件夹" || desc == "Folders") {
+                hasFolderBtn = true
+            }
+            if role == "AXTextArea" && !desc.isEmpty {
+                let low = desc.lowercased()
+                if desc == "分配任务" || desc.contains("接下来做什么") || low.contains("assign") || low.contains("what next") || desc == "问问 Gemini" || low.contains("ask gemini") {
+                    compDesc = desc
+                }
+            }
+            return true
+        }
+        let lowHelp = toggleHelp.lowercased()
+        if toggleHelp.contains("切换到对话") || lowHelp.contains("switch to chat") {
+            return "task"
+        }
+        if toggleHelp.contains("切换到任务") || lowHelp.contains("switch to task") || lowHelp.contains("switch to agent") {
+            return "chat"
+        }
+        if compDesc == "分配任务" || compDesc.contains("接下来做什么") || compDesc.lowercased().contains("assign") || compDesc.lowercased().contains("what next") || hasFolderBtn || hasAgentPane {
+            return "task"
+        }
+        if compDesc == "问问 Gemini" || compDesc.lowercased().contains("ask gemini") {
+            return "chat"
+        }
+    }
+    return ""
+}
+
+func switchGeminiMode(appEl: AXUIElement, win: AXUIElement? = nil, target: String) -> (ok: Bool, mode: String, changed: Bool, error: String) {
+    let want = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard want == "task" || want == "chat" else {
+        return (false, geminiCurrentMode(appEl, win: win), false, "不支持的模式：\(target)")
+    }
+    let before = geminiCurrentMode(appEl, win: win)
+    if before == want {
+        return (true, before, false, "")
+    }
+    let app = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first
+    let resolvedWin = win ?? app.flatMap { primaryWindow($0, excludeTitles: geminiSettingsTitles) }
+    // 1. Prefer Gemini Desktop's exact native input mode toggle buttons (visible on new conversation composer)
+    if let w = resolvedWin {
+        let toggleId = (want == "task") ? "chat-input-mode-assign" : "chat-input-mode-ask"
+        if let btn = findById(w, toggleId) {
+            let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+            for _ in 0..<8 {
+                usleep(120_000)
+                let cur = geminiCurrentMode(appEl, win: w)
+                if cur == want {
+                    return (true, cur, true, "")
+                }
+            }
+            let afterToggle = geminiCurrentMode(appEl, win: w)
+            if err == .success && afterToggle == want {
+                return (true, afterToggle, true, "")
+            }
+        }
+    }
+    // 2. Fallback to menu bar View -> Switch to Task/Chat (only when enabled)
+    let wantTitles = (want == "task")
+        ? ["切换到任务", "Switch to Task", "Switch to Agent"]
+        : ["切换到对话", "Switch to Chat"]
+    if let hit = findGeminiViewMenuItem(appEl, titles: wantTitles),
+       (copyBool(hit.item, kAXEnabledAttribute) ?? false) {
+        _ = AXUIElementPerformAction(hit.item, kAXPressAction as CFString)
+        for _ in 0..<8 {
+            usleep(120_000)
+            let cur = geminiCurrentMode(appEl, win: resolvedWin)
+            if cur == want {
+                return (true, cur, true, "")
+            }
+        }
+    }
+    let after = geminiCurrentMode(appEl, win: resolvedWin)
+    if after == want {
+        return (true, after, before != after, "")
+    }
+    return (false, after, false, "当前对话无法直接切换至 \(want == "task" ? "任务" : "对话") 模式，请新建对话切换")
+}
+
+func findGeminiEditMenuItem(_ appEl: AXUIElement, titles: [String]) -> AXUIElement? {
+    guard let mb = copyAttr(appEl, kAXMenuBarAttribute),
+          let topItems = copyAttr(mb as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+    for top in topItems {
+        let tt = (copyString(top, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tt == "编辑" || tt == "Edit" || tt.contains("编辑") || tt.contains("Edit") else { continue }
+        guard let subMenu = (copyAttr(top, kAXChildrenAttribute) as? [AXUIElement])?.first,
+              let subItems = copyAttr(subMenu, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+        for si in subItems {
+            let st = (copyString(si, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if titles.contains(where: { st == $0 }) { return si }
+        }
+    }
+    return nil
+}
+
+func cycleGeminiModels(appEl: AXUIElement, win: AXUIElement) -> [String] {
+    let start = currentAppModelLabel(tool: "gemini", win: win)
+    var seen: [String] = start.isEmpty ? [] : [start]
+    guard let nxt = findGeminiEditMenuItem(appEl, titles: ["下一个模型", "Next Model"]) else {
+        return seen
+    }
+    for _ in 0..<14 {
+        AXUIElementPerformAction(nxt, kAXPressAction as CFString)
+        usleep(160_000)
+        let m = currentAppModelLabel(tool: "gemini", win: win)
+        if m.isEmpty || m == start { break }
+        if !seen.contains(m) { seen.append(m) }
+    }
+    // Safety restore if loop finished without returning to start
+    if !start.isEmpty && currentAppModelLabel(tool: "gemini", win: win) != start {
+        if let prev = findGeminiEditMenuItem(appEl, titles: ["上一个模型", "Previous Model"]) {
+            for _ in 0..<14 {
+                AXUIElementPerformAction(prev, kAXPressAction as CFString)
+                usleep(140_000)
+                if currentAppModelLabel(tool: "gemini", win: win) == start { break }
+            }
+        }
+    }
+    return seen
+}
+
+func setGeminiModelViaMenu(appEl: AXUIElement, win: AXUIElement, target: String) -> (ok: Bool, current: String, error: String) {
+    let start = currentAppModelLabel(tool: "gemini", win: win)
+    let wantKey = normalizeModelKey(target)
+    if !wantKey.isEmpty && normalizeModelKey(start) == wantKey {
+        return (true, start, "")
+    }
+    guard let nxt = findGeminiEditMenuItem(appEl, titles: ["下一个模型", "Next Model"]) else {
+        return (false, start, "未在 Gemini 菜单栏找到「下一个模型」")
+    }
+    for _ in 0..<14 {
+        AXUIElementPerformAction(nxt, kAXPressAction as CFString)
+        usleep(160_000)
+        let cur = currentAppModelLabel(tool: "gemini", win: win)
+        if normalizeModelKey(cur) == wantKey {
+            return (true, cur, "")
+        }
+        if cur == start { break }
+    }
+    return (false, currentAppModelLabel(tool: "gemini", win: win), "未在 Gemini 可选模型中找到「\(target)」")
+}
+
+func runGeminiMode() {
+    let want = (argValue("--mode") ?? "task").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    let win = primaryWindow(app, excludeTitles: geminiSettingsTitles)
+    let r = switchGeminiMode(appEl: appEl, win: win, target: want)
+    jsonPrint(["ok": r.ok, "currentMode": r.mode, "changed": r.changed, "error": r.error])
+    if !r.ok { exit(5) }
+}
+
+func bundleIdForTool(_ tool: String) -> (bundleId: String, label: String, manualAX: Bool)? {
+    switch tool.lowercased() {
+    case "claude": return (claudeBundleId, "Claude", true)
+    case "codex": return (codexBundleId, "Codex", true)
+    case "gemini": return (geminiBundleId, "Gemini", false)
+    case "antigravity": return (antigravityBundleId, "Antigravity", true)
+    default: return nil
+    }
+}
+
+func cleanModelLabel(_ tool: String, _ raw: String) -> String {
+    var s = raw.replacingOccurrences(of: "\u{00a0}", with: " ")
+        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if tool == "claude" {
+        for pref in ["Model: ", "Model:", "模型：", "模型:"] {
+            if s.hasPrefix(pref) { s = String(s.dropFirst(pref.count)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+    } else if tool == "gemini" {
+        s = s.replacingOccurrences(of: "，选择模型", with: "").replacingOccurrences(of: ", select model", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    } else if tool == "antigravity" {
+        if let r = s.range(of: "当前为:") ?? s.range(of: "当前为：") ?? s.range(of: "current:") {
+            s = String(s[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let dot = s.range(of: ". Applies") ?? s.range(of: "。适用于") {
+            s = String(s[..<dot.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    return s
+}
+
+func findModelPopUp(tool: String, win: AXUIElement) -> (el: AXUIElement, label: String)? {
+    let t = tool.lowercased()
+    if t == "gemini" {
+        if let btn = findById(win, "tab_stop_model_selector") {
+            let raw = copyString(btn, kAXDescriptionAttribute) ?? copyString(btn, kAXTitleAttribute) ?? ""
+            return (btn, cleanModelLabel("gemini", raw))
+        }
+        return nil
+    }
+    var best: (el: AXUIElement, label: String)? = nil
+    walkBFS(win, maxNodes: 6500, maxDepth: 55) { el, _ in
+        let role = copyString(el, kAXRoleAttribute) ?? ""
+        guard role == "AXPopUpButton" || role == "AXButton" || role == "AXMenuButton" else { return true }
+        let title = (copyString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let desc = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = !title.isEmpty ? title : desc
+        let low = combined.lowercased()
+        if t == "claude" && role == "AXPopUpButton" && (combined.hasPrefix("Model:") || combined.hasPrefix("模型：") || combined.hasPrefix("模型:")) {
+            best = (el, cleanModelLabel("claude", combined))
+            return false
+        }
+        if t == "antigravity" && role == "AXPopUpButton" && (desc.contains("选择模型") || desc.lowercased().contains("select model") || combined.contains("当前为:") || combined.contains("当前为：")) {
+            let raw = !desc.isEmpty ? desc : title
+            best = (el, cleanModelLabel("antigravity", raw))
+            return false
+        }
+        if t == "codex" && role == "AXPopUpButton" && (low.contains("gpt") || low.contains("terra") || low.contains("luna") || low.contains("sol") || low.contains("astra") || low.contains("reserve")) && !low.contains("权限") && !low.contains("更多") {
+            best = (el, cleanModelLabel("codex", combined))
+            return false
+        }
+        return true
+    }
+    return best
+}
+
+func currentAppModelLabel(tool: String, win: AXUIElement) -> String {
+    return findModelPopUp(tool: tool, win: win)?.label ?? ""
+}
+
+func collectMenuItemsFrom(_ roots: [AXUIElement]) -> [(el: AXUIElement, label: String)] {
+    var out: [(AXUIElement, String)] = []
+    var seen: Set<String> = []
+    let skipWords = ["反馈", "更多", "添加", "权限", "cancel", "取消", "manage", "管理", "settings", "设置", "learn more", "了解更多", "升级", "upgrade"]
+    for root in roots {
+        walkBFS(root, maxNodes: 900, maxDepth: 16) { el, _ in
+            let role = copyString(el, kAXRoleAttribute) ?? ""
+            if role == "AXMenuItem" || role == "AXRadioButton" {
+                let raw = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXDescriptionAttribute) ?? copyString(el, kAXValueAttribute) ?? "")
+                    .replacingOccurrences(of: "\u{00a0}", with: " ")
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let low = raw.lowercased()
+                if !raw.isEmpty && raw.count <= 80 && !seen.contains(raw) && !skipWords.contains(where: { low == $0 || low.hasPrefix($0 + " ") }) {
+                    seen.insert(raw)
+                    out.append((el, raw))
+                }
+            }
+            return true
+        }
+    }
+    return out
+}
+
+func normalizeModelKey(_ s: String) -> String {
+    var x = s.lowercased()
+        .replacingOccurrences(of: "\u{00a0}", with: " ")
+        .replacingOccurrences(of: "[1m]", with: "")
+        .replacingOccurrences(of: "extra high", with: "xhigh")
+        .replacingOccurrences(of: "极高", with: "xhigh")
+        .replacingOccurrences(of: "超高", with: "xhigh")
+        .replacingOccurrences(of: "中", with: "medium")
+        .replacingOccurrences(of: "高", with: "high")
+        .replacingOccurrences(of: "低", with: "low")
+    x = x.replacingOccurrences(of: "[^a-z0-9]+", with: "", options: .regularExpression)
+    return x
+}
+
+func dismissMenuWithEsc(_ pid: pid_t) {
+    if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),
+       let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) {
+        down.postToPid(pid)
+        usleep(25_000)
+        up.postToPid(pid)
+    }
+}
+
+func openModelMenuRoots(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, btn: AXUIElement) -> [AXUIElement] {
+    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    if err != .success {
+        _ = AXUIElementPerformAction(btn, kAXShowMenuAction as CFString)
+    }
+    usleep(320_000)
+    var roots: [AXUIElement] = [btn]
+    if let wins = copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] {
+        for w in wins { roots.append(w) }
+    }
+    if let focused = copyAttr(appEl, kAXFocusedUIElementAttribute) {
+        roots.append(focused as! AXUIElement)
+    }
+    return roots
+}
+
+func setAppModel(tool: String, app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, target: String) -> (ok: Bool, current: String, error: String) {
+    let want = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !want.isEmpty else {
+        return (true, currentAppModelLabel(tool: tool, win: win), "")
+    }
+    if tool == "gemini" {
+        return setGeminiModelViaMenu(appEl: appEl, win: win, target: want)
+    }
+    guard let found = findModelPopUp(tool: tool, win: win) else {
+        return (false, "", "未找到 \(tool) 模型选择按钮")
+    }
+    let wantKey = normalizeModelKey(want)
+    let curKey = normalizeModelKey(found.label)
+    if !wantKey.isEmpty && curKey == wantKey {
+        return (true, found.label, "")
+    }
+    let prevApp = NSWorkspace.shared.frontmostApplication
+    defer {
+        if let pa = prevApp, pa.processIdentifier != app.processIdentifier {
+            restorePrevApp(pa)
+        }
+    }
+    let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
+    let items = collectMenuItemsFrom(roots)
+    var match: (el: AXUIElement, label: String)? = nil
+    for it in items {
+        if normalizeModelKey(it.label) == wantKey { match = it; break }
+    }
+    if match == nil {
+        for it in items {
+            let ik = normalizeModelKey(it.label)
+            if !ik.isEmpty && !wantKey.isEmpty && (ik.contains(wantKey) || wantKey.contains(ik)) {
+                match = it; break
+            }
+        }
+    }
+    guard let hit = match else {
+        dismissMenuWithEsc(app.processIdentifier)
+        return (false, found.label, "未在 \(tool) 模型菜单中找到「\(want)」")
+    }
+    let perr = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+    usleep(280_000)
+    let after = currentAppModelLabel(tool: tool, win: win)
+    if perr == .success || normalizeModelKey(after) == wantKey {
+        return (true, after.isEmpty ? hit.label : after, "")
+    }
+    return (false, after, "切换 \(tool) 模型失败 (AXError \(perr.rawValue))")
+}
+
+func runModelList() {
+    let tool = (argValue("--tool") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let live = hasFlag("--live")
+    guard let info = bundleIdForTool(tool) else {
+        jsonPrint(["ok": false, "error": "unknown tool: \(tool)"])
+        exit(1)
+    }
+    let exclude = (tool == "gemini") ? geminiSettingsTitles : []
+    let app = requireTrustedApp(info.bundleId, label: info.label, manualAX: info.manualAX)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    guard let win = primaryWindow(app, excludeTitles: exclude) else {
+        jsonPrint(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开", "models": []])
+        exit(2)
+    }
+    let cur = currentAppModelLabel(tool: tool, win: win)
+    var models: [String] = []
+    if live {
+        if tool == "gemini" {
+            models = cycleGeminiModels(appEl: appEl, win: win)
+        } else if let found = findModelPopUp(tool: tool, win: win) {
+            let prevApp = NSWorkspace.shared.frontmostApplication
+            let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
+            let items = collectMenuItemsFrom(roots)
+            models = items.map { $0.label }
+            dismissMenuWithEsc(app.processIdentifier)
+            if let pa = prevApp, pa.processIdentifier != app.processIdentifier {
+                usleep(60_000)
+                restorePrevApp(pa)
+            }
+        }
+    }
+    var out: [String: Any] = ["ok": true, "tool": tool, "currentModel": cur, "models": models]
+    if tool == "gemini" {
+        out["currentMode"] = geminiCurrentMode(appEl, win: win)
+    }
+    jsonPrint(out)
+}
+
+func runModelSet() {
+    let tool = (argValue("--tool") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let model = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let info = bundleIdForTool(tool) else {
+        jsonPrint(["ok": false, "error": "unknown tool: \(tool)"])
+        exit(1)
+    }
+    let exclude = (tool == "gemini") ? geminiSettingsTitles : []
+    let app = requireTrustedApp(info.bundleId, label: info.label, manualAX: info.manualAX)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    guard let win = primaryWindow(app, excludeTitles: exclude) else {
+        jsonPrint(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开"])
+        exit(2)
+    }
+    let r = setAppModel(tool: tool, app: app, appEl: appEl, win: win, target: model)
+    jsonPrint(["ok": r.ok, "tool": tool, "currentModel": r.current, "error": r.error])
+    if !r.ok { exit(5) }
 }
 
 // MARK: - Antigravity Desktop (com.google.antigravity)
@@ -1811,8 +2365,9 @@ func runAntigravityStatus() {
 func trySwitchAntigravityTab(_ win: AXUIElement, targetTitle: String) -> Bool {
     if targetTitle.isEmpty { return false }
     var hit: AXUIElement? = nil
-    walkBFS(win, maxNodes: 4500, maxDepth: 40) { el, _ in
-        if (copyString(el, kAXRoleAttribute) ?? "") == "AXButton" {
+    walkBFS(win, maxNodes: 5500, maxDepth: 45) { el, _ in
+        let role = copyString(el, kAXRoleAttribute) ?? ""
+        if role == "AXButton" || role == "AXLink" {
             let t = (copyString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let d = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanD = d.hasPrefix("Conversation: ") ? String(d.dropFirst("Conversation: ".count)) : d
@@ -1820,12 +2375,29 @@ func trySwitchAntigravityTab(_ win: AXUIElement, targetTitle: String) -> Bool {
                 hit = el
                 return false
             }
+            if t.isEmpty && cleanD.isEmpty {
+                var matchedChild = false
+                walkBFS(el, maxNodes: 24, maxDepth: 4) { ch, _ in
+                    if (copyString(ch, kAXRoleAttribute) ?? "") == "AXStaticText" {
+                        let v = (copyString(ch, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !v.isEmpty && titleMatches(v, targetTitle) {
+                            matchedChild = true
+                            return false
+                        }
+                    }
+                    return true
+                }
+                if matchedChild {
+                    hit = el
+                    return false
+                }
+            }
         }
         return true
     }
     guard let btn = hit else { return false }
     AXUIElementPerformAction(btn, kAXPressAction as CFString)
-    usleep(480_000)
+    usleep(550_000)
     let afterActive = antigravityActiveConvTitle(win)
     let afterWin = copyString(win, kAXTitleAttribute) ?? ""
     return titleMatches(afterActive, targetTitle) || titleMatches(afterWin, targetTitle)
@@ -1917,6 +2489,106 @@ func runAntigravityAction() {
     if err != .success { exit(5) }
 }
 
+func runAntigravitySend() {
+    let images = imageArgs()
+    let text = readTextArg(allowEmpty: !images.isEmpty)
+    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let forceClear = hasFlag("--force-clear")
+    let steer = hasFlag("--steer")
+    let app = requireTrustedApp(antigravityBundleId, label: "Antigravity", manualAX: true)
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    let frontBefore = frontmostInfo()
+    guard let win = primaryWindow(app) else {
+        jsonPrint(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开"])
+        exit(2)
+    }
+    var prevAppToRestore: NSRunningApplication? = nil
+    defer { restorePrevApp(prevAppToRestore) }
+    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
+
+    var switched = false
+    let wTitle = copyString(win, kAXTitleAttribute) ?? ""
+    let activeTitle = antigravityActiveConvTitle(win)
+    if !targetTitle.isEmpty && !titleMatches(activeTitle, targetTitle) && !titleMatches(wTitle, targetTitle) {
+        if trySwitchAntigravityTab(win, targetTitle: targetTitle) {
+            switched = true
+        } else {
+            jsonPrint([
+                "ok": false,
+                "code": "session_not_in_sidebar",
+                "error": "在 Antigravity 侧边栏未找到会话「\(targetTitle)」，请先在电脑端打开它",
+                "activeTitle": activeTitle,
+            ])
+            exit(4)
+        }
+    }
+
+    guard let comp = findAntigravityComposer(win) else {
+        jsonPrint(["ok": false, "code": "composer_not_found", "error": "未找到 Antigravity 输入框"])
+        exit(4)
+    }
+    let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !existing.isEmpty && !forceClear {
+        jsonPrint(["ok": false, "code": "draft_protected", "error": "Antigravity 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count])
+        exit(3)
+    }
+
+    var pastedCount = 0
+    var pasteMethod = "none"
+    if !images.isEmpty {
+        let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
+        pastedCount = pr.pasted
+        pasteMethod = pr.method
+        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
+    }
+    var injMethod = "none"
+    var injOk = true
+    if !text.isEmpty {
+        let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
+        injMethod = inj.method
+        injOk = !inj.actual.isEmpty || pastedCount > 0
+    }
+    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
+    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
+        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
+        sub = (fb.submitted, fb.method)
+        if fb.submitted && !injOk { injMethod = fb.method }
+    }
+
+    var steered = false
+    if sub.submitted && steer {
+        usleep(350_000)
+        let extra = collectAntigravityDesktopActions(win, comp: findAntigravityComposer(win) ?? comp)
+        let steerKeywords = ["立即发送", "中断并发送", "插队", "send now", "send immediately", "steer"]
+        if let pair = extra.elements.first(where: { elPair in
+            let low = elPair.0.lowercased()
+            return steerKeywords.contains(where: { elPair.0.contains($0) || low.contains($0) })
+        }) {
+            if AXUIElementPerformAction(pair.1, kAXPressAction as CFString) == .success {
+                steered = true
+            }
+        }
+    }
+
+    restorePrevApp(prevAppToRestore)
+    prevAppToRestore = nil
+    let frontAfter = frontmostInfo()
+    jsonPrint([
+        "ok": sub.submitted,
+        "code": sub.submitted ? "sent" : "submit_unconfirmed",
+        "transport": "antigravity_desktop_ax",
+        "switchedSession": switched,
+        "injectMethod": injMethod,
+        "pasteMethod": pasteMethod,
+        "pastedImages": pastedCount,
+        "submitMethod": sub.submitMethod,
+        "steered": steered,
+        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
+        "error": sub.submitted ? "" : "自动发送未确认成功，请检查 Antigravity 桌面端状态",
+    ])
+    if !sub.submitted { exit(5) }
+}
+
 // MARK: - Dispatch
 
 let cmd = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
@@ -1934,9 +2606,13 @@ case "gemini-status": runGeminiStatus()
 case "gemini-read": runGeminiRead()
 case "gemini-send": runGeminiSend()
 case "gemini-new": runGeminiNew()
+case "gemini-mode": runGeminiMode()
 case "gemini-select": runGeminiSelect()
+case "model-list": runModelList()
+case "model-set": runModelSet()
 case "gemini-stop": runAppStop(bundleId: geminiBundleId, label: "Gemini", transport: "gemini_desktop_ax", manualAX: false, excludeTitles: geminiSettingsTitles)
 case "antigravity-status": runAntigravityStatus()
+case "antigravity-send": runAntigravitySend()
 case "antigravity-stop": runAntigravityStop()
 case "antigravity-action": runAntigravityAction()
 default:

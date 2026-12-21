@@ -66,7 +66,7 @@ final class Report {
         JSONObject st, hl, nh, seen;          // status / health / health/notif / mac_seen（缺或坏为 null）
         JSONObject mods = new JSONObject();   // health.json 的 mods
         // 配置派生
-        boolean enabled = true, atHomeStop = true, noGlasses = false;
+        boolean enabled = true, atHomeStop = true, noGlasses = false, glassesLowPriority = false;
         int winStart = 420, winEnd = 1320, batteryFloor = 25;
         String place = ""; int intervalSec;   // 拍照策略现在的结论（status.json 的 place / interval_sec）
         long pauseUntil;
@@ -132,6 +132,7 @@ final class Report {
         JSONObject c = d.cfg;
         d.noGlasses = c.optString("mac", "").trim().isEmpty();   // 没配眼镜地址 = 不使用眼镜
         d.enabled = c.optBoolean("enabled", true) && !d.noGlasses;
+        d.glassesLowPriority = c.optBoolean("glasses_low_priority", false);
         d.atHomeStop = c.optBoolean("at_home_stop", true);
         d.winStart = hm(c.optString("window_start", "07:00"), 420);
         d.winEnd = hm(c.optString("window_end", "22:00"), 1320);
@@ -308,6 +309,7 @@ final class Report {
         if (fw.isEmpty() && st != null) fw = st.optString("fw", "");
         JSONObject g = jo(
                 "enabled", d.enabled,
+                "low_priority", d.glassesLowPriority,
                 "link_state", st == null ? null : linkState,
                 "link_text", st == null ? "还没有状态（服务可能没跑过）" : linkText,
                 "connected", st == null ? null : (Object) d.connected,

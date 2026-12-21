@@ -99,6 +99,7 @@ final class Defaults {
     static {
         // ---------- 眼镜拍照（Cfg.java）----------
         add(G_GLASS, "enabled", 'b', false, "眼镜拍照", "总开关。关了就不再给眼镜发拍照指令。");
+        add(G_GLASS, "glasses_low_priority", 'b', false, "眼镜按低权重处理（偶尔才用）", "照常能自动连眼镜拍照；但没连上不算异常、不发断连提醒、常驻通知以录音为主，状态页眼镜卡片移到下方。");
         add(G_GLASS, "mac", 's', "", "眼镜蓝牙地址", "眼镜的蓝牙地址，形如 AA:BB:CC:DD:EE:FF。留空 = 不使用眼镜，眼镜拍照整体不启用（录音、定位、通知等手机侧记录照常）；换眼镜才改。");
         add(G_GLASS, "window_start", 's', "07:00", "每天几点开始拍", "格式 HH:MM。这之前不拍。");
         add(G_GLASS, "window_end", 's', "22:00", "每天几点停止拍", "格式 HH:MM。这之后不拍。");

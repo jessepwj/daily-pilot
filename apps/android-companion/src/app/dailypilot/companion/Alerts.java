@@ -98,7 +98,7 @@ final class Alerts implements Mod {
 
     private void checkGlasses(JSONObject rep, JSONObject c, long now, long repeat) {
         JSONObject g = rep.optJSONObject("glasses");
-        if (g == null || g.isNull("disconnected_s")) return;
+        if (g == null || g.optBoolean("low_priority", false) || g.isNull("disconnected_s")) return;
         long sec = g.optLong("disconnected_s", 0);
         long limit = Math.max(5, c.optLong("disconnect_min", 30)) * 60;
         if (sec < limit) return;

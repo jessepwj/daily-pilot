@@ -95,6 +95,10 @@ final class AiReplyWatch {
     }
 
     static void track(Context ctx, String hostId, String tool, String sessionId, String title, int baselineSeq, String baselinePreview) {
+        track(ctx, hostId, tool, sessionId, title, baselineSeq, 0, baselinePreview);
+    }
+
+    static void track(Context ctx, String hostId, String tool, String sessionId, String title, int baselineSeq, int baselineUserSeq, String baselinePreview) {
         if (ctx == null || tool == null || tool.trim().isEmpty()) return;
         Context app = ctx.getApplicationContext();
         String t = tool.trim().toLowerCase();
@@ -118,6 +122,7 @@ final class AiReplyWatch {
                         .put("title", title == null ? "" : title)
                         .put("sent_at_ms", System.currentTimeMillis())
                         .put("baseline_seq", Math.max(0, baselineSeq))
+                        .put("baseline_user_seq", Math.max(0, baselineUserSeq))
                         .put("baseline_preview", baselinePreview == null ? "" : baselinePreview)
                         .put("saw_running", false);
                 WATCHES.add(item);
@@ -203,6 +208,8 @@ final class AiReplyWatch {
             long sleepMs = failStreak <= 0 ? baseSleepMs : Math.min(60_000L, 5000L * (1L << Math.min(4, failStreak - 1)));
             try { Thread.sleep(sleepMs); } catch (InterruptedException ignored) { break; }
 
+            // Even when the user is viewing the chat, still check silently so finished watches
+            // are removed immediately and never pop later as zombie alerts on tab switch/lock.
             // Brief partial wakelock while checking over Tailscale/5G with screen off
             PowerManager.WakeLock wl = null;
             try {

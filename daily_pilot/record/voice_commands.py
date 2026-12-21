@@ -25,7 +25,7 @@ _HOMOPHONE_GROUPS = (
     "任认人仁韧",
     "务物误无舞五武",
     "指只纸止旨志制",
-    "令另灵领凌零",
+    "令另灵领凌零铃",
     "小晓效笑肖校",
     "航行杭夯",
     "口扣叩",
@@ -37,6 +37,13 @@ _HOMOPHONE_GROUPS = (
     "查察茶插",
     "开凯楷",
     "发法罚",
+    "有友又右游油",
+    "个哥各格",
+    "想响享向像项",
+    "点典电店",
+    "子字自资",
+    "一已以义意",
+    "感敢赶干杆",
 )
 
 _CHAR_GROUP: dict[str, str] = {}
@@ -72,6 +79,8 @@ def match_trigger(
     text: str,
     triggers: list[str] | tuple[str, ...],
     aliases: list[str] | tuple[str, ...] | None = None,
+    *,
+    fuzzy: bool = True,
 ) -> dict[str, str] | None:
     """Return match info `{trigger, matched, match_type}` if `text` hits any trigger/alias, else None.
 
@@ -79,7 +88,7 @@ def match_trigger(
     1. `exact`: normalized substring match against `triggers`
     2. `alias`: normalized substring match against `aliases`
     3. `homophone`: same-length sliding window matches via homophone groups (for >=3-char triggers)
-    4. `fuzzy`: same-length sliding window differs by at most 1 char (for >=4-char Chinese triggers)
+    4. `fuzzy`: same-length sliding window differs by at most 1 char (for >=4-char Chinese triggers, when `fuzzy=True`)
     """
     nt = norm_text(text)
     if not nt:
@@ -106,7 +115,7 @@ def match_trigger(
             win = nt[i : i + L]
             if nt_tokens[i : i + L] == t_tokens:
                 return {"trigger": raw, "matched": win, "match_type": "homophone"}
-        if L >= 4 and all("\u4e00" <= ch <= "\u9fff" for ch in tn):
+        if fuzzy and L >= 4 and all("\u4e00" <= ch <= "\u9fff" for ch in tn):
             for i in range(0, len(nt) - L + 1):
                 win = nt[i : i + L]
                 if _char_diff(win, tn) <= 1:
@@ -143,6 +152,7 @@ def scan_rows(
     silence_gap: int = _DEFAULT_SILENCE_GAP,
     marks: list[dict[str, Any]] | None = None,
     tag_fn: Any = None,
+    fuzzy: bool = True,
 ) -> list[dict[str, Any]]:
     """Scan timestamped transcript rows (full tier) for trigger hits and optional phone `voice_cmd_mark` events.
 
@@ -158,7 +168,7 @@ def scan_rows(
 
     hits: list[tuple[int, dict[str, str]]] = []
     for idx, r in enumerate(usable):
-        m = match_trigger(str(r.get("text") or ""), triggers, aliases)
+        m = match_trigger(str(r.get("text") or ""), triggers, aliases, fuzzy=fuzzy)
         if m:
             hits.append((idx, m))
 
@@ -269,6 +279,7 @@ def scan_transcripts(
     pre_sents: int = 3,
     post_sents: int = 16,
     max_chars: int = 1400,
+    fuzzy: bool = True,
 ) -> list[dict[str, Any]]:
     """Scan file-based transcript dicts (simple tier) for trigger hits.
 
@@ -300,7 +311,7 @@ def scan_transcripts(
         for i, sent in enumerate(sents):
             if i <= last_hi:
                 continue
-            m = match_trigger(sent, triggers, aliases)
+            m = match_trigger(sent, triggers, aliases, fuzzy=fuzzy)
             if not m:
                 continue
             lo = max(0, i - max(0, pre_sents))
@@ -468,8 +479,9 @@ def render_section_md(candidates: list[dict[str, Any]], heading: str = "## 语�
 
     lines = [heading]
     lines.append(
-        "（以下是程序从录音转写中按关键词预扫出的片段。请结合全天上下文逐条判断：是否确实是用户本人下达的任务、"
-        "排除视频外放/闲聊举例/讨论该功能本身或后续改口取消；已承接过的不要重复建待办，直接把进展或结果融进当天记录。）"
+        "（以下是程序从录音转写中按关键词预扫出的片段。请结合全天上下文逐条判断：是否确实是用户本人正式派给 AI 的任务、"
+        "或本人明确说要记下/展开整理的想法与灵感；排除视频外放/非本人/闲聊举例/讨论该功能本身或后续改口取消；"
+        "纯想法/灵感按整理沉淀处理、不要盲目执行有风险的操作；已承接过的不要重复建待办，直接把进展或结果融进当天记录。）"
     )
     for c in pending:
         m_note = "" if c.get("match_type") == "exact" else f"（{c.get('match_type')} 命中「{c.get('matched')}」）"

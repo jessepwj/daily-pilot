@@ -180,9 +180,10 @@ def default_config() -> dict[str, Any]:
             "clipboard_sync": True,
         },
         "voice_commands": {
-            # Keyword-triggered tasks inside recordings: scanned deterministically during organization,
+            # Keyword-triggered tasks & ideas inside recordings: scanned deterministically during organization,
             # then vetted with full-day context by the organizing AI (off by default).
             "enabled": False,
+            "fuzzy": True,
             "triggers": [],
             "aliases": [],
             "pre_seconds": 60,

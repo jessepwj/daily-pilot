@@ -137,6 +137,7 @@ daily-pilot verify --module wechat --json
 | 在家不录 / 给常去的地方起名字 | `daily-pilot phone privacy set --home-here --json`，`daily-pilot phone privacy show --json` |
 | 出门在外也能让你操作手机 | `daily-pilot phone remote-setup --json` |
 | 用手机直接远控这台电脑（单软件窗口切换 + 整屏桌面，无自建语音输入，直接用手机输入法） | `daily-pilot pc setup --json`（状态：`daily-pilot pc status --json`；重新配对：`daily-pilot pc pair --json`；macOS AI 镜像 Hub：`daily-pilot pc hub status --json`，也支持 `start` / `install-service`） |
+| 出门 4G/5G 远程太慢 / 有服务器或愿意租轻量服务器加速 | 不要花钱买 Tailscale 会员（不提速）；先读本技能 `references/remote-derp-acceleration.md`，按诊断结果做代理直连排除 + IPv6，或安全自建私有 Tailscale DERP 中继（含 `-verify-clients` 鉴权、资源隔离与 6 大实测避坑） |
 | 让你帮他读短信验证码 | 默认关着；他明确要了再开，做法见 `daily-pilot-phone` 技能 |
 | 手机锁着也能让你操作 | 默认关着；先讲清楚风险，做法见 `daily-pilot-phone` 技能的解锁一节 |
 | 每天默认看详细版 / 换连环画样式 | 见 `daily-pilot-record` 技能第四节 |

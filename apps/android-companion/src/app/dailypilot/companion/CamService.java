@@ -281,7 +281,7 @@ public class CamService extends Service {
         try {
             Cfg cur = null;
             try { cur = Cfg.load(this); } catch (Throwable ignored) { }
-            if (cur == null || !cur.glassOn()) { plainStatusNotification(); return; }   // 没接眼镜的普通用户：常驻通知只说人话
+            if (cur == null || !cur.glassOn() || (cur.glassesLowPriority && !link.isReady())) { plainStatusNotification(); return; }   // 没接眼镜，或低权重且当前未连上：常驻通知以录音/日常记录为主
             long now = System.currentTimeMillis();
             long lastShot = sp.getLong("lastShot", 0);
             String state, why;

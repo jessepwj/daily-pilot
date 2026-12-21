@@ -145,6 +145,7 @@ def scan_day(ctx, *, start_sec=0, end_sec=86400, ledger=None, triggers=None, ali
         post_sec=int(c.get("post_seconds", 240)),
         silence_gap=int(c.get("silence_gap_seconds", 30)),
         tag_fn=M.sent_tag,
+        fuzzy=bool(c.get("fuzzy", True)),
     )
     for item in cands:
         item["anchors"] = collect_anchors(ctx, item["hit_sec"])

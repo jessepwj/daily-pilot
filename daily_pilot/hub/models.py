@@ -211,6 +211,98 @@ def sort_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def slice_messages(
+    messages: list[dict[str, Any]],
+    *,
+    limit: int = 40,
+    after_seq: int = 0,
+    from_seq: int = 0,
+    before_seq: int = 0,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Slice messages consistently supporting after_seq (>), from_seq (>=), before_seq (<), and tail limit."""
+    total = len(messages)
+    meta: dict[str, Any] = {
+        "total_messages": total,
+        "incremental": False,
+        "has_more": False,
+        "first_seq": int(messages[0]["seq"]) if messages else 0,
+        "last_seq": int(messages[-1]["seq"]) if messages else 0,
+    }
+    if before_seq > 0:
+        earlier = [m for m in messages if int(m.get("seq") or 0) < before_seq]
+        lim = limit if limit > 0 else 30
+        sliced = earlier[-lim:]
+        meta["has_more"] = len(earlier) > len(sliced)
+        meta["before_seq"] = int(before_seq)
+    elif from_seq > 0:
+        sliced = [m for m in messages if int(m.get("seq") or 0) >= from_seq]
+        meta["incremental"] = True
+        meta["from_seq"] = int(from_seq)
+        meta["has_more"] = bool(sliced and messages and int(sliced[0].get("seq") or 0) > int(messages[0].get("seq") or 0))
+    elif after_seq > 0:
+        sliced = [m for m in messages if int(m.get("seq") or 0) > after_seq]
+        meta["incremental"] = True
+        meta["after_seq"] = int(after_seq)
+        meta["has_more"] = bool(sliced and messages and int(sliced[0].get("seq") or 0) > int(messages[0].get("seq") or 0))
+    else:
+        lim = limit if limit > 0 else total
+        sliced = messages[-lim:] if lim > 0 else []
+        meta["has_more"] = total > len(sliced)
+    if sliced:
+        meta["first_seq"] = int(sliced[0].get("seq") or 0)
+        meta["last_seq"] = int(sliced[-1].get("seq") or 0)
+    else:
+        meta["first_seq"] = 0
+    return sliced, meta
+
+
+def compact_messages(messages: list[dict[str, Any]], *, keep_full_tail: int = 1) -> list[dict[str, Any]]:
+    """Strip heavy step bodies and long historical thinking except for the latest N active messages."""
+    if not messages:
+        return []
+    n = len(messages)
+    cutoff = max(0, n - max(0, int(keep_full_tail)))
+    out: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        if idx >= cutoff:
+            out.append(msg)
+            continue
+        steps = msg.get("steps") or []
+        thinking = str(msg.get("thinking") or "")
+        need_strip_steps = any(
+            isinstance(st, dict) and (st.get("detail") or st.get("output") or st.get("diff"))
+            for st in steps
+        )
+        need_strip_thinking = len(thinking) > 600
+        if not need_strip_steps and not need_strip_thinking:
+            out.append(msg)
+            continue
+        m_copy = dict(msg)
+        if need_strip_steps:
+            c_steps: list[dict[str, Any]] = []
+            for st in steps:
+                if not isinstance(st, dict):
+                    continue
+                if st.get("detail") or st.get("output") or st.get("diff"):
+                    sc = {
+                        k: v
+                        for k, v in st.items()
+                        if k not in ("detail", "output", "diff")
+                    }
+                    sc["has_body"] = True
+                    sc["lazy"] = True
+                    c_steps.append(sc)
+                else:
+                    c_steps.append(st)
+            m_copy["steps"] = c_steps
+        if need_strip_thinking:
+            m_copy["thinking"] = thinking[:400].rstrip() + "…"
+            m_copy["thinking_lazy"] = True
+            m_copy["thinking_len"] = len(thinking)
+        out.append(m_copy)
+    return out
+
+
 def iso_to_ms(value: str | int | float | None) -> int:
     """Best-effort parse of ISO-8601 string or epoch seconds/millis into epoch ms."""
     if value is None or value == "":

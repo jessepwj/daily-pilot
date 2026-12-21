@@ -629,7 +629,11 @@ public class MainActivity extends Activity {
             try { updateBar(paused); } catch (Throwable ignored) { }
             return;
         }
-        if (cfg == null || !cfg.optString("mac", "").trim().isEmpty()) {   // 没配眼镜地址就不画眼镜卡（读不到配置时照旧画）
+        boolean hasGlass = cfg == null || !cfg.optString("mac", "").trim().isEmpty();   // 没配眼镜地址就不画眼镜卡（读不到配置时照旧画）
+        JSONObject gObj = obj(rep, "glasses");
+        boolean glassLow = (cfg != null && cfg.optBoolean("glasses_low_priority", false)) || gObj.optBoolean("low_priority", false);
+        boolean glassLinked = Boolean.TRUE.equals(flag(gObj, "connected"));
+        if (hasGlass && (!glassLow || glassLinked)) {
             try { buildGlasses(rep, now); } catch (Throwable x) { errCard("眼镜", x); }
         }
         try { buildRec(rec, cfg, now); } catch (Throwable x) { errCard("录音", x); }
@@ -637,6 +641,9 @@ public class MainActivity extends Activity {
         try { buildPower(rep); } catch (Throwable x) { errCard("耗电", x); }
         try { buildRecords(rep, now); } catch (Throwable x) { errCard("别的记录", x); }
         try { buildSync(rep, now); } catch (Throwable x) { errCard("同步与积压", x); }
+        if (hasGlass && glassLow && !glassLinked) {
+            try { buildGlasses(rep, now); } catch (Throwable x) { errCard("眼镜", x); }
+        }
         try { buildModules(rep, cfg); } catch (Throwable x) { errCard("模块", x); }
         try { buildModeSwitch(); } catch (Throwable ignored) { }
         try { updateBar(paused); } catch (Throwable ignored) { }
@@ -884,6 +891,7 @@ public class MainActivity extends Activity {
         String linkState = str(g, "link_state");
         Boolean conn = flag(g, "connected");
         boolean linked = conn != null ? conn : "connected".equals(linkState);
+        boolean lowPrio = Boolean.TRUE.equals(flag(g, "low_priority"));
         String modeText = str(g, "mode_text");
         String rec = str(g, "recording");
         String linkText = str(g, "link_text");
@@ -899,7 +907,9 @@ public class MainActivity extends Activity {
         tr.addView(ui.tv("眼镜", 16, ui.text, Ui.W_BOLD), ui.lpw(1f));
         if (conn != null || linkState != null) {
             String ps = linked ? "已连接" : "bt_off".equals(linkState) ? "蓝牙没开" : "未连接";
-            tr.addView(linked ? ui.pill(ps, ui.ok, ui.okSoft) : ui.pill(ps, ui.warn, ui.warnSoft));
+            tr.addView(linked ? ui.pill(ps, ui.ok, ui.okSoft)
+                    : lowPrio ? ui.pill(ps, ui.sub, ui.surface2)
+                    : ui.pill(ps, ui.warn, ui.warnSoft));
         }
         c.addView(tr);
         if (!hasAny) {
@@ -965,7 +975,7 @@ public class MainActivity extends Activity {
             c.addView(pr, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
         }
         if (!linked && linkText != null && (conn != null || linkState != null)) {
-            TextView lt = ui.tv(linkText, 13, ui.warn, Ui.W_REG);
+            TextView lt = ui.tv(linkText, 13, lowPrio ? ui.sub : ui.warn, Ui.W_REG);
             lt.setPadding(0, ui.dp(8), 0, 0);
             lt.setLineSpacing(0, 1.1f);
             c.addView(lt);
@@ -974,13 +984,13 @@ public class MainActivity extends Activity {
         String gmode = str(g, "mode");
         boolean shouldLink = gmode != null && !"night".equals(gmode) && !"home".equals(gmode) && !"paused".equals(gmode) && !"disabled".equals(gmode);
         if (!linked && shouldLink && !"bt_off".equals(linkState)) {
-            TextView rb = ui.button("重新连接眼镜", Ui.B_PRIMARY, new View.OnClickListener() {
+            TextView rb = ui.button(lowPrio ? "手动连接眼镜" : "重新连接眼镜", lowPrio ? Ui.B_GHOST : Ui.B_PRIMARY, new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     kickGlasses(true);
                 }
             });
             c.addView(rb, ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
-            if (resumed && System.currentTimeMillis() - lastAutoKick > 60_000L) { lastAutoKick = System.currentTimeMillis(); kickGlasses(false); }   // 打开页面时发现没连上，自动试一次
+            if (!lowPrio && resumed && System.currentTimeMillis() - lastAutoKick > 60_000L) { lastAutoKick = System.currentTimeMillis(); kickGlasses(false); }   // 低权重模式下不在打开页面时自动触发重连
         }
 
         // 三个小指标

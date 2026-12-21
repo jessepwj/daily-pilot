@@ -73,7 +73,7 @@ final class PcTabView {
     private int lastStatusColor = 0;
     private long discoveryHandle;
     private volatile boolean discoveryStarting;
-    private boolean visible;
+    private volatile boolean visible;
     private volatile boolean jsCanGoBack = false;
     private String lastPeersJson = "[]";
     private String curTool = "";
@@ -186,7 +186,6 @@ final class PcTabView {
                 root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 web.loadUrl(PAGE);
             } else {
-                refresh();
                 evalJs("window.dpPcVisible&&window.dpPcVisible(true)");
                 if (chrome != null && lastStatusColor != 0) chrome.barColor(lastStatusColor);
             }
@@ -279,7 +278,13 @@ final class PcTabView {
         }
         int srcW = opts.outWidth, srcH = opts.outHeight;
         if (srcW <= 0 || srcH <= 0) return null;
-        int maxDim = 1600;
+        boolean onTailscale = "Tailscale".equals(PcHosts.fastLastHubLink(""));
+        if (!onTailscale) {
+            PcHosts.HostRouteInfo def = PcHosts.getRouteById(app, "");
+            if (def != null) onTailscale = "Tailscale".equals(PcHosts.fastLastHubLink(def.id));
+        }
+        int maxDim = onTailscale ? 1280 : 1600;
+        int jpegQ = onTailscale ? 76 : 84;
         int sample = 1;
         while ((srcW / sample) > maxDim * 2 || (srcH / sample) > maxDim * 2) {
             sample *= 2;
@@ -320,7 +325,7 @@ final class PcTabView {
         String localId = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         File out = new File(dir, localId + ".jpg");
         try (FileOutputStream fos = new FileOutputStream(out)) {
-            bmp.compress(Bitmap.CompressFormat.JPEG, 84, fos);
+            bmp.compress(Bitmap.CompressFormat.JPEG, jpegQ, fos);
         }
         // Create compact 180px thumbnail for instant preview inside the composer strip
         int tw = bmp.getWidth(), th = bmp.getHeight();
@@ -512,6 +517,7 @@ final class PcTabView {
                         o.optString("session_id", ""),
                         o.optString("title", ""),
                         o.optInt("baseline_seq", 0),
+                        o.optInt("baseline_user_seq", 0),
                         o.optString("baseline_preview", "")
                 );
             } catch (Throwable ignored) { }
@@ -532,13 +538,17 @@ final class PcTabView {
             hubPool.execute(() -> {
                 JSONObject res;
                 try {
-                    res = PcHubClient.requestJson(app, hostId, method, path, bodyJson);
+                    res = PcHubClient.requestJson(app, hostId, method, path, bodyJson, reqId);
                 } catch (Throwable t) {
                     res = new JSONObject();
                     try { res.put("ok", false).put("error", t.getMessage()); } catch (Throwable ignored) { }
                 }
                 deliverHubCb(reqId, res.toString());
             });
+        }
+
+        @JavascriptInterface public void hubCancel(final int reqId) {
+            PcHubClient.cancelRequest(reqId);
         }
 
         @JavascriptInterface public void pickImages(final int maxCount) {
@@ -580,6 +590,10 @@ final class PcTabView {
                     try { res.put("ok", false).put("error", "本地图片已失效，请重新选择"); } catch (Throwable ignored) { }
                 } else {
                     res = PcHubClient.uploadAttachment(app, hostId, f, f.getName(), "image/jpeg");
+                    if (res.optBoolean("ok", false)) {
+                        pickedFiles.remove(localId);
+                        try { f.delete(); } catch (Throwable ignored) { }
+                    }
                 }
                 deliverHubCb(reqId, res.toString());
             });
