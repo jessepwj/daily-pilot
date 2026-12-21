@@ -1193,6 +1193,7 @@ def test_install_remote_service_writes_launch_agent_without_secret(tmp_path: Pat
     monkeypatch.setattr(host, "load_config", lambda: {"pc_remote": {"port": 39481}})
     monkeypatch.setattr(host, "is_openuu_running", lambda: True)
     monkeypatch.setattr(host, "check_udp_listening", lambda port: {"listening": True})
+    monkeypatch.setattr(host.os, "getuid", lambda: 501, raising=False)
     calls = []
     monkeypatch.setattr(
         host.subprocess,

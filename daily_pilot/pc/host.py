@@ -519,7 +519,7 @@ def install_remote_service(port: int | None = None) -> dict[str, Any]:
     }
     with plist_file.open("wb") as f:
         plistlib.dump(plist_data, f)
-    uid = os.getuid()
+    uid = getattr(os, "getuid", lambda: 0)()
     subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, timeout=8)
     boot = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], capture_output=True, text=True, timeout=10)
     if boot.returncode != 0:
@@ -629,7 +629,7 @@ def start_openuu_host(wait_sec: float = 4.0, use_service: bool = True) -> dict[s
 def stop_openuu_host() -> dict[str, Any]:
     if platform.system() == "Darwin":
         if _remote_plist_path().is_file():
-            uid = os.getuid()
+            uid = getattr(os, "getuid", lambda: 0)()
             subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(_remote_plist_path())], capture_output=True, timeout=8)
         subprocess.run(["pkill", "-TERM", "-f", "DailyPilotRemote.app/Contents/MacOS/DailyPilotRemote"], capture_output=True, timeout=5)
         subprocess.run(["osascript", "-e", 'tell application "OpenUU" to quit'], capture_output=True, timeout=10)
