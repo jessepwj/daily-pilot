@@ -149,6 +149,69 @@ def version_to_code(version: str) -> int:
     return parts[0] * 10000 + parts[1] * 100 + parts[2]
 
 
+OPENUU_VERSION = "0.12.3"
+OPENUU_APK_NAME = f"OpenUU-v{OPENUU_VERSION}-Android-arm64.apk"
+OPENUU_APK_SHA256 = "88d7a625af3572d6c43f80f2b1c3fe86945bc53bd93ba21a12e6b0d7cda878d6"
+OPENUU_APK_URL = f"https://github.com/onekb/OpenUU/releases/download/v{OPENUU_VERSION}/{OPENUU_APK_NAME}"
+RUSTLS_VERIFIER_AAR_NAME = "rustls-platform-verifier-0.2.0.aar"
+RUSTLS_VERIFIER_AAR_SHA256 = "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b"
+RUSTLS_VERIFIER_AAR_URL = (
+    "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/"
+    "maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/"
+    f"0.2.0/{RUSTLS_VERIFIER_AAR_NAME}"
+)
+OPENUU_SO_FILES = ("libopenuu_jni.so", "libc++_shared.so")
+
+
+def _download_verified(url: str, dest: Path, expected_sha256: str) -> Path:
+    import urllib.request
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file() and sha256_file(dest).lower() == expected_sha256.lower():
+        return dest
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    req = urllib.request.Request(url, headers={"User-Agent": "daily-pilot-builder"})
+    with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as f:
+        while True:
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+    actual = sha256_file(tmp).lower()
+    if actual != expected_sha256.lower():
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f"校验失败 {dest.name}: actual={actual} expected={expected_sha256}")
+    tmp.replace(dest)
+    return dest
+
+
+def ensure_openuu_deps(app_dir: Path, explicit_libs_dir: str | None = None, skip: bool = False) -> tuple[Path | None, Path | None]:
+    """Ensure verified OpenUU arm64 native .so files and rustls-platform-verifier jar exist locally."""
+    if skip:
+        return None, None
+    tp_root = app_dir / "third_party" / "openuu"
+    so_dir = Path(explicit_libs_dir).expanduser() if explicit_libs_dir else (tp_root / "jniLibs" / "arm64-v8a")
+    jar_path = tp_root / "libs" / "rustls-platform-verifier-0.2.0.jar"
+    cache_dir = Path.home() / ".daily-pilot" / "cache" / "openuu" / f"v{OPENUU_VERSION}"
+
+    need_so = not all((so_dir / n).is_file() for n in OPENUU_SO_FILES)
+    if need_so and not explicit_libs_dir:
+        apk = _download_verified(OPENUU_APK_URL, cache_dir / OPENUU_APK_NAME, OPENUU_APK_SHA256)
+        so_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(apk) as zf:
+            for n in OPENUU_SO_FILES:
+                (so_dir / n).write_bytes(zf.read(f"lib/arm64-v8a/{n}"))
+
+    if not jar_path.is_file():
+        aar = _download_verified(RUSTLS_VERIFIER_AAR_URL, cache_dir / RUSTLS_VERIFIER_AAR_NAME, RUSTLS_VERIFIER_AAR_SHA256)
+        jar_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(aar) as zf:
+            jar_path.write_bytes(zf.read("classes.jar"))
+
+    return (so_dir if all((so_dir / n).is_file() for n in OPENUU_SO_FILES) else None,
+            jar_path if jar_path.is_file() else None)
+
+
 def build_companion(
     sdk: Path,
     bt: Path,
@@ -157,6 +220,8 @@ def build_companion(
     keystore: Path,
     out_dir: Path,
     version: str,
+    openuu_libs_dir: str | None = None,
+    skip_openuu: bool = False,
 ) -> Path:
     app_dir = REPO_ROOT / "apps" / "android-companion"
     android_jar = sdk / "platforms" / platform_name / "android.jar"
@@ -204,26 +269,38 @@ def build_companion(
         str(work / "res.zip"),
     ], env=env)
 
+    so_dir, rustls_jar = ensure_openuu_deps(app_dir, explicit_libs_dir=openuu_libs_dir, skip=skip_openuu)
+
     java_files = sorted(str(p) for p in (app_dir / "src").rglob("*.java"))
+    javac_cp = str(android_jar) + (os.pathsep + str(rustls_jar) if rustls_jar else "")
     run_cmd([
         javac, "--release", "8", "-parameters", "-XDstringConcat=inline", "-Xlint:-options",
-        "-cp", str(android_jar),
+        "-encoding", "UTF-8",
+        "-cp", javac_cp,
         "-d", str(classes_dir),
         *java_files,
     ], env=env)
 
     class_files = sorted(str(p) for p in classes_dir.rglob("*.class"))
+    d8_inputs = list(class_files)
+    if rustls_jar:
+        d8_inputs.append(str(rustls_jar))
     run_cmd([
         d8, "--release", "--min-api", "26",
         "--lib", str(android_jar),
         "--output", str(work),
-        *class_files,
+        *d8_inputs,
     ], env=env)
 
     with zipfile.ZipFile(work / "base.apk", "a", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(work / "classes.dex", arcname="classes.dex")
+        if so_dir:
+            for name in OPENUU_SO_FILES:
+                so_file = so_dir / name
+                if so_file.is_file():
+                    zf.write(so_file, arcname=f"lib/arm64-v8a/{name}", compress_type=zipfile.ZIP_DEFLATED)
 
-    run_cmd([zipalign, "-f", "4", str(work / "base.apk"), str(work / "aligned.apk")], env=env)
+    run_cmd([zipalign, "-f", "-p", "4", str(work / "base.apk"), str(work / "aligned.apk")], env=env)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     final_apk = out_dir / "daily-pilot-companion.apk"
@@ -304,6 +381,8 @@ def main() -> int:
     ap.add_argument("--platform", default="android-34")
     ap.add_argument("--keystore", default=str(Path.home() / ".daily-pilot" / "keys" / "release.jks"))
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "dist"))
+    ap.add_argument("--openuu-libs-dir", default=None, help="Optional dir containing libopenuu_jni.so & libc++_shared.so")
+    ap.add_argument("--skip-openuu", action="store_true", help="Build companion without bundling OpenUU native libs")
     ap.add_argument("--target", choices=["all", "companion", "plfd"], default="all")
     args = ap.parse_args()
 
@@ -325,6 +404,8 @@ def main() -> int:
             keystore=Path(args.keystore).expanduser(),
             out_dir=out_dir,
             version=version,
+            openuu_libs_dir=args.openuu_libs_dir,
+            skip_openuu=args.skip_openuu,
         )
         print(f"Built APK: {apk} ({apk.stat().st_size} bytes, sha256={sha256_file(apk)})")
 

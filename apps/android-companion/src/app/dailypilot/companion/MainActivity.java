@@ -9,6 +9,7 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -82,11 +83,13 @@ public class MainActivity extends Activity {
     final RecallExport recallExport = new RecallExport(this);
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (pcTab != null && pcTab.onActivityResult(requestCode, resultCode, data)) return;
         if (!recallExport.result(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data);
     }
     private MeView me;                                  // 简洁模式的「我的」页（网页画的）
-    /** 底部标签：连环画（首页）、时间线（只有配了电脑时间线地址的人才有）、状态。 */
-    private static final int T_STORY = 0, T_TL = 1, T_STATUS = 2, TABS = 3;
+    private PcTabView pcTab;                            // 远控电脑标签页（网页卡片 + 原生远控工作台）
+    /** 底部标签：连环画（首页）、时间线（只有配了电脑时间线地址的人才有）、电脑、状态/我的。 */
+    private static final int T_STORY = 0, T_TL = 1, T_PC = 2, T_STATUS = 3, TABS = 4;
     private static int lastTab = T_STORY;               // 重建 Activity 后保持
     private static boolean tabInit;                     // 进程里第一次打开时才按内容挑默认页
     private int tab;
@@ -96,6 +99,7 @@ public class MainActivity extends Activity {
     private final TabIcon[] tabIcon = new TabIcon[TABS];
     private final View[] tabBar = new View[TABS];
     private View tabBarView;                            // 整条底部标签栏；连环画页在放映时收起来，让小片占满整屏
+    private boolean pcImeOpen = false;                  // 电脑页软键盘弹出时临时隐藏底部标签栏释放阅读空间
     private String shellSkin = "";                      // 外壳（标签栏、状态栏）现在穿的是哪套皮肤；口味换了要整页重建才跟得上
     private int badgeColor;                              // 状态标签上的点：0 = 没有，黄 / 红 = 有要留意的
     // 下面这几个只在主线程读写
@@ -160,6 +164,7 @@ public class MainActivity extends Activity {
 
         tl = new TimelineView(this, ui);
         story = new StoryView(this, ui, !simple);
+        pcTab = new PcTabView(this, ui);
         me = new MeView(this, ui, new MeView.Host() {
             @Override public void pause(int kind) { MainActivity.this.pause(kind); }
             @Override public void openSettings() { startActivity(new Intent(MainActivity.this, SettingsActivity.class)); }
@@ -170,6 +175,7 @@ public class MainActivity extends Activity {
         });
         body.addView(story.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(tl.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(pcTab.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(statusPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         body.addView(me.view(), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -178,11 +184,40 @@ public class MainActivity extends Activity {
         story.setChrome(new StoryView.Chrome() {
             @Override public void immersive(boolean on) { syncTabBar(); }
         });
+        pcTab.setChrome(new PcTabView.Chrome() {
+            @Override public void barColor(int statusColor) {
+                if (tab == T_PC && statusColor != 0) ui.bars(statusColor, ui.tabBg);
+            }
+        });
+        root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() {
+                try {
+                    Rect r = new Rect();
+                    root.getWindowVisibleDisplayFrame(r);
+                    int fullH = root.getRootView().getHeight();
+                    boolean imeNow = (fullH - r.bottom) > ui.dp(150);
+                    if (imeNow != pcImeOpen) {
+                        pcImeOpen = imeNow;
+                        if (tab == T_PC) {
+                            syncTabBar();
+                            if (pcTab != null) pcTab.onImeChanged(imeNow);
+                        }
+                    }
+                } catch (Throwable ignored) { }
+            }
+        });
         setContentView(root);
         ui.bars(ui.bg, ui.tabBg);
         try {
-            String want = getIntent() == null ? null : getIntent().getStringExtra("tab");
+            Intent in = getIntent();
+            String want = in == null ? null : in.getStringExtra("tab");
             if ("status".equals(want)) lastTab = T_STATUS;
+            else if ("pc".equals(want)) {
+                lastTab = T_PC;
+                if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
+                    pcTab.openSession(in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
+                }
+            }
             else if ("timeline".equals(want) && tlOn) lastTab = T_TL;
             else if ("story".equals(want)) lastTab = T_STORY;
             else if (!tabInit) lastTab = (!StoryView.hasAny(this) && tlOn) ? T_TL : T_STORY;   // 有连环画就先看连环画；还没有、但配了时间线的人先看时间线
@@ -200,6 +235,7 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (tab == T_STORY && story != null && story.back()) return;
         if (tab == T_TL && tl != null && tl.back()) return;
+        if (tab == T_PC && pcTab != null && pcTab.back()) return;
         super.onBackPressed();
     }
 
@@ -208,6 +244,12 @@ public class MainActivity extends Activity {
         setIntent(in);
         String want = in == null ? null : in.getStringExtra("tab");
         if ("status".equals(want)) applyTab(T_STATUS, true);
+        else if ("pc".equals(want)) {
+            if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
+                pcTab.openSession(in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
+            }
+            applyTab(T_PC, true);
+        }
         else if ("timeline".equals(want) && tlOn) applyTab(T_TL, true);
         else if ("story".equals(want)) applyTab(T_STORY, true);
     }
@@ -218,6 +260,7 @@ public class MainActivity extends Activity {
         h.removeCallbacks(loop);
         h.post(loop);
         if (tab == T_TL && tl != null) tl.onShow();
+        if (tab == T_PC && pcTab != null) pcTab.onShow();
         if (tab == T_STORY && story != null) story.onShow();
         if (tab == T_STATUS && simple && me != null) me.onShow();
     }
@@ -227,6 +270,7 @@ public class MainActivity extends Activity {
         resumed = false;
         h.removeCallbacks(loop);
         if (tl != null) tl.onHide();
+        if (pcTab != null) pcTab.onHide();
     }
 
     @Override protected void onDestroy() {
@@ -234,6 +278,7 @@ public class MainActivity extends Activity {
         resumed = false;
         h.removeCallbacks(loop);
         if (tl != null) tl.destroy();
+        if (pcTab != null) pcTab.destroy();
         if (story != null) story.destroy();
         if (me != null) me.destroy();
         if (ex != null) ex.shutdown();
@@ -312,7 +357,7 @@ public class MainActivity extends Activity {
         line.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp("pop".equals(ui.skin) ? 2f : 0.7f))));
         wrap.addView(line);
         LinearLayout bar = ui.hbox();
-        String[] names = {"连环画", "时间线", simple ? "我的" : "状态"};
+        String[] names = {"连环画", "时间线", "电脑", simple ? "我的" : "状态"};
         for (int i = 0; i < TABS; i++) {
             final int idx = i;
             LinearLayout t = ui.vbox();
@@ -320,7 +365,7 @@ public class MainActivity extends Activity {
             t.setPadding(0, ui.dp(7), 0, ui.dp(8));
             t.setClickable(true);
             t.setBackground(ui.press(0, ui.tabPress, 0, 0, 0));
-            tabIcon[i] = new TabIcon(this, i == T_STORY ? 2 : i == T_TL ? 0 : simple ? 3 : 1, ui.skin);
+            tabIcon[i] = new TabIcon(this, i == T_STORY ? 2 : i == T_TL ? 0 : i == T_PC ? 4 : simple ? 3 : 1, ui.skin);
             t.addView(tabIcon[i], new LinearLayout.LayoutParams(ui.dp(56), ui.dp(28)));
             tabLabel[i] = ui.tv(names[i], 11.5f, ui.tabInactive, Ui.W_MED);
             tabLabel[i].setGravity(Gravity.CENTER);
@@ -343,6 +388,7 @@ public class MainActivity extends Activity {
         lastTab = t;
         story.view().setVisibility(t == T_STORY ? View.VISIBLE : View.GONE);
         tl.view().setVisibility(t == T_TL ? View.VISIBLE : View.GONE);
+        pcTab.view().setVisibility(t == T_PC ? View.VISIBLE : View.GONE);
         statusPane.setVisibility(t == T_STATUS && !simple ? View.VISIBLE : View.GONE);   // 专业模式：原生的详细状态页
         me.view().setVisibility(t == T_STATUS && simple ? View.VISIBLE : View.GONE);     // 简洁模式：「我的」页
         if (t == T_STATUS && simple) me.onShow();
@@ -353,15 +399,23 @@ public class MainActivity extends Activity {
             tabIcon[i].setState(on, i == T_STATUS ? badgeColor : 0, on ? ui.tabActive : ui.tabInactive, ui.tabBg);
         }
         if (t == T_TL) { if (resumed) tl.onShow(); } else tl.onHide();
+        if (t == T_PC) {
+            if (resumed) pcTab.onShow();
+            if (pcTab.statusBarColor() != 0) ui.bars(pcTab.statusBarColor(), ui.tabBg);
+        } else {
+            pcTab.onHide();
+            ui.bars(ui.bg, ui.tabBg);
+        }
         if (t == T_STORY) story.onShow();
         if (t == T_STATUS && fromUser) refreshNow();
         syncTabBar();
     }
 
-    /** 正在放映（连环画页里打开了放映页）时不显示底部标签栏；按返回或点右上角的关闭就回来。 */
+    /** 正在放映或电脑页弹起输入法时收起底部标签栏，留出最大阅读与输入空间。 */
     private void syncTabBar() {
         if (tabBarView == null) return;
-        boolean hide = tab == T_STORY && story != null && story.immersive();
+        boolean hide = (tab == T_STORY && story != null && story.immersive())
+                || (tab == T_PC && pcImeOpen);
         tabBarView.setVisibility(hide ? View.GONE : View.VISIBLE);
     }
 
@@ -444,6 +498,12 @@ public class MainActivity extends Activity {
                 path.lineTo(13.6f * d, h - 9.8f * d);
                 path.lineTo(16.2f * d, h - 6.2f * d);
                 cv.drawPath(path, p);
+            } else if (kind == 4) {   // 电脑：显示器 + 底座
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth((on ? 2.0f : 1.65f) * d);
+                cv.drawRoundRect(new RectF(2f * d, 3.6f * d, w - 2f * d, h - 6.8f * d), 2.5f * d, 2.5f * d, p);
+                cv.drawLine(w / 2f, h - 6.8f * d, w / 2f, h - 3.6f * d, p);
+                cv.drawLine(w * 0.30f, h - 3.6f * d, w * 0.70f, h - 3.6f * d, p);
             } else if (kind == 3) {   // 我的：头 + 肩
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth((on ? 2.0f : 1.65f) * d);

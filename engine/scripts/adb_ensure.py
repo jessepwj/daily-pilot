@@ -135,6 +135,9 @@ def ensure(d=None, adb=None, fix=True):
             res.actions.append(f"陈旧条目 {t}（offline）：先 disconnect")
         connect_out = PC.safe_connect(adb, t, 12) or connect_out
         res.actions.append(f"adb connect {t} → {connect_out[:60] or '无输出'}")
+        low_co = (connect_out or "").lower()
+        if any(w in low_co for w in ("refused", "no route", "failed to connect", "cannot connect")):
+            continue
         for _ in range(WAIT_ONLINE):
             if dict(PC.adb_list(adb)).get(t) == "device":
                 res.ok, res.serial, res.route = True, t, kind

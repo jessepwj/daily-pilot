@@ -36,7 +36,7 @@ def _is_day_page(name: str) -> bool:
     return len(stem) == 10 and stem[4] == "-" and stem[7] == "-" and stem.replace("-", "").isdigit()
 
 
-def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS) -> dict[str, Path]:
+def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS, keep_days: int = 0) -> dict[str, Path]:
     """Which files should exist on the phone, keyed by their path inside story/."""
     sdir = story_dir(root)
     out: dict[str, Path] = {}
@@ -44,14 +44,16 @@ def plan_files(root: Path, full_days: int = DEFAULT_FULL_DAYS) -> dict[str, Path
         return out
     days = list_days(root)
     recent = set(days[-max(1, int(full_days)):]) if days else set()
+    keep_set = set(days[-max(1, int(keep_days)):]) if (days and int(keep_days) > 0) else None
 
     for p in sorted(sdir.iterdir()):
         if p.name == "recall.html" and p.is_symlink():
             continue
-        if p.is_file() and p.suffix == ".html" and (
-            p.name in ("index.html", "gallery.html", "people.html", "recall.html") or _is_day_page(p.name)
-        ):
-            out[p.name] = p
+        if p.is_file() and p.suffix == ".html":
+            if p.name in ("index.html", "gallery.html", "people.html", "recall.html"):
+                out[p.name] = p
+            elif _is_day_page(p.name) and (keep_set is None or p.stem in keep_set):
+                out[p.name] = p
         elif p.is_dir() and p.name not in SKIP_TOP_DIRS and not p.name.startswith("."):
             for f in sorted(p.glob("????-??-??.html")):
                 if f.stem in recent:  # the other looks: only for recent days, to keep the phone light
@@ -355,7 +357,9 @@ def push_story(root: Path, notify: bool = True, allow_adb: bool = True, demo: bo
             ensure_current(root)
         except Exception:
             pass
-    files = plan_files(root, int(cfg.get("phone_full_days", DEFAULT_FULL_DAYS) or DEFAULT_FULL_DAYS))
+    full_days = int(cfg.get("phone_full_days", DEFAULT_FULL_DAYS) or DEFAULT_FULL_DAYS)
+    keep_days = int(cfg.get("phone_keep_days", 0) or 0)
+    files = plan_files(root, full_days, keep_days=keep_days) if keep_days > 0 else plan_files(root, full_days)
     latest, title = _latest(root)
     if not files or not latest:
         return {"ok": False, "code": "ERR_STORY_EMPTY", "error": "还没有画好的连环画，先整理一天再送到手机"}

@@ -496,6 +496,39 @@ def build_parser() -> argparse.ArgumentParser:
     # --- story (the daily comic ordinary people read) ---
     story_commands.register(sub)
 
+    # --- pc (remote control computer from Android companion via OpenUU) ---
+    sp_pc = sub.add_parser("pc", help="手机远控电脑主机端管理（基于 OpenUU v0.12.3 MIT 原生引擎）")
+    pc_sub = sp_pc.add_subparsers(dest="pc_cmd", required=False)
+    pc_setup = pc_sub.add_parser("setup", help="一键安装 OpenUU 主机端、写入安全配置、启动并配对到手机")
+    pc_setup.add_argument("--pin", default=None, help="指定访问密码 PIN（不传则复用或自动生成）")
+    pc_setup.add_argument("--port", type=int, default=39481)
+    pc_setup.add_argument("--name", default=None, help="显示在手机上的电脑名称")
+    pc_setup.add_argument("--force-install", action="store_true")
+    pc_setup.add_argument("--skip-pair", action="store_true")
+    pc_setup.add_argument("--serial", default=None)
+    pc_inst = pc_sub.add_parser("install", help="下载并安装 OpenUU 主机端（SHA-256 校验）")
+    pc_inst.add_argument("--force", action="store_true")
+    pc_sub.add_parser("status", help="查看电脑远控主机端运行状态、端口监听与地址")
+    pc_sub.add_parser("start", help="后台启动 OpenUU 主机端")
+    pc_sub.add_parser("stop", help="停止 OpenUU 主机端")
+    pc_pair = pc_sub.add_parser("pair", help="把当前电脑的局域网/Tailscale 地址、设备码与密码配对到手机 App")
+    pc_pair.add_argument("--name", default=None)
+    pc_pair.add_argument("--port", type=int, default=39481)
+    pc_pair.add_argument("--serial", default=None)
+    pc_hub = pc_sub.add_parser("hub", help="管理 AI 指挥台轻量化文本枢纽服务（默认端口 18766）")
+    hub_sub = pc_hub.add_subparsers(dest="hub_cmd", required=False)
+    hub_sub.add_parser("status", help="查看 AI Hub 状态与检测到的桌面 AI")
+    hub_start = hub_sub.add_parser("start", help="启动 AI Hub（macOS 默认安装常驻 LaunchAgent）")
+    hub_start.add_argument("--port", type=int, default=None)
+    hub_start.add_argument("--no-service", action="store_true", help="使用普通后台进程而非 LaunchAgent")
+    hub_sub.add_parser("stop", help="停止 AI Hub")
+    hub_inst = hub_sub.add_parser("install-service", help="安装并加载 macOS LaunchAgent 常驻服务")
+    hub_inst.add_argument("--port", type=int, default=None)
+    hub_sub.add_parser("rotate-token", help="立即轮换 AI Hub 访问令牌（旧令牌即刻失效）")
+    hub_serve = hub_sub.add_parser("serve", help="前台运行 AI Hub（供 LaunchAgent 或调试使用）")
+    hub_serve.add_argument("--host", default="0.0.0.0")
+    hub_serve.add_argument("--port", type=int, default=None)
+
     # --- retention (phone confirm + PC auto-cleanup after organize) ---
     sp_ret = sub.add_parser("retention", help="手机拉取确认删除与电脑整理后自动清理过期原料（永不删知识库/时间线/文字稿）")
     ret_sub = sp_ret.add_subparsers(dest="retention_cmd", required=False)
@@ -512,7 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     ret_cfg.add_argument("--wechat-days", type=int, default=None, help="电脑端微信导出中间快照保留天数（默认 15，0=不删；永不碰微信原库）")
     ret_cfg.add_argument("--pc-days", type=int, default=None, help="电脑前台活动原始日志保留天数（默认 30，0=不删）")
     ret_cfg.add_argument("--bundle-days", type=int, default=None, help="每日整理中间素材包保留天数（默认 15，0=不删）")
-    ret_cfg.add_argument("--phone-unconfirmed-days", type=int, default=None, help="手机端未确认文件兜底保留天数（默认 7）")
+    ret_cfg.add_argument("--phone-unconfirmed-days", type=int, default=None, help="手机端未确认文件兜底保留天数（默认 30）")
     ret_cfg.add_argument("--phone-min-free-gb", type=float, default=None, help="手机剩余空间低于多少 GB 触发紧急清理（默认 20）")
     ret_cfg.add_argument("--auto-on-publish", choices=["on", "off"], default=None, help="整理发布日报后是否自动清理电脑过期原料")
     ret_cfg.add_argument("--auto-on-tick", choices=["on", "off"], default=None, help="定时采集是否每天兜底清理一次")
@@ -880,6 +913,60 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "story":
         return _emit(story_commands.handle(args), as_json)
+
+    if args.cmd == "pc":
+        from daily_pilot.pc import (
+            install_openuu_host,
+            pair_with_phone,
+            pc_status,
+            setup_pc_remote,
+            start_openuu_host,
+            stop_openuu_host,
+        )
+
+        pcmd = args.pc_cmd or "status"
+        if pcmd == "status":
+            return _emit(pc_status(), as_json)
+        if pcmd == "install":
+            return _emit(install_openuu_host(force=bool(args.force)), as_json)
+        if pcmd == "start":
+            return _emit(start_openuu_host(), as_json)
+        if pcmd == "stop":
+            return _emit(stop_openuu_host(), as_json)
+        if pcmd == "pair":
+            return _emit(pair_with_phone(serial=args.serial, host_name=args.name, port=args.port), as_json)
+        if pcmd == "hub":
+            from daily_pilot.hub.daemon import hub_port, hub_status, install_service, start_hub, stop_hub
+            from daily_pilot.hub.server import run_server_forever
+
+            hcmd = args.hub_cmd or "status"
+            if hcmd == "status":
+                return _emit(hub_status(), as_json)
+            if hcmd == "start":
+                return _emit(start_hub(port=args.port, use_service=not bool(args.no_service)), as_json)
+            if hcmd == "stop":
+                return _emit(stop_hub(), as_json)
+            if hcmd == "install-service":
+                return _emit(install_service(port=args.port), as_json)
+            if hcmd == "rotate-token":
+                from daily_pilot.hub.server import rotate_hub_token
+                tok = rotate_hub_token()
+                return _emit({"ok": True, "rotated": True, "token_len": len(tok)}, as_json)
+            if hcmd == "serve":
+                run_server_forever(host=args.host, port=int(args.port or hub_port()))
+                return 0
+        if pcmd == "setup":
+            return _emit(
+                setup_pc_remote(
+                    pin=args.pin,
+                    port=args.port,
+                    host_name=args.name,
+                    force_install=bool(args.force_install),
+                    serial=args.serial,
+                    skip_pair=bool(args.skip_pair),
+                ),
+                as_json,
+            )
 
     if args.cmd == "retention":
         rcmd = args.retention_cmd or "status"

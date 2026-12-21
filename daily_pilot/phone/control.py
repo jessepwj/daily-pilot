@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -81,10 +82,13 @@ def take_screenshot(serial: str | None = None, out_path: str | None = None, use_
 
 
 def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
-    run_adb(["shell", "uiautomator", "dump", "/sdcard/dp_ui.xml"], serial=serial, timeout=12)
-    cat = run_adb(["shell", "cat", "/sdcard/dp_ui.xml"], serial=serial, timeout=10)
-    xml_text = cat.stdout.strip()
-    if not xml_text.startswith("<"):
+    res = run_adb(
+        ["shell", "rm -f /sdcard/dp_ui.xml && uiautomator dump /sdcard/dp_ui.xml >/dev/null 2>&1 && cat /sdcard/dp_ui.xml"],
+        serial=serial,
+        timeout=14,
+    )
+    xml_text = res.stdout.strip()
+    if res.returncode != 0 or not xml_text.startswith("<"):
         return []
     elements: list[dict[str, Any]] = []
     try:
@@ -235,8 +239,8 @@ def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
     dev_serial = target["serial"]
     # ASCII uses input text; non-ASCII prefers PilotA11y native setText if bridge is alive, else broadcast
     if all(ord(ch) < 128 for ch in text):
-        escaped = text.replace(" ", "%s").replace("&", r"\&").replace("'", r"\'")
-        p = run_adb(["shell", "input", "text", escaped], serial=dev_serial, timeout=10)
+        escaped = shlex.quote(text.replace(" ", "%s"))
+        p = run_adb(["shell", f"input text {escaped}"], serial=dev_serial, timeout=10)
         if p.returncode != 0:
             return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
         return {"ok": True, "action": "type", "method": "adb_input_text", "serial": dev_serial}
@@ -245,7 +249,7 @@ def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
     br = bridge_type(text)
     if br.get("ok"):
         return br
-    run_adb(["shell", "am", "broadcast", "-a", "ADB_INPUT_TEXT", "--es", "msg", text], serial=dev_serial, timeout=8)
+    run_adb(["shell", f"am broadcast -a ADB_INPUT_TEXT --es msg {shlex.quote(text)}"], serial=dev_serial, timeout=8)
     return {
         "ok": True,
         "action": "type",
@@ -362,7 +366,7 @@ def open_app(target_app: str, serial: str | None = None) -> dict[str, Any]:
 
     dev_serial = target["serial"]
     if is_url:
-        p = run_adb(["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", raw], serial=dev_serial, timeout=10)
+        p = run_adb(["shell", f"am start -a android.intent.action.VIEW -d {shlex.quote(raw)}"], serial=dev_serial, timeout=10)
         return {"ok": p.returncode == 0, "action": "open_url", "url": raw, "serial": dev_serial, "output": (p.stdout + p.stderr).strip()}
 
     last_out = ""

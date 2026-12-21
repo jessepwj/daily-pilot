@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 import android.telephony.TelephonyManager;
 
 import org.json.JSONObject;
@@ -93,6 +94,7 @@ public class RecService extends Service {
         super.onCreate();
         inst = this;
         loopBeatMs = System.currentTimeMillis();
+        AiReplyWatch.resumePending(this);
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -633,10 +635,18 @@ public class RecService extends Service {
         byte[] b = new byte[n * 2];
         for (int i = 0; i < n; i++) { b[2 * i] = (byte) (buf[i] & 0xff); b[2 * i + 1] = (byte) ((buf[i] >> 8) & 0xff); }
         int off = 0;
+        long busySinceMs = 0L;
         MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
-        while (off < b.length) {
+        while (off < b.length && !quit) {
             int idx = s.enc.dequeueInputBuffer(20_000);
-            if (idx < 0) { drain(s, bi); continue; }
+            if (idx < 0) {
+                drain(s, bi);
+                long nowMs = SystemClock.elapsedRealtime();
+                if (busySinceMs == 0L) busySinceMs = nowMs;
+                else if (nowMs - busySinceMs > 2000L) throw new RuntimeException("aac encoder input timeout");
+                continue;
+            }
+            busySinceMs = 0L;
             ByteBuffer ib = s.enc.getInputBuffer(idx);
             ib.clear();
             int len = Math.min(ib.capacity(), b.length - off);

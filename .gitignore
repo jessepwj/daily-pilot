@@ -11,6 +11,7 @@ build/
 
 # Android build outputs & local toolchains
 apps/android-companion/out/
+apps/android-companion/third_party/
 apps/android-plfd/out/
 *.jks
 *.keystore

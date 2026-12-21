@@ -860,7 +860,12 @@ def _safe_extract(archive: Path, dest: Path) -> None:
     else:
         with tarfile.open(archive) as tf:
             for m in tf.getmembers():
-                if not inside(m.name) or m.issym() and not inside(os.path.join(os.path.dirname(m.name), m.linkname)) or m.isdev():
+                if (
+                    not inside(m.name)
+                    or (m.issym() and not inside(os.path.join(os.path.dirname(m.name), m.linkname)))
+                    or (m.islnk() and not inside(m.linkname))
+                    or m.isdev()
+                ):
                     raise ValueError("压缩包里有越界路径或设备文件")
             if hasattr(tarfile, "data_filter"):
                 tf.extractall(dest, filter="data")

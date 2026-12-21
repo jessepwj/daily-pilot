@@ -485,15 +485,16 @@ def pull_companion_data(serial: str | None = None, data_dir: Path | None = None)
     # the phone, and what was said on a comic
     def pull_small(rel: str) -> str:
         local = base_dir / rel
-        has = run_adb(["shell", "test", "-f", f"{remote_root}/{rel}", "&&", "echo", "yes"], serial=dev_serial, timeout=8)
-        if has.returncode == 0 and "yes" in has.stdout:
+        has = run_adb(["shell", f"test -f '{remote_root}/{rel}' && echo __YES || echo __NO"], serial=dev_serial, timeout=8)
+        out = has.stdout or ""
+        if has.returncode == 0 and "__YES" in out:
             local.parent.mkdir(parents=True, exist_ok=True)
             tmp = local.with_suffix(".part")
             if run_adb(["pull", f"{remote_root}/{rel}", str(tmp)], serial=dev_serial, timeout=30).returncode == 0 and tmp.is_file():
                 tmp.replace(local)
                 return "pulled"
             return "failed"
-        if has.returncode in (0, 1) and "error" not in (has.stderr or "").lower():   # asked and answered: no such file there
+        if has.returncode == 0 and "__NO" in out:
             try:
                 local.unlink()
             except OSError:

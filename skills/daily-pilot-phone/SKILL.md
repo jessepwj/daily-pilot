@@ -14,9 +14,9 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 2. **能帮用户点的全部由 AI 亲自点，只跟用户说明一声即可（不把弹窗甩给用户）**：
    - 只要当前手机已通过 ADB 或免 ADB 无线桥接（`PilotA11y`）连上，遇到**安装/无线更新时的同意弹窗**（「继续安装」「安装」「允许」「允许来自此来源」「仍然安装」「更新」「完成」）、**开发者模式子开关与授权弹窗**（「允许」「确定」「一律允许」、仅充电模式下允许 ADB 调试、USB 调试安全设置、无线调试等）以及**系统权限、后台保活、通话/微信自动录音开关**时，**全部先由你主动用 `daily-pilot phone look` + `daily-pilot phone tap` 替用户点掉**，并在回复里简短说明一声「已帮你点同意/确认了 XX」即可，不要让用户手动去通过同意！
    - 只有首次未连机时的 USB 调试初授权、需要锁屏密码/指纹/面部验证，或你亲手 `look` + `tap` 尝试后确认被系统安全弹窗拦截点不动时，才请用户亲手点那一下。
-3. **人机不抢屏（用户正在碰手机时先请他停手）**：
-   - **安装配置、更新确认或用户当场吩咐的操作**：准备连续控屏前，或操作中发现用户正在操作手机（屏幕画面被意外切走/滑动），**立刻明确告诉用户「请先停手放下手机几秒，不要操作屏幕，让我来帮你点完，弄好了马上告诉你」**，避免人机抢屏点错；操作完毕立刻告知用户可以继续使用手机。
-   - **纯后台例行任务**：`look` 返回 `screen_on` 且用户正在亮屏玩手机、又不是当场吩咐的操作，先问一句或等用户放下手机再动，不突袭抢屏。
+3. **适度抢屏（最多抢 2 次，第 3 次被打断就停手）**：
+   - **用户吩咐的任务、安装配置或真机测试**：若进行中发现屏幕被用户切走或打断，允许主动把目标 App 拉回前台继续（**每次操作前先核对当前前台包名 `mCurrentFocus`，避免误点到其他 App**）；同一次任务最多抢回 **2 次**。如果抢回 2 次后用户**第 3 次**仍打断/切走，立刻停手不再抢，把已完成进度和剩余步骤告诉用户，等用户腾出手机后再继续。
+   - **纯后台例行任务与通话红线**：纯后台例行任务发现用户正在亮屏使用手机且并非当场吩咐的操作，不突袭抢屏；通话中（电话或微信通话）绝不抢屏、绝不打断。
 4. **不丢灵活自愈能力**：
    - 无障碍树为空（如微信聊天列表、部分游戏/H5 页面）时，自动改用 `look` 返回的跨平台 OCR 坐标或直接看 `screenshot` 图片判断点击位置。
    - 遇到 `ERR_WIRELESS_5555_LOST`（手机重启后无线端口失效），先尝试 `daily-pilot phone restore-wireless`（会优先尝试局域网与 macOS mDNS 秒级定位，伴侣 App 也会在连上 Wi-Fi 后自动重开无线调试；若需要手动触发，请在 App 点「恢复远程控制」，能通过无线桥接点的也先由你直接帮点）。
@@ -54,7 +54,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 按坐标点击 / 长按 | `daily-pilot phone tap --x 540 --y 1200 --json` / `daily-pilot phone long-press 540 1200 --ms 800 --json` |
 | 滑动 / 翻页 | `daily-pilot phone swipe 540 1800 540 600 --ms 300` |
 | 输入文字（含原生中文输入） | `daily-pilot phone type "hello"` |
-| 按系统键（含免 ADB 亮屏唤醒） | `daily-pilot phone key wakeup`（支持 `wakeup/home/back/enter/recents/notifications/power`） |
+| 按系统键（含免 ADB 亮屏唤醒） | `daily-pilot phone key wakeup`（`wakeup/home/back/recents/power` 通用，`enter` 仅 ADB，`notifications` 仅无线桥接） |
 | 后台直接读短信验证码（默认关闭，按需开启） | `daily-pilot phone sms-codes --limit 5 --json` |
 | **锁屏自动解锁与熄屏**（默认关闭，按需校准开启） | `daily-pilot phone unlock status --json` / `daily-pilot phone unlock run --json` / `daily-pilot phone unlock sleep --json` |
 
@@ -73,7 +73,7 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 微信、企业微信来消息时记到哪一步（用户说「别记我微信里说了什么」「微信只记条数就行」，或者反过来想知道今天谁找过他） | `daily-pilot phone privacy set --chat-preview off --json`（只记条数）/ `--chat-preview on`（每条新消息记下是谁发的和开头一行，最多 80 个字，不是完整聊天）；当前是哪一种看 `privacy show` 结果里的 `notif_privacy.chat_preview` |
 | 修改任意电脑端配置项（不用手改 JSON） | `daily-pilot setup set record.tick_interval_minutes=15 --json` |
 
-### 三、直调底层 32 个方法、排障日志与连接维护
+### 三、直调底层原生方法、排障日志与连接维护
 | 目的 | 命令 |
 |---|---|
 | 直调伴侣 App 任意原生方法（支持 `--arg` 与 `--json-data`） | `daily-pilot phone ctl help --json` / `daily-pilot phone ctl selftest --json` / `daily-pilot phone ctl fix --json` |
@@ -81,9 +81,11 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 插线开启双通道无线（免 ADB 伴侣桥接 + ADB 5555） | `daily-pilot phone wireless --json` |
 | 查看或重新配对免 ADB 伴侣无线桥接（拔线/重启不断连） | `daily-pilot phone bridge status --json`（重配加 `pair`） |
 | 配通出门 5G 跨网远程控制（Tailscale） | `daily-pilot phone remote-setup --json` |
+| 手机远控电脑主机端管理（基于 OpenUU 原生引擎，局域网/Tailscale 自动直连，直接使用手机系统输入法） | `daily-pilot pc setup --json` / `status` / `pair` / `start` / `stop` |
+| AI 应用镜像 Hub（macOS，Claude / Antigravity / Codex / Gemini 文本/状态镜像与发消息） | `daily-pilot pc hub status --json`（支持 `start` / `stop` / `install-service`） |
 | 重启后自动扫描恢复无线 ADB | `daily-pilot phone restore-wireless --json` |
 | 安全拉取伴侣录音/通知/定位 + 系统通话录音（自动发 SHA-256 确认回执释放手机空间） | `daily-pilot phone pull --json` |
-| 查看/调整手机与电脑自动清理与保留天数 | `daily-pilot retention status --json` / `daily-pilot retention config --phone-unconfirmed-days 7 --audio-days 15 --json` |
+| 查看/调整手机与电脑自动清理与保留天数 | `daily-pilot retention status --json` / `daily-pilot retention config --phone-unconfirmed-days 30 --audio-days 15 --json` |
 
 ## 实用经验
 
@@ -92,4 +94,5 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 - **AI 锁屏自动解锁（按需开启，严格防锁机）**：
   - 默认关闭；只有用户明确需要无人值守解锁时，才先向用户说明注意事项（① 锁屏属安全窗口截屏黑屏，需靠 PIN 文本输入、九宫格中线扫点或现场校准一次后存成步骤脚本；② 密码仅存本机受保护文件，绝不写进知识库或聊天记录；③ **单次解锁失败绝不自动重试**，防止连续错 5 次触发系统倒计时锁机，失败会记诊断到 `unlock_fail.jsonl`）。
   - 配置命令：`daily-pilot phone unlock config --mode pin --pin 1234`（或 `--mode pattern` / `--mode swipe` / `--mode script --steps-json steps.json`），校准跑通一次 `daily-pilot phone unlock run --json` 后即可稳定复用，操作完可用 `daily-pilot phone unlock sleep --json` 重新锁屏。
+- **AI 应用镜像 Hub（`daily-pilot pc hub`）边界**：仅支持 macOS 桌面端（依赖辅助功能 Accessibility 权限，且受系统隐私权限约束）；所有 AX 写操作（发消息、排队、停止、新建、切会话）串行加锁保护剪贴板并标记暂态敏感类型（`TransientType` / `ConcealedType`），绝不触碰密码、验证码或生产环境配置。
 - **出门 5G 远程控制**：如果用户想带手机出门用 5G 也能远程控制，运行 `daily-pilot phone remote-setup --json` 引导配通 Tailscale（并提醒单 VPN 冲突）。AI 眼镜等外设仅在用户主动问起时再展开。

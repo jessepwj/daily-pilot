@@ -214,10 +214,11 @@ public class CamService extends Service {
         sm = (SensorManager) getSystemService(SENSOR_SERVICE);
         Sensor step = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
         if (step != null) {
-            sm.registerListener(new SensorEventListener() {
+            stepListener = new SensorEventListener() {
                 @Override public void onSensorChanged(SensorEvent e) { lastStep = System.currentTimeMillis(); ModHost.lastStepMs = lastStep; policy.onStep(lastStep); }
                 @Override public void onAccuracyChanged(Sensor s, int a) { }
-            }, step, SensorManager.SENSOR_DELAY_NORMAL);
+            };
+            sm.registerListener(stepListener, step, SensorManager.SENSOR_DELAY_NORMAL);
         }
         IntentFilter af = new IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED);
         af.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
@@ -228,7 +229,7 @@ public class CamService extends Service {
         Store.log(this, "服务启动 v1.1.0");
     }
 
-    private Notification lastNotif;
+    private SensorEventListener stepListener;
     private String uiBlock = null;
     private boolean uiMoving = false;
     private int uiWindowStartMin = 420;
@@ -244,17 +245,24 @@ public class CamService extends Service {
                 .setShowWhen(true).setWhen(System.currentTimeMillis()).setContentIntent(open).build();
     }
 
+    private Notification lastNotif;
+
     private void goForeground() {
         if (lastNotif == null) lastNotif = buildNotif("Daily Pilot 正在帮你记着今天", "通知和去过的地方都在记", "");
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             try {
                 Cfg cur = Cfg.load(this);
-                int fgsType = (cur != null && cur.glassOn())
+                boolean btOk = android.os.Build.VERSION.SDK_INT < 31
+                        || checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                int fgsType = (cur != null && cur.glassOn() && btOk)
                         ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                         : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
                 startForeground(1, lastNotif, fgsType);
-                return;
-            } catch (Throwable ignored) { }
+            } catch (Throwable t) {
+                Store.log(this, "CamService startForeground 失败: " + t);
+                stopSelf();
+            }
+            return;
         }
         startForeground(1, lastNotif);
     }
@@ -379,6 +387,7 @@ public class CamService extends Service {
 
     @Override public void onDestroy() {
         Store.log(this, "服务被停");
+        try { if (sm != null && stepListener != null) { sm.unregisterListener(stepListener); stepListener = null; } } catch (Throwable ignored) { }
         try { PcBridge.stop(); } catch (Throwable ignored) { }
         try { unregisterReceiver(aclRx); } catch (Throwable ignored) { }
         try { ModHost.stopAll(this); } catch (Throwable ignored) { }
@@ -773,6 +782,7 @@ public class CamService extends Service {
     }
 
     private boolean transferDue(Cfg c, long now) {
+        if (PcRemoteActivity.isActive) return false;   // 远程电脑进行中：眼镜热点传图一律让路
         int pending = sp.getInt("pending", 0);
         if (pending <= 0) return false;
         long backoff = xferFails == 0 ? 0 : Math.min(1_800_000L, 300_000L << Math.min(xferFails - 1, 3));
@@ -788,6 +798,7 @@ public class CamService extends Service {
 
     /** 停拍前的补传：有没传的、距上次传输超过 10 分钟、没在退避、眼镜电量够。 */
     private boolean flushDue(long now) {
+        if (PcRemoteActivity.isActive) return false;   // 远程电脑进行中：收工前补传也让路
         if (sp.getInt("pending", 0) <= 0) return false;
         long backoff = xferFails == 0 ? 0 : Math.min(1_800_000L, 300_000L << Math.min(xferFails - 1, 3));
         if (now - lastXferTry < backoff) return false;
@@ -852,6 +863,10 @@ public class CamService extends Service {
     }
 
     private void transfer(Cfg c, long now) {
+        if (PcRemoteActivity.isActive) {
+            Store.log(this, "远程电脑进行中，眼镜热点传图让路");
+            return;
+        }
         lastXferTry = now;
         final int pendBefore = sp.getInt("pending", 0), manualBefore = sp.getInt("manualPending", 0);
         Store.log(this, "开始传输，待传约 " + pendBefore + (manualBefore > 0 ? "（其中本人手动拍 " + manualBefore + "）" : ""));

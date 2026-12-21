@@ -1,0 +1,182 @@
+package app.dailypilot.companion;
+
+import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+
+/**
+ * AI 回复完成统一提醒器：
+ * 1. 微信式短双振（尊重系统静音模式）；
+ * 2. 高优先级公开系统通知（dp_ai_reply，锁屏直接显示消息前几个字，点击直达对应会话）；
+ * 3. 亮屏未锁：顶部悬浮横幅卡片（32.5s 自动关闭、滑动关闭、点击直达）；
+ * 4. 息屏 / 锁屏：短暂点亮屏幕并在锁屏上方弹出同款卡片（32.5s 自动收起自然熄屏）。
+ */
+final class AiReplyNotifier {
+    static final String CH_AI_REPLY = "dp_ai_reply";
+    private static final int NID_BASE = 7600;
+
+    private AiReplyNotifier() { }
+
+    private static int notifIdFor(String tool, String sessionId) {
+        int h = ((tool == null ? "" : tool) + ":" + (sessionId == null ? "" : sessionId)).hashCode();
+        return NID_BASE + (Math.abs(h) % 90);
+    }
+
+    private static void ensureChannel(NotificationManager nm) {
+        NotificationChannel ch = nm.getNotificationChannel(CH_AI_REPLY);
+        if (ch == null) {
+            ch = new NotificationChannel(CH_AI_REPLY, "AI 回复提醒", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("手机发出的 AI 消息回复完成、出错或需要确认时弹出提醒");
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            ch.enableVibration(false); // 由本类统一发一次微信式短双振，避免双重震动
+            ch.enableLights(true);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    static Intent buildOpenIntent(Context ctx, String tool, String sessionId, String title) {
+        Intent in = new Intent(ctx, MainActivity.class);
+        in.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        in.putExtra("tab", "pc");
+        in.putExtra("ai_tool", tool == null ? "" : tool);
+        in.putExtra("ai_session_id", sessionId == null ? "" : sessionId);
+        in.putExtra("ai_title", title == null ? "" : title);
+        return in;
+    }
+
+    static void cancelForSession(Context ctx, String tool, String sessionId) {
+        try {
+            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(notifIdFor(tool, sessionId));
+        } catch (Throwable ignored) { }
+    }
+
+    static void vibrateWeChat(Context ctx) {
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.getRingerMode() == AudioManager.RINGER_MODE_SILENT) return;
+            long[] pattern = { 0L, 110L, 80L, 170L };
+            int[] amps = { 0, 210, 0, 240 };
+            Vibrator vib = null;
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) vib = vm.getDefaultVibrator();
+            } else {
+                vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib != null && vib.hasVibrator()) {
+                if (vib.hasAmplitudeControl()) {
+                    vib.vibrate(VibrationEffect.createWaveform(pattern, amps, -1));
+                } else {
+                    vib.vibrate(VibrationEffect.createWaveform(pattern, -1));
+                }
+            }
+        } catch (Throwable t) {
+            Store.log(ctx, "AiReplyNotifier vibrate 失败: " + t.getMessage());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void wakeScreenBriefly(Context ctx) {
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null || pm.isInteractive()) return;
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "dailypilot:ai_reply_wake");
+            wl.setReferenceCounted(false);
+            wl.acquire(10000L);
+        } catch (Throwable t) {
+            Store.log(ctx, "AiReplyNotifier wakeScreen 失败: " + t.getMessage());
+        }
+    }
+
+    static boolean notifyReply(Context ctx, String tool, String sessionId, String title, String preview, String kind) {
+        Context app = ctx.getApplicationContext();
+        AiReplyBanner.Payload p = new AiReplyBanner.Payload(tool, sessionId, title, preview, kind);
+        String nTitle = AiReplyBanner.toolLabel(p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
+        String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : ("error".equals(p.kind) ? "[出错] " : "");
+        String nBody = nPrefix + (p.preview.isEmpty() ? "会话已结束，点击查看回复" : p.preview);
+        int nid = notifIdFor(p.tool, p.sessionId);
+
+        boolean interactive = true;
+        boolean locked = false;
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) interactive = pm.isInteractive();
+            KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null) locked = km.isKeyguardLocked();
+        } catch (Throwable ignored) { }
+
+        vibrateWeChat(app);
+
+        Intent openIntent = buildOpenIntent(app, p.tool, p.sessionId, p.title);
+        PendingIntent openPi = PendingIntent.getActivity(app, nid, openIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        Intent popupIntent = new Intent(app, AiLockPopupActivity.class);
+        popupIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        popupIntent.putExtra("ai_tool", p.tool);
+        popupIntent.putExtra("ai_session_id", p.sessionId);
+        popupIntent.putExtra("ai_title", p.title);
+        popupIntent.putExtra("ai_preview", p.preview);
+        popupIntent.putExtra("ai_kind", p.kind);
+        PendingIntent fullPi = PendingIntent.getActivity(app, nid + 100, popupIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        try {
+            NotificationManager nm = app.getSystemService(NotificationManager.class);
+            if (nm != null) {
+                ensureChannel(nm);
+                Notification.Builder b = new Notification.Builder(app, CH_AI_REPLY)
+                        .setSmallIcon(Notifs.statIcon(app))
+                        .setContentTitle(nTitle)
+                        .setContentText(nBody)
+                        .setStyle(new Notification.BigTextStyle().bigText(nBody))
+                        .setCategory(Notification.CATEGORY_MESSAGE)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setAutoCancel(true)
+                        .setContentIntent(openPi)
+                        .setColor(AiReplyBanner.toolColor(p.tool))
+                        .setShowWhen(true)
+                        .setWhen(System.currentTimeMillis());
+                if (!interactive || locked) {
+                    b.setFullScreenIntent(fullPi, true);
+                }
+                nm.notify(nid, b.build());
+            }
+        } catch (Throwable t) {
+            Store.log(app, "AiReplyNotifier 通知失败: " + t.getMessage());
+        }
+
+        boolean popupOk = false;
+        if (!interactive || locked) {
+            wakeScreenBriefly(app);
+            try {
+                app.startActivity(popupIntent);
+                popupOk = true;
+            } catch (Throwable t) {
+                Store.log(app, "AiReplyNotifier startActivity 锁屏弹框回退全屏通知: " + t.getMessage());
+            }
+        } else {
+            popupOk = AiReplyBanner.showOverlay(app, p, () -> {
+                cancelForSession(app, p.tool, p.sessionId);
+                try { app.startActivity(openIntent); } catch (Throwable ignored) { }
+            });
+        }
+
+        Store.log(app, "AiReplyNotifier sent tool=" + p.tool + " kind=" + p.kind
+                + " interactive=" + interactive + " locked=" + locked + " popup=" + popupOk);
+        return true;
+    }
+}

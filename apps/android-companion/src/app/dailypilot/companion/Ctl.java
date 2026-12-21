@@ -52,7 +52,7 @@ public class Ctl extends ContentProvider {
 
     /** 支持的方法（help / version 返回）。 */
     static final String[] METHODS = {"ping", "status", "report", "health", "selftest", "fix", "version", "files", "restart", "confirm", "sync_time", "read_battery",
-            "pause", "config_reset", "adv_probe", "glass_vol", "glass_speak", "find_glasses", "get_config", "set_config", "module", "shoot_now", "sync_now", "glass", "export_log", "timeline", "rec", "power", "tl_check", "install_update", "update_status", "morning", "help"};
+            "pause", "config_reset", "adv_probe", "glass_vol", "glass_speak", "find_glasses", "get_config", "set_config", "module", "shoot_now", "sync_now", "glass", "export_log", "timeline", "rec", "power", "tl_check", "install_update", "update_status", "morning", "pc_pair", "pc_list", "help"};
 
     private static final int MAX_JSON = 300_000;   // 回包 JSON 上限（Binder 事务总共约 1MB，base64 后再大 1/3）
 
@@ -137,6 +137,13 @@ public class Ctl extends ContentProvider {
             case "tl_check": return tlCheck(c, arg);
             case "install_update": return Updater.install(c, arg);     // 电脑把新版 apk 推到 files/update/ 后叫 App 装自己（核对见 Updater）
             case "update_status": return Updater.status(c);
+            case "pc_pair": {
+                if (arg == null || arg.trim().isEmpty()) return err("pc_pair 需要 JSON 参数");
+                String t = arg.trim();
+                if (t.startsWith("b64:")) t = new String(Base64.decode(t.substring(4), Base64.DEFAULT), "UTF-8");
+                return PcHosts.upsertFromPair(c, new JSONObject(t));
+            }
+            case "pc_list": return ok().put("hosts", PcHosts.listForUi(c)).put("prefs", PcHosts.prefs(c));
             case "fix": return fix(c, arg);
             case "version": return version(c, now);
             case "files": return files(c, arg);
@@ -146,6 +153,16 @@ public class Ctl extends ContentProvider {
             case "read_battery": return glassSimple(c, "read_battery", "读电量");
             case "pause": return pause(c, arg, now);
             case "morning": return Morning.fireNow(c);      // 把「早上的提醒」现在就发一次：演示、排查为什么没提醒
+            case "ai_notify_test": {
+                JSONObject j = (arg == null || arg.trim().isEmpty()) ? new JSONObject() : new JSONObject(arg);
+                String tool = j.optString("tool", "antigravity");
+                String sid = j.optString("session_id", "test-session");
+                String title = j.optString("title", "测试提醒");
+                String preview = j.optString("preview", "消息已回复完成，点开即可查看详情。");
+                String kind = j.optString("kind", "done");
+                boolean sent = AiReplyNotifier.notifyReply(c, tool, sid, title, preview, kind);
+                return ok().put("sent", sent).put("tool", tool).put("kind", kind);
+            }
             case "config_reset": return configReset(c, arg);
             case "glass_vol": {
                 String a = arg == null ? "get" : arg.trim();

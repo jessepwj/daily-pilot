@@ -101,14 +101,46 @@ if let data = try? JSONSerialization.data(withJSONObject: rows, options: []),
     print("[]")
 }
 """
-    proc = subprocess.run(
-        [swift, "-", str(img)],
-        input=swift_code,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=25,
-    )
+    # Compile once and cache by source hash (~1.5–3s faster per OCR call than `swift -`)
+    import hashlib
+    from daily_pilot.config import home_dir
+
+    bin_path = None
+    swiftc = shutil.which("swiftc")
+    if swiftc:
+        h = hashlib.sha256(swift_code.encode("utf-8")).hexdigest()[:8]
+        cache_dir = home_dir() / "cache" / "ocr"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cand = cache_dir / f"dp-ocr-{h}"
+        if cand.is_file() and cand.stat().st_mode & 0o111:
+            bin_path = cand
+        else:
+            src_tmp = cache_dir / f"dp-ocr-{h}.swift"
+            out_tmp = cache_dir / f"dp-ocr-{h}.tmp"
+            try:
+                src_tmp.write_text(swift_code, encoding="utf-8")
+                cp = subprocess.run([swiftc, "-O", str(src_tmp), "-o", str(out_tmp)], capture_output=True, text=True, timeout=60)
+                if cp.returncode == 0 and out_tmp.is_file():
+                    out_tmp.chmod(0o755)
+                    out_tmp.replace(cand)
+                    bin_path = cand
+            except Exception:
+                pass
+            finally:
+                src_tmp.unlink(missing_ok=True)
+                out_tmp.unlink(missing_ok=True)
+
+    if bin_path is not None:
+        proc = subprocess.run([str(bin_path), str(img)], capture_output=True, text=True, errors="replace", timeout=25)
+    else:
+        proc = subprocess.run(
+            [swift, "-", str(img)],
+            input=swift_code,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=25,
+        )
     if proc.returncode != 0:
         return {"ok": False, "engine": "macos_vision", "rows": [], "error": proc.stderr.strip()}
     try:

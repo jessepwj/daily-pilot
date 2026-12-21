@@ -258,7 +258,9 @@ def ensure_unlocked(serial: str | None = None) -> dict[str, Any]:
                 return {"ok": False, "code": "ERR_UNLOCK_NO_SECRET", "error": "缺少本机解锁密码，请重新配置。"}
             run_adb(["shell", "input", "swipe", str(w // 2), str(round(h * 0.82)), str(w // 2), str(round(h * 0.30)), "260"], serial=dev, timeout=8)
             time.sleep(0.9)
-            run_adb(["shell", "input", "text", secret], serial=dev, timeout=8)
+            import shlex
+
+            run_adb(["shell", f"input text {shlex.quote(secret.replace(' ', '%s'))}"], serial=dev, timeout=8)
             time.sleep(0.3)
             run_adb(["shell", "input", "keyevent", "KEYCODE_ENTER"], serial=dev, timeout=8)
             time.sleep(1.1)

@@ -96,8 +96,10 @@ def _run_plfd_command(serial: str, command: str, port: int = 27841, idle_sec: in
     )
     try:
         run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial, timeout=5)
-        # Wait briefly for plfd server socket to bind
-        for _ in range(15):
+        # Wait briefly for plfd server socket to bind (adb forward accepts TCP before ART binds -> EOFError!)
+        for _ in range(18):
+            if proc.poll() is not None:
+                return None
             time.sleep(0.12)
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout=4.0) as sock:
@@ -108,7 +110,7 @@ def _run_plfd_command(serial: str, command: str, port: int = 27841, idle_sec: in
                         return None
                     send_frame(sock, command.encode("utf-8"))
                     return recv_frame(sock)
-            except OSError:
+            except (OSError, EOFError, ValueError):
                 continue
         return None
     except Exception:

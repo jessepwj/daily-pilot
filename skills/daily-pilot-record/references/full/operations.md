@@ -43,7 +43,7 @@
   2. 第一类默认由当前会话直接办。可独立处理且能明显加快交付或减少上下文负担时才分工。列表中的模型仅供委派时参考，结合实际能力要求选择。交付前自检并附证据。提醒由脚本自己办。
   3. 交回来的先看是不是真达到了目的（资料对不对、草稿能不能直接用），合格的 `python3 skel/agent_todo.py done 编号 --file 结果文件 --summary "一句话"`；办不成的 `fail 编号 --note "原因"`，条目还给本人。
   4. 汇报里写清替本人办了哪几件、结果在哪、哪些在等他同意。
-- 对外的发出去：本人在网页点「同意建议」会当场排上、到点派发；推送里回「N 同意」、或在会话里说的，下一次学反馈时排上。到日子由 `skel/dispatch.py` 交给负责的会话按授权和渠道执行；动手机界面交给 daily-pilot-phone。看队列：`python3 skel/dispatch.py --list`；办完关条目：`python3 skel/dispatch.py --close 账本编号 --note "怎么办的"`。规矩：只在工作日发（配置 `owner.no_followup_weekdays`）、开头说明是 AI 助理、不替本人答应钱和新条件、什么情况不用发就不发；而且默认连发消息的能力都是关着的（`phone.control.allow_send`，见 `docs/手机控制.md`）。
+- 对外的发出去：本人在网页点「同意建议」会当场排上、到点派发；推送里回「N 同意」、或在会话里说的，下一次学反馈时排上。到日子由 `skel/dispatch.py` 交给负责的会话按授权和渠道执行；动手机界面交给 daily-pilot-phone。看队列：`python3 skel/dispatch.py --list`；办完关条目：`python3 skel/dispatch.py --close 账本编号 --note "怎么办的"`。规矩：只在工作日发（配置 `owner.no_followup_weekdays`）、开头说明是 AI 助理、不替本人答应钱和新条件、什么情况不用发就不发；而且默认连发消息的能力都是关着的（`phone.control.allow_send`，见 `docs/full/手机控制.md`）。
 - 处理结果逐条写全：哪件改成什么、为什么、记下了什么、要本人核对什么，一件一句完整的话。
 
 ## 4. 一通电话或一段录音出总结

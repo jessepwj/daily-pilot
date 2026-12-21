@@ -14,7 +14,11 @@ import org.json.JSONObject;
 public class Boot extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent i) {
         final Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
-        final String why = i == null || i.getAction() == null ? "boot" : (i.getAction().endsWith("MY_PACKAGE_REPLACED") ? "update" : "boot");
+        final String act = i == null ? null : i.getAction();
+        if (act != null && !Intent.ACTION_BOOT_COMPLETED.equals(act) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)) {
+            return;
+        }
+        final String why = Intent.ACTION_MY_PACKAGE_REPLACED.equals(act) ? "update" : "boot";
         try { c.startForegroundService(new Intent(c, CamService.class).setAction("boot")); }
         catch (Exception e) { Store.log(c, "开机拉起失败 " + e); }
         Migrate.run(app);                                          // 升级后只做一次的调整（见 Migrate）

@@ -199,7 +199,8 @@ final class Tl {
         final String hint = noRelay ? "；也没找到手机上的本机中转，电脑会定时补起" : "";
         HttpURLConnection h = null;
         try {
-            h = (HttpURLConnection) new URL(b + path).openConnection();
+            h = (HttpURLConnection) new URL(b + path).openConnection(java.net.Proxy.NO_PROXY);
+            h.setInstanceFollowRedirects(false);
             h.setConnectTimeout(5000);
             h.setReadTimeout(20000);
             h.setRequestMethod("GET");

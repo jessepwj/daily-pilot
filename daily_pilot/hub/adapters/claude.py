@@ -1,0 +1,706 @@
+"""Claude Desktop adapter: full fidelity local mirror (thinking, tool results, inline diffs) + live AX control."""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import platform
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from daily_pilot.hub import ax_bridge
+from daily_pilot.hub.models import (
+    STATUS_DONE,
+    STATUS_ERROR,
+    STATUS_IDLE,
+    STATUS_RUNNING,
+    STATUS_WAITING_USER,
+    clean_preview,
+    iso_to_ms,
+    make_message,
+    make_session,
+    make_step,
+    unified_diff_text,
+)
+
+_CROSS_MSG_RE = re.compile(r'<cross-session-message[^>]*from-name="([^"]+)"[^>]*>(.*?)</cross-session-message>', re.S)
+_CROSS_MSG_SIMPLE_RE = re.compile(r"<cross-session-message[^>]*>(.*?)</cross-session-message>", re.S)
+_SCHEDULED_TASK_RE = re.compile(r'<scheduled-task[^>]*name="([^"]+)"[^>]*>(.*?)</scheduled-task>', re.S)
+_CMD_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
+_SYS_TAG_RE = re.compile(r"<(?:system-reminder|local-command-caveat|command-message)[^>]*>.*?</[^>]+>", re.S)
+
+
+def _norm_key(s: str) -> str:
+    return re.sub(r"[\s,，。：:()（）]+", "", (s or "").lower())
+
+
+def _valid_model(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s or (s.startswith("<") and s.endswith(">")):
+        return ""
+    return s
+
+
+def _friendly_mode(raw: str) -> str:
+    m = {
+        "bypassPermissions": "Bypass",
+        "acceptEdits": "Accept Edits",
+        "default": "Ask",
+        "plan": "Plan",
+    }
+    return m.get(raw, raw)
+
+
+def _tool_result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "text":
+                parts.append(str(b.get("text") or ""))
+            elif isinstance(b, str):
+                parts.append(b)
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
+def _build_claude_step(blk: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+    use_id = str(blk.get("id") or "")
+    name = str(blk.get("name") or "tool")
+    inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+    kind = "tool"
+    summary = name
+    detail = ""
+    diff = ""
+    file_path = ""
+    is_ask = False
+
+    if name == "Bash":
+        kind = "cmd"
+        cmd = str(inp.get("command") or "")
+        summary = str(inp.get("description") or cmd[:90] or "终端命令")
+        detail = cmd
+    elif name == "Edit":
+        kind = "diff"
+        file_path = str(inp.get("file_path") or "")
+        summary = Path(file_path).name if file_path else "编辑文件"
+        diff = unified_diff_text(str(inp.get("old_string") or ""), str(inp.get("new_string") or ""), file_path=summary)
+    elif name == "Write":
+        kind = "diff"
+        file_path = str(inp.get("file_path") or "")
+        summary = f"写入 {Path(file_path).name}" if file_path else "写入文件"
+        diff = unified_diff_text("", str(inp.get("content") or "")[:4000], file_path=Path(file_path).name if file_path else "new")
+    elif name in ("Read", "Grep", "Glob"):
+        kind = "read" if name == "Read" else "search"
+        file_path = str(inp.get("file_path") or inp.get("path") or "")
+        summary = str(inp.get("pattern") or (Path(file_path).name if file_path else name))
+        detail = json.dumps(inp, ensure_ascii=False, indent=2) if inp else ""
+    elif name == "AskUserQuestion":
+        is_ask = True
+        qs = inp.get("questions") or []
+        summary = str(qs[0].get("question") or "提问") if (isinstance(qs, list) and qs and isinstance(qs[0], dict)) else "提问"
+        detail = json.dumps(inp, ensure_ascii=False, indent=2)
+    else:
+        for k in ("description", "command", "file_path", "path", "pattern", "prompt", "query"):
+            if inp.get(k):
+                summary = str(inp[k])
+                break
+        if inp:
+            try:
+                detail = json.dumps(inp, ensure_ascii=False, indent=2)
+            except Exception:
+                detail = str(inp)
+
+    return use_id, make_step(name, summary, kind=kind, detail=detail, diff=diff, file_path=file_path), is_ask
+
+
+def _extract_claude_blocks(content: Any) -> tuple[str, list[tuple[str, dict[str, Any]]], list[str], bool]:
+    """Return (text, [(use_id, step)], thinking_blocks, is_ask_user)."""
+    if isinstance(content, str):
+        return content, [], [], False
+    texts: list[str] = []
+    steps: list[tuple[str, dict[str, Any]]] = []
+    thoughts: list[str] = []
+    ask_user = False
+    for blk in content or []:
+        if not isinstance(blk, dict):
+            continue
+        typ = blk.get("type")
+        if typ == "text":
+            t = str(blk.get("text") or "")
+            if t.strip():
+                texts.append(t)
+        elif typ == "thinking":
+            th = str(blk.get("thinking") or "").strip()
+            if th:
+                thoughts.append(th)
+        elif typ == "tool_use":
+            uid, st, is_ask = _build_claude_step(blk)
+            if is_ask:
+                ask_user = True
+            steps.append((uid, st))
+    return "\n\n".join(texts), steps, thoughts, ask_user
+
+
+def _format_user_content(raw: str) -> tuple[str, str]:
+    s = _SYS_TAG_RE.sub("", raw or "").strip()
+    if not s:
+        return "", ""
+    m_cross = _CROSS_MSG_RE.search(s)
+    if m_cross:
+        return m_cross.group(2).strip(), f"来自 {m_cross.group(1)}"
+    m_cross2 = _CROSS_MSG_SIMPLE_RE.search(s)
+    if m_cross2:
+        return m_cross2.group(1).strip(), "跨会话消息"
+    m_sched = _SCHEDULED_TASK_RE.search(s)
+    if m_sched:
+        body = m_sched.group(2).strip()
+        return body or f"定时任务：{m_sched.group(1)}", f"定时 · {m_sched.group(1)}"
+    m_cmd = _CMD_RE.search(s)
+    if m_cmd:
+        cmd = m_cmd.group(1).strip()
+        args = (m_cmd.group(2) or "").strip()
+        return f"{cmd} {args}".strip(), "命令"
+    if s.startswith("Another Claude session sent a message:"):
+        s = s.split("\n", 1)[1].strip() if "\n" in s else s
+        return s, "跨会话消息"
+    if s.startswith("This session is being continued from a previous conversation"):
+        return "（上下文已压缩延续）", "系统"
+    return s, ""
+
+
+class ClaudeAdapter:
+    tool = "claude"
+
+    def __init__(self, projects_dir: Path | None = None, app_session_dirs: list[Path] | None = None) -> None:
+        home = Path.home()
+        if projects_dir:
+            self.projects_dir = Path(projects_dir)
+        else:
+            cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+            self.projects_dir = (Path(cfg_dir).expanduser() / "projects") if cfg_dir else (home / ".claude" / "projects")
+        if app_session_dirs is not None:
+            self.app_session_dirs = [Path(d) for d in app_session_dirs]
+        elif platform.system() == "Windows":
+            appdata = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
+            self.app_session_dirs = [Path(appdata) / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
+        else:
+            self.app_session_dirs = [home / "Library" / "Application Support" / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
+        self._cache_lock = threading.Lock()
+        self._reg_cache: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
+        self._file_index: dict[str, Path] = {}
+        self._read_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._tail_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+    def _load_registry(self, ttl: float = 15.0) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        if self._reg_cache[1] and now - self._reg_cache[0] < ttl:
+            return self._reg_cache[1]
+        reg: dict[str, dict[str, Any]] = {}
+        for d in self.app_session_dirs:
+            if not d.is_dir():
+                continue
+            for fp in glob.glob(str(d / "*" / "*" / "local_*.json")):
+                try:
+                    data = json.loads(Path(fp).read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                info = {
+                    "app_session": str(data.get("sessionId") or ""),
+                    "title": str(data.get("title") or "").strip(),
+                    "cwd": str(data.get("cwd") or ""),
+                    "model": _valid_model(data.get("model")),
+                    "mode": _friendly_mode(str(data.get("permissionMode") or "")),
+                    "archived": bool(data.get("isArchived")),
+                    "is_scheduled": bool(data.get("scheduledTaskId") or data.get("cronJobId") or data.get("origin") == "scheduled"),
+                    "last_activity_ms": int(data.get("lastActivityAt") or 0),
+                }
+                for cid in [data.get("cliSessionId")] + list(data.get("priorCliSessionIds") or []):
+                    if cid:
+                        reg[str(cid)] = info
+        self._reg_cache = (now, reg)
+        return reg
+
+    def _find_session_file(self, session_id: str) -> Path | None:
+        if not session_id or any(c in session_id for c in "/\\*?[]") or ".." in session_id:
+            return None
+        with self._cache_lock:
+            cached = self._file_index.get(session_id)
+        if cached and cached.is_file():
+            return cached
+        if not self.projects_dir.is_dir():
+            return None
+        for p in self.projects_dir.glob(f"*/{session_id}.jsonl"):
+            if p.is_file():
+                with self._cache_lock:
+                    self._file_index[session_id] = p
+                return p
+        return None
+
+    def _recent_jsonl_files(self, limit: int = 90) -> list[Path]:
+        if not self.projects_dir.is_dir():
+            return []
+        files = []
+        for p in self.projects_dir.glob("*/*.jsonl"):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size < 120:
+                continue
+            files.append((st.st_mtime, p))
+        files.sort(key=lambda x: x[0], reverse=True)
+        out: list[Path] = []
+        for _, p in files[:limit]:
+            with self._cache_lock:
+                self._file_index[p.stem] = p
+            out.append(p)
+        return out
+
+    def _tail_summary(self, path: Path) -> dict[str, Any]:
+        title = ""
+        last_preview = ""
+        status = STATUS_IDLE
+        model = ""
+        try:
+            st = path.stat()
+            ck = (str(path), st.st_mtime_ns, st.st_size)
+            with self._cache_lock:
+                hit = self._tail_cache.get(ck)
+            if hit is not None:
+                res = dict(hit)
+                # Refresh age-based running status without re-reading the file
+                age_s = max(0.0, time.time() - st.st_mtime)
+                if res["status"] == STATUS_RUNNING and age_s >= 6 and not res.get("_pending_tool"):
+                    res["status"] = STATUS_IDLE
+                return res
+            mtime_ms = int(st.st_mtime * 1000)
+            size = st.st_size
+            with path.open("rb") as f:
+                read_len = min(size, 65536)
+                f.seek(size - read_len)
+                chunk = f.read(read_len).decode("utf-8", errors="ignore")
+        except OSError:
+            return {"title": "", "last_preview": "", "status": STATUS_IDLE, "updated_ms": 0, "model": ""}
+
+        lines = chunk.splitlines()
+        if size > 65536 and lines:
+            lines = lines[1:]
+        last_err = ""
+        pending_ask = False
+        pending_tool = False
+        last_ts = mtime_ms
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            typ = obj.get("type")
+            ts = iso_to_ms(obj.get("timestamp"))
+            if ts > last_ts:
+                last_ts = ts
+            if typ == "custom-title" and obj.get("customTitle"):
+                title = str(obj["customTitle"]).strip()
+            elif typ == "system" and obj.get("subtype") == "api_error":
+                last_err = "API Error"
+            elif typ == "assistant":
+                msg = obj.get("message") or {}
+                m_name = _valid_model(msg.get("model"))
+                if m_name:
+                    model = m_name
+                txt, steps, _, is_ask = _extract_claude_blocks(msg.get("content"))
+                if txt.strip():
+                    if "API Error:" in txt:
+                        last_err = txt.strip()[:100]
+                    else:
+                        last_err = ""
+                        last_preview = txt.strip()
+                pending_ask = is_ask
+                pending_tool = bool(steps) and msg.get("stop_reason") == "tool_use"
+            elif typ == "user":
+                msg = obj.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                    pending_tool = False
+                    pending_ask = False
+                else:
+                    txt, _, _, _ = _extract_claude_blocks(content)
+                    clean, _ = _format_user_content(txt)
+                    if clean and not last_preview:
+                        last_preview = clean
+
+        age_s = max(0.0, time.time() - st.st_mtime)
+        if last_err:
+            status = STATUS_ERROR
+        elif pending_ask:
+            status = STATUS_WAITING_USER
+        elif (pending_tool and age_s < 120) or age_s < 6:
+            status = STATUS_RUNNING
+
+        res_tail = {
+            "title": title,
+            "last_preview": last_preview or last_err,
+            "status": status,
+            "updated_ms": last_ts,
+            "model": model,
+            "_pending_tool": pending_tool,
+        }
+        with self._cache_lock:
+            if len(self._tail_cache) >= 128:
+                self._tail_cache.pop(next(iter(self._tail_cache)))
+            self._tail_cache[ck] = res_tail
+        return dict(res_tail)
+
+    def detect(self) -> dict[str, Any]:
+        installed = self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
+        ax_st = ax_bridge.claude_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
+        return {
+            "tool": self.tool,
+            "installed": installed,
+            "running": bool(ax_st.get("running")),
+            "can_send": bool(ax_st.get("ok") and ax_st.get("hasComposer")),
+            "send_mode": "desktop_ax",
+        }
+
+    def list_sessions(self, limit: int = 35) -> list[dict[str, Any]]:
+        reg = self._load_registry()
+        files = self._recent_jsonl_files(limit=max(limit * 3, 70))
+        ax_st = ax_bridge.claude_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        sidebar = ax_st.get("sidebar") or []
+        can_send = bool(ax_st.get("ok"))
+
+        sidebar_by_key: dict[str, dict[str, Any]] = {}
+        for item in sidebar:
+            k = _norm_key(str(item.get("title") or ""))
+            if k:
+                sidebar_by_key[k] = item
+
+        seen_app_sessions: set[str] = set()
+        sessions: list[dict[str, Any]] = []
+        for p in files:
+            cid = p.stem
+            r = reg.get(cid)
+            if r and (r.get("archived") or r.get("is_scheduled")):
+                continue
+            app_key = (r or {}).get("app_session") or cid
+            if app_key in seen_app_sessions:
+                continue
+            tail = self._tail_summary(p)
+            title = (r or {}).get("title") or tail["title"] or ""
+            if not title and p.stat().st_size < 4096:
+                continue
+            if not title:
+                title = f"Claude 会话 {cid[:8]}"
+            status = tail["status"]
+            unread = False
+
+            sk = _norm_key(title)
+            sb_hit = sidebar_by_key.get(sk)
+            if not sb_hit and len(sk) >= 4:
+                for k, v in sidebar_by_key.items():
+                    if k.startswith(sk) or sk.startswith(k):
+                        sb_hit = v
+                        break
+            if sb_hit:
+                if sb_hit.get("error"):
+                    status = STATUS_ERROR
+                elif sb_hit.get("unread"):
+                    unread = True
+                    if status == STATUS_IDLE:
+                        status = STATUS_DONE
+
+            seen_app_sessions.add(app_key)
+            cwd_name = Path((r or {}).get("cwd") or "").name or "默认项目"
+            sessions.append(
+                make_session(
+                    tool=self.tool,
+                    session_id=cid,
+                    title=title,
+                    project=cwd_name,
+                    model=(r or {}).get("model") or tail["model"],
+                    mode=(r or {}).get("mode") or "",
+                    status=status,
+                    last_preview=tail["last_preview"],
+                    updated_ms=max(tail["updated_ms"], int((r or {}).get("last_activity_ms") or 0)),
+                    can_send=can_send,
+                    send_mode="desktop_ax",
+                    unread=unread,
+                    extra={"in_sidebar": bool(sb_hit)},
+                )
+            )
+            if len(sessions) >= limit:
+                break
+
+        return sessions
+
+    def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+        path = self._find_session_file(session_id)
+        if not path:
+            return {"ok": False, "error": "未找到对应的 Claude 会话记录"}
+
+        reg = self._load_registry()
+        r = reg.get(session_id) or {}
+        title = str(r.get("title") or "").strip()
+        proj = Path(str(r.get("cwd") or "")).name or "默认项目"
+        model = _valid_model(r.get("model"))
+        mode = str(r.get("mode") or "")
+
+        try:
+            st = path.stat()
+            cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            cache_key = None
+
+        with self._cache_lock:
+            cached = self._read_cache.get(cache_key) if cache_key else None
+        if cached is not None:
+            messages = cached["messages"]
+            last_err = cached["last_err"]
+            pending_ask = cached["pending_ask"]
+            model = cached["model"] or model
+            title = title or cached["title"]
+            tail = cached["tail"]
+        else:
+            messages, last_err, pending_ask, model, title, tail = self._parse_session_file(path, title, model)
+            if cache_key:
+                with self._cache_lock:
+                    if len(self._read_cache) >= 12:
+                        self._read_cache.pop(next(iter(self._read_cache)))
+                    self._read_cache[cache_key] = {
+                        "messages": messages,
+                        "last_err": last_err,
+                        "pending_ask": pending_ask,
+                        "model": model,
+                        "title": title,
+                        "tail": tail,
+                    }
+
+        status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail["status"])
+        ax_st = ax_bridge.claude_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        can_send = bool(ax_st.get("ok"))
+
+        if after_seq > 0:
+            sliced = [m for m in messages if m["seq"] > after_seq]
+        else:
+            sliced = messages[-limit:] if limit > 0 else messages
+
+        return {
+            "ok": True,
+            "session": make_session(
+                tool=self.tool,
+                session_id=session_id,
+                title=title or f"Claude 会话 {session_id[:8]}",
+                project=proj,
+                model=model,
+                mode=mode,
+                status=status,
+                last_preview=clean_preview(messages[-1]["markdown"] if messages else ""),
+                updated_ms=tail["updated_ms"],
+                can_send=can_send,
+                send_mode="desktop_ax",
+            ),
+            "messages": sliced,
+            "total_messages": len(messages),
+            "status": status,
+            "can_send": can_send,
+            "send_hint": "" if can_send else "请确认 Claude 桌面版已打开",
+        }
+
+    def _parse_session_file(
+        self, path: Path, init_title: str, init_model: str
+    ) -> tuple[list[dict[str, Any]], str, bool, str, str, dict[str, Any]]:
+        title = init_title
+        model = init_model
+        messages: list[dict[str, Any]] = []
+        pending_steps: list[dict[str, Any]] = []
+        pending_thinking: list[str] = []
+        step_by_use_id: dict[str, dict[str, Any]] = {}
+        seq = 0
+        last_err = ""
+        pending_ask = False
+
+        try:
+            with path.open("r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    typ = obj.get("type")
+                    ts_ms = iso_to_ms(obj.get("timestamp"))
+                    if typ == "custom-title" and obj.get("customTitle"):
+                        title = str(obj["customTitle"]).strip()
+                    elif typ == "attachment":
+                        att = obj.get("attachment") or {}
+                        if att.get("type") == "queued_command":
+                            raw_q = att.get("prompt") or ""
+                            txt_q, _, _, _ = _extract_claude_blocks(raw_q)
+                            clean_q, tag_q = _format_user_content(txt_q)
+                            if clean_q:
+                                seq += 1
+                                messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送"))
+                    elif typ == "user":
+                        msg = obj.get("message") or {}
+                        content = msg.get("content")
+                        if isinstance(content, list):
+                            had_result = False
+                            for b in content:
+                                if isinstance(b, dict) and b.get("type") == "tool_result":
+                                    had_result = True
+                                    uid = str(b.get("tool_use_id") or "")
+                                    if uid and uid in step_by_use_id:
+                                        res_txt = _tool_result_text(b.get("content"))
+                                        if res_txt:
+                                            step_by_use_id[uid]["output"] = res_txt[:6000]
+                                        if b.get("is_error"):
+                                            step_by_use_id[uid]["is_error"] = True
+                            if had_result and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                                pending_ask = False
+                                continue
+                        raw_u, _, _, _ = _extract_claude_blocks(content)
+                        clean_u, tag_u = _format_user_content(raw_u)
+                        if not clean_u:
+                            continue
+                        if pending_steps or pending_thinking:
+                            seq += 1
+                            messages.append(
+                                make_message(
+                                    seq=seq,
+                                    role="assistant",
+                                    markdown="",
+                                    ts_ms=ts_ms,
+                                    steps=pending_steps,
+                                    thinking="\n\n".join(pending_thinking),
+                                    model=model,
+                                )
+                            )
+                            pending_steps = []
+                            pending_thinking = []
+                        seq += 1
+                        messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u))
+                    elif typ == "assistant":
+                        msg = obj.get("message") or {}
+                        m_name = _valid_model(msg.get("model"))
+                        if m_name:
+                            model = m_name
+                        txt, step_pairs, thoughts, is_ask = _extract_claude_blocks(msg.get("content"))
+                        pending_thinking.extend(thoughts)
+                        for uid, st in step_pairs:
+                            pending_steps.append(st)
+                            if uid:
+                                step_by_use_id[uid] = st
+                        if is_ask:
+                            pending_ask = True
+                        if txt.strip():
+                            if "API Error:" in txt:
+                                last_err = txt.strip()
+                                seq += 1
+                                messages.append(
+                                    make_message(
+                                        seq=seq,
+                                        role="error",
+                                        markdown=txt.strip(),
+                                        ts_ms=ts_ms,
+                                        steps=pending_steps,
+                                        thinking="\n\n".join(pending_thinking),
+                                        model=model,
+                                        status=STATUS_ERROR,
+                                    )
+                                )
+                                pending_steps = []
+                                pending_thinking = []
+                            else:
+                                last_err = ""
+                                seq += 1
+                                messages.append(
+                                    make_message(
+                                        seq=seq,
+                                        role="assistant",
+                                        markdown=txt.strip(),
+                                        ts_ms=ts_ms,
+                                        steps=pending_steps,
+                                        thinking="\n\n".join(pending_thinking),
+                                        model=model,
+                                    )
+                                )
+                                pending_steps = []
+                                pending_thinking = []
+        except OSError:
+            pass
+
+        if pending_steps or pending_thinking:
+            seq += 1
+            messages.append(
+                make_message(
+                    seq=seq,
+                    role="assistant",
+                    markdown="",
+                    ts_ms=messages[-1]["ts_ms"] if messages else 0,
+                    steps=pending_steps,
+                    thinking="\n\n".join(pending_thinking),
+                    model=model,
+                    status=STATUS_WAITING_USER if pending_ask else STATUS_DONE,
+                )
+            )
+        tail = self._tail_summary(path)
+        return messages, last_err, pending_ask, model, title, tail
+
+    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
+        if not title:
+            reg = self._load_registry()
+            title = (reg.get(session_id) or {}).get("title") or ""
+            if not title:
+                p = self._find_session_file(session_id)
+                if p:
+                    title = self._tail_summary(p)["title"]
+        res = ax_bridge.claude_send(text=text, title=title, force_clear=force_clear, images=attachments)
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "transport": res.get("transport", "claude_desktop_ax"),
+                "queued": False,
+                "status": STATUS_RUNNING,
+                "switched_session": bool(res.get("switchedSession")),
+                "frontmost_unchanged": res.get("frontmostUnchanged"),
+                "pasted_images": int(res.get("pastedImages") or 0),
+                "paste_method": res.get("pasteMethod", "none"),
+            }
+        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
+
+    def is_busy(self, session_id: str) -> bool:
+        p = self._find_session_file(session_id)
+        if p:
+            tail = self._tail_summary(p)
+            if tail["status"] == STATUS_RUNNING:
+                return True
+            if platform.system() == "Darwin":
+                reg = self._load_registry()
+                title = (reg.get(session_id) or {}).get("title") or tail["title"] or ""
+                ax_st = ax_bridge.claude_status(ttl=1.5)
+                if ax_st.get("ok") and ax_st.get("generating"):
+                    wt = str(ax_st.get("windowTitle") or "")
+                    if title and _norm_key(title) and (_norm_key(title) in _norm_key(wt) or _norm_key(wt) in _norm_key(title)):
+                        return True
+        return False
+
+    def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
+        del session_id, title
+        return ax_bridge.claude_stop()
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
+        del title
+        res = ax_bridge.claude_new(text=text, images=attachments)
+        if res.get("ok"):
+            return {"ok": True, "session_id": "", "transport": res.get("transport", "claude_desktop_ax")}
+        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面新建对话失败"}

@@ -168,6 +168,17 @@ def default_config() -> dict[str, Any]:
             # no longer needed (saying why; the person can undo), otherwise leaves it on the list without asking
             "stale_days": 7,
         },
+        "pc_remote": {
+            "enabled": True,
+            "engine": "openuu",
+            "host_name": "",
+            "port": 39481,
+            "hub_enabled": True,
+            "hub_port": 18766,
+            "layout_mode": "snug",
+            "audio_sync": True,
+            "clipboard_sync": True,
+        },
         "voice_commands": {
             # Keyword-triggered tasks inside recordings: scanned deterministically during organization,
             # then vetted with full-day context by the organizing AI (off by default).

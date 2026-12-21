@@ -76,6 +76,10 @@ def ensure_adb(auto_download: bool = True) -> dict[str, Any]:
         with urllib.request.urlopen(req, timeout=120) as resp, zip_path.open("wb") as out:
             shutil.copyfileobj(resp, out)
         with zipfile.ZipFile(zip_path, "r") as zf:
+            dest_resolved = dest_root.resolve()
+            for n in zf.namelist():
+                if not (dest_resolved / n).resolve().is_relative_to(dest_resolved):
+                    raise ValueError(f"platform-tools zip 含越界路径：{n}")
             zf.extractall(dest_root)
         zip_path.unlink(missing_ok=True)
         exe = "adb.exe" if system == "Windows" else "adb"

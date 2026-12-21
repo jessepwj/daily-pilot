@@ -292,7 +292,7 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
                         new_ip, ping = hit
                         if alias:
                             upsert_device(alias, {"lan_ip": new_ip}, make_default=True)
-                        return {
+                        res = {
                             "ok": True,
                             "alias": alias,
                             "host": new_ip,
@@ -303,6 +303,8 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
                             "address": f"bridge://{new_ip}:{port}",
                             "ping": ping,
                         }
+                        _BRIDGE_CACHE[cache_key] = (time.monotonic(), res)
+                        return res
 
     return {
         "ok": False,
@@ -385,6 +387,34 @@ def pair_bridge_via_adb(serial: str | None = None, port: int = DEFAULT_BRIDGE_PO
 def bridge_ping() -> dict[str, Any]:
     """Whether the phone's bridge answers without adb (an adb forward does not count: this is the wireless check)."""
     return resolve_bridge(timeout=2.0, allow_arp_scan=True, allow_adb_forward=False)
+
+
+def bridge_get_json(path: str, timeout: float = 8.0, allow_adb_forward: bool = True) -> dict[str, Any]:
+    """Generic GET helper over the authenticated LAN/Tailscale companion bridge."""
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True, allow_adb_forward=allow_adb_forward)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(ep["host"], ep["port"], ep["token"], path, method="GET", timeout=timeout)
+        res.setdefault("transport", "companion_bridge")
+        res.setdefault("address", ep["address"])
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
+
+
+def bridge_post_json(path: str, body: dict[str, Any], timeout: float = 10.0, allow_adb_forward: bool = True) -> dict[str, Any]:
+    """Generic POST JSON helper over the authenticated LAN/Tailscale companion bridge."""
+    ep = resolve_bridge(timeout=2.0, allow_arp_scan=True, allow_adb_forward=allow_adb_forward)
+    if not ep.get("ok"):
+        return ep
+    try:
+        res = _http_json(ep["host"], ep["port"], ep["token"], path, method="POST", body=body, timeout=timeout)
+        res.setdefault("transport", "companion_bridge")
+        res.setdefault("address", ep["address"])
+        return res
+    except Exception as exc:
+        return {"ok": False, "transport": "companion_bridge", "error": str(exc)}
 
 
 def bridge_ctl(method: str, payload: dict[str, Any] | None = None, raw_arg: str | None = None) -> dict[str, Any]:
@@ -765,12 +795,15 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
             continue
         entries = listing.get("entries") or []
         sub_touched = False
+        base_resolved = base_dir.resolve()
         for item in entries:
             rel = str(item.get("path", "")).strip()
             size = int(item.get("size", -1) or -1)
-            if not rel:
+            if not rel or rel.startswith(("/", "\\")):
                 continue
-            local_file = base_dir / rel
+            local_file = (base_resolved / rel).resolve()
+            if not local_file.is_relative_to(base_resolved):
+                continue
             if local_file.is_file() and size >= 0 and local_file.stat().st_size == size:
                 skipped += 1
                 sub_touched = True
@@ -786,13 +819,16 @@ def bridge_pull(data_dir: Path | None = None) -> dict[str, Any]:
     if cfg.get("phone", {}).get("pull_system_call_rec", True):
         try:
             cl = _http_json(ep["host"], ep["port"], ep["token"], "/call_rec/list", timeout=12.0)
+            call_root = (base_dir / "call_rec").resolve()
             for item in (cl.get("entries") or []):
                 src = str(item.get("src", "")).strip()
                 name = str(item.get("name", "")).strip()
                 size = int(item.get("size", -1) or -1)
-                if not src or not name:
+                if not src or not name or "/" in src or "\\" in src or "/" in name or "\\" in name:
                     continue
-                local_file = base_dir / "call_rec" / src / name
+                local_file = (call_root / src / name).resolve()
+                if not local_file.is_relative_to(call_root):
+                    continue
                 if local_file.is_file() and size >= 0 and local_file.stat().st_size == size:
                     skipped += 1
                     continue

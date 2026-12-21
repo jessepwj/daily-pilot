@@ -66,7 +66,9 @@ def shot_small(tag):
 
 def see(reds=False):
     """截图加识别，返回 vision 的 JSON。约 0.6 秒。"""
-    P.run(["screenshot", "--format", "png", "--output", SHOT])
+    _dt, _sr = P.run(["screenshot", "--format", "png", "--output", SHOT])
+    if _sr is not None and _sr.returncode != 0:
+        raise RuntimeError(f"微信读屏截图失败：{_sr.stderr.strip() or _sr.stdout.strip() or f'exit {_sr.returncode}'}")
     out = imgtools.run("vision", SHOT, *(["reds"] if reds else []), timeout=20)    # 没有文字识别抛 imgtools.ToolMissing，main 统一说明
     d = json.loads(out)
     d["rows"].sort(key=lambda r: (r["cy"], r["cx"]))

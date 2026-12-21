@@ -359,6 +359,7 @@ final class TimelineView {
                     } else if (pg.text == null) {
                         pg = Tl.getPage(act, path, null);   // 304 但缓存页没了（被清掉）：整页重取
                         html = pg.text;
+                        if (html == null) throw new Tl.Err("http", "时间线页面内容为空", 0);
                         Tl.cachePutText(act, key(path), html);
                         Tl.cachePutEtag(act, key(path), pg.etag);
                     } else {

@@ -1,0 +1,503 @@
+"""Codex Desktop (com.openai.codex) adapter with full diffs, command outputs, reasoning, and live AX control."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import platform
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from daily_pilot.hub import ax_bridge
+from daily_pilot.hub.models import (
+    STATUS_DONE,
+    STATUS_ERROR,
+    STATUS_IDLE,
+    STATUS_RUNNING,
+    clean_preview,
+    make_message,
+    make_session,
+    make_step,
+)
+
+_HEARTBEAT_RE = re.compile(r"<heartbeat>.*?</heartbeat>", re.S | re.I)
+_XML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _latest_db(base: Path, pattern: str) -> Path | None:
+    if not base.is_dir():
+        return None
+    matches = sorted(base.glob(pattern), key=lambda p: p.name, reverse=True)
+    return matches[0] if matches else None
+
+
+def _clean_codex_title(name: str, title: str, first_msg: str) -> str:
+    n = (name or "").strip()
+    if n:
+        return n
+    for cand in (title, first_msg):
+        if not cand:
+            continue
+        s = _HEARTBEAT_RE.sub("", cand)
+        s = _XML_TAG_RE.sub(" ", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        if s and not s.startswith("# AGENTS"):
+            return s[:60]
+    return "Codex 对话"
+
+
+def _clean_codex_user_text(raw: str) -> str:
+    s = (raw or "").strip()
+    if s.startswith("# Files mentioned by the user:") and "## My request:" in s:
+        req = s.split("## My request:", 1)[1].strip()
+        return f"[已附图片] {req}" if req else "[已附图片]"
+    return s
+
+
+def _extract_item_text(obj: dict[str, Any]) -> str:
+    if isinstance(obj.get("text"), str):
+        return obj["text"]
+    content = obj.get("content")
+    if isinstance(content, list):
+        parts = []
+        for blk in content:
+            if isinstance(blk, dict) and blk.get("type") in ("text", "input_text", "output_text"):
+                parts.append(str(blk.get("text") or ""))
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _extract_reasoning_text(obj: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for key in ("summary", "content"):
+        val = obj.get(key)
+        if isinstance(val, list):
+            for x in val:
+                if isinstance(x, str) and x.strip():
+                    parts.append(x.strip())
+                elif isinstance(x, dict) and str(x.get("text") or "").strip():
+                    parts.append(str(x["text"]).strip())
+        elif isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+    return "\n".join(parts).strip()
+
+
+def _codex_steps_from_item(item_type: str, obj: dict[str, Any]) -> list[dict[str, Any]]:
+    if item_type == "commandExecution":
+        cmd = str(obj.get("command") or "")
+        short_cmd = cmd
+        if short_cmd.startswith("/bin/zsh -lc "):
+            short_cmd = short_cmd[len("/bin/zsh -lc ") :].strip("\"'")
+        exit_code = obj.get("exitCode")
+        if exit_code is not None:
+            try:
+                exit_code = int(exit_code)
+            except (TypeError, ValueError):
+                exit_code = None
+        output = str(obj.get("aggregatedOutput") or obj.get("stdout") or "")
+        return [
+            make_step(
+                "命令",
+                short_cmd[:110] or "执行命令",
+                kind="cmd",
+                detail=short_cmd,
+                output=output,
+                exit_code=exit_code,
+                is_error=(exit_code is not None and exit_code != 0) or str(obj.get("status") or "") == "failed",
+            )
+        ]
+    if item_type == "fileChange":
+        changes = obj.get("changes") or []
+        out: list[dict[str, Any]] = []
+        if isinstance(changes, list) and changes:
+            for ch in changes[:10]:
+                if not isinstance(ch, dict):
+                    continue
+                fp = str(ch.get("path") or "")
+                diff = str(ch.get("diff") or "")
+                name = Path(fp).name if fp else "文件"
+                out.append(make_step("改文件", name, kind="diff", diff=diff, file_path=fp))
+        if not out:
+            out.append(make_step("改文件", "修改文件", kind="diff"))
+        return out
+    if item_type == "mcpToolCall":
+        tool_name = str(obj.get("tool") or obj.get("name") or "工具调用")
+        server = str(obj.get("server") or "")
+        label = f"{server}.{tool_name}" if server else tool_name
+        args = obj.get("arguments")
+        detail = json.dumps(args, ensure_ascii=False, indent=2) if args else ""
+        res = obj.get("result") or obj.get("error") or ""
+        output = json.dumps(res, ensure_ascii=False, indent=2) if isinstance(res, (dict, list)) else str(res)
+        return [make_step("MCP", label, kind="mcp", detail=detail, output=output, is_error=bool(obj.get("error")))]
+    if item_type == "webSearch":
+        q = str(obj.get("query") or "网页搜索")
+        return [make_step("搜索", q, kind="search", detail=q)]
+    if item_type == "collabAgentToolCall":
+        return [make_step("协作", str(obj.get("tool") or "子智能体"), kind="agent")]
+    if item_type == "imageView":
+        return [make_step("看图", "查看图片", kind="read")]
+    if item_type == "imageGeneration":
+        return [make_step("生图", str(obj.get("prompt") or "生成图片"), kind="tool")]
+    return [make_step(item_type, item_type, kind="tool")]
+
+
+def _open_ro(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.5)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA query_only=ON")
+    except sqlite3.Error:
+        pass
+    return con
+
+
+class CodexAdapter:
+    tool = "codex"
+
+    def __init__(self, codex_home: Path | None = None) -> None:
+        if codex_home:
+            self.codex_home = Path(codex_home)
+        else:
+            env = os.environ.get("CODEX_HOME", "").strip()
+            self.codex_home = Path(env).expanduser() if env else (Path.home() / ".codex")
+
+    @property
+    def state_db(self) -> Path | None:
+        return _latest_db(self.codex_home, "state_*.sqlite")
+
+    @property
+    def history_db(self) -> Path | None:
+        return _latest_db(self.codex_home, "thread_history_*.sqlite")
+
+    def detect(self) -> dict[str, Any]:
+        installed = self.state_db is not None or self.history_db is not None
+        ax_st = ax_bridge.codex_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
+        return {
+            "tool": self.tool,
+            "installed": installed,
+            "running": bool(ax_st.get("running")),
+            "can_send": bool(ax_st.get("ok") and ax_st.get("hasComposer")),
+            "send_mode": "desktop_ax",
+        }
+
+    def _project_map(self, con: sqlite3.Connection) -> dict[str, str]:
+        try:
+            rows = con.execute("SELECT id, name FROM projects").fetchall()
+            return {str(r["id"]): str(r["name"] or "") for r in rows}
+        except sqlite3.Error:
+            return {}
+
+    def _latest_turn_status(self, thread_ids: list[str]) -> dict[str, tuple[str, str]]:
+        hdb = self.history_db
+        if not hdb or not thread_ids:
+            return {}
+        out: dict[str, tuple[str, str]] = {}
+        try:
+            with contextlib.closing(_open_ro(hdb)) as con:
+                for tid in thread_ids:
+                    row = con.execute(
+                        "SELECT status, error_json FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
+                        (tid,),
+                    ).fetchone()
+                    if row:
+                        out[tid] = (str(row["status"] or ""), str(row["error_json"] or ""))
+        except Exception:
+            pass
+        return out
+
+    def _latest_agent_previews(self, hdb: Path, thread_ids: list[str]) -> dict[str, str]:
+        if not thread_ids:
+            return {}
+        out: dict[str, str] = {}
+        try:
+            with contextlib.closing(_open_ro(hdb)) as con:
+                ph = ",".join("?" for _ in thread_ids)
+                rows = con.execute(
+                    f"""
+                    SELECT ti.thread_id, ti.item_json
+                    FROM thread_items ti
+                    JOIN (
+                        SELECT thread_id, MAX(rollout_ordinal) AS max_ord
+                        FROM thread_items
+                        WHERE item_type='agentMessage' AND thread_id IN ({ph})
+                        GROUP BY thread_id
+                    ) m ON ti.thread_id = m.thread_id AND ti.rollout_ordinal = m.max_ord
+                    """,
+                    thread_ids,
+                ).fetchall()
+            for r in rows:
+                if r["item_json"]:
+                    try:
+                        out[str(r["thread_id"])] = _extract_item_text(json.loads(r["item_json"]))
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        continue
+        except Exception:
+            pass
+        return out
+
+    def list_sessions(self, limit: int = 35) -> list[dict[str, Any]]:
+        sdb = self.state_db
+        if not sdb:
+            return []
+        ax_st = ax_bridge.codex_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        can_send = bool(ax_st.get("ok"))
+        rows: list[sqlite3.Row] = []
+        proj_map: dict[str, str] = {}
+        try:
+            with contextlib.closing(_open_ro(sdb)) as con:
+                proj_map = self._project_map(con)
+                cols = {str(r[1]) for r in con.execute("PRAGMA table_info(threads)").fetchall()}
+                sel_cols = [
+                    "id", "name", "title", "first_user_message", "preview", "cwd", "is_pinned",
+                    "COALESCE(recency_at_ms, updated_at_ms, 0) AS upd_ms",
+                ]
+                for opt in ("project_id", "model", "reasoning_effort", "approval_mode"):
+                    if opt in cols:
+                        sel_cols.append(opt)
+                where = ["COALESCE(archived, 0) = 0"]
+                if "thread_source" in cols:
+                    where.append("COALESCE(thread_source, '') != 'subagent'")
+                rows = con.execute(
+                    f"SELECT {', '.join(sel_cols)} FROM threads WHERE {' AND '.join(where)} "
+                    "ORDER BY COALESCE(recency_at_ms, updated_at_ms, 0) DESC LIMIT ?",
+                    (max(limit, 35),),
+                ).fetchall()
+        except Exception:
+            return []
+
+        ids = [str(r["id"]) for r in rows]
+        turn_map = self._latest_turn_status(ids)
+        hdb = self.history_db
+        preview_map = self._latest_agent_previews(hdb, ids) if hdb else {}
+        sessions: list[dict[str, Any]] = []
+        for r in rows:
+            keys = r.keys()
+            tid = str(r["id"])
+            title = _clean_codex_title(str(r["name"] or ""), str(r["title"] or ""), str(r["first_user_message"] or ""))
+            t_status, t_err = turn_map.get(tid, ("", ""))
+            status = STATUS_RUNNING if t_status == "inProgress" else (STATUS_ERROR if (t_status == "failed" or t_err) else STATUS_IDLE)
+            preview = preview_map.get(tid) or str(r["preview"] or "")
+            pid = str(r["project_id"] or "") if "project_id" in keys else ""
+            proj = proj_map.get(pid) or Path(str(r["cwd"] or "")).name or "默认项目"
+            mdl = str(r["model"] or "") if "model" in keys else ""
+            eff = str(r["reasoning_effort"] or "") if "reasoning_effort" in keys else ""
+            mode = eff or (str(r["approval_mode"] or "") if "approval_mode" in keys else "")
+            sessions.append(
+                make_session(
+                    tool=self.tool,
+                    session_id=tid,
+                    title=title,
+                    project=proj,
+                    model=mdl,
+                    mode=mode,
+                    status=status,
+                    last_preview=preview,
+                    updated_ms=int(r["upd_ms"] or 0),
+                    can_send=can_send,
+                    send_mode="desktop_ax",
+                    pinned=bool(r["is_pinned"]),
+                )
+            )
+            if len(sessions) >= limit:
+                break
+        return sessions
+
+    def read_session(self, session_id: str, limit: int = 40, after_seq: int = 0) -> dict[str, Any]:
+        hdb = self.history_db
+        sdb = self.state_db
+        if not hdb:
+            return {"ok": False, "error": "未找到 Codex 历史数据库"}
+
+        title = "Codex 对话"
+        proj = "默认项目"
+        model = ""
+        mode = ""
+        upd_ms = 0
+        if sdb:
+            try:
+                with contextlib.closing(_open_ro(sdb)) as con_s:
+                    pmap = self._project_map(con_s)
+                    try:
+                        tr = con_s.execute(
+                            "SELECT name, title, first_user_message, cwd, project_id, model, reasoning_effort, COALESCE(recency_at_ms, updated_at_ms, 0) AS upd_ms FROM threads WHERE id=?",
+                            (session_id,),
+                        ).fetchone()
+                    except sqlite3.Error:
+                        tr = con_s.execute(
+                            "SELECT name, title, first_user_message, cwd, COALESCE(recency_at_ms, updated_at_ms, 0) AS upd_ms FROM threads WHERE id=?",
+                            (session_id,),
+                        ).fetchone()
+                if tr:
+                    ks = tr.keys()
+                    title = _clean_codex_title(str(tr["name"] or ""), str(tr["title"] or ""), str(tr["first_user_message"] or ""))
+                    upd_ms = int(tr["upd_ms"] or 0)
+                    pid = str(tr["project_id"] or "") if "project_id" in ks else ""
+                    proj = pmap.get(pid) or Path(str(tr["cwd"] or "")).name or "默认项目"
+                    model = str(tr["model"] or "") if "model" in ks else ""
+                    mode = str(tr["reasoning_effort"] or "") if "reasoning_effort" in ks else ""
+            except Exception:
+                pass
+
+        turn_map = self._latest_turn_status([session_id])
+        t_status, t_err = turn_map.get(session_id, ("", ""))
+        status = STATUS_RUNNING if t_status == "inProgress" else (STATUS_ERROR if (t_status == "failed" or t_err) else STATUS_IDLE)
+
+        items: list[sqlite3.Row] = []
+        try:
+            with contextlib.closing(_open_ro(hdb)) as con:
+                items = con.execute(
+                    """
+                    SELECT item_type, item_json, created_at_ms
+                    FROM thread_items
+                    WHERE thread_id=?
+                    ORDER BY rollout_ordinal ASC
+                    """,
+                    (session_id,),
+                ).fetchall()
+        except Exception as exc:
+            return {"ok": False, "error": f"读取 Codex 会话失败：{exc}"}
+
+        messages: list[dict[str, Any]] = []
+        pending_steps: list[dict[str, Any]] = []
+        pending_thinking: list[str] = []
+        seq = 0
+        for row in items:
+            itype = str(row["item_type"] or "")
+            ts_ms = int(row["created_at_ms"] or 0)
+            try:
+                obj = json.loads(row["item_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if itype == "userMessage":
+                txt = _clean_codex_user_text(_extract_item_text(obj))
+                if not txt:
+                    continue
+                if pending_steps or pending_thinking:
+                    seq += 1
+                    messages.append(
+                        make_message(
+                            seq=seq,
+                            role="assistant",
+                            markdown="",
+                            ts_ms=ts_ms,
+                            steps=pending_steps,
+                            thinking="\n\n".join(pending_thinking),
+                            model=model,
+                        )
+                    )
+                    pending_steps = []
+                    pending_thinking = []
+                seq += 1
+                messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
+            elif itype == "agentMessage":
+                txt = _extract_item_text(obj).strip()
+                if txt:
+                    seq += 1
+                    messages.append(
+                        make_message(
+                            seq=seq,
+                            role="assistant",
+                            markdown=txt,
+                            ts_ms=ts_ms,
+                            steps=pending_steps,
+                            thinking="\n\n".join(pending_thinking),
+                            model=model,
+                        )
+                    )
+                    pending_steps = []
+                    pending_thinking = []
+            elif itype == "reasoning":
+                th = _extract_reasoning_text(obj)
+                if th:
+                    pending_thinking.append(th)
+            elif itype in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"):
+                pending_steps.extend(_codex_steps_from_item(itype, obj))
+
+        if pending_steps or pending_thinking:
+            seq += 1
+            messages.append(
+                make_message(
+                    seq=seq,
+                    role="assistant",
+                    markdown="正在执行…" if status == STATUS_RUNNING else "",
+                    ts_ms=messages[-1]["ts_ms"] if messages else upd_ms,
+                    steps=pending_steps,
+                    thinking="\n\n".join(pending_thinking),
+                    model=model,
+                    status=STATUS_RUNNING if status == STATUS_RUNNING else STATUS_DONE,
+                )
+            )
+        if status == STATUS_ERROR and t_err:
+            seq += 1
+            messages.append(make_message(seq=seq, role="error", markdown=t_err[:600], ts_ms=upd_ms, status=STATUS_ERROR))
+
+        ax_st = ax_bridge.codex_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        can_send = bool(ax_st.get("ok"))
+
+        if after_seq > 0:
+            sliced = [m for m in messages if m["seq"] > after_seq]
+        else:
+            sliced = messages[-limit:] if limit > 0 else messages
+
+        return {
+            "ok": True,
+            "session": make_session(
+                tool=self.tool,
+                session_id=session_id,
+                title=title,
+                project=proj,
+                model=model,
+                mode=mode,
+                status=status,
+                last_preview=clean_preview(messages[-1]["markdown"] if messages else ""),
+                updated_ms=upd_ms,
+                can_send=can_send,
+                send_mode="desktop_ax",
+            ),
+            "messages": sliced,
+            "total_messages": len(messages),
+            "status": status,
+            "can_send": can_send,
+            "send_hint": "" if can_send else "请确认 Codex 桌面版已打开",
+        }
+
+    def is_busy(self, session_id: str) -> bool:
+        tm = self._latest_turn_status([session_id])
+        return tm.get(session_id, ("", ""))[0] == "inProgress"
+
+    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
+        if not title and self.state_db:
+            try:
+                with contextlib.closing(_open_ro(self.state_db)) as con:
+                    tr = con.execute("SELECT name, title, first_user_message FROM threads WHERE id=?", (session_id,)).fetchone()
+                if tr:
+                    title = _clean_codex_title(str(tr["name"] or ""), str(tr["title"] or ""), str(tr["first_user_message"] or ""))
+            except Exception:
+                pass
+        res = ax_bridge.codex_send(text=text, title=title, force_clear=force_clear, images=attachments)
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "transport": res.get("transport", "codex_desktop_ax"),
+                "queued": False,
+                "status": STATUS_RUNNING,
+                "switched_session": bool(res.get("switchedSession")),
+                "frontmost_unchanged": res.get("frontmostUnchanged"),
+                "pasted_images": int(res.get("pastedImages") or 0),
+                "paste_method": res.get("pasteMethod", "none"),
+            }
+        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Codex 桌面发送失败"}
+
+    def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
+        del session_id, title
+        return ax_bridge.codex_stop()
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None) -> dict[str, Any]:
+        del title
+        res = ax_bridge.codex_new(text=text, images=attachments)
+        if res.get("ok"):
+            return {"ok": True, "session_id": "", "transport": res.get("transport", "codex_desktop_ax")}
+        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Codex 桌面新聊天失败"}

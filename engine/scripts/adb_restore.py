@@ -243,6 +243,8 @@ def _try_connect_and_tcpip(host, port):
         if adb("-s", addr, "get-state", timeout=10).strip() == "device":
             break
         time.sleep(1.5)
+    else:
+        return "fail", f"已切回 {PORT} 但 {addr} 没变成 device 状态（可能仍 offline）"
     adb("-s", addr, "shell", "settings put global adb_wifi_enabled 0", timeout=15)
     adb("disconnect", tls, timeout=10)
     return "ok", f"经无线调试端口 {port} 恢复了 {PORT}（{host}），已关掉无线调试"

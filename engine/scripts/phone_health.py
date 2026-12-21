@@ -215,8 +215,8 @@ def _check(dev):
             raise LinkError(f"读 App 定位时 adb 不通（{type(e).__name__}）")
         app_note = f"读 App 定位出错（{type(e).__name__}）"
     app_ok = app_age is not None and 0 <= app_age <= APP_LOC_MAX_AGE
-    gps_fg = PC.gpslogger() and "isForeground=true" in sh(dev, "dumpsys activity services com.mendhak.gpslogger")
-    gps_age = newest_age(dev, GPS_DIR, now) if PC.gpslogger() else None
+    gps_fg = (not retired) and PC.gpslogger() and "isForeground=true" in sh(dev, "dumpsys activity services com.mendhak.gpslogger")
+    gps_age = newest_age(dev, GPS_DIR, now) if ((not retired) and PC.gpslogger()) else None
     gps_note = ("GPSLogger 在跑" if gps_fg else "GPSLogger 没跑") + (f"，最新点 {gps_age // 60} 分钟前" if gps_age is not None else "，没有记录文件")
     gps_ok = gps_fg and gps_age is not None and gps_age <= 20 * 60
     if app_ok:
@@ -238,7 +238,7 @@ def _check(dev):
         elif app_age is not None:                      # GPSLogger 还在记，数据没断；但 App 是主来源，它断了要知道
             problems.append("App 定位没出新点（" + app_note + "；GPSLogger 还在记）")
     # 空间、电量
-    df = sh(dev, "df /sdcard | tail -1").split()
+    df = sh(dev, "df -Pk /sdcard | tail -1").split()
     free_gb = int(df[3]) / 1024 / 1024 if len(df) > 3 and df[3].isdigit() else None
     bat = sh(dev, "dumpsys battery")
     level = next((int(l.split(":")[1]) for l in bat.splitlines() if l.strip().startswith("level:")), None)
@@ -261,7 +261,7 @@ def recording(dev):
     a = sh(dev, q).splitlines()
     time.sleep(10)
     b = sh(dev, q).splitlines()
-    return b[0] if len(a) == 2 and len(b) == 2 and a[0] == b[0] and int(b[1]) > int(a[1]) else None
+    return b[0] if len(a) == 2 and len(b) == 2 and a[0] == b[0] and a[1].isdigit() and b[1].isdigit() and int(b[1]) > int(a[1]) else None
 
 
 NEWEST_MP3 = f"cd '{REC_DIR}' && ls -1t *.mp3 2>/dev/null | head -1"
@@ -275,7 +275,7 @@ def open_new_file(dev, before, was_awake):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import unlock
         unlock.ensure_unlocked(dev)
-    except Exception:
+    except (Exception, SystemExit):
         pass
     sh(dev, "input keyevent KEYCODE_WAKEUP; am start -a miui.intent.action.DIRECT_RECORD -n com.android.soundrecorder/.SoundRecorder")
     time.sleep(6)
@@ -342,16 +342,22 @@ def resume_if_stalled(dev, state):
     lock = PC.try_lock(STATE + ".lock")
     if lock is None:
         return None
-    if time.time() - state.get("last_resume", 0) < 120:
-        return None
-    state["last_resume"] = time.time()
-    ok, msg = rotate(dev)
-    state.setdefault("resumes", []).append(time.strftime("%m-%d %H:%M") + (" 成功 " if ok else " 失败 ") + msg)
-    state["resumes"] = state["resumes"][-30:]
-    if not ok:
-        notify("【手机记录体检】录音机通话后没恢复，自动重开也没成功，要在手机上打开录音机点开始。" + msg,
-               "phone-resume-" + time.strftime("%Y%m%d%H%M"))
-    return msg
+    try:
+        if time.time() - state.get("last_resume", 0) < 120:
+            return None
+        state["last_resume"] = time.time()
+        ok, msg = rotate(dev)
+        state.setdefault("resumes", []).append(time.strftime("%m-%d %H:%M") + (" 成功 " if ok else " 失败 ") + msg)
+        state["resumes"] = state["resumes"][-30:]
+        if not ok:
+            notify("【手机记录体检】录音机通话后没恢复，自动重开也没成功，要在手机上打开录音机点开始。" + msg,
+                   "phone-resume-" + time.strftime("%Y%m%d%H%M"))
+        return msg
+    finally:
+        try:
+            lock.close()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

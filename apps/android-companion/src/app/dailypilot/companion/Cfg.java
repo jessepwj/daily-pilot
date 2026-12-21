@@ -72,8 +72,7 @@ final class Cfg {
         File f = new File(Store.root(c), "config.json");
         if (!f.exists()) return g;
         try {
-            byte[] b = new byte[(int) f.length()];
-            try (FileInputStream in = new FileInputStream(f)) { in.read(b); }
+            byte[] b = readAllBytes(f);
             JSONObject o = new JSONObject(new String(b, "UTF-8"));
             g.raw = o;
             g.enabled = o.optBoolean("enabled", g.enabled);
@@ -135,15 +134,22 @@ final class Cfg {
         return g;
     }
 
-    /** 一次性开关（transfer_now、shoot_now）读后改回 false。 */
+    private static byte[] readAllBytes(File f) throws java.io.IOException {
+        try (FileInputStream in = new FileInputStream(f);
+             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            int n;
+            while ((n = in.read(chunk)) >= 0) bos.write(chunk, 0, n);
+            return bos.toByteArray();
+        }
+    }
+
+    /** 一次性开关（transfer_now、shoot_now）读后改回 false（加锁 + 原子替换）。 */
     static void clearOneShot(Context c, String key) {
-        File f = new File(Store.root(c), "config.json");
         try {
-            byte[] b = new byte[(int) f.length()];
-            try (FileInputStream in = new FileInputStream(f)) { in.read(b); }
-            JSONObject o = new JSONObject(new String(b, "UTF-8"));
-            o.put(key, false);
-            try (java.io.FileOutputStream w = new java.io.FileOutputStream(f)) { w.write(o.toString(1).getBytes("UTF-8")); }
+            JSONObject patch = new JSONObject();
+            patch.put(key, false);
+            ConfigWatch.patchConfig(c, patch, "app", null);
         } catch (Exception ignored) { }
     }
 

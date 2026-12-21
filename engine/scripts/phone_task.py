@@ -341,7 +341,7 @@ def wake_phone(log=print):
     try:
         import unlock
         return unlock.ensure_unlocked(P.DEV)
-    except Exception as e:  # noqa: BLE001
+    except (Exception, SystemExit) as e:  # noqa: BLE001
         log(f"唤醒检查出错：{type(e).__name__}: {e}")
         return False
 
@@ -460,6 +460,17 @@ def main(argv=None):
     if os.path.exists(G.task_path(tid)):
         print(f"任务 {tid} 已存在，不覆盖（新建一个 id）", file=sys.stderr)
         return EXIT["usage"]
+    task = {"id": tid, "kind": a.kind, "created": G.now_iso(), "state": "approved"}
+    if a.kind == "send":
+        text = a.text if a.text is not None else open(a.text_file, encoding="utf-8").read().rstrip("\r\n")
+        if not text.strip() or not a.chat.strip():
+            print("--chat 和文字都不能为空", file=sys.stderr)
+            return EXIT["usage"]
+        task.update(chat=a.chat.strip(), text=text)
+        if a.expect_hint and a.expect_hint.strip():
+            task["expect_hint"] = a.expect_hint.strip()
+    else:
+        task.update(goal=a.goal)
     os.makedirs(G.TASK_DIR, exist_ok=True)
     log_path = G.task_path(tid, ".log")
     logf = open(log_path, "a", encoding="utf-8")
@@ -473,17 +484,6 @@ def main(argv=None):
     t0 = time.time()
     res = {"id": tid, "kind": a.kind, "status": "failed", "sent": False, "state": None, "elapsed_s": 0, "cost_usd": 0.0, "turns": 0, "model": a.model,
            "evidence": "", "log": log_path, "note": "", "independent": ""}
-    task = {"id": tid, "kind": a.kind, "created": G.now_iso(), "state": "approved"}
-    if a.kind == "send":
-        text = a.text if a.text is not None else open(a.text_file, encoding="utf-8").read().rstrip("\r\n")
-        if not text.strip() or not a.chat.strip():
-            print("--chat 和文字都不能为空", file=sys.stderr)
-            return EXIT["usage"]
-        task.update(chat=a.chat.strip(), text=text)
-        if a.expect_hint and a.expect_hint.strip():
-            task["expect_hint"] = a.expect_hint.strip()
-    else:
-        task.update(goal=a.goal)
     G.save_task(task)
     res["state"] = task["state"]
     os.makedirs(G.task_path(tid, ".shots"), exist_ok=True)

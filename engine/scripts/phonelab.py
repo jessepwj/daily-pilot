@@ -93,13 +93,24 @@ def _adb_fallback(args, t0):
         a = list(args)
         out_path = a[a.index("--output") + 1] if "--output" in a else os.path.join(SCRATCH, "screenshot.png")
         r = subprocess.run([ADB, "-s", DEV, "exec-out", "screencap", "-p"], capture_output=True, timeout=20)
+        if r.returncode != 0 or len(r.stdout) < 500:
+            err_msg = r.stderr.decode("utf-8", errors="ignore").strip() or "screencap 失败或输出为空"
+            return time.time() - t0, _err(args, err_msg, rc=1)
         png = out_path if out_path.endswith(".png") else out_path + ".tmp.png"
-        open(png, "wb").write(r.stdout)
+        with open(png, "wb") as _f:
+            _f.write(r.stdout)
         crop = tuple(int(v) for v in a[a.index("--clip") + 1].split(",")) if "--clip" in a else None
         if crop or not out_path.endswith(".png"):   # 裁剪、缩放、转 jpeg：macOS 用 sips，别处用 Pillow（imgtools.convert）
             import imgtools
             tmp_out = out_path if not out_path.endswith(".png") else png + ".crop.png"
-            imgtools.convert(png, tmp_out, crop=crop, max_size=a[a.index("--max-size") + 1] if ("--max-size" in a and not out_path.endswith(".png")) else None)
+            ok_conv = imgtools.convert(png, tmp_out, crop=crop, max_size=a[a.index("--max-size") + 1] if ("--max-size" in a and not out_path.endswith(".png")) else None)
+            if ok_conv is False or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) < 200:
+                if png != out_path:
+                    try:
+                        os.remove(png)
+                    except OSError:
+                        pass
+                return time.time() - t0, _err(args, "截图转换失败", rc=1)
             if tmp_out != out_path:
                 os.replace(tmp_out, out_path)
             if png != out_path:
@@ -137,9 +148,10 @@ def _no_mobilecli(args, t0):
             x = x + [x[0], x[1]] if args[1] == "longpress" else x
             r = adb("input", "swipe", *x[:4], dur)
         elif args[:2] == ["io", "text"]:
+            import shlex
             if not args[2].isascii():
                 return time.time() - t0, _err(args, "没装 mobilecli：adb 的 input text 只能输入 ASCII，中文请用 ph.py type（剪贴板粘贴）")
-            r = adb("input", "text", args[2].replace(" ", "%s"))
+            r = adb(f"input text {shlex.quote(args[2].replace(' ', '%s'))}")
         elif args[:2] == ["apps", "launch"]:
             r = adb("monkey", "-p", args[2], "-c", "android.intent.category.LAUNCHER", "1")
         elif args[:2] == ["apps", "foreground"]:
@@ -175,8 +187,9 @@ def _fastdev_try(args, t0):
     a = args
     try:
         if a[0] == "screenshot" and "--output" in a and "--format" in a and a[a.index("--format") + 1] == "jpeg" \
-                and not any(x in a for x in ("--clip", "--max-size", "--scale")):
-            FD.shot(a[a.index("--output") + 1], int(a[a.index("--quality") + 1]) if "--quality" in a else 80)
+                and not any(x in a for x in ("--clip", "--scale")):
+            max_edge = int(a[a.index("--max-size") + 1]) if "--max-size" in a else 0
+            FD.shot(a[a.index("--output") + 1], int(a[a.index("--quality") + 1]) if "--quality" in a else 80, max_edge=max_edge)
             return time.time() - t0, subprocess.CompletedProcess(args, 0, _ok("Screenshot via fastdev"), "")
         if a[:2] == ["io", "tap"] and not a[2].startswith("@"):
             x, y = a[2].split(",")[:2]
@@ -214,13 +227,17 @@ def run(args, timeout=90):
         return r
     if not _MOBILECLI:
         return _no_mobilecli(args, t)
-    fast = args[:2] == ["io", "tap"] or args[0] == "screenshot"
-    is_ref = args[:2] == ["io", "tap"] and args[2].startswith("@")
+    is_tap = args[:2] == ["io", "tap"]
+    is_shot = args[0] == "screenshot"
+    fast = is_tap or is_shot
+    is_ref = is_tap and args[2].startswith("@")
     if fast and stuck() and not is_ref:
         return _adb_fallback(args, t)
     proc = subprocess.Popen([_MOBILECLI, *args, "--device", DEV], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=(os.name != "nt"))
     try:
-        out, err = proc.communicate(timeout=min(timeout, 3) if fast else timeout)
+        # 5G Tailscale DERP screenshots routinely take 4-9s; keep 3s cap only for taps
+        eff_timeout = min(timeout, 12) if is_shot else (min(timeout, 3) if is_tap else timeout)
+        out, err = proc.communicate(timeout=eff_timeout)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
         try:

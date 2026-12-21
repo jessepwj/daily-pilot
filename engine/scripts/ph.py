@@ -28,7 +28,7 @@
         会话页里清输入框（wx clear / clear-input）之前，先把输入框里的草稿原文、输入栏识别和全尺寸截图路径写进 scratch/phone_tasks/<id>.log（读回确认）才放行，
         留底写不进去就拒绝清；执行器模式下所有给 haiku 看的截图都存进 <id>.shots/（它的 Read 只能读那里，见 phone_task.py）。
 """
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, shlex, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import phonelab as P
@@ -682,7 +682,9 @@ def cmd_tap_text(a):
 
 def full_ocr():
     path = os.path.join(SCRATCH, "ocr_full.png")
-    P.run(["screenshot", "--output", path])
+    _dt, _sr = P.run(["screenshot", "--output", path])
+    if _sr is not None and _sr.returncode != 0:
+        raise RuntimeError(f"截图失败：{_sr.stderr.strip() or _sr.stdout.strip() or f'exit {_sr.returncode}'}")
     t = time.time()
     out = imgtools.run("ocr", path, "accurate", timeout=60)    # 没有 OCR（没编译、Windows 缺语言包）抛 imgtools.ToolMissing，main 统一说明
     return json.loads(out), time.time() - t
@@ -991,7 +993,7 @@ def open_link(url, pkg, show=24):
     """用深链直接进某个页面（不点搜索框、不输入、不翻页），等离开开屏页、页面稳定，顺带打印页面：一条命令代替『点、等、读』三四步。"""
     import nav
     t0 = time.time()
-    out = adb("am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{url}'", pkg)
+    out = adb("am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(url), pkg)
     if "Error" in out or "unable to resolve" in out:
         print(f"[失败] 系统不认这条深链（{url.split('?')[0]}）。改用 ph.py go --app 走界面。")
         return 1

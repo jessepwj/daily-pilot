@@ -324,6 +324,19 @@ final class PcBridge {
                 sendJson(out, 200, PilotA11y.pressKey(b.optString("key", "")));
                 return;
             }
+            case "/pc/pair": {
+                if (!"POST".equals(httpMethod)) { sendJson(out, 405, err("post required")); return; }
+                JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
+                sendJson(out, 200, PcHosts.upsertFromPair(ctx, b));
+                return;
+            }
+            case "/pc/list": {
+                sendJson(out, 200, new JSONObject()
+                        .put("ok", true)
+                        .put("hosts", PcHosts.listForUi(ctx))
+                        .put("prefs", PcHosts.prefs(ctx)));
+                return;
+            }
             case "/app/open": {
                 JSONObject b = bodyStr.isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
                 String pkg = b.optString("package", "").trim();
@@ -406,7 +419,7 @@ final class PcBridge {
     }
 
     private static void handleApkUpload(Context ctx, BufferedInputStream bis, long contentLen, OutputStream out) throws Exception {
-        long maxApk = 30L * 1024 * 1024;
+        long maxApk = 80L * 1024 * 1024;
         if (contentLen <= 1024 || contentLen > maxApk) {
             sendJson(out, 400, err("APK 大小不合法：" + contentLen));
             return;

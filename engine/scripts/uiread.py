@@ -139,7 +139,10 @@ def ocr_nodes():
     global last_note
     path = _shot_path()
     _t0 = time.time()
-    P.run(["screenshot", "--output", path, *shot_args()])
+    _dt, _sr = P.run(["screenshot", "--output", path, *shot_args()])
+    if _sr is not None and _sr.returncode != 0:
+        last_note = f"截图失败：{_sr.stderr.strip() or _sr.stdout.strip() or f'exit {_sr.returncode}'}"
+        return None
     _t1 = time.time()
     try:
         out = imgtools.run("ocr", path, "accurate", timeout=10)

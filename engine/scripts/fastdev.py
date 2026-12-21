@@ -251,7 +251,8 @@ def shot(path, quality=90, fmt="jpeg", max_edge=None):
         cmd = f"screenshot max=1 q={quality} fmt={fmt}" if not max_edge else f"screenshot size={max_edge} q={quality} fmt={fmt}"
         data = call(cmd)
         _tl.last_seq = None
-    if len(data) < BLANK_BYTES and fmt == "jpeg":
+    min_bytes = 2500 if max_edge else BLANK_BYTES
+    if len(data) < min_bytes and fmt == "jpeg":
         raise FastdevError(f"截图只有 {len(data)} 字节（画面几乎全黑或没有帧：灭屏、安全窗口），交给 mobilecli 截")
     tmp = path + ".part"
     with open(tmp, "wb") as f:

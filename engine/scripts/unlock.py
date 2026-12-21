@@ -124,8 +124,10 @@ def pattern_cfg(raw, W, H):
     if c:
         return c
     if raw:
-        k = sorted(raw)[0]; kh = int(k.split("x")[1])
-        return {"y8": round(raw[k]["y8"] * H / kh), "side": raw[k]["side"]}
+        res_keys = [k for k in raw if "x" in k and k.split("x")[1].isdigit()]
+        if res_keys:
+            k = sorted(res_keys)[0]; kh = int(k.split("x")[1])
+            return {"y8": round(raw[k]["y8"] * H / kh), "side": raw[k]["side"]}
     return None
 
 

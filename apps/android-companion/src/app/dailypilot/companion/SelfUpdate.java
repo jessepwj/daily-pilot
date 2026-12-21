@@ -60,7 +60,7 @@ final class SelfUpdate {
     static final long[] NET_BACKOFF = { 30L * 60_000, 3600_000L, 2L * 3600_000, 4L * 3600_000, 6L * 3600_000 };
     static final int MIN_BATTERY = 20;
     static final long MANIFEST_MAX = 64 * 1024;
-    static final long APK_MAX = 60L * 1024 * 1024;
+    static final long APK_MAX = 80L * 1024 * 1024;
     static final long MIN_FREE = 150L * 1024 * 1024;
     static final long NET_BUDGET_MS = 3 * 60_000L;
 

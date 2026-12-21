@@ -179,3 +179,143 @@ def test_wireless_debugging_on_a_random_port_is_still_this_phone(monkeypatch: py
     assert adb.connected_registered_serial() == "192.168.1.20:37123"
     monkeypatch.setattr(adb, "list_connected_devices", lambda: [{"serial": "192.168.1.99:5555", "state": "device"}])
     assert adb.connected_registered_serial() == ""
+
+
+def test_bridge_pull_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    downloaded: list[str] = []
+    monkeypatch.setattr(bridge, "resolve_bridge", lambda **kw: {"ok": True, "host": "127.0.0.1", "port": 18765, "address": "127.0.0.1:18765", "token": "t" * 20})
+    monkeypatch.setattr(bridge, "load_config", lambda: {"paths": {"data_dir": str(tmp_path / "data")}, "phone": {"pull_system_call_rec": True}})
+
+    def fake_json(host, port, token, path, **kw):
+        if path.startswith("/files?"):
+            if "dir=timeline" in path:
+                return {"ok": True, "entries": [{"path": "../../etc/passwd", "size": 10}, {"path": "timeline/ok.jsonl", "size": 5}]}
+            return {"ok": True, "entries": []}
+        if path == "/call_rec/list":
+            return {"ok": True, "entries": [{"src": "../escape", "name": "a.m4a", "size": 10}, {"src": "phone", "name": "safe.m4a", "size": 10}]}
+        return {"ok": True}
+
+    def fake_dl(host, port, token, rel, local_file):
+        downloaded.append(str(rel))
+        return True
+
+    def fake_open_direct(req, timeout=60.0):
+        downloaded.append(f"call:{req.full_url}")
+
+        class _Resp:
+            def __init__(self):
+                self._done = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def read(self, n=65536):
+                if self._done:
+                    return b""
+                self._done = True
+                return b"audio"
+
+        return _Resp()
+
+    monkeypatch.setattr(bridge, "_http_json", fake_json)
+    monkeypatch.setattr(bridge, "_http_download", fake_dl)
+    monkeypatch.setattr(bridge, "open_direct", fake_open_direct)
+
+    res = bridge.bridge_pull(data_dir=tmp_path / "phone")
+    assert res["ok"] is True
+    assert "timeline/ok.jsonl" in downloaded
+    assert any("src=phone" in d and "name=safe.m4a" in d for d in downloaded)
+    assert not any(".." in d or "passwd" in d or "escape" in d for d in downloaded)
+
+
+def test_pull_small_preserves_local_file_on_adb_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import daily_pilot.record.retention as retention
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "dp_home"))
+    base_dir = tmp_path / "phone"
+    marks = base_dir / "todo" / "marks.jsonl"
+    marks.parent.mkdir(parents=True)
+    marks.write_text('{"id":"t1"}\n', encoding="utf-8")
+
+    def fake_adb(args, serial=None, timeout=20.0, binary=False):
+        if args[:2] == ["shell", "ls"]:
+            return done("timeline\n")
+        if args[:2] == ["shell", "test"]:
+            if "marks.jsonl" in args[2] or "notes.jsonl" in args[2]:
+                return subprocess.CompletedProcess([], 1, stdout="", stderr="device offline")
+            return done("no\n")
+        return done()
+
+    monkeypatch.setattr(companion, "run_adb", fake_adb)
+    monkeypatch.setattr(companion, "resolve_target_serial", lambda serial=None: {"ok": True, "serial": "phone:5555"})
+    monkeypatch.setattr(companion, "load_config", lambda: {"phone": {"pull_system_call_rec": False}})
+    monkeypatch.setattr(companion, "load_state", lambda: {"phone_pull_since": "2026-01-01T00:00:00+00:00"})
+    monkeypatch.setattr(retention, "confirm_pulled_phone_files", lambda **kw: {"ok": True})
+
+    res = companion.pull_companion_data(serial="phone:5555", data_dir=base_dir)
+    assert res["ok"] is True
+    assert marks.exists() and marks.read_text(encoding="utf-8") == '{"id":"t1"}\n'
+
+
+def test_fastdev_run_plfd_command_retries_on_eof(monkeypatch: pytest.MonkeyPatch) -> None:
+    import daily_pilot.phone.fastdev as fd
+
+    class _FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    class _FakeSock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def settimeout(self, t):
+            pass
+
+    recv_calls = {"n": 0}
+
+    def fake_recv(sock):
+        recv_calls["n"] += 1
+        if recv_calls["n"] == 1:
+            raise EOFError("not bound yet")
+        if recv_calls["n"] == 2:
+            return b"ok"
+        return b"payload"
+
+    monkeypatch.setattr(fd, "find_adb", lambda: "/tmp/adb")
+    monkeypatch.setattr(fd, "run_adb", lambda *a, **kw: done("ok\n"))
+    monkeypatch.setattr(fd.subprocess, "Popen", lambda *a, **kw: _FakeProc())
+    monkeypatch.setattr(fd.socket, "create_connection", lambda *a, **kw: _FakeSock())
+    monkeypatch.setattr(fd, "send_frame", lambda s, b: None)
+    monkeypatch.setattr(fd, "recv_frame", fake_recv)
+    monkeypatch.setattr(fd.time, "sleep", lambda s: None)
+
+    out = fd._run_plfd_command("phone:5555", "ping")
+    assert out == b"payload"
+    assert recv_calls["n"] == 3
+
+
+def test_unlock_pattern_cfg_ignores_non_resolution_keys() -> None:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine" / "scripts"))
+    import unlock as eng_unlock
+
+    assert eng_unlock.pattern_cfg({"note": {"y8": 1, "side": "right"}, "badxkey": {}}, 1220, 2712) is None
+    res = eng_unlock.pattern_cfg({"note": "meta", "1080x2400": {"y8": 2000, "side": "right"}}, 1220, 2712)
+    assert res == {"y8": round(2000 * 2712 / 2400), "side": "right"}
