@@ -3,10 +3,12 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 
-// Generic macOS Accessibility & Window Inspection helper for Daily Pilot AI Hub.
-// Strict guarantees:
-// - Never steals foreground focus or activates target apps.
-// - Never touches the user's clipboard.
+// macOS Accessibility & window helper for Daily Pilot AI Hub.
+// - Works on covered windows without bringing them up. Anything that needs the screen (a minimized window, whose
+//   contents macOS stops refreshing; pasting a picture) answers "needs_foreground" and does nothing, unless
+//   --allow-foreground is passed; then the front app, the minimized state, the mouse and the clipboard are put back.
+// - "frontmostUnchanged" is false whenever the screen was used at any moment, even though it was put back.
+// - Types only into the conversation that was asked for: checked by id where the app exposes one, never by similar title.
 // - Protects non-empty drafts unless --force-clear is explicitly passed.
 // - Never auto-clicks permission/approval prompts.
 
@@ -27,7 +29,7 @@ func jsonPrint(_ obj: Any) {
     }
 }
 
-let _valueFlags: Set<String> = ["--text-file", "--title", "--label", "--image-file", "--text"]
+let _valueFlags: Set<String> = ["--text-file", "--title", "--label", "--image-file", "--text", "--session", "--bundle", "--pid", "--mouse", "--mode", "--model", "--tool"]
 
 func argValue(_ flag: String) -> String? {
     let args = CommandLine.arguments
@@ -53,7 +55,40 @@ func hasFlag(_ flag: String) -> Bool {
     return false
 }
 
+// Read-only commands walk the same tree several times. Fetch each element's attributes once, in one call to the app,
+// and answer the later walks from memory. Never on for commands that press or type: they must see changes.
+struct ElementKey: Hashable {
+    let el: AXUIElement
+    static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.el, b.el) }
+    func hash(into h: inout Hasher) { h.combine(CFHash(el)) }
+}
+var snapshotOn = false
+var snapshot: [ElementKey: [String: CFTypeRef]] = [:]
+let snapshotAttrs: [String] = [
+    kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute,
+    kAXIdentifierAttribute, kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
+    kAXURLAttribute, "AXDOMClassList", "AXARIACurrent",
+]
+
+func snapshotOf(_ el: AXUIElement) -> [String: CFTypeRef] {
+    let key = ElementKey(el: el)
+    if let hit = snapshot[key] { return hit }
+    var out: [String: CFTypeRef] = [:]
+    var vals: CFArray?
+    if AXUIElementCopyMultipleAttributeValues(el, snapshotAttrs as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &vals) == .success,
+       let arr = vals as? [CFTypeRef], arr.count == snapshotAttrs.count {
+        for (name, v) in zip(snapshotAttrs, arr) {
+            if CFGetTypeID(v) == AXValueGetTypeID() && AXValueGetType(v as! AXValue) == .axError { continue }
+            if CFGetTypeID(v) == CFNullGetTypeID() { continue }
+            out[name] = v
+        }
+    }
+    snapshot[key] = out
+    return out
+}
+
 func copyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+    if snapshotOn && snapshotAttrs.contains(attr) { return snapshotOf(el)[attr] }
     var val: CFTypeRef?
     let err = AXUIElementCopyAttributeValue(el, attr as CFString, &val)
     return err == .success ? val : nil
@@ -106,8 +141,14 @@ func isSettable(_ el: AXUIElement, _ attr: String) -> Bool {
     return err == .success && settable.boolValue
 }
 
+// NSWorkspace only refreshes from the main run loop; a command-line tool that never runs it reads a stale answer forever.
+func frontApp() -> NSRunningApplication? {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+    return NSWorkspace.shared.frontmostApplication
+}
+
 func frontmostInfo() -> [String: Any] {
-    if let fm = NSWorkspace.shared.frontmostApplication {
+    if let fm = frontApp() {
         return [
             "bundleId": fm.bundleIdentifier ?? "",
             "name": fm.localizedName ?? "",
@@ -115,6 +156,94 @@ func frontmostInfo() -> [String: Any] {
         ]
     }
     return ["bundleId": "", "name": "", "pid": 0]
+}
+
+let allowForeground = CommandLine.arguments.contains("--allow-foreground")
+
+// What has to be put back after using the screen. Every exit path goes through finish().
+struct ScreenUse {
+    var used = false
+    var prevApp: NSRunningApplication? = nil
+    var reminimize: AXUIElement? = nil
+    var mouse: CGPoint? = nil
+}
+var screen = ScreenUse()
+
+func screenLocked() -> Bool {
+    guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+    return (d["CGSSessionScreenIsLocked"] as? Bool) ?? false
+}
+
+func activateAndWait(_ app: NSRunningApplication) {
+    app.activate(options: .activateIgnoringOtherApps)
+    for _ in 0..<24 {
+        if frontApp()?.processIdentifier == app.processIdentifier { return }
+        usleep(20_000)
+    }
+}
+
+func restoreScreen() {
+    guard screen.used else { return }
+    if let w = screen.reminimize {
+        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        screen.reminimize = nil
+    }
+    if let m = screen.mouse {
+        CGWarpMouseCursorPosition(m)
+        screen.mouse = nil
+    }
+    if let p = screen.prevApp {
+        activateAndWait(p)
+        screen.prevApp = nil
+    }
+}
+
+// Somebody's unsent draft, taken out of the text box while a message from the phone goes out and put back afterwards.
+var draftAside: (text: String, file: String, restore: (String) -> Bool)? = nil
+
+func setDraftAside(_ comp: AXUIElement, restore: @escaping (String) -> Bool) {
+    let draft = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if draft.isEmpty { return }
+    // Kept on disk too, in case this process is cut off half way.
+    let file = NSTemporaryDirectory() + "daily-pilot-draft-\(Int(Date().timeIntervalSince1970)).txt"
+    FileManager.default.createFile(atPath: file, contents: draft.data(using: .utf8), attributes: [.posixPermissions: 0o600])
+    draftAside = (draft, file, restore)
+    AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+    usleep(150_000)
+}
+
+func putDraftBack() {
+    guard let d = draftAside else { return }
+    draftAside = nil
+    for _ in 0..<12 {
+        if d.restore(d.text) {
+            try? FileManager.default.removeItem(atPath: d.file)
+            return
+        }
+        usleep(120_000)
+    }
+}
+
+// The sidebar entry of the conversation that was on screen before we showed another one.
+var returnTo: AXUIElement? = nil
+
+func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
+    putDraftBack()  // while its own conversation is still the one on screen
+    if let b = returnTo {
+        usleep(250_000)
+        AXUIElementPerformAction(b, kAXPressAction as CFString)
+    }
+    restoreScreen()
+    var out = obj
+    out["frontmostUnchanged"] = !screen.used
+    jsonPrint(out)
+    exit(code)
+}
+
+func needScreen(_ why: String) {
+    if !allowForeground {
+        finish(["ok": false, "code": "needs_foreground", "error": why], 6)
+    }
 }
 
 func enableManualAX(_ pid: pid_t) {
@@ -128,18 +257,34 @@ func findApp(_ bundleId: String) -> NSRunningApplication? {
 
 func requireTrustedApp(_ bundleId: String, label: String, manualAX: Bool) -> NSRunningApplication {
     guard AXIsProcessTrusted() else {
-        jsonPrint(["ok": false, "code": "ax_not_trusted", "error": "macOS 辅助功能权限未授予"])
-        exit(2)
+        finish(["ok": false, "code": "ax_not_trusted", "error": "macOS 辅助功能权限未授予"], 2)
     }
     guard let app = findApp(bundleId) else {
-        jsonPrint(["ok": false, "code": "app_not_running", "error": "\(label) 未运行"])
-        exit(2)
+        finish(["ok": false, "code": "app_not_running", "error": "\(label) 未运行"], 2)
     }
     if manualAX {
+        // Chromium builds the page's tree the first time this is set and keeps it: wait only while there is none.
         enableManualAX(app.processIdentifier)
-        usleep(120_000)
+        let wasOn = snapshotOn
+        snapshotOn = false
+        for _ in 0..<12 where !hasPageTree(app) { usleep(30_000) }
+        snapshotOn = wasOn
     }
     return app
+}
+
+func hasPageTree(_ app: NSRunningApplication) -> Bool {
+    guard let win = primaryWindow(app) else { return true }
+    var found = false
+    walkBFS(win, maxNodes: 120, maxDepth: 12) { el, _ in
+        if (copyString(el, kAXRoleAttribute) ?? "") == "AXWebArea",
+           let kids = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement], !kids.isEmpty {
+            found = true
+            return false
+        }
+        return true
+    }
+    return found
 }
 
 func appWindows(_ app: NSRunningApplication) -> [AXUIElement] {
@@ -284,20 +429,17 @@ func imageArgs() -> [String] {
 func readTextArg(allowEmpty: Bool = false) -> String {
     guard let f = argValue("--text-file") else {
         if allowEmpty { return "" }
-        jsonPrint(["ok": false, "code": "missing_text_file", "error": "Missing --text-file"])
-        exit(1)
+        finish(["ok": false, "code": "missing_text_file", "error": "Missing --text-file"], 1)
     }
     do {
         let txt = try String(contentsOfFile: f, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         if txt.isEmpty && !allowEmpty {
-            jsonPrint(["ok": false, "code": "empty_text", "error": "消息内容为空"])
-            exit(1)
+            finish(["ok": false, "code": "empty_text", "error": "消息内容为空"], 1)
         }
         return txt
     } catch {
         if allowEmpty { return "" }
-        jsonPrint(["ok": false, "code": "read_text_failed", "error": "\(error)"])
-        exit(1)
+        finish(["ok": false, "code": "read_text_failed", "error": "\(error)"], 1)
     }
 }
 
@@ -361,7 +503,12 @@ func postGlobalCmdV() {
     }
 }
 
-func clickComposerCenter(_ comp: AXUIElement) {
+// Some web buttons (Codex's stop button) offer no press action, yet answer a press with "success".
+func press(_ el: AXUIElement) -> Bool {
+    return copyActions(el).contains(kAXPressAction) && AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+}
+
+func clickCenter(_ comp: AXUIElement) {
     guard let f = copyFrame(comp), f.width > 10, f.height > 10 else { return }
     let pt = CGPoint(x: f.midX, y: f.midY)
     if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
@@ -373,39 +520,49 @@ func clickComposerCenter(_ comp: AXUIElement) {
     }
 }
 
-func activateAppBriefly(_ app: NSRunningApplication, _ win: AXUIElement) -> NSRunningApplication? {
-    let prev = NSWorkspace.shared.frontmostApplication
-    if prev?.processIdentifier == app.processIdentifier { return nil }
-    app.activate(options: .activateIgnoringOtherApps)
-    for _ in 0..<20 {
-        if app.isActive { break }
-        usleep(25_000)
+func bringUp(_ app: NSRunningApplication, _ win: AXUIElement) {
+    if !screen.used {
+        screen.used = true
+        screen.mouse = CGEvent(source: nil)?.location
+        let front = frontApp()
+        if front?.processIdentifier != app.processIdentifier { screen.prevApp = front }
     }
+    if copyBool(win, kAXMinimizedAttribute) == true {
+        screen.reminimize = win
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        usleep(380_000)
+    }
+    activateAndWait(app)
     AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
     usleep(120_000)
-    return prev
 }
 
-func restorePrevApp(_ prev: NSRunningApplication?) {
-    guard let p = prev else { return }
-    usleep(120_000)
-    p.activate(options: .activateIgnoringOtherApps)
+// A minimized window's contents are frozen (nothing typed, sent or finished shows up in the tree), so it cannot be
+// worked on blind. Covered windows are fine.
+func requireLiveWindow(_ app: NSRunningApplication, _ win: AXUIElement, label: String) {
+    if copyBool(win, kAXMinimizedAttribute) == true {
+        needScreen("\(label) 窗口是最小化的，要弹出一下才能操作")
+        bringUp(app, win)
+    }
 }
 
-func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, imagePaths: [String]) -> (pasted: Int, method: String, prevApp: NSRunningApplication?) {
-    if imagePaths.isEmpty { return (0, "none", nil) }
+func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, imagePaths: [String]) -> (pasted: Int, method: String) {
+    if imagePaths.isEmpty { return (0, "none") }
+    needScreen("粘贴图片要弹出一下电脑窗口")
     let pb = NSPasteboard.general
     let snap = snapshotPasteboard(pb)
-    let prevApp = activateAppBriefly(app, win)
+    bringUp(app, win)
+    var mine = pb.changeCount
     defer {
         usleep(260_000)
-        restorePasteboard(pb, snap)
+        // Someone copied something meanwhile: that is theirs, leave it.
+        if pb.changeCount == mine { restorePasteboard(pb, snap) }
     }
 
     AXUIElementPerformAction(comp, kAXPressAction as CFString)
     AXUIElementSetAttributeValue(comp, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    clickComposerCenter(comp)
+    clickCenter(comp)
     usleep(120_000)
     var pasted = 0
     var method = "ax_menu_paste"
@@ -433,6 +590,7 @@ func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUI
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pb.writeObjects([item])
+        mine = pb.changeCount
         usleep(100_000)
 
         var didPaste = false
@@ -448,31 +606,7 @@ func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUI
         pasted += 1
         usleep(800_000)
     }
-    return (pasted, method, prevApp)
-}
-
-func normTitle(_ s: String) -> String {
-    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-    let noise = ["Something went wrong", "Unread response", "rename session", "已迁AGY", "…", "..."]
-    var out = trimmed
-    for n in noise {
-        out = out.replacingOccurrences(of: n, with: "")
-    }
-    return out.replacingOccurrences(of: ",", with: " ")
-        .components(separatedBy: .whitespacesAndNewlines)
-        .filter { !$0.isEmpty }
-        .joined(separator: " ")
-        .lowercased()
-}
-
-func titleMatches(_ candidate: String, _ target: String) -> Bool {
-    let a = normTitle(candidate)
-    let b = normTitle(target)
-    if a.isEmpty || b.isEmpty { return false }
-    if a == b { return true }
-    if b.count >= 4 && (a.hasPrefix(b) || b.hasPrefix(a)) { return true }
-    if b.count >= 5 && (a.contains(b) || (a.count >= 5 && b.contains(a))) { return true }
-    return false
+    return (pasted, method)
 }
 
 // MARK: - Window listing (for right-side "看桌面" drawer)
@@ -605,40 +739,6 @@ func findStopButton(_ win: AXUIElement) -> AXUIElement? {
     return found
 }
 
-func runAppStop(bundleId: String, label: String, transport: String, manualAX: Bool, excludeTitles: Set<String> = []) {
-    let app = requireTrustedApp(bundleId, label: label, manualAX: manualAX)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app, excludeTitles: excludeTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "\(label) 主窗口未打开"])
-        exit(2)
-    }
-    var prevApp: NSRunningApplication? = nil
-    defer {
-        if let pa = prevApp {
-            pa.activate(options: [])
-        }
-    }
-    ensureWindowUnminimized(win, prevApp: &prevApp)
-    guard let btn = findStopButton(win) else {
-        jsonPrint(["ok": false, "code": "not_generating", "error": "\(label) 当前未检测到停止按钮", "transport": transport])
-        if let pa = prevApp { pa.activate(options: []) }
-        exit(4)
-    }
-    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": err == .success,
-        "stopped": err == .success,
-        "transport": transport,
-        "errorCode": Int(err.rawValue),
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-    ])
-    if err != .success {
-        if let pa = prevApp { pa.activate(options: []) }
-        exit(5)
-    }
-}
-
 func injectIntoElectronInput(_ pid: pid_t, _ input: AXUIElement, _ text: String) -> (method: String, actual: String) {
     // Attempt 1: AXValue sentinel + Backspace posted to pid (no focus steal, no clipboard)
     let sentinel = text + " "
@@ -671,24 +771,13 @@ func injectIntoElectronInput(_ pid: pid_t, _ input: AXUIElement, _ text: String)
     return ("unicode_pid", rb2)
 }
 
-func ensureWindowUnminimized(_ win: AXUIElement, prevApp: inout NSRunningApplication?) {
-    if copyBool(win, kAXMinimizedAttribute) == true {
-        if prevApp == nil {
-            prevApp = NSWorkspace.shared.frontmostApplication
-        }
-        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        usleep(380_000)
-    }
-}
-
 func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIElement, _ originalText: String, hasImages: Bool = false) -> (submitted: Bool, submitMethod: String) {
     var submitMethod = "button"
     let hadStopBefore = hasStopButton(win)
     let sendBtnOpt = findElectronSendButton(win)
     let hadSendBtn = sendBtnOpt != nil
     if let sendBtn = sendBtnOpt {
-        let pErr = AXUIElementPerformAction(sendBtn, kAXPressAction as CFString)
-        if pErr != .success {
+        if !press(sendBtn) {
             submitMethod = "return_key"
             AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             usleep(50_000)
@@ -702,16 +791,22 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     }
 
     let prefix = String(originalText.prefix(min(10, originalText.count)))
+    var answered = false
     for _ in 0..<18 {
         usleep(100_000)
+        // After a stop Codex asks whether to drop what is still queued; its dialog hides the rest of the page.
+        if !answered && findElectronComposer(win) == nil, let yes = findByDescExact(win, ["发送消息", "Send message"], requirePress: false) {
+            answered = true
+            if !press(yes) && allowForeground { clickCenter(yes) }
+            continue
+        }
         if !hadStopBefore && hasStopButton(win) {
             return (true, submitMethod)
         }
         if !prefix.isEmpty {
-            let directVal = copyString(input, kAXValueAttribute)
-            let v2 = ((directVal != nil) ? directVal! : (findElectronComposer(win).flatMap { copyString($0, kAXValueAttribute) } ?? ""))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if v2.isEmpty || !v2.contains(prefix) {
+            // A text box that cannot be found is no proof of anything.
+            guard let shown = copyString(input, kAXValueAttribute) ?? findElectronComposer(win).flatMap({ copyString($0, kAXValueAttribute) }) else { continue }
+            if !shown.contains(prefix) {
                 return (true, submitMethod)
             }
         } else if hasImages {
@@ -723,23 +818,20 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     return (hasImages && prefix.isEmpty && !hadSendBtn, submitMethod)
 }
 
-func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool, prevApp: inout NSRunningApplication?) -> (submitted: Bool, method: String) {
+func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool) -> (submitted: Bool, method: String) {
     let pb = NSPasteboard.general
     let snap = snapshotPasteboard(pb)
-    if prevApp == nil {
-        prevApp = activateAppBriefly(app, win)
-    } else {
-        _ = activateAppBriefly(app, win)
-    }
+    bringUp(app, win)
+    var mine = pb.changeCount
     defer {
         usleep(220_000)
-        restorePasteboard(pb, snap)
+        if pb.changeCount == mine { restorePasteboard(pb, snap) }
     }
 
     let hadStopBefore = hasStopButton(win)
     AXUIElementPerformAction(comp, kAXPressAction as CFString)
     AXUIElementSetAttributeValue(comp, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    clickComposerCenter(comp)
+    clickCenter(comp)
     usleep(90_000)
 
     let prefix = String(text.prefix(min(10, text.count)))
@@ -752,6 +844,7 @@ func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, w
         txtItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         txtItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pb.writeObjects([txtItem])
+        mine = pb.changeCount
         usleep(80_000)
         var didPaste = false
         if let mi = findPasteMenuItem(appEl), (copyBool(mi, kAXEnabledAttribute) ?? true) {
@@ -840,8 +933,7 @@ func claudeSidebarItems(_ win: AXUIElement) -> [[String: Any]] {
 func runClaudeStatus() {
     let app = requireTrustedApp(claudeBundleId, label: "Claude", manualAX: true)
     guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Claude 主窗口未打开", "running": true])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Claude 主窗口未打开", "running": true], 2)
     }
     let wTitle = copyString(win, kAXTitleAttribute) ?? ""
     let minimized = copyBool(win, kAXMinimizedAttribute) ?? false
@@ -853,6 +945,7 @@ func runClaudeStatus() {
         "running": true,
         "pid": Int(app.processIdentifier),
         "windowTitle": wTitle,
+        "activeSession": shownSessionId(win),
         "minimized": minimized,
         "hasComposer": comp != nil,
         "inputEmpty": val.isEmpty,
@@ -861,186 +954,6 @@ func runClaudeStatus() {
         "sidebar": sidebar,
         "frontmost": frontmostInfo(),
     ])
-}
-
-func runClaudeSend() {
-    let images = imageArgs()
-    let text = readTextArg(allowEmpty: !images.isEmpty)
-    if text.isEmpty && images.isEmpty {
-        jsonPrint(["ok": false, "code": "empty_text", "error": "消息内容为空"])
-        exit(1)
-    }
-    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let forceClear = hasFlag("--force-clear")
-    let app = requireTrustedApp(claudeBundleId, label: "Claude", manualAX: true)
-    let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Claude 主窗口未打开"])
-        exit(2)
-    }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
-
-    var switched = false
-    if !targetTitle.isEmpty {
-        // Check if already viewing matching session (window title or active header heading)
-        var currentMatches = titleMatches(copyString(win, kAXTitleAttribute) ?? "", targetTitle)
-        if !currentMatches {
-            walkBFS(win, maxNodes: 4000, maxDepth: 45) { el, _ in
-                let role = copyString(el, kAXRoleAttribute) ?? ""
-                if role == "AXHeading" {
-                    let h = copyString(el, kAXTitleAttribute) ?? (copyString(el, kAXValueAttribute) ?? "")
-                    if titleMatches(h, targetTitle) {
-                        currentMatches = true
-                        return false
-                    }
-                }
-                return true
-            }
-        }
-        if !currentMatches {
-            var matchedLink: AXUIElement? = nil
-            walkBFS(win, maxNodes: 5000, maxDepth: 45) { el, _ in
-                if (copyString(el, kAXRoleAttribute) ?? "") == "AXLink" {
-                    let label = (copyString(el, kAXTitleAttribute) ?? (copyString(el, kAXDescriptionAttribute) ?? ""))
-                    if titleMatches(label, targetTitle) {
-                        matchedLink = el
-                        return false
-                    }
-                }
-                return true
-            }
-            guard let link = matchedLink else {
-                jsonPrint(["ok": false, "code": "session_not_in_sidebar", "error": "在 Claude 桌面侧边栏未找到会话「\(targetTitle)」，请先在桌面端打开它"])
-                exit(4)
-            }
-            AXUIElementPerformAction(link, kAXPressAction as CFString)
-            switched = true
-            usleep(650_000)
-        }
-    }
-
-    guard let comp = findElectronComposer(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "未找到 Claude 输入框"])
-        exit(4)
-    }
-    let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        jsonPrint(["ok": false, "code": "draft_protected", "error": "Claude 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count])
-        exit(3)
-    }
-    var pastedCount = 0
-    var pasteMethod = "none"
-    if !images.isEmpty {
-        let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
-        pastedCount = pr.pasted
-        pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
-    }
-    var injMethod = "none"
-    var injOk = true
-    if !text.isEmpty {
-        let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
-        injMethod = inj.method
-        injOk = !inj.actual.isEmpty || pastedCount > 0
-    }
-    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
-    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
-        sub = (fb.submitted, fb.method)
-        if fb.submitted && !injOk { injMethod = fb.method }
-    }
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": sub.submitted,
-        "code": sub.submitted ? "sent" : "submit_unconfirmed",
-        "transport": "claude_desktop_ax",
-        "switchedSession": switched,
-        "injectMethod": injMethod,
-        "pasteMethod": pasteMethod,
-        "pastedImages": pastedCount,
-        "submitMethod": sub.submitMethod,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": sub.submitted ? "" : "自动发送未确认成功，请检查 Claude 桌面端状态",
-    ])
-    if !sub.submitted { exit(5) }
-}
-
-func runClaudeNew() {
-    let images = imageArgs()
-    let text = readTextArg(allowEmpty: !images.isEmpty)
-    let app = requireTrustedApp(claudeBundleId, label: "Claude", manualAX: true)
-    let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Claude 主窗口未打开"])
-        exit(2)
-    }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
-    guard let newBtn = findByDescExact(win, ["New", "New session", "新建"], requirePress: true, maxNodes: 4000) else {
-        jsonPrint(["ok": false, "code": "new_button_not_found", "error": "未找到 Claude 新建对话按钮"])
-        exit(4)
-    }
-    let wantModel = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
-    usleep(550_000)
-    var modelWarning = ""
-    var selectedModel = ""
-    if !wantModel.isEmpty {
-        let mr = setAppModel(tool: "claude", app: app, appEl: appEl, win: win, target: wantModel)
-        selectedModel = mr.current
-        if !mr.ok { modelWarning = mr.error }
-        usleep(220_000)
-    } else {
-        selectedModel = currentAppModelLabel(tool: "claude", win: win)
-    }
-    guard let comp = findElectronComposer(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "新建后未找到 Claude 输入框"])
-        exit(4)
-    }
-    var pastedCount = 0
-    var pasteMethod = "none"
-    if !images.isEmpty {
-        let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
-        pastedCount = pr.pasted
-        pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
-    }
-    var injMethod = "none"
-    var injOk = true
-    if !text.isEmpty {
-        let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
-        injMethod = inj.method
-        injOk = !inj.actual.isEmpty || pastedCount > 0
-    }
-    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
-    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
-        sub = (fb.submitted, fb.method)
-        if fb.submitted && !injOk { injMethod = fb.method }
-    }
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": sub.submitted,
-        "transport": "claude_desktop_ax",
-        "selectedModel": selectedModel,
-        "modelWarning": modelWarning,
-        "injectMethod": injMethod,
-        "pasteMethod": pasteMethod,
-        "pastedImages": pastedCount,
-        "submitMethod": sub.submitMethod,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": sub.submitted ? "" : "新建后未确认发送成功",
-    ])
-    if !sub.submitted { exit(5) }
 }
 
 // MARK: - Codex Desktop (com.openai.codex)
@@ -1065,8 +978,7 @@ func codexSidebarButtons(_ win: AXUIElement) -> [String] {
 func runCodexStatus() {
     let app = requireTrustedApp(codexBundleId, label: "Codex", manualAX: true)
     guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Codex 主窗口未打开", "running": true])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Codex 主窗口未打开", "running": true], 2)
     }
     let wTitle = copyString(win, kAXTitleAttribute) ?? ""
     let minimized = copyBool(win, kAXMinimizedAttribute) ?? false
@@ -1086,166 +998,336 @@ func runCodexStatus() {
     ])
 }
 
-func runCodexSend() {
-    let images = imageArgs()
-    let text = readTextArg(allowEmpty: !images.isEmpty)
-    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let forceClear = hasFlag("--force-clear")
-    let app = requireTrustedApp(codexBundleId, label: "Codex", manualAX: true)
-    let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Codex 主窗口未打开"])
-        exit(2)
-    }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
+// MARK: - Which conversation is on screen
 
-    var switched = false
-    if !targetTitle.isEmpty {
-        let curTitle = copyString(win, kAXTitleAttribute) ?? ""
-        if !titleMatches(curTitle, targetTitle) {
-            var btn: AXUIElement? = nil
-            walkBFS(win, maxNodes: 5500, maxDepth: 45) { el, _ in
-                if (copyString(el, kAXRoleAttribute) ?? "") == "AXButton" {
-                    let t = copyString(el, kAXTitleAttribute) ?? ""
-                    if titleMatches(t, targetTitle) {
-                        btn = el
-                        return false
-                    }
-                }
-                return true
+// Claude and Antigravity put the conversation id in the page address; that is the only thing trusted for them.
+func pageAddresses(_ win: AXUIElement) -> [String] {
+    var out: [String] = []
+    walkBFS(win, maxNodes: 400, maxDepth: 14) { el, _ in
+        if (copyString(el, kAXRoleAttribute) ?? "") == "AXWebArea", let u = copyAttr(el, kAXURLAttribute) as? URL {
+            out.append(u.absoluteString)
+        }
+        return true
+    }
+    return out
+}
+
+func shownSessionId(_ win: AXUIElement) -> String {
+    for u in pageAddresses(win) {
+        for marker in ["/epitaxy/", "/c/"] {
+            if let r = u.range(of: marker) {
+                let id = u[r.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+                if !id.isEmpty { return String(id) }
             }
-            guard let targetBtn = btn else {
-                jsonPrint(["ok": false, "code": "session_not_in_sidebar", "error": "在 Codex 桌面侧边栏未找到会话「\(targetTitle)」，请先在桌面端打开它"])
-                exit(4)
-            }
-            AXUIElementPerformAction(targetBtn, kAXPressAction as CFString)
-            switched = true
-            usleep(650_000)
         }
     }
+    return ""
+}
 
-    guard let comp = findElectronComposer(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "未找到 Codex 输入框"])
-        exit(4)
+func sameTitle(_ a: String, _ b: String) -> Bool {
+    func norm(_ s: String) -> String {
+        s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ").lowercased()
+    }
+    let x = norm(a), y = norm(b)
+    return !x.isEmpty && x == y
+}
+
+// Switching the page under somebody who is working in that very app is worse than sending a little later.
+func refuseIfInUse(_ app: NSRunningApplication, label: String) {
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    if idle < 3.0 && frontApp()?.processIdentifier == app.processIdentifier && !allowForeground {
+        finish(["ok": false, "code": "user_active", "error": "正在电脑上使用 \(label)"], 6)
+    }
+}
+
+// Show the wanted conversation; finish() goes back to the one shown before, however this ends.
+func showSession(_ app: NSRunningApplication, _ win: AXUIElement, label: String, id: String, title: String) {
+    if shownSessionId(win) == id { return }
+    refuseIfInUse(app, label: label)
+    var back: AXUIElement? = nil
+    var hits: [(AXUIElement, String)] = []
+    walkBFS(win, maxNodes: 5500, maxDepth: 45) { el, _ in
+        let role = copyString(el, kAXRoleAttribute) ?? ""
+        guard role == "AXLink" || role == "AXButton" else { return true }
+        if role == "AXLink", let u = copyAttr(el, kAXURLAttribute) as? URL, u.absoluteString.contains("/c/\(id)") {
+            hits.insert((el, ""), at: 0)
+            return true
+        }
+        let t = copyString(el, kAXTitleAttribute) ?? ""
+        let text = (t.isEmpty ? (copyString(el, kAXDescriptionAttribute) ?? "") : t).trimmingCharacters(in: .whitespacesAndNewlines)
+        if role == "AXLink" && (copyString(el, "AXARIACurrent") ?? "") == "page" { back = el }
+        // The label is the title plus a status word ("… Running"); the id check below decides, not the label.
+        if role == "AXLink" && !title.isEmpty && (sameTitle(text, title) || text.hasPrefix(title)) { hits.append((el, text)) }
+        return true
+    }
+    hits.sort { $0.1.count < $1.1.count }
+    for (el, _) in hits.prefix(6) {
+        AXUIElementPerformAction(el, kAXPressAction as CFString)
+        for _ in 0..<16 {
+            usleep(100_000)
+            if shownSessionId(win) == id {
+                usleep(150_000)
+                returnTo = back
+                return
+            }
+        }
+    }
+    if !hits.isEmpty, let b = back { AXUIElementPerformAction(b, kAXPressAction as CFString) }
+    finish(["ok": false, "code": "session_not_in_sidebar", "error": "\(label) 侧边栏里没有这个会话，请先在电脑上打开它"], 4)
+}
+
+// MARK: - Typing into a text box and sending
+
+func squash(_ s: String) -> String {
+    return String(s.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) && $0.value != 0x200B && $0.value != 0xFEFF })
+}
+
+struct Delivery {
+    var sent = false
+    var inject = "none"
+    var submit = "none"
+    var paste = "none"
+    var pasted = 0
+    var info: [String: Any] {
+        return ["injectMethod": inject, "submitMethod": submit, "pasteMethod": paste, "pastedImages": pasted]
+    }
+}
+
+func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String,
+             composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String], forceClear: Bool) -> Delivery {
+    var d = Delivery()
+    var box = composer(win)
+    if box == nil {  // most likely behind a dialog somebody left open
+        postKey(app.processIdentifier, keyCode: 53)
+        usleep(400_000)
+        box = composer(win)
+    }
+    guard let comp = box else {
+        finish(["ok": false, "code": "composer_not_found", "error": "未找到 \(label) 输入框，可能有弹窗挡着"], 4)
     }
     let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if !existing.isEmpty && !forceClear {
-        jsonPrint(["ok": false, "code": "draft_protected", "error": "Codex 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count])
-        exit(3)
+        finish(["ok": false, "code": "draft_protected", "error": "\(label) 输入框里有没发的草稿，没有动它", "existingChars": existing.count], 3)
     }
-    var pastedCount = 0
-    var pasteMethod = "none"
+    if !existing.isEmpty {
+        refuseIfInUse(app, label: label)
+        setDraftAside(comp, restore: electronDraftRestorer(app, win, composer))
+    }
     if !images.isEmpty {
         let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
-        pastedCount = pr.pasted
-        pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
+        d.pasted = pr.pasted
+        d.paste = pr.method
+        if pr.pasted < images.count {
+            finish(["ok": false, "code": "image_failed", "error": "图片没能贴进 \(label)"], 5)
+        }
     }
-    var injMethod = "none"
-    var injOk = true
+    let want = squash(text)
+    var typed = true
     if !text.isEmpty {
         let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
-        injMethod = inj.method
-        injOk = !inj.actual.isEmpty || pastedCount > 0
+        d.inject = inj.method
+        // Compare the whole text: a long message cut in half must not go out.
+        typed = squash(inj.actual).contains(want)
     }
-    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
-    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
-        sub = (fb.submitted, fb.method)
-        if fb.submitted && !injOk { injMethod = fb.method }
+    if typed {
+        let sub = submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: d.pasted > 0)
+        d.sent = sub.submitted
+        d.submit = sub.submitMethod
     }
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": sub.submitted,
-        "code": sub.submitted ? "sent" : "submit_unconfirmed",
-        "transport": "codex_desktop_ax",
-        "switchedSession": switched,
-        "injectMethod": injMethod,
-        "pasteMethod": pasteMethod,
-        "pastedImages": pastedCount,
-        "submitMethod": sub.submitMethod,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": sub.submitted ? "" : "自动发送未确认成功，请检查 Codex 桌面端状态",
-    ])
-    if !sub.submitted { exit(5) }
+    if !d.sent {
+        // Never leave our own text behind: it would look like the user's draft and block every later message.
+        if !text.isEmpty && (!typed || !allowForeground) {
+            AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+        }
+        if !text.isEmpty {
+            needScreen("\(label) 没有在后台接收，要弹出一下电脑窗口")
+        }
+        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0)
+        d.sent = fb.submitted
+        d.submit = fb.method
+    }
+    return d
 }
 
-func runCodexNew() {
+func finishDelivery(_ d: Delivery, label: String, transport: String, extra: [String: Any] = [:]) -> Never {
+    var out: [String: Any] = [
+        "ok": d.sent,
+        "code": d.sent ? "sent" : "submit_unconfirmed",
+        "transport": transport,
+        "error": d.sent ? "" : "没能确认 \(label) 已发出，请看一眼电脑",
+    ]
+    out.merge(d.info) { a, _ in a }
+    out.merge(extra) { a, _ in a }
+    finish(out, d.sent ? 0 : 5)
+}
+
+func openWindow(_ bundleId: String, label: String, manualAX: Bool, exclude: Set<String> = []) -> (NSRunningApplication, AXUIElement, AXUIElement) {
+    let app = requireTrustedApp(bundleId, label: label, manualAX: manualAX)
+    guard let win = primaryWindow(app, excludeTitles: exclude) else {
+        finish(["ok": false, "code": "no_window", "error": "\(label) 主窗口未打开"], 2)
+    }
+    return (app, AXUIElementCreateApplication(app.processIdentifier), win)
+}
+
+func argText(_ flag: String) -> String {
+    return (argValue(flag) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// Puts a draft back into a web text box, but only into an empty one.
+func electronDraftRestorer(_ app: NSRunningApplication, _ win: AXUIElement, _ composer: @escaping (AXUIElement) -> AXUIElement?) -> (String) -> Bool {
+    return { text in
+        guard let c = composer(win), (copyString(c, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return squash(injectIntoElectronInput(app.processIdentifier, c, text).actual) == squash(text)
+    }
+}
+
+func runClaudeSend() {
     let images = imageArgs()
     let text = readTextArg(allowEmpty: !images.isEmpty)
-    let app = requireTrustedApp(codexBundleId, label: "Codex", manualAX: true)
-    let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Codex 主窗口未打开"])
-        exit(2)
+    let id = argText("--session")
+    if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    let (app, appEl, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
+    requireLiveWindow(app, win, label: "Claude")
+    showSession(app, win, label: "Claude", id: id, title: argText("--title"))
+    let d = deliver(app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    finishDelivery(d, label: "Claude", transport: "claude_desktop_ax", extra: ["switchedSession": returnTo != nil])
+}
+
+func runNew(bundleId: String, label: String, tool: String, transport: String, buttons: [String], requirePress: Bool) {
+    let images = imageArgs()
+    let text = readTextArg(allowEmpty: !images.isEmpty)
+    let (app, appEl, win) = openWindow(bundleId, label: label, manualAX: true)
+    requireLiveWindow(app, win, label: label)
+    refuseIfInUse(app, label: label)
+    var back: AXUIElement? = nil
+    walkBFS(win, maxNodes: 4000, maxDepth: 45) { el, _ in
+        if (copyString(el, kAXRoleAttribute) ?? "") == "AXLink" && (copyString(el, "AXARIACurrent") ?? "") == "page" {
+            back = el
+            return false
+        }
+        return true
     }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
-    guard let newBtn = findByDescExact(win, ["新聊天", "在项目外开启新聊天", "New chat"], requirePress: false, maxNodes: 4000) else {
-        jsonPrint(["ok": false, "code": "new_button_not_found", "error": "未找到 Codex 新聊天按钮"])
-        exit(4)
+    guard let newBtn = findByDescExact(win, buttons, requirePress: requirePress, maxNodes: 4000) else {
+        finish(["ok": false, "code": "new_button_not_found", "error": "未找到 \(label) 新建对话按钮"], 4)
     }
-    let wantModel = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    returnTo = back
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
-    var modelWarning = ""
-    var selectedModel = ""
-    if !wantModel.isEmpty {
-        let mr = setAppModel(tool: "codex", app: app, appEl: appEl, win: win, target: wantModel)
-        selectedModel = mr.current
-        if !mr.ok { modelWarning = mr.error }
-        usleep(220_000)
+    let wantModel = argText("--model")
+    var extra: [String: Any] = [:]
+    if wantModel.isEmpty {
+        extra["selectedModel"] = currentAppModelLabel(tool: tool, win: win)
     } else {
-        selectedModel = currentAppModelLabel(tool: "codex", win: win)
+        let mr = setAppModel(tool: tool, app: app, appEl: appEl, win: win, target: wantModel)
+        extra["selectedModel"] = mr.current
+        if !mr.ok { extra["modelWarning"] = mr.error }
+        usleep(220_000)
     }
-    guard let comp = findElectronComposer(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "新建后未找到 Codex 输入框"])
-        exit(4)
+    let d = deliver(app, appEl, win, label: label, composer: findElectronComposer, text: text, images: images, forceClear: false)
+    if d.sent {
+        // The app gives the conversation its id right after the first message; report it so the phone opens that one.
+        for _ in 0..<12 {
+            let id = shownSessionId(win)
+            if id.count > 12 { extra["sessionId"] = id; break }
+            usleep(150_000)
+        }
     }
-    var pastedCount = 0
-    var pasteMethod = "none"
-    if !images.isEmpty {
-        let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
-        pastedCount = pr.pasted
-        pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
+    finishDelivery(d, label: label, transport: transport, extra: extra)
+}
+
+func runCodexSend() {
+    let images = imageArgs()
+    let text = readTextArg(allowEmpty: !images.isEmpty)
+    let title = argText("--title")
+    let (app, appEl, win) = openWindow(codexBundleId, label: "Codex", manualAX: true)
+    requireLiveWindow(app, win, label: "Codex")
+    // Codex shows no conversation id; only the very conversation on screen, by exact title, is safe.
+    guard sameTitle(copyString(win, kAXTitleAttribute) ?? "", title) else {
+        finish(["ok": false, "code": "not_displayed", "error": "电脑上的 Codex 没显示这个会话，请先打开它"], 4)
     }
-    var injMethod = "none"
-    var injOk = true
-    if !text.isEmpty {
-        let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
-        injMethod = inj.method
-        injOk = !inj.actual.isEmpty || pastedCount > 0
+    let d = deliver(app, appEl, win, label: "Codex", composer: findElectronComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    finishDelivery(d, label: "Codex", transport: "codex_desktop_ax")
+}
+
+func runAntigravitySend() {
+    let images = imageArgs()
+    let text = readTextArg(allowEmpty: !images.isEmpty)
+    let id = argText("--session")
+    if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    let (app, appEl, win) = openWindow(antigravityBundleId, label: "Antigravity", manualAX: true)
+    requireLiveWindow(app, win, label: "Antigravity")
+    showSession(app, win, label: "Antigravity", id: id, title: argText("--title"))
+    let d = deliver(app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    finishDelivery(d, label: "Antigravity", transport: "antigravity_desktop_ax")
+}
+
+// Presses the stop button of the wanted conversation only. "--title"/"--session" say which one that is.
+func runStop(bundleId: String, label: String, transport: String, manualAX: Bool, exclude: Set<String> = [],
+             find: (AXUIElement) -> AXUIElement?) {
+    let id = argText("--session")
+    let title = argText("--title")
+    let (app, _, win) = openWindow(bundleId, label: label, manualAX: manualAX, exclude: exclude)
+    if manualAX && copyBool(win, kAXMinimizedAttribute) == true && id.isEmpty {
+        finish(["ok": false, "code": "not_displayed", "error": "\(label) 窗口是最小化的"], 4)
     }
-    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
-    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
-        sub = (fb.submitted, fb.method)
-        if fb.submitted && !injOk { injMethod = fb.method }
+    if manualAX { requireLiveWindow(app, win, label: label) }
+    if !id.isEmpty {
+        showSession(app, win, label: label, id: id, title: title)
+    } else if !title.isEmpty {
+        var shown = copyString(win, kAXTitleAttribute) ?? ""
+        for p in ["Gemini - ", "Gemini — ", "Gemini – "] where shown.hasPrefix(p) { shown = String(shown.dropFirst(p.count)) }
+        if !sameTitle(shown, title) {
+            finish(["ok": false, "code": "not_displayed", "error": "电脑上的 \(label) 显示的不是这个会话，没有停止"], 4)
+        }
     }
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
+    var stop = find(win)
+    // With a draft in the box these apps show "send" where the stop button would be.
+    if stop == nil && manualAX, let comp = findElectronComposer(win),
+       !(copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        refuseIfInUse(app, label: label)
+        setDraftAside(comp, restore: electronDraftRestorer(app, win, findElectronComposer))
+        for _ in 0..<8 where stop == nil {
+            stop = find(win)
+            if stop == nil { usleep(100_000) }
+        }
+    }
+    guard let btn = stop else {
+        finish(["ok": false, "code": "not_generating", "error": "\(label) 这个会话没有在生成", "transport": transport], 4)
+    }
+    if !press(btn) {
+        needScreen("\(label) 的停止按钮要在屏幕上点")
+        bringUp(app, win)
+        clickCenter(find(win) ?? btn)
+    }
+    finish(["ok": true, "stopped": true, "transport": transport])
+}
+
+func runPresence() {
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    jsonPrint(["ok": true, "idleSeconds": idle, "locked": screenLocked(), "frontmost": frontmostInfo()])
+}
+
+// For things only the app itself can do on screen (opening a Codex conversation by link): note how it was, put it back.
+func runScreenSave() {
+    let f = frontApp()
+    let app = findApp(argText("--bundle"))
+    let win = app.flatMap { primaryWindow($0) }
+    let m = CGEvent(source: nil)?.location ?? .zero
     jsonPrint([
-        "ok": sub.submitted,
-        "transport": "codex_desktop_ax",
-        "selectedModel": selectedModel,
-        "modelWarning": modelWarning,
-        "injectMethod": injMethod,
-        "pasteMethod": pasteMethod,
-        "pastedImages": pastedCount,
-        "submitMethod": sub.submitMethod,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": sub.submitted ? "" : "新建后未确认发送成功",
+        "ok": true, "frontPid": Int(f?.processIdentifier ?? 0), "mouse": "\(Int(m.x)),\(Int(m.y))",
+        "minimized": win.flatMap { copyBool($0, kAXMinimizedAttribute) } ?? false,
     ])
-    if !sub.submitted { exit(5) }
+}
+
+func runScreenRestore() {
+    let app = findApp(argText("--bundle"))
+    if hasFlag("--minimize"), let a = app, let win = primaryWindow(a) {
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+    }
+    if let pid = Int32(argText("--pid")), pid > 0, pid != app?.processIdentifier, let prev = NSRunningApplication(processIdentifier: pid) {
+        activateAndWait(prev)
+    }
+    jsonPrint(["ok": true, "frontmost": frontmostInfo()])
 }
 
 // MARK: - Gemini Desktop (com.google.GeminiMacOS)
@@ -1480,8 +1562,7 @@ func runGeminiStatus() {
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开", "running": true])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开", "running": true], 2)
     }
     let st = inspectGeminiState(win)
     let input = findGeminiPrompt(win)
@@ -1510,15 +1591,9 @@ func runGeminiStatus() {
 func runGeminiSelect() {
     let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if targetTitle.isEmpty {
-        jsonPrint(["ok": false, "code": "missing_title", "error": "Missing --title"])
-        exit(1)
+        finish(["ok": false, "code": "missing_title", "error": "Missing --title"], 1)
     }
-    let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
-        exit(2)
-    }
+    let (app, _, win) = openWindow(geminiBundleId, label: "Gemini", manualAX: false, exclude: geminiSettingsTitles)
     let winFrame = copyFrame(win) ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
     var hit: AXUIElement? = nil
     walkBFS(win, maxNodes: 2500, maxDepth: 25) { el, _ in
@@ -1529,37 +1604,39 @@ func runGeminiSelect() {
         if relX < 0 || relX > 280 || relY < 340 { return true }
         let raw = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = cleanGeminiSidebarTitle(raw)
-        if raw == targetTitle || parsed.title == targetTitle || titleMatches(parsed.title, targetTitle) {
+        if sameTitle(raw, targetTitle) || sameTitle(parsed.title, targetTitle) {
             hit = el
             return false
         }
         return true
     }
     guard let btn = hit else {
-        jsonPrint(["ok": false, "code": "session_not_found", "error": "在 Gemini 侧边栏未找到会话「\(targetTitle)」"])
-        exit(4)
+        finish(["ok": false, "code": "session_not_found", "error": "在 Gemini 侧边栏未找到会话「\(targetTitle)」"], 4)
     }
-    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-    usleep(550_000)
-    let afterTitle = copyString(win, kAXTitleAttribute) ?? "Gemini"
-    let matchedAfter = titleMatches(afterTitle, targetTitle)
-    let ok = err == .success || matchedAfter
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": ok,
-        "windowTitle": afterTitle,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "errorCode": Int(err.rawValue),
-    ])
-    if !ok { exit(5) }
+    refuseIfInUse(app, label: "Gemini")
+    _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    var after = ""
+    for _ in 0..<15 {
+        usleep(120_000)
+        after = geminiShownTitle(win)
+        if sameTitle(after, targetTitle) { break }
+    }
+    let ok = sameTitle(after, targetTitle)
+    finish(["ok": ok, "code": ok ? "" : "select_failed", "windowTitle": copyString(win, kAXTitleAttribute) ?? "Gemini",
+            "error": ok ? "" : "Gemini 没能切换到「\(targetTitle)」"], ok ? 0 : 5)
+}
+
+func geminiShownTitle(_ win: AXUIElement) -> String {
+    var t = copyString(win, kAXTitleAttribute) ?? ""
+    for p in ["Gemini - ", "Gemini — ", "Gemini – "] where t.hasPrefix(p) { t = String(t.dropFirst(p.count)) }
+    return t
 }
 
 func runGeminiRead() {
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"], 2)
     }
     let st = inspectGeminiState(win)
     jsonPrint([
@@ -1580,22 +1657,26 @@ func runGeminiSend() {
     let forceClear = hasFlag("--force-clear")
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"], 2)
     }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
+    let title = argText("--title")
+    if !title.isEmpty && !sameTitle(geminiShownTitle(win), title) {
+        finish(["ok": false, "code": "not_displayed", "error": "Gemini 显示的不是「\(title)」，没有发送"], 4)
+    }
     guard let input = findGeminiPrompt(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "未找到 Gemini 输入框"])
-        exit(4)
+        finish(["ok": false, "code": "composer_not_found", "error": "未找到 Gemini 输入框"], 4)
     }
     let existing = (copyString(input, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if !existing.isEmpty && !forceClear {
-        jsonPrint(["ok": false, "code": "draft_protected", "error": "Gemini 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count])
-        exit(3)
+        finish(["ok": false, "code": "draft_protected", "error": "Gemini 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count], 3)
+    }
+    if !existing.isEmpty {
+        refuseIfInUse(app, label: "Gemini")
+        setDraftAside(input) { text in
+            guard let c = findGeminiPrompt(win), (copyString(c, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, text as CFTypeRef) == .success
+        }
     }
 
     var pastedCount = 0
@@ -1604,7 +1685,6 @@ func runGeminiSend() {
         let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: input, imagePaths: images)
         pastedCount = pr.pasted
         pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
     }
 
     var setErr: AXError = .success
@@ -1654,8 +1734,7 @@ func runGeminiSend() {
             pErr = .success
         }
     } else {
-        jsonPrint(["ok": false, "code": "send_button_not_found", "error": "未找到 Gemini 发送按钮", "setErrorCode": Int(setErr.rawValue), "pasteMethod": pasteMethod, "pastedImages": pastedCount])
-        exit(4)
+        finish(["ok": false, "code": "send_button_not_found", "error": "未找到 Gemini 发送按钮", "setErrorCode": Int(setErr.rawValue), "pasteMethod": pasteMethod, "pastedImages": pastedCount], 4)
     }
     var cleared = false
     for _ in 0..<16 {
@@ -1675,19 +1754,18 @@ func runGeminiSend() {
             }
         }
     }
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
-    jsonPrint([
+    if !cleared && !text.isEmpty, let left = findGeminiPrompt(win), squash(copyString(left, kAXValueAttribute) ?? "") == squash(text) {
+        AXUIElementSetAttributeValue(left, kAXValueAttribute as CFString, "" as CFTypeRef)
+    }
+    let sentOk = pErr == .success && cleared
+    finish([
         "ok": pErr == .success && cleared,
         "code": (pErr == .success && cleared) ? "sent" : "submit_unconfirmed",
         "transport": "gemini_desktop_ax",
         "pasteMethod": pasteMethod,
         "pastedImages": pastedCount,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": (pErr == .success && cleared) ? "" : "未确认 Gemini 发送完成",
-    ])
-    if !(pErr == .success && cleared) { exit(5) }
+        "error": sentOk ? "" : "没能确认 Gemini 已发出，请看一眼电脑",
+    ], sentOk ? 0 : 5)
 }
 
 func runGeminiNew() {
@@ -1695,12 +1773,10 @@ func runGeminiNew() {
     let app = requireTrustedApp(geminiBundleId, label: "Gemini", manualAX: false)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: geminiSettingsTitles) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Gemini 主窗口未打开"], 2)
     }
     guard let btn = findByDescExact(win, ["发起新对话", "New chat", "Start new chat"], requirePress: true) else {
-        jsonPrint(["ok": false, "code": "new_button_not_found", "error": "未找到 Gemini 新建对话按钮"])
-        exit(4)
+        finish(["ok": false, "code": "new_button_not_found", "error": "未找到 Gemini 新建对话按钮"], 4)
     }
     AXUIElementPerformAction(btn, kAXPressAction as CFString)
     var ready = false
@@ -2244,18 +2320,10 @@ func setAppModel(tool: String, app: NSRunningApplication, appEl: AXUIElement, wi
     if !hasExplicitEffort(want) && modelMatchesCurrent(tool: tool, current: found.label, want: want) {
         return (true, found.label, "")
     }
-    let prevApp = NSWorkspace.shared.frontmostApplication
-    defer {
-        if let pa = prevApp, pa.processIdentifier != app.processIdentifier {
-            restorePrevApp(pa)
-        }
-    }
-    var activated = false
     for attempt in 0..<2 {
         if attempt == 1 {
-            app.activate(options: .activateIgnoringOtherApps)
-            activated = true
-            usleep(200_000)
+            if !allowForeground { break }
+            bringUp(app, win)
         }
         guard let btnNow = (attempt == 0 ? found : findModelPopUp(tool: tool, win: win)) else { continue }
         let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: btnNow.el)
@@ -2275,7 +2343,6 @@ func setAppModel(tool: String, app: NSRunningApplication, appEl: AXUIElement, wi
         if attempt == 1 {
             return (false, after.isEmpty ? found.label : after, "切换 \(tool) 模型未生效（当前仍为「\(after.isEmpty ? found.label : after)」，目标「\(want)」，AXError \(perr.rawValue)）")
         }
-        if activated { break }
     }
     let finalLabel = currentAppModelLabel(tool: tool, win: win)
     return (false, finalLabel.isEmpty ? found.label : finalLabel, "切换 \(tool) 模型失败")
@@ -2285,40 +2352,25 @@ func runModelList() {
     let tool = (argValue("--tool") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let live = hasFlag("--live")
     guard let info = bundleIdForTool(tool) else {
-        jsonPrint(["ok": false, "error": "unknown tool: \(tool)"])
-        exit(1)
+        finish(["ok": false, "error": "unknown tool: \(tool)"], 1)
     }
     let exclude = (tool == "gemini") ? geminiSettingsTitles : []
     let app = requireTrustedApp(info.bundleId, label: info.label, manualAX: info.manualAX)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: exclude) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开", "models": []])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开", "models": []], 2)
     }
     let cur = currentAppModelLabel(tool: tool, win: win)
     var models: [String] = []
-    if live {
+    // Opening the menu shows on that window: skip it while somebody works there, and it is useless on a minimized one.
+    if live && copyBool(win, kAXMinimizedAttribute) != true || live && tool == "gemini" {
+        refuseIfInUse(app, label: info.label)
         if tool == "gemini" {
             models = cycleGeminiModels(appEl: appEl, win: win)
         } else if let found = findModelPopUp(tool: tool, win: win) {
-            let prevApp = NSWorkspace.shared.frontmostApplication
-            var roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
-            var items = collectMenuItemsFrom(roots, tool: tool)
-            if items.isEmpty && tool == "codex" {
-                dismissMenuWithEsc(app.processIdentifier)
-                app.activate(options: .activateIgnoringOtherApps)
-                usleep(200_000)
-                if let f2 = findModelPopUp(tool: tool, win: win) {
-                    roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: f2.el)
-                    items = collectMenuItemsFrom(roots, tool: tool)
-                }
-            }
-            models = items.map { $0.label }
+            let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
+            models = collectMenuItemsFrom(roots, tool: tool).map { $0.label }
             dismissMenuWithEsc(app.processIdentifier)
-            if let pa = prevApp, pa.processIdentifier != app.processIdentifier {
-                usleep(60_000)
-                restorePrevApp(pa)
-            }
         }
     }
     var out: [String: Any] = ["ok": true, "tool": tool, "currentModel": cur, "models": models]
@@ -2332,15 +2384,13 @@ func runModelSet() {
     let tool = (argValue("--tool") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let model = (argValue("--model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard let info = bundleIdForTool(tool) else {
-        jsonPrint(["ok": false, "error": "unknown tool: \(tool)"])
-        exit(1)
+        finish(["ok": false, "error": "unknown tool: \(tool)"], 1)
     }
     let exclude = (tool == "gemini") ? geminiSettingsTitles : []
     let app = requireTrustedApp(info.bundleId, label: info.label, manualAX: info.manualAX)
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     guard let win = primaryWindow(app, excludeTitles: exclude) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开"])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "\(info.label) 主窗口未打开"], 2)
     }
     let r = setAppModel(tool: tool, app: app, appEl: appEl, win: win, target: model)
     jsonPrint(["ok": r.ok, "tool": tool, "currentModel": r.current, "error": r.error])
@@ -2348,22 +2398,6 @@ func runModelSet() {
 }
 
 // MARK: - Antigravity Desktop (com.google.antigravity)
-
-func antigravityActiveConvTitle(_ win: AXUIElement) -> String {
-    var active = ""
-    walkBFS(win, maxNodes: 2500, maxDepth: 32) { el, _ in
-        if (copyString(el, kAXRoleAttribute) ?? "") == "AXButton" {
-            let desc = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if desc.hasPrefix("Conversation: ") {
-                active = String(desc.dropFirst("Conversation: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                return false
-            }
-        }
-        return true
-    }
-    if !active.isEmpty { return active }
-    return (copyString(win, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-}
 
 func findAntigravityComposer(_ win: AXUIElement) -> AXUIElement? {
     var candidates: [(AXUIElement, Double)] = []
@@ -2527,11 +2561,9 @@ func collectAntigravityDesktopActions(_ win: AXUIElement, comp: AXUIElement?) ->
 func runAntigravityStatus() {
     let app = requireTrustedApp(antigravityBundleId, label: "Antigravity", manualAX: true)
     guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开", "running": true])
-        exit(2)
+        finish(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开", "running": true], 2)
     }
     let wTitle = copyString(win, kAXTitleAttribute) ?? ""
-    let activeTitle = antigravityActiveConvTitle(win)
     let comp = findAntigravityComposer(win)
     let stopBtn = findAntigravityStopButton(win)
     let extra = collectAntigravityDesktopActions(win, comp: comp)
@@ -2540,7 +2572,8 @@ func runAntigravityStatus() {
         "running": true,
         "pid": Int(app.processIdentifier),
         "windowTitle": wTitle,
-        "activeTitle": activeTitle,
+        "activeSession": shownSessionId(win),
+        "minimized": copyBool(win, kAXMinimizedAttribute) ?? false,
         "generating": stopBtn != nil,
         "hasComposer": comp != nil,
         "selectedModel": extra.selectedModel,
@@ -2550,246 +2583,39 @@ func runAntigravityStatus() {
     ])
 }
 
-func trySwitchAntigravityTab(_ win: AXUIElement, targetTitle: String) -> Bool {
-    if targetTitle.isEmpty { return false }
-    var hit: AXUIElement? = nil
-    walkBFS(win, maxNodes: 5500, maxDepth: 45) { el, _ in
-        let role = copyString(el, kAXRoleAttribute) ?? ""
-        if role == "AXButton" || role == "AXLink" {
-            let t = (copyString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let d = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanD = d.hasPrefix("Conversation: ") ? String(d.dropFirst("Conversation: ".count)) : d
-            if (!t.isEmpty && titleMatches(t, targetTitle)) || (!cleanD.isEmpty && titleMatches(cleanD, targetTitle)) {
-                hit = el
-                return false
-            }
-            if t.isEmpty && cleanD.isEmpty {
-                var matchedChild = false
-                walkBFS(el, maxNodes: 24, maxDepth: 4) { ch, _ in
-                    if (copyString(ch, kAXRoleAttribute) ?? "") == "AXStaticText" {
-                        let v = (copyString(ch, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !v.isEmpty && titleMatches(v, targetTitle) {
-                            matchedChild = true
-                            return false
-                        }
-                    }
-                    return true
-                }
-                if matchedChild {
-                    hit = el
-                    return false
-                }
-            }
-        }
-        return true
-    }
-    guard let btn = hit else { return false }
-    AXUIElementPerformAction(btn, kAXPressAction as CFString)
-    usleep(550_000)
-    let afterActive = antigravityActiveConvTitle(win)
-    let afterWin = copyString(win, kAXTitleAttribute) ?? ""
-    return titleMatches(afterActive, targetTitle) || titleMatches(afterWin, targetTitle)
-}
-
-func runAntigravityStop() {
-    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let app = requireTrustedApp(antigravityBundleId, label: "Antigravity", manualAX: true)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开"])
-        exit(2)
-    }
-    let wTitle = copyString(win, kAXTitleAttribute) ?? ""
-    var activeTitle = antigravityActiveConvTitle(win)
-    if !targetTitle.isEmpty && !titleMatches(activeTitle, targetTitle) && !titleMatches(wTitle, targetTitle) {
-        if trySwitchAntigravityTab(win, targetTitle: targetTitle) {
-            activeTitle = antigravityActiveConvTitle(win)
-        } else {
-            jsonPrint([
-                "ok": false,
-                "code": "not_active_tab",
-                "error": "未能自动切换到该 Antigravity 标签页，请点右侧「看桌面」确认",
-                "activeTitle": activeTitle,
-            ])
-            exit(4)
-        }
-    }
-    guard let btn = findAntigravityStopButton(win) else {
-        jsonPrint(["ok": false, "code": "not_generating", "error": "Antigravity 当前未检测到取消按钮", "transport": "antigravity_desktop_ax", "activeTitle": activeTitle])
-        exit(4)
-    }
-    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": err == .success,
-        "stopped": err == .success,
-        "transport": "antigravity_desktop_ax",
-        "activeTitle": activeTitle,
-        "errorCode": Int(err.rawValue),
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-    ])
-    if err != .success { exit(5) }
-}
-
 func runAntigravityAction() {
-    let label = (argValue("--label") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if label.isEmpty {
-        jsonPrint(["ok": false, "code": "missing_label", "error": "Missing --label"])
-        exit(1)
+    let label = argText("--label")
+    if label.isEmpty { finish(["ok": false, "code": "missing_label", "error": "Missing --label"], 1) }
+    let (app, _, win) = openWindow(antigravityBundleId, label: "Antigravity", manualAX: true)
+    requireLiveWindow(app, win, label: "Antigravity")
+    guard shownSessionId(win) == argText("--session") else {
+        finish(["ok": false, "code": "not_displayed", "error": "电脑上已经换到别的会话了，没有点这个按钮"], 4)
     }
-    let app = requireTrustedApp(antigravityBundleId, label: "Antigravity", manualAX: true)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开"])
-        exit(2)
-    }
-    let wTitle = copyString(win, kAXTitleAttribute) ?? ""
-    var activeTitle = antigravityActiveConvTitle(win)
-    if !targetTitle.isEmpty && !titleMatches(activeTitle, targetTitle) && !titleMatches(wTitle, targetTitle) {
-        if trySwitchAntigravityTab(win, targetTitle: targetTitle) {
-            activeTitle = antigravityActiveConvTitle(win)
-        } else {
-            jsonPrint([
-                "ok": false,
-                "code": "not_active_tab",
-                "error": "未能自动切换到该 Antigravity 标签页，请点右侧「看桌面」确认",
-                "activeTitle": activeTitle,
-            ])
-            exit(4)
-        }
-    }
-    let comp = findAntigravityComposer(win)
-    let extra = collectAntigravityDesktopActions(win, comp: comp)
+    let extra = collectAntigravityDesktopActions(win, comp: findAntigravityComposer(win))
     guard let pair = extra.elements.first(where: { $0.0 == label }) else {
-        jsonPrint(["ok": false, "code": "action_not_found", "error": "当前桌面输入框附近未找到按钮「\(label)」"])
-        exit(4)
+        finish(["ok": false, "code": "action_not_found", "error": "当前桌面输入框附近未找到按钮「\(label)」"], 4)
     }
     let err = AXUIElementPerformAction(pair.1, kAXPressAction as CFString)
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": err == .success,
-        "label": label,
-        "transport": "antigravity_desktop_ax",
-        "errorCode": Int(err.rawValue),
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-    ])
-    if err != .success { exit(5) }
-}
-
-func runAntigravitySend() {
-    let images = imageArgs()
-    let text = readTextArg(allowEmpty: !images.isEmpty)
-    let targetTitle = (argValue("--title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let forceClear = hasFlag("--force-clear")
-    let steer = hasFlag("--steer")
-    let app = requireTrustedApp(antigravityBundleId, label: "Antigravity", manualAX: true)
-    let appEl = AXUIElementCreateApplication(app.processIdentifier)
-    let frontBefore = frontmostInfo()
-    guard let win = primaryWindow(app) else {
-        jsonPrint(["ok": false, "code": "no_window", "error": "Antigravity 主窗口未打开"])
-        exit(2)
-    }
-    var prevAppToRestore: NSRunningApplication? = nil
-    defer { restorePrevApp(prevAppToRestore) }
-    ensureWindowUnminimized(win, prevApp: &prevAppToRestore)
-
-    var switched = false
-    let wTitle = copyString(win, kAXTitleAttribute) ?? ""
-    let activeTitle = antigravityActiveConvTitle(win)
-    if !targetTitle.isEmpty && !titleMatches(activeTitle, targetTitle) && !titleMatches(wTitle, targetTitle) {
-        if trySwitchAntigravityTab(win, targetTitle: targetTitle) {
-            switched = true
-        } else {
-            jsonPrint([
-                "ok": false,
-                "code": "session_not_in_sidebar",
-                "error": "在 Antigravity 侧边栏未找到会话「\(targetTitle)」，请先在电脑端打开它",
-                "activeTitle": activeTitle,
-            ])
-            exit(4)
-        }
-    }
-
-    guard let comp = findAntigravityComposer(win) else {
-        jsonPrint(["ok": false, "code": "composer_not_found", "error": "未找到 Antigravity 输入框"])
-        exit(4)
-    }
-    let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        jsonPrint(["ok": false, "code": "draft_protected", "error": "Antigravity 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count])
-        exit(3)
-    }
-
-    var pastedCount = 0
-    var pasteMethod = "none"
-    if !images.isEmpty {
-        let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
-        pastedCount = pr.pasted
-        pasteMethod = pr.method
-        if prevAppToRestore == nil { prevAppToRestore = pr.prevApp }
-    }
-    var injMethod = "none"
-    var injOk = true
-    if !text.isEmpty {
-        let inj = injectIntoElectronInput(app.processIdentifier, comp, text)
-        injMethod = inj.method
-        injOk = !inj.actual.isEmpty || pastedCount > 0
-    }
-    var sub = injOk ? submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: pastedCount > 0) : (submitted: false, submitMethod: "skipped")
-    if !sub.submitted && (!text.isEmpty || pastedCount > 0) {
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: pastedCount > 0, prevApp: &prevAppToRestore)
-        sub = (fb.submitted, fb.method)
-        if fb.submitted && !injOk { injMethod = fb.method }
-    }
-
-    var steered = false
-    if sub.submitted && steer {
-        usleep(350_000)
-        let extra = collectAntigravityDesktopActions(win, comp: findAntigravityComposer(win) ?? comp)
-        let steerKeywords = ["立即发送", "中断并发送", "插队", "send now", "send immediately", "steer"]
-        if let pair = extra.elements.first(where: { elPair in
-            let low = elPair.0.lowercased()
-            return steerKeywords.contains(where: { elPair.0.contains($0) || low.contains($0) })
-        }) {
-            if AXUIElementPerformAction(pair.1, kAXPressAction as CFString) == .success {
-                steered = true
-            }
-        }
-    }
-
-    restorePrevApp(prevAppToRestore)
-    prevAppToRestore = nil
-    let frontAfter = frontmostInfo()
-    jsonPrint([
-        "ok": sub.submitted,
-        "code": sub.submitted ? "sent" : "submit_unconfirmed",
-        "transport": "antigravity_desktop_ax",
-        "switchedSession": switched,
-        "injectMethod": injMethod,
-        "pasteMethod": pasteMethod,
-        "pastedImages": pastedCount,
-        "submitMethod": sub.submitMethod,
-        "steered": steered,
-        "frontmostUnchanged": frontBefore["pid"] as? Int == frontAfter["pid"] as? Int,
-        "error": sub.submitted ? "" : "自动发送未确认成功，请检查 Antigravity 桌面端状态",
-    ])
-    if !sub.submitted { exit(5) }
+    finish(["ok": err == .success, "label": label, "transport": "antigravity_desktop_ax", "errorCode": Int(err.rawValue)], err == .success ? 0 : 5)
 }
 
 // MARK: - Dispatch
 
 let cmd = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
+snapshotOn = cmd.hasSuffix("-status") || cmd == "gemini-read" || (cmd == "model-list" && !hasFlag("--live"))
 switch cmd {
 case "windows": runWindows()
+case "presence": runPresence()
+case "screen-save": runScreenSave()
+case "screen-restore": runScreenRestore()
 case "claude-status": runClaudeStatus()
 case "claude-send": runClaudeSend()
-case "claude-new": runClaudeNew()
-case "claude-stop": runAppStop(bundleId: claudeBundleId, label: "Claude", transport: "claude_desktop_ax", manualAX: true)
+case "claude-new": runNew(bundleId: claudeBundleId, label: "Claude", tool: "claude", transport: "claude_desktop_ax", buttons: ["New", "New session", "新建"], requirePress: true)
+case "claude-stop": runStop(bundleId: claudeBundleId, label: "Claude", transport: "claude_desktop_ax", manualAX: true, find: findStopButton)
 case "codex-status": runCodexStatus()
 case "codex-send": runCodexSend()
-case "codex-new": runCodexNew()
-case "codex-stop": runAppStop(bundleId: codexBundleId, label: "Codex", transport: "codex_desktop_ax", manualAX: true)
+case "codex-new": runNew(bundleId: codexBundleId, label: "Codex", tool: "codex", transport: "codex_desktop_ax", buttons: ["新聊天", "在项目外开启新聊天", "New chat"], requirePress: false)
+case "codex-stop": runStop(bundleId: codexBundleId, label: "Codex", transport: "codex_desktop_ax", manualAX: true, find: findStopButton)
 case "gemini-status": runGeminiStatus()
 case "gemini-read": runGeminiRead()
 case "gemini-send": runGeminiSend()
@@ -2798,12 +2624,11 @@ case "gemini-mode": runGeminiMode()
 case "gemini-select": runGeminiSelect()
 case "model-list": runModelList()
 case "model-set": runModelSet()
-case "gemini-stop": runAppStop(bundleId: geminiBundleId, label: "Gemini", transport: "gemini_desktop_ax", manualAX: false, excludeTitles: geminiSettingsTitles)
+case "gemini-stop": runStop(bundleId: geminiBundleId, label: "Gemini", transport: "gemini_desktop_ax", manualAX: false, exclude: geminiSettingsTitles, find: findStopButton)
 case "antigravity-status": runAntigravityStatus()
 case "antigravity-send": runAntigravitySend()
-case "antigravity-stop": runAntigravityStop()
+case "antigravity-stop": runStop(bundleId: antigravityBundleId, label: "Antigravity", transport: "antigravity_desktop_ax", manualAX: true, find: findAntigravityStopButton)
 case "antigravity-action": runAntigravityAction()
 default:
-    jsonPrint(["ok": false, "error": "unknown command: \(cmd)"])
-    exit(1)
+    finish(["ok": false, "error": "unknown command: \(cmd)"], 1)
 }

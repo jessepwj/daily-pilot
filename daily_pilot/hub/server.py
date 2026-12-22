@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import hmac
+import inspect
 import ipaddress
 import json
 import os
@@ -30,8 +31,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import ax_bridge
+from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
+from daily_pilot.hub import ax_bridge, focus
 from daily_pilot.hub.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
@@ -374,10 +375,34 @@ def _host_display_name() -> str:
     return socket.gethostname() or "My PC"
 
 
-class HubService:
-    """Thread-safe coordinator over the desktop AI adapters and queued sends."""
+def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Call an adapter with the options it knows. (Retrying on TypeError could run a send twice.)"""
+    params = inspect.signature(fn).parameters.values()
+    if not any(p.kind is p.VAR_KEYWORD for p in params):
+        names = {p.name for p in params}
+        kwargs = {k: v for k, v in kwargs.items() if k in names}
+    return fn(*args, **kwargs)
 
-    def __init__(self, adapters: dict[str, Any] | None = None, token: str = "") -> None:
+
+# Trying again by itself is pointless for these: somebody has to look.
+_NEEDS_LOOK = {
+    "submit_unconfirmed", "session_not_in_app", "session_not_in_sidebar", "session_not_found", "not_displayed",
+    "invalid_session_id", "invalid_attachment", "missing_session", "unknown_tool", "empty_text", "image_failed",
+}
+# The bridge broke off somewhere in the middle: the message may or may not be there.
+_LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
+_MAX_TRIES = 3
+_STALE_QUEUE_S = 12 * 3600
+
+
+class HubService:
+    """Thread-safe coordinator over the desktop AI adapters and queued sends.
+
+    A queued message leaves the queue only when it was delivered or the user took it back. Whatever goes wrong, it
+    stays there with the reason, and the queue survives a restart of this service (when queue_path is given).
+    """
+
+    def __init__(self, adapters: dict[str, Any] | None = None, token: str = "", queue_path: Path | None = None) -> None:
         self.token = token
         self.started_at = time.time()
         self.host_name = _host_display_name()
@@ -395,7 +420,11 @@ class HubService:
         self._cache_lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
+        self._queue_path = queue_path
         self._inflight_sends: set[tuple[str, str]] = set()
+        # Message id from the phone -> (finished, result), so a repeated request never sends twice.
+        self._done_lock = threading.Lock()
+        self._done: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self._stop_evt = threading.Event()
         self._worker: threading.Thread | None = None
         self._warmer: threading.Thread | None = None
@@ -408,6 +437,7 @@ class HubService:
 
     def start_worker(self) -> None:
         self._stop_evt.clear()
+        self._load_queue()
         if not (self._worker and self._worker.is_alive()):
             self._worker = threading.Thread(target=self._queue_loop, name="dp-hub-queue", daemon=True)
             self._worker.start()
@@ -485,80 +515,155 @@ class HubService:
             except Exception:
                 pass
 
+    # ---- queue on disk
+
+    def _save_queue(self) -> None:
+        """Call with _queue_lock held."""
+        if not self._queue_path:
+            return
+        rows = [{k: v for k, v in it.items() if k != "next_try"} for it in self._queue]
+        try:
+            self._queue_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._queue_path, json.dumps(rows, ensure_ascii=False))
+            os.chmod(self._queue_path, 0o600)
+        except OSError:
+            pass
+
+    def _load_queue(self) -> None:
+        if not self._queue_path or self._queue:
+            return
+        try:
+            rows = json.loads(self._queue_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        kept = []
+        for it in rows if isinstance(rows, list) else []:
+            if not isinstance(it, dict) or it.get("tool") not in self.adapters or not it.get("id"):
+                continue
+            if it.get("state") == "sending":
+                # Interrupted mid-send: ask the conversation itself whether the message arrived.
+                if self._delivered(it):
+                    continue
+                self._hold(it, "submit_unconfirmed", "电脑端发送时中断了，先看一眼对话里有没有这条，再决定要不要发")
+            elif time.time() - int(it.get("queued_at") or 0) / 1000 > _STALE_QUEUE_S:
+                self._hold(it, "stale", "排了很久没发出去，要发请点「立即发送」")
+            elif it.get("code") in focus.HOLD_REASONS:
+                it["state"] = "waiting"
+            kept.append(it)
+        with self._queue_lock:
+            self._queue = kept + self._queue
+            self._save_queue()
+
+    @staticmethod
+    def _hold(item: dict[str, Any], code: str, reason: str, retry_in: float | None = None) -> None:
+        """Keep the message and say why. retry_in=None: until the user acts."""
+        item.update(state="held", code=code, reason=reason)
+        item["next_try"] = float("inf") if retry_in is None else time.monotonic() + retry_in
+
+    def _deliver(self, item: dict[str, Any], **options: Any) -> dict[str, Any]:
+        """Hand one message to its app. A failure answer other than submit_unconfirmed means it was certainly not sent."""
+        adapter = self.adapters[item["tool"]]
+        item["tried_ms"] = int(time.time() * 1000)
+        try:
+            res = _call(
+                adapter.send_message,
+                session_id=item["session_id"],
+                text=item["text"],
+                title=item.get("title", ""),
+                force_clear=bool(item.get("force_clear")),
+                attachments=item.get("attachments") or None,
+                client_id=item.get("client_id") or "",
+                **options,
+            )
+        except Exception as exc:
+            res = {"ok": False, "code": "exception", "error": str(exc)[:200]}
+        code = str(res.get("code") or "")
+        if res.get("ok") or code in focus.HOLD_REASONS:
+            return res
+        if self._delivered(item):
+            return {"ok": True, "transport": "confirmed_by_record"}
+        if code in _LOST_ANSWER and not hasattr(adapter, "was_delivered"):
+            return {"ok": False, "code": "submit_unconfirmed", "error": "没确认这条发没发出去，先看一眼对话再决定要不要重发"}
+        return res
+
+    def _delivered(self, item: dict[str, Any]) -> bool:
+        fn = getattr(self.adapters.get(item["tool"]), "was_delivered", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(item["session_id"], item["text"], item.get("client_id") or "", int(item.get("tried_ms") or 0)))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _waits_for_user(item: dict[str, Any]) -> bool:
+        return item.get("state") == "held" and item.get("next_try", float("inf")) == float("inf")
+
+    def _next_due(self) -> list[dict[str, Any]]:
+        """The first message of every conversation, unless it is being sent or has to wait. Call with _queue_lock held.
+
+        One that needs the user does not block the ones behind it.
+        """
+        seen: set[tuple[str, str]] = set()
+        out = []
+        now = time.monotonic()
+        for it in self._queue:
+            k = (it["tool"], it["session_id"])
+            if k in seen or self._waits_for_user(it):
+                continue
+            seen.add(k)
+            if k not in self._inflight_sends and it.get("next_try", 0.0) <= now:
+                out.append(it)
+        return out
+
     def _queue_loop(self) -> None:
         while True:
             with self._queue_lock:
-                keys: list[tuple[str, str]] = []
-                seen: set[tuple[str, str]] = set()
-                for item in self._queue:
-                    k = (item["tool"], item["session_id"])
-                    if k not in seen:
-                        seen.add(k)
-                        keys.append(k)
-            if self._stop_evt.wait(0.8 if keys else 2.2):
+                pending = bool(self._queue)
+            if self._stop_evt.wait(0.8 if pending else 2.2):
                 break
-            if not keys:
-                continue
+            with self._queue_lock:
+                due = self._next_due()
             # Probe busy status WITHOUT holding _queue_lock so edit/cancel/send_now stay instant
-            idle_keys: set[tuple[str, str]] = set()
-            for tool, sid in keys:
-                with self._queue_lock:
-                    if (tool, sid) in self._inflight_sends:
-                        continue
-                adapter = self.adapters.get(tool)
-                busy_fn = getattr(adapter, "is_busy", None)
+            for item in due:
+                busy_fn = getattr(self.adapters.get(item["tool"]), "is_busy", None)
                 try:
-                    busy = bool(busy_fn(sid)) if busy_fn else False
+                    if busy_fn and busy_fn(item["session_id"]):
+                        continue
                 except Exception:
                     # A failed probe gives no permission to interrupt a running turn.
                     continue
-                if not busy:
-                    idle_keys.add((tool, sid))
-            if not idle_keys:
-                continue
-            # Pop at most 1 head item per idle session so queued messages send strictly one-by-one
-            due: list[dict[str, Any]] = []
-            popped_keys: set[tuple[str, str]] = set()
-            with self._queue_lock:
-                remaining: list[dict[str, Any]] = []
-                for item in self._queue:
-                    k = (item["tool"], item["session_id"])
-                    if k in idle_keys and k not in popped_keys and k not in self._inflight_sends:
-                        popped_keys.add(k)
-                        self._inflight_sends.add(k)
-                        due.append(item)
-                    else:
-                        remaining.append(item)
-                self._queue = remaining
-            non_retryable = {"draft_protected", "unknown_tool", "invalid_attachment", "empty_text"}
-            for item in due:
-                k = (item["tool"], item["session_id"])
-                adapter = self.adapters.get(item["tool"])
-                if not adapter:
-                    with self._queue_lock:
-                        self._inflight_sends.discard(k)
-                    continue
-                res: dict[str, Any] = {"ok": False, "code": "exception"}
-                try:
-                    res = adapter.send_message(
-                        session_id=item["session_id"],
-                        text=item["text"],
-                        title=item.get("title", ""),
-                        force_clear=bool(item.get("force_clear")),
-                        attachments=item.get("attachments") or None,
-                    )
-                    if res.get("ok"):
-                        self.invalidate_sessions(item["tool"])
-                except Exception:
-                    res = {"ok": False, "code": "exception"}
-                finally:
-                    with self._queue_lock:
-                        self._inflight_sends.discard(k)
-                        if not res.get("ok") and str(res.get("code") or "") not in non_retryable:
-                            retries = int(item.get("_retries") or 0)
-                            if retries < 2:
-                                item["_retries"] = retries + 1
-                                self._queue.insert(0, item)
+                # One slow window must not keep the other conversations waiting.
+                threading.Thread(target=self._send_queued, args=(item,), daemon=True, name="dp-hub-send").start()
+
+    def _send_queued(self, item: dict[str, Any], title: str = "") -> dict[str, Any] | None:
+        """Send one queued message. None when it is no longer there or its conversation is already sending."""
+        k = (item["tool"], item["session_id"])
+        with self._queue_lock:
+            if k in self._inflight_sends or not any(x is item for x in self._queue):
+                return None
+            self._inflight_sends.add(k)
+            item.update(state="sending", tried_ms=int(time.time() * 1000), tries=int(item.get("tries") or 0) + 1)
+            item["title"] = title or item.get("title", "")
+            item.pop("reason", None)
+            self._save_queue()
+        res = self._deliver(item)
+        code = str(res.get("code") or "")
+        with self._queue_lock:
+            self._inflight_sends.discard(k)
+            if res.get("ok"):
+                self._queue = [x for x in self._queue if x is not item]
+            elif code in focus.HOLD_REASONS:
+                item["tries"] = 0
+                self._hold(item, code, focus.HOLD_REASONS[code], retry_in={"user_active": 5.0, "screen_locked": 15.0}.get(code, 60.0))
+            elif code in _NEEDS_LOOK or item["tries"] >= _MAX_TRIES:
+                self._hold(item, code, str(res.get("error") or "没发出去"))
+            else:
+                self._hold(item, code, str(res.get("error") or "没发出去，正在重试"), retry_in=1.0 * item["tries"])
+            self._save_queue()
+        if res.get("ok"):
+            self.invalidate_sessions(item["tool"])
+        return res
 
     def queued_count(self, tool: str, session_id: str) -> int:
         with self._queue_lock:
@@ -566,7 +671,7 @@ class HubService:
 
     def has_pending_send(self, tool: str, session_id: str) -> tuple[bool, int]:
         with self._queue_lock:
-            q_cnt = sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id)
+            q_cnt = sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id and not self._waits_for_user(x))
             inflight = (tool, session_id) in self._inflight_sends
             return (q_cnt > 0 or inflight), (q_cnt if q_cnt > 0 else (1 if inflight else 0))
 
@@ -579,6 +684,8 @@ class HubService:
                     "text": x["text"],
                     "attachment_count": int(x.get("attachment_count") or len(x.get("attachments") or [])),
                     "queued_at": int(x.get("queued_at") or 0),
+                    "sending": x.get("state") == "sending",
+                    "held": str(x.get("reason") or "") if x.get("state") == "held" else "",
                 }
                 for x in self._queue
                 if x["tool"] == tool and x["session_id"] == session_id
@@ -959,16 +1066,25 @@ class HubService:
                 return True
         return False
 
+    def _is_busy(self, adapter: Any, session_id: str) -> bool:
+        fn = getattr(adapter, "is_busy", None)
+        try:
+            return bool(fn(session_id)) if callable(fn) else False
+        except Exception:
+            return False
+
     def _stop_and_wait(self, adapter: Any, session_id: str, title: str = "") -> dict[str, Any]:
+        """ok only when the running turn really ended: sending into a turn that still runs is not what was asked."""
         stop_fn = getattr(adapter, "stop_session", None)
         if not callable(stop_fn):
             return {"ok": False, "code": "unsupported", "error": "该工具暂不支持远程中断"}
-        try:
-            res = stop_fn(session_id, title=title)
-        except TypeError:
-            res = stop_fn(session_id)
-        if res.get("ok"):
-            self._wait_until_idle(adapter, session_id, max_wait_s=2.4)
+        res = _call(stop_fn, session_id, title=title)
+        if not res.get("ok"):
+            # It may simply have finished by itself. The app's own window knows better than the record of the conversation.
+            done = res.get("code") == "not_generating" or not self._is_busy(adapter, session_id)
+            return {"ok": True, "stopped": False} if done else res
+        if not self._wait_until_idle(adapter, session_id, max_wait_s=4.0):
+            return {"ok": False, "code": "still_running", "error": "已点停止，但它还没停下来"}
         return res
 
     def _enqueue_item(
@@ -979,6 +1095,8 @@ class HubService:
         text: str,
         force_clear: bool,
         attachments: list[str],
+        client_id: str = "",
+        hold: str = "",
     ) -> dict[str, Any]:
         qid = secrets.token_hex(4)
         item = {
@@ -991,9 +1109,14 @@ class HubService:
             "attachments": attachments,
             "attachment_count": len(attachments),
             "queued_at": int(time.time() * 1000),
+            "client_id": client_id or secrets.token_hex(12),
+            "state": "waiting",
         }
+        if hold:
+            self._hold(item, hold, focus.HOLD_REASONS[hold], retry_in=5.0)
         with self._queue_lock:
             self._queue.append(item)
+            self._save_queue()
         qitems = self.list_queued(tool, session_id)
         return {
             "ok": True,
@@ -1002,10 +1125,41 @@ class HubService:
             "transport": f"{tool}_queued",
             "queued_items": qitems,
             "queued_count": len(qitems),
-            "message": "已加入发送队列，当前回合完成后自动发送",
+            "held": focus.HOLD_REASONS.get(hold, ""),
+            "message": focus.HOLD_REASONS.get(hold) or "已加入发送队列，当前回合完成后自动发送",
         }
 
+    def _once(self, client_id: str, work: Any) -> dict[str, Any]:
+        """Run work once per message id; a repeat (the phone lost the answer) gets the first run's result."""
+        if not client_id:
+            return work()
+        with self._done_lock:
+            hit = self._done.get(client_id)
+            if hit is None:
+                while len(self._done) >= 300:
+                    self._done.pop(next(iter(self._done)))
+                mine = (threading.Event(), {})
+                self._done[client_id] = mine
+        if hit is not None:
+            if not hit[0].wait(50.0):
+                return {"ok": False, "code": "in_progress", "error": "这条还在发，稍等"}
+            return dict(hit[1])
+        try:
+            mine[1].update(work())
+        except Exception as exc:
+            mine[1].update({"ok": False, "code": "exception", "error": str(exc)[:200]})
+        mine[0].set()
+        if not mine[1].get("ok") and mine[1].get("code") != "submit_unconfirmed":
+            # Certainly not sent: the same message may be tried again.
+            with self._done_lock:
+                self._done.pop(client_id, None)
+        return dict(mine[1])
+
     def send_message(self, body: dict[str, Any]) -> dict[str, Any]:
+        client_id = str(body.get("client_msg_id") or "").strip()[:80]
+        return self._once(client_id, lambda: self._send_message(body, client_id))
+
+    def _send_message(self, body: dict[str, Any], client_id: str) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
         session_id = str(body.get("session_id") or "").strip()
         title = str(body.get("title") or "").strip()
@@ -1023,53 +1177,50 @@ class HubService:
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
 
+        def enqueue(hold: str = "") -> dict[str, Any]:
+            return self._enqueue_item(tool, session_id, title, text, force_clear, attachments, client_id, hold)
+
         if mode == "queue":
-            return self._enqueue_item(tool, session_id, title, text, force_clear, attachments)
-
-        is_busy = False
-        need_busy_check = (mode in ("", "auto") and queue_if_busy) or mode == "interrupt"
-        if need_busy_check and hasattr(adapter, "is_busy"):
-            try:
-                is_busy = bool(adapter.is_busy(session_id))
-            except Exception:
-                is_busy = False
-
-        if mode in ("", "auto") and queue_if_busy and is_busy:
-            return self._enqueue_item(tool, session_id, title, text, force_clear, attachments)
-
+            return enqueue()
         interrupted = False
-        if mode == "interrupt" and is_busy:
-            stop_res = self._stop_and_wait(adapter, session_id, title=title)
-            if not stop_res.get("ok"):
-                return {
-                    "ok": False,
-                    "code": stop_res.get("code", "interrupt_failed"),
-                    "error": stop_res.get("error") or "无法中断当前回合，可改为「排队发送」",
-                }
-            interrupted = True
+        if mode == "interrupt":
+            if self._is_busy(adapter, session_id):
+                stop_res = self._stop_and_wait(adapter, session_id, title=title)
+                if str(stop_res.get("code") or "") in focus.HOLD_REASONS:
+                    return enqueue()  # cannot be stopped right now: goes out when the turn ends
+                if not stop_res.get("ok"):
+                    return {
+                        "ok": False,
+                        "code": stop_res.get("code", "interrupt_failed"),
+                        "error": stop_res.get("error") or "无法中断当前回合，可改为「排队发送」",
+                    }
+                interrupted = True
+        elif queue_if_busy and self._is_busy(adapter, session_id):
+            return enqueue()
 
-        auto_mentions = bool(body.get("auto_mentions"))
         k = (tool, session_id)
         with self._queue_lock:
-            self._inflight_sends.add(k)
+            # Something of this conversation is on its way or waiting: keep the order.
+            behind = mode != "interrupt" and (
+                k in self._inflight_sends or any((x["tool"], x["session_id"]) == k and not self._waits_for_user(x) for x in self._queue)
+            )
+            if not behind:
+                self._inflight_sends.add(k)
+        if behind:
+            return enqueue()
         try:
-            try:
-                res = adapter.send_message(
-                    session_id=session_id,
-                    text=text,
-                    title=title,
-                    force_clear=force_clear,
-                    attachments=attachments or None,
-                    auto_mentions=auto_mentions,
-                )
-            except TypeError:
-                res = adapter.send_message(
-                    session_id=session_id,
-                    text=text,
-                    title=title,
-                    force_clear=force_clear,
-                    attachments=attachments or None,
-                )
+            res = self._deliver(
+                {
+                    "tool": tool,
+                    "session_id": session_id,
+                    "text": text,
+                    "title": title,
+                    "force_clear": force_clear,
+                    "attachments": attachments,
+                    "client_id": client_id or secrets.token_hex(12),
+                },
+                auto_mentions=bool(body.get("auto_mentions")),
+            )
         finally:
             with self._queue_lock:
                 self._inflight_sends.discard(k)
@@ -1077,6 +1228,8 @@ class HubService:
             self.invalidate_sessions(tool)
             if interrupted:
                 res["interrupted"] = True
+        elif str(res.get("code") or "") in focus.HOLD_REASONS:
+            return enqueue(str(res["code"]))
         return res
 
     def queue_action(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1090,51 +1243,48 @@ class HubService:
         if not queue_id:
             return {"ok": False, "code": "missing_queue_id", "error": "缺少 queue_id"}
 
-        removed: dict[str, Any] | None = None
         with self._queue_lock:
-            for idx, it in enumerate(self._queue):
-                if it["id"] == queue_id and (not tool or it["tool"] == tool) and (not session_id or it["session_id"] == session_id):
-                    removed = self._queue.pop(idx)
-                    break
-        if not removed:
+            item = next(
+                (
+                    it
+                    for it in self._queue
+                    if it["id"] == queue_id and (not tool or it["tool"] == tool) and (not session_id or it["session_id"] == session_id)
+                ),
+                None,
+            )
+            if item and item.get("state") == "sending":
+                return {"ok": False, "code": "sending", "error": "这条正在发出，来不及撤了"}
+            if item and action == "cancel":
+                self._queue = [x for x in self._queue if x is not item]
+                self._save_queue()
+        if not item:
             return {"ok": False, "code": "queue_item_not_found", "error": "该排队消息已发送或已取消"}
 
-        t = removed["tool"]
-        sid = removed["session_id"]
+        t = item["tool"]
+        sid = item["session_id"]
         if action == "cancel":
             qitems = self.list_queued(t, sid)
             return {
                 "ok": True,
                 "action": "cancel",
-                "cancelled_text": removed["text"],
+                "cancelled_text": item["text"],
                 "queued_items": qitems,
                 "queued_count": len(qitems),
             }
 
-        # send_now: interrupt if busy, then deliver immediately; re-queue at head on failure so nothing is lost
-        adapter = self.adapters.get(t)
-        if not adapter:
-            return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{t}"}
-        is_busy = False
-        if hasattr(adapter, "is_busy"):
-            try:
-                is_busy = bool(adapter.is_busy(sid))
-            except Exception:
-                is_busy = False
-        if is_busy:
-            self._stop_and_wait(adapter, sid, title=title or removed.get("title", ""))
-
-        res = adapter.send_message(
-            session_id=sid,
-            text=removed["text"],
-            title=title or removed.get("title", ""),
-            force_clear=bool(removed.get("force_clear")),
-            attachments=removed.get("attachments") or None,
-        )
+        # send_now: interrupt if busy, then deliver immediately; whatever fails, the message stays in the queue
+        adapter = self.adapters[t]
+        want_title = title or item.get("title", "")
+        if item.get("code") == "draft_protected":
+            item["force_clear"] = True  # sends past the draft and puts it back
+        was_busy = self._is_busy(adapter, sid)
+        res: dict[str, Any] | None = self._stop_and_wait(adapter, sid, title=want_title) if was_busy else {"ok": True}
+        if res and res.get("ok"):
+            res = self._send_queued(item, title=want_title)
+        qitems = self.list_queued(t, sid)
+        if res is None:
+            res = {"ok": False, "code": "sending", "error": "这个会话正在发上一条，发完就轮到它"}
         if not res.get("ok"):
-            with self._queue_lock:
-                self._queue.insert(0, removed)
-            qitems = self.list_queued(t, sid)
             return {
                 "ok": False,
                 "code": res.get("code", "send_now_failed"),
@@ -1142,13 +1292,7 @@ class HubService:
                 "queued_items": qitems,
                 "queued_count": len(qitems),
             }
-        self.invalidate_sessions(t)
-        qitems = self.list_queued(t, sid)
-        res["action"] = "send_now"
-        res["interrupted"] = is_busy
-        res["queued_items"] = qitems
-        res["queued_count"] = len(qitems)
-        return res
+        return {**res, "action": "send_now", "interrupted": was_busy, "queued_items": qitems, "queued_count": len(qitems)}
 
     def desktop_action(self, body: dict[str, Any]) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -1174,10 +1318,7 @@ class HubService:
         fn = getattr(adapter, "list_models", None)
         if not callable(fn):
             return {"ok": True, "tool": t, "current_model": "", "models": []}
-        try:
-            return fn(live=live)
-        except TypeError:
-            return fn()
+        return _call(fn, live=live)
 
     def set_mode(self, body: dict[str, Any]) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -1194,6 +1335,10 @@ class HubService:
         return res
 
     def create_session(self, body: dict[str, Any]) -> dict[str, Any]:
+        client_id = str(body.get("client_msg_id") or "").strip()[:80]
+        return self._once(client_id, lambda: self._create_session(body, client_id))
+
+    def _create_session(self, body: dict[str, Any], client_id: str) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
         title = str(body.get("title") or "").strip()
         text = str(body.get("text") or "").strip()
@@ -1208,26 +1353,16 @@ class HubService:
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
-        try:
-            res = adapter.create_session(
-                text=text,
-                title=title,
-                attachments=attachments or None,
-                model=model,
-                mode=mode,
-                auto_mentions=auto_mentions,
-            )
-        except TypeError:
-            try:
-                res = adapter.create_session(
-                    text=text,
-                    title=title,
-                    attachments=attachments or None,
-                    model=model,
-                    mode=mode,
-                )
-            except TypeError:
-                res = adapter.create_session(text=text, title=title, attachments=attachments or None)
+        res = _call(
+            adapter.create_session,
+            text=text,
+            title=title,
+            attachments=attachments or None,
+            model=model,
+            mode=mode,
+            auto_mentions=auto_mentions,
+            client_id=client_id,
+        )
         if res.get("ok"):
             self.invalidate_sessions(tool)
         return res
@@ -1242,12 +1377,11 @@ class HubService:
         stop_fn = getattr(adapter, "stop_session", None)
         if not stop_fn:
             return {"ok": False, "code": "unsupported", "error": f"{tool} 暂不支持远程停止"}
-        try:
-            res = stop_fn(session_id, title=title)
-        except TypeError:
-            res = stop_fn(session_id)
+        res = _call(stop_fn, session_id, title=title)
         if res.get("ok"):
             self.invalidate_sessions(tool)
+        elif res.get("code") in focus.HOLD_REASONS:
+            res = {**res, "error": "电脑锁屏了，停不了" if res["code"] == "screen_locked" else "电脑正在有人操作，过几秒再点一次停止"}
         return res
 
     def watch_check(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1305,7 +1439,8 @@ class HubService:
                 })
                 continue
 
-            res = self.read_session(tool, sid, limit=8)
+            shown = getattr(self.adapters[tool], "read_shown", None)
+            res = shown(sid, limit=8) if callable(shown) else self.read_session(tool, sid, limit=8)
             if not res.get("ok"):
                 results.append({
                     "watch_id": wid, "tool": tool, "session_id": sid, "title": title,
@@ -1450,6 +1585,7 @@ def make_handler(service: HubService):
             if etag:
                 self.send_header("ETag", etag)
             self.send_header("Content-Length", str(len(payload)))
+            self.send_header("X-DailyPilot-Once", "1")  # a repeated client_msg_id is carried out once
             self.send_header("Cache-Control", "no-cache" if etag else "no-store")
             if self.close_connection:
                 self.send_header("Connection", "close")
@@ -1712,9 +1848,10 @@ class HubServer(ThreadingHTTPServer):
                 orig_to = request.gettimeout()
                 request.settimeout(2.0)
                 first = request.recv(1, socket.MSG_PEEK)
-                request.settimeout(orig_to)
                 if first == b"\x16":
+                    request.settimeout(10.0)
                     request = self.ssl_ctx.wrap_socket(request, server_side=True)
+                request.settimeout(orig_to)
             except (ssl.SSLError, OSError):
                 try:
                     self.shutdown_request(request)
@@ -1747,9 +1884,9 @@ def _resolve_bind_host(raw: str | None) -> str:
     return val
 
 
-def create_server(host: str = "0.0.0.0", port: int = HUB_DEFAULT_PORT, token: str | None = None, adapters: dict[str, Any] | None = None, enable_tls: bool = True) -> tuple[HubServer, HubService]:
+def create_server(host: str = "0.0.0.0", port: int = HUB_DEFAULT_PORT, token: str | None = None, adapters: dict[str, Any] | None = None, enable_tls: bool = True, queue_path: Path | None = None) -> tuple[HubServer, HubService]:
     resolved_token = token if token is not None else get_or_create_hub_token()
-    service = HubService(adapters=adapters, token=resolved_token)
+    service = HubService(adapters=adapters, token=resolved_token, queue_path=queue_path)
     server = HubServer((host, int(port)), make_handler(service))
     if enable_tls:
         tls_info = ensure_hub_tls_cert()
@@ -1766,7 +1903,7 @@ def create_server(host: str = "0.0.0.0", port: int = HUB_DEFAULT_PORT, token: st
 def run_server_forever(host: str | None = None, port: int = HUB_DEFAULT_PORT) -> None:
     cfg_bind = str(((load_config().get("pc_remote") or {}).get("hub_bind_host")) or "")
     eff_host = _resolve_bind_host(host if (host and host != "0.0.0.0") else (cfg_bind or host))
-    server, service = create_server(host=eff_host, port=port, enable_tls=True)
+    server, service = create_server(host=eff_host, port=port, enable_tls=True, queue_path=home_dir() / "run" / "hub_queue.json")
     service.start_worker()
     # Warm up AX helper binary on macOS so the first phone request is fast
     if platform.system() == "Darwin" and shutil.which("swiftc"):

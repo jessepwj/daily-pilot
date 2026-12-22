@@ -1,0 +1,463 @@
+"""Never lose, repeat, or misdirect a message sent from the phone."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+
+import pytest
+
+from daily_pilot.hub import ax_bridge, codex_queue, focus
+from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
+from daily_pilot.hub.adapters.claude import ClaudeAdapter
+from daily_pilot.hub.adapters.codex import CodexAdapter
+from daily_pilot.hub.server import HubService
+
+
+class Fake:
+    """Answers each send with the next result in `plan` (the last one repeats)."""
+
+    def __init__(self, *plan, busy=False, stop=None):
+        self.plan = list(plan) or [{"ok": True}]
+        self.busy = busy
+        self.stop = stop or {"ok": True}
+        self.sent: list[str] = []
+        self.stopped: list[str] = []
+        self.gate: threading.Event | None = None
+
+    def list_sessions(self, limit):
+        return []
+
+    def is_busy(self, session_id):
+        return self.busy
+
+    def send_message(self, session_id, text, title="", force_clear=False, attachments=None, client_id=""):
+        if self.gate:
+            self.gate.wait(5)
+        self.sent.append(text)
+        res = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        if isinstance(res, Exception):
+            raise res
+        return dict(res)
+
+    def stop_session(self, session_id, title=""):
+        self.stopped.append(session_id)
+        return dict(self.stop)
+
+
+def msg(text, sid="s1", **kw):
+    return {"tool": "codex", "session_id": sid, "text": text, **kw}
+
+
+def until(cond, wait=6.0):
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.03)
+    return False
+
+
+@pytest.fixture
+def hub(tmp_path):
+    made = []
+
+    def make(fake, **kw):
+        svc = HubService(adapters={"codex": fake}, queue_path=tmp_path / "q.json", **kw)
+        made.append(svc)
+        return svc
+
+    yield make
+    for s in made:
+        s.stop_worker()
+
+
+# ---- not twice
+
+
+def test_repeated_request_sends_once(hub):
+    fake = Fake()
+    svc = hub(fake)
+    a = svc.send_message(msg("你好", client_msg_id="m1"))
+    b = svc.send_message(msg("你好", client_msg_id="m1"))
+    assert a["ok"] and b["ok"] and fake.sent == ["你好"]
+    svc.send_message(msg("你好", client_msg_id="m2"))
+    assert fake.sent == ["你好", "你好"]
+
+
+def test_repeat_while_the_first_is_still_running_waits_for_it(hub):
+    fake = Fake()
+    fake.gate = threading.Event()
+    svc = hub(fake)
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(svc.send_message(msg("一次", client_msg_id="m1")))) for _ in range(2)]
+    [t.start() for t in ts]
+    time.sleep(0.2)
+    fake.gate.set()
+    [t.join(5) for t in ts]
+    assert [r["ok"] for r in out] == [True, True] and fake.sent == ["一次"]
+
+
+def test_a_send_that_certainly_failed_may_be_repeated(hub):
+    fake = Fake({"ok": False, "code": "app_not_running"}, {"ok": True})
+    svc = hub(fake)
+    assert not svc.send_message(msg("a", client_msg_id="m1"))["ok"]
+    assert svc.send_message(msg("a", client_msg_id="m1"))["ok"]
+
+
+@pytest.mark.parametrize("answer", [{"ok": False, "code": "ax_timeout"}, RuntimeError("boom")])
+def test_a_send_cut_off_half_way_is_never_repeated_by_itself(hub, answer):
+    fake = Fake(answer)
+    svc = hub(fake)
+    assert svc.send_message(msg("a", client_msg_id="m1"))["code"] == "submit_unconfirmed"
+    svc.send_message(msg("a", client_msg_id="m1"))
+    assert fake.sent == ["a"]
+    svc.send_message(msg("b", mode="queue"))
+    svc.start_worker()
+    assert until(lambda: fake.sent == ["a", "b"])
+    time.sleep(2.0)
+    assert fake.sent == ["a", "b"]
+    assert "先看一眼" in svc.list_queued("codex", "s1")[0]["held"]
+
+
+def test_the_conversation_itself_settles_a_lost_answer(hub):
+    fake = Fake({"ok": False, "code": "ax_timeout"})
+    fake.was_delivered = lambda sid, text, cid, since: text in fake.sent
+    svc = hub(fake)
+    assert svc.send_message(msg("到了"))["transport"] == "confirmed_by_record"
+
+
+def test_adapter_type_error_is_not_answered_with_a_second_call(hub):
+    fake = Fake(TypeError("inside the adapter"))
+    assert not hub(fake).send_message(msg("x"))["ok"]
+    assert fake.sent == ["x"]
+
+
+# ---- not lost
+
+
+@pytest.mark.parametrize("code", sorted(focus.HOLD_REASONS))
+def test_message_that_cannot_go_now_is_queued_with_the_reason(hub, code):
+    svc = hub(Fake({"ok": False, "code": code}))
+    res = svc.send_message(msg("等等"))
+    assert res["ok"] and res["queued"] and res["held"] == focus.HOLD_REASONS[code]
+    assert svc.list_queued("codex", "s1")[0]["held"] == focus.HOLD_REASONS[code]
+
+
+def test_queue_survives_a_restart(hub):
+    first = hub(Fake(busy=True))
+    first.send_message(msg("重启前", mode="queue"))
+    fake = Fake()
+    second = hub(fake)
+    second.start_worker()
+    assert until(lambda: fake.sent == ["重启前"] and not second.queued_count("codex", "s1"))
+    assert json.loads(second._queue_path.read_text()) == []
+    assert second._queue_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_restart_in_the_middle_of_a_send_does_not_send_again(hub, tmp_path):
+    svc = hub(Fake(busy=True))
+    svc.send_message(msg("半路", mode="queue"))
+    rows = json.loads((tmp_path / "q.json").read_text())
+    rows[0].update(state="sending", tried_ms=1)
+    (tmp_path / "q.json").write_text(json.dumps(rows))
+
+    unsure = Fake()
+    svc2 = hub(unsure)
+    svc2._load_queue()
+    assert "中断" in svc2.list_queued("codex", "s1")[0]["held"] and not svc2._next_due()
+
+    (tmp_path / "q.json").write_text(json.dumps(rows))
+    arrived = Fake()
+    arrived.was_delivered = lambda *a: True
+    svc3 = hub(arrived)
+    svc3._load_queue()
+    assert svc3.queued_count("codex", "s1") == 0
+
+
+def test_very_old_message_waits_for_a_word(hub, tmp_path):
+    svc = hub(Fake(busy=True))
+    svc.send_message(msg("昨天的", mode="queue"))
+    rows = json.loads((tmp_path / "q.json").read_text())
+    rows[0]["queued_at"] -= 13 * 3600 * 1000
+    (tmp_path / "q.json").write_text(json.dumps(rows))
+    fake = Fake()
+    svc2 = hub(fake)
+    svc2._load_queue()
+    qid = svc2.list_queued("codex", "s1")[0]["id"]
+    assert not svc2._next_due()
+    assert svc2.queue_action({"queue_id": qid, "action": "send_now"})["ok"] and fake.sent == ["昨天的"]
+
+
+def test_order_is_kept_and_a_stuck_message_does_not_block_the_rest(hub):
+    fake = Fake({"ok": False, "code": "session_not_in_app", "error": "不在桌面版里"}, {"ok": True})
+    svc = hub(fake)
+    svc.send_message(msg("一", mode="queue"))
+    assert svc.send_message(msg("二"))["queued"]  # would overtake "一" otherwise
+    svc.start_worker()
+    assert until(lambda: fake.sent == ["一", "二"] and svc.queued_count("codex", "s1") == 1)
+    assert svc.list_queued("codex", "s1")[0]["held"] == "不在桌面版里"
+    assert not svc.send_message(msg("三")).get("queued")
+
+
+def test_failed_send_now_keeps_the_message(hub):
+    svc = hub(Fake({"ok": False, "code": "app_not_running", "error": "没开"}))
+    qid = svc.send_message(msg("别丢", mode="queue"))["queue_id"]
+    res = svc.queue_action({"queue_id": qid, "action": "send_now"})
+    assert not res["ok"] and res["queued_count"] == 1
+
+
+def test_message_on_its_way_cannot_be_taken_back(hub):
+    fake = Fake()
+    fake.gate = threading.Event()
+    svc = hub(fake)
+    qid = svc.send_message(msg("路上", mode="queue"))["queue_id"]
+    svc.start_worker()
+    assert until(lambda: svc.list_queued("codex", "s1") and svc.list_queued("codex", "s1")[0]["sending"])
+    assert svc.queue_action({"queue_id": qid, "action": "cancel"})["code"] == "sending"
+    fake.gate.set()
+    assert until(lambda: not svc.queued_count("codex", "s1"))
+    assert fake.sent == ["路上"]
+
+
+# ---- interrupting
+
+
+def test_interrupt_does_not_send_into_a_turn_that_keeps_running(hub, monkeypatch):
+    monkeypatch.setattr(HubService, "_wait_until_idle", lambda self, a, s, max_wait_s=0: False)
+    fake = Fake(busy=True)
+    res = hub(fake).send_message(msg("打断", mode="interrupt"))
+    assert res["code"] == "still_running" and fake.sent == []
+
+
+def test_interrupt_while_the_screen_is_taken_waits_in_the_queue(hub):
+    fake = Fake(busy=True, stop={"ok": False, "code": "user_active"})
+    svc = hub(fake)
+    res = svc.send_message(msg("打断", mode="interrupt"))
+    assert res["ok"] and res["queued"] and fake.sent == [] and svc.queued_count("codex", "s1") == 1
+    assert "再点一次" in svc.stop_session({"tool": "codex", "session_id": "s1"})["error"]
+
+
+# ---- right conversation
+
+
+def test_claude_addresses_the_conversation_by_id(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: seen.update(kw) or {"ok": True})
+    monkeypatch.setattr(ax_bridge, "claude_stop", lambda **kw: seen.update(stop=kw) or {"ok": True})
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    ad._load_registry = lambda: {"cli-1": {"app_session": "local_abc", "title": "Claude 相关"}}
+    assert ad.send_message("cli-1", "hi")["ok"]
+    assert seen["session_id"] == "local_abc"
+    ad.stop_session("cli-1")
+    assert seen["stop"]["session_id"] == "local_abc"
+    # Started in a terminal: there is no window to type into, and guessing by title is how messages went astray.
+    assert ad.send_message("cli-2", "hi")["code"] == "session_not_in_app"
+    assert ad.stop_session("cli-2")["code"] == "session_not_in_app"
+
+
+CFG = {"plannerConfig": {"planModel": "M-GOOD", "declarativeMixinConfig": {"x": 1}, "planExecuteConfig": {}}}
+
+
+def antigravity(monkeypatch, fail=None):
+    ad = AntigravityAdapter()
+    calls = []
+
+    def ls(daemon, method, payload, timeout=6.0):
+        calls.append((method, payload))
+        if fail and method == fail[0]:
+            raise fail[1]
+        if method == "GetCascadeTrajectorySteps":
+            return {"steps": [{"userInput": {"userConfig": CFG, "clientMessageId": "known"}}, {"metadata": {}}]}
+        if method == "GetCascadeModelConfigData":
+            return {"clientModelConfigs": [{"label": "Neon (High)", "modelOrAlias": {"model": "M-NEON"}}]}
+        if method == "StartCascade":
+            return {"cascadeId": "new-1"}
+        return {}
+
+    monkeypatch.setattr(ad, "discover_daemon", lambda: {"pid": 1, "http_port": 9, "csrf_token": "t"})
+    monkeypatch.setattr(ad, "_ls", ls)
+    monkeypatch.setattr(ad, "_read_db_summaries", lambda limit=80: {"old-1": {}})
+    return ad, calls
+
+
+def test_antigravity_keeps_the_model_of_the_conversation(monkeypatch):
+    ad, calls = antigravity(monkeypatch)
+    monkeypatch.setattr(ax_bridge, "run_ax", lambda *a, **k: pytest.fail("no window needed"))
+    assert ad.send_message("cid", "继续", client_id="c1")["ok"]
+    method, payload = calls[-1]
+    assert method == "SendUserCascadeMessage"
+    assert payload["cascadeId"] == "cid" and payload["cascadeConfig"] == CFG and payload["clientMessageId"] == "c1"
+    assert ad.was_delivered("cid", "", "known", 0) and not ad.was_delivered("cid", "", "other", 0)
+
+
+def test_antigravity_new_conversation_uses_the_picked_model(monkeypatch):
+    ad, calls = antigravity(monkeypatch)
+    res = ad.create_session("开始", model="neon high")
+    assert res["ok"] and res["session_id"] == "new-1" and "model_warning" not in res
+    pc = calls[-1][1]["cascadeConfig"]["plannerConfig"]
+    assert pc["planModel"] == "M-NEON" and "planExecuteConfig" not in pc and pc["declarativeMixinConfig"] == {"x": 1}
+    assert "没有" in ad.create_session("开始", model="不存在的模型")["model_warning"]
+
+
+def test_antigravity_lost_answer_is_not_called_a_failure(monkeypatch):
+    ad, _ = antigravity(monkeypatch, fail=("SendUserCascadeMessage", TimeoutError("timed out")))
+    assert ad.send_message("cid", "x")["code"] == "submit_unconfirmed"
+    ad, _ = antigravity(monkeypatch, fail=("SendUserCascadeMessage", urllib.error.HTTPError("u", 500, "no", {}, None)))
+    assert ad.send_message("cid", "x")["code"] == "send_failed"
+
+
+# ---- Codex queue
+
+
+@pytest.fixture
+def codex(tmp_path, monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    ad = CodexAdapter(codex_home=tmp_path)
+    ad.log = []
+    monkeypatch.setattr(ad, "is_busy", lambda sid: False)
+    monkeypatch.setattr(codex_queue, "add", lambda home, sid, text, imgs, cid: ad.log.append(("add", sid, cid)) or "q1")
+    monkeypatch.setattr(codex_queue, "delete", lambda home, sid, qid: ad.log.append(("delete", qid)) or True)
+    monkeypatch.setattr("subprocess.run", lambda args, **kw: ad.log.append(("open", args[-1])))
+    monkeypatch.setattr(ax_bridge, "run_ax", lambda cmd, *a, **k: ad.log.append((cmd,)) or {"ok": True, "frontPid": 7, "minimized": True})
+    monkeypatch.setattr(focus, "wait_for_pause", lambda *a: "")
+    return ad
+
+
+def test_codex_loaded_conversation_is_not_even_woken(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: True)
+    assert codex.send_message("t1", "hi", client_id="c1")["frontmost_unchanged"] is True
+    assert codex.log == [("add", "t1", "c1")]
+
+
+def test_codex_wakes_a_conversation_without_touching_the_screen(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: ("open", "codex://threads/wake/t1") in codex.log)
+    assert codex.send_message("t1", "hi")["frontmost_unchanged"] is True
+    assert [x[0] for x in codex.log] == ["add", "open"]
+
+
+def test_codex_without_the_wake_link_opens_the_window_and_puts_it_back(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: ("open", "codex://threads/t1") in codex.log)
+    assert codex.send_message("t1", "hi")["ok"]
+    assert [x[0] for x in codex.log] == ["add", "open", "screen-save", "open", "screen-restore"]
+
+
+def test_codex_takes_the_message_back_when_somebody_is_typing(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: False)
+    monkeypatch.setattr(focus, "wait_for_pause", lambda *a: "user_active")
+    assert codex.send_message("t1", "hi")["code"] == "user_active"
+    assert [x[0] for x in codex.log] == ["add", "open", "delete"]
+
+
+def test_codex_after_a_stop_types_instead_of_waiting_in_the_paused_queue(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: False)
+    monkeypatch.setattr(codex, "_latest_turn_status", lambda ids: {ids[0]: ("interrupted", "")})
+    monkeypatch.setattr(ax_bridge, "codex_send", lambda **kw: codex.log.append(("type", kw["on_screen"])) or {"ok": True})
+    assert codex.send_message("t1", "hi", title="标题")["ok"]
+    # Taken back first: the same words must not also come out of the queue later.
+    assert [x[0] for x in codex.log] == ["add", "open", "screen-save", "open", "delete", "type", "screen-restore"]
+
+
+def test_codex_new_conversation_keeps_the_users_settings_and_the_picked_model(codex, monkeypatch):
+    monkeypatch.setattr(codex_queue, "wait_taken", lambda *a: True)
+    monkeypatch.setattr(codex_queue, "models", lambda home: [("GPT-6-Luna", "gpt-6-luna")])
+    monkeypatch.setattr(codex, "_last_settings", lambda: ("/work", {"model": "gpt-x", "approvalPolicy": "never"}, "gpt-x"))
+    made = []
+    monkeypatch.setattr(codex_queue, "start_thread", lambda home, name, cwd, settings: made.append((name, cwd, dict(settings))) or "new-1")
+    res = codex.create_session("看看  日志\n然后汇报", model="gpt 6 luna", client_id="c9")
+    assert res["ok"] and res["session_id"] == "new-1" and res["selected_model"] == "gpt-6-luna"
+    assert made == [("看看 日志 然后汇报", "/work", {"model": "gpt-6-luna", "approvalPolicy": "never"})]
+    assert ("add", "new-1", "c9") in codex.log
+
+
+def test_codex_stop_counts_only_when_the_turn_really_ended(codex, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr(ax_bridge, "codex_stop", lambda title="": {"ok": True, "stopped": True})
+    monkeypatch.setattr(codex, "is_busy", lambda sid: True)
+    assert codex.stop_session("t1", title="标题")["code"] == "still_running"
+    monkeypatch.setattr(codex, "is_busy", lambda sid: False)
+    assert codex.stop_session("t1", title="标题")["ok"]
+
+
+def test_codex_does_not_type_a_message_the_queue_may_already_have(codex, monkeypatch):
+    def lost(*a):
+        raise codex_queue.CodexNoAnswer("timeout")
+
+    monkeypatch.setattr(codex_queue, "add", lost)
+    monkeypatch.setattr(ax_bridge, "codex_send", lambda **kw: pytest.fail("would send twice"))
+    assert codex.send_message("t1", "hi")["code"] == "submit_unconfirmed"
+
+
+# ---- the screen
+
+
+def test_screen_is_only_taken_after_the_covered_window_was_not_enough(monkeypatch):
+    calls = []
+
+    def run(cmd, *args, timeout=0):
+        calls.append(args)
+        return {"ok": True} if "--allow-foreground" in args else {"ok": False, "code": "needs_foreground"}
+
+    monkeypatch.setattr(ax_bridge, "run_ax", run)
+    monkeypatch.setattr(focus, "wait_for_pause", lambda *a: "")
+    assert ax_bridge.claude_stop(session_id="local_1")["ok"]
+    assert len(calls) == 2 and "--allow-foreground" not in calls[0]
+    calls.clear()
+    monkeypatch.setattr(focus, "wait_for_pause", lambda *a: "screen_locked")
+    assert ax_bridge.claude_stop(session_id="local_1")["code"] == "screen_locked" and len(calls) == 1
+
+
+def test_wait_for_pause(monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    for answer, want in (
+        ({"ok": True, "locked": True, "idleSeconds": 99}, "screen_locked"),
+        ({"ok": True, "idleSeconds": 10}, ""),
+        ({"ok": False}, ""),
+    ):
+        monkeypatch.setattr(ax_bridge, "presence", lambda a=answer: a)
+        assert focus.wait_for_pause() == want
+    monkeypatch.setattr(ax_bridge, "presence", lambda: {"ok": True, "idleSeconds": 0.0})
+    assert focus.wait_for_pause(1.0) == "user_active"
+
+
+def test_claude_turn_ends_the_moment_it_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda **kw: {"ok": True, "sidebar": []})
+    proj = tmp_path / "p"
+    proj.mkdir()
+    f = proj / "sess-stop.jsonl"
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def row(typ, content=None, **kw):
+        body = {"message": {"role": typ, "content": content, **kw}} if content else kw
+        with f.open("a", encoding="utf-8") as h:
+            h.write(json.dumps({"type": typ, "timestamp": now, **body}, ensure_ascii=False) + "\n")
+
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    row("user", "写长文")
+    row("assistant", [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}], stop_reason="tool_use")
+    assert ad.is_busy("sess-stop")
+    row("user", [{"type": "text", "text": "[Request interrupted by user]"}])
+    res = ad.read_session("sess-stop")
+    assert not ad.is_busy("sess-stop") and res["status"] != "running"
+    assert res["messages"][-1]["markdown"] == "（已停止）"
+    row("user", "再来")
+    assert ad.is_busy("sess-stop") and ad.read_session("sess-stop")["status"] == "running"
+    row("assistant", [{"type": "text", "text": "好"}], stop_reason="end_turn")
+    row("system", subtype="turn_duration")
+    assert not ad.is_busy("sess-stop")
+    row("user", [{"type": "image", "source": {}}, {"type": "text", "text": "什么颜色"}])
+    row("user", [{"type": "text", "text": "[Image: source: /tmp/1.png]"}])
+    users = [m["markdown"] for m in ad.read_session("sess-stop")["messages"] if m["role"] == "user"]
+    assert users[-1] == "[已附图片] 什么颜色"
+
+
+def test_send_now_past_a_draft_asks_the_app_to_put_it_back(hub):
+    fake = Fake({"ok": False, "code": "draft_protected"}, {"ok": True})
+    seen = []
+    real = fake.send_message
+    fake.send_message = lambda session_id, text, force_clear=False, **kw: seen.append(force_clear) or real(session_id, text)
+    svc = hub(fake)
+    qid = svc.send_message(msg("先发"))["queue_id"]
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"] and seen == [False, True]

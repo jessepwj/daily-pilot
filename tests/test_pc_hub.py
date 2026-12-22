@@ -423,10 +423,11 @@ def test_hub_upload_magic_path_traversal_and_image_only_send():
         r_send.read()
         assert fake.sent == ["|atts=1"]
 
-        # Antigravity prompt formatting includes read_file local path hint
-        ag = AntigravityAdapter()
-        formatted = ag._format_attachments_prompt("", ["/tmp/a.jpg"])
-        assert "read_file" in formatted and "/tmp/a.jpg" in formatted
+        # Antigravity gets the picture itself, not a path to read
+        from daily_pilot.hub.server import uploads_dir
+
+        media = AntigravityAdapter()._media([str(uploads_dir() / uploaded_id)])
+        assert media[0]["mimeType"] == "image/png" and media[0]["inlineData"].startswith("iVBOR")
         conn.close()
     finally:
         if uploaded_id:
@@ -654,12 +655,14 @@ def test_hub_bootstrap_prefetch_queue_controls_and_interrupt(monkeypatch):
         assert ri.status == 200 and idata["interrupted"] is True
         assert ag.sent == ["插队消息", "直接打断"]
 
-        # 6. AntigravityAdapter.stop_session calls ax_bridge.antigravity_stop
+        # 6. AntigravityAdapter.stop_session names the conversation, whatever the window shows
         calls = []
-        monkeypatch.setattr(ax_bridge, "antigravity_stop", lambda title="": (calls.append(title), {"ok": True, "stopped": True, "transport": "antigravity_desktop_ax"})[1])
         adapter = AntigravityAdapter()
+        monkeypatch.setattr(adapter, "discover_daemon", lambda: {"pid": 1, "http_port": 9, "csrf_token": "t"})
+        monkeypatch.setattr(adapter, "_ls", lambda d, method, payload, timeout=6.0: calls.append((method, payload)) or {})
+        monkeypatch.setattr(ax_bridge, "antigravity_stop", lambda **kw: calls.append("window"))
         stop_res = adapter.stop_session("cid-1", title="我的反重力会话")
-        assert stop_res["ok"] is True and calls == ["我的反重力会话"]
+        assert stop_res["ok"] is True and calls == [("CancelCascadeInvocation", {"cascadeId": "cid-1"})]
         conn.close()
     finally:
         service.stop_worker()
@@ -966,7 +969,7 @@ def test_gemini_send_aborts_when_session_select_fails(monkeypatch):
     assert calls == ["select:Target Chat"]
 
 
-def test_queue_loop_retries_transient_and_drops_non_retryable(tmp_path: Path):
+def test_queue_loop_retries_transient_and_keeps_what_needs_the_user(tmp_path: Path):
     attempts: dict[str, list[str]] = {"transient": [], "nonretry": []}
 
     class _FlakyAdapter:
@@ -979,7 +982,7 @@ def test_queue_loop_retries_transient_and_drops_non_retryable(tmp_path: Path):
             if session_id == "s1":
                 attempts["transient"].append(text)
                 if len(attempts["transient"]) < 3:
-                    return {"ok": False, "code": "ax_timeout"}
+                    return {"ok": False, "code": "app_not_running"}
                 return {"ok": True}
             attempts["nonretry"].append(text)
             return {"ok": False, "code": "draft_protected"}
@@ -999,7 +1002,8 @@ def test_queue_loop_retries_transient_and_drops_non_retryable(tmp_path: Path):
         assert attempts["transient"] == ["retry me", "retry me", "retry me"]
         assert attempts["nonretry"] == ["do not retry"]
         assert svc.queued_count("codex", "s1") == 0
-        assert svc.queued_count("codex", "s2") == 0
+        held = svc.list_queued("codex", "s2")
+        assert len(held) == 1 and "草稿" in held[0]["held"]
     finally:
         svc.stop_worker()
         server.server_close()
@@ -1410,7 +1414,7 @@ def test_gemini_adapter_defaults_task_mode_and_exposes_mode(monkeypatch):
     monkeypatch.setattr(
         ax_bridge,
         "gemini_send",
-        lambda text, force_clear=False, images=None: (
+        lambda text, title="", force_clear=False, images=None: (
             calls["send"].append(text),
             {"ok": True, "transport": "gemini_desktop_ax"},
         )[1],
@@ -1456,7 +1460,7 @@ def test_gemini_adapter_auto_prepends_task_mentions(monkeypatch):
     monkeypatch.setattr(
         ax_bridge,
         "gemini_send",
-        lambda text, force_clear=False, images=None: (
+        lambda text, title="", force_clear=False, images=None: (
             sent_texts.append(text),
             {"ok": True, "transport": "gemini_desktop_ax"},
         )[1],
@@ -1788,38 +1792,6 @@ def test_antigravity_expands_truncated_thinking_and_system_msg(tmp_path: Path):
     assert len(res["messages"]) == 2
     assert "这是一条很长的手机消息" in res["messages"][0]["markdown"]
     assert len(res["messages"][1]["thinking"]) == len(full_th.strip())
-
-
-def test_antigravity_send_uses_desktop_ax_not_agentapi(monkeypatch):
-    from daily_pilot.hub import ax_bridge
-    from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
-
-    monkeypatch.setattr("platform.system", lambda: "Darwin")
-    ad = AntigravityAdapter()
-    monkeypatch.setattr(ad, "discover_daemon", lambda: {"pid": 1, "http_port": 9999, "csrf_token": "tok"})
-    monkeypatch.setattr(ad, "_resolve_session_title", lambda sid, t="": t or "测试对话")
-
-    captured: dict = {}
-
-    def _fake_send(text="", title="", force_clear=False, images=None, steer=False):
-        captured.update({"text": text, "title": title, "force_clear": force_clear, "images": images, "steer": steer})
-        return {"ok": True, "transport": "antigravity_desktop_ax", "steered": steer, "frontmostUnchanged": True}
-
-    def _forbid_subproc(*a, **kw):
-        raise AssertionError("agentapi subprocess must NOT be called on macOS!")
-
-    monkeypatch.setattr(ax_bridge, "antigravity_send", _fake_send)
-    monkeypatch.setattr("subprocess.run", _forbid_subproc)
-
-    res = ad.send_message("cid-123", "正常用户输入", title="", force_clear=True, attachments=["/tmp/pic.jpg"], steer=True)
-    assert res["ok"] is True and res["transport"] == "antigravity_desktop_ax" and res["steered"] is True
-    assert captured == {
-        "text": "正常用户输入",
-        "title": "测试对话",
-        "force_clear": True,
-        "images": ["/tmp/pic.jpg"],
-        "steer": True,
-    }
 
 
 def test_claude_running_status_survives_api_request_and_sidebar_running(tmp_path: Path, monkeypatch):

@@ -8,11 +8,14 @@ import os
 import platform
 import re
 import sqlite3
+import subprocess
 import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge
+from daily_pilot.hub import ax_bridge, codex_queue
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -192,7 +195,7 @@ class CodexAdapter:
             "installed": installed,
             "running": bool(ax_st.get("running")),
             "can_send": bool(ax_st.get("ok") and ax_st.get("hasComposer")),
-            "send_mode": "desktop_ax",
+            "send_mode": "native",
         }
 
     def _project_map(self, con: sqlite3.Connection) -> dict[str, str]:
@@ -336,7 +339,7 @@ class CodexAdapter:
                     last_preview=preview,
                     updated_ms=int(r["upd_ms"] or 0),
                     can_send=can_send,
-                    send_mode="desktop_ax",
+                    send_mode="native",
                     pinned=bool(r["is_pinned"]),
                 )
             )
@@ -648,7 +651,7 @@ class CodexAdapter:
                 last_preview=clean_preview(messages[-1]["markdown"] if messages else ""),
                 updated_ms=upd_ms,
                 can_send=can_send,
-                send_mode="desktop_ax",
+                send_mode="native",
             ),
             "messages": sliced,
             "status": status,
@@ -661,83 +664,230 @@ class CodexAdapter:
         tm = self._latest_turn_status([session_id])
         return tm.get(session_id, ("", ""))[0] == "inProgress"
 
-    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
-        if not title and self.state_db:
+    def _title_of(self, session_id: str) -> str:
+        if not self.state_db:
+            return ""
+        try:
+            with contextlib.closing(_open_ro(self.state_db)) as con:
+                tr = con.execute("SELECT name, title, first_user_message FROM threads WHERE id=?", (session_id,)).fetchone()
+        except sqlite3.Error:
+            return ""
+        return _clean_codex_title(str(tr["name"] or ""), str(tr["title"] or ""), str(tr["first_user_message"] or "")) if tr else ""
+
+    def send_message(
+        self,
+        session_id: str,
+        text: str,
+        title: str = "",
+        force_clear: bool = False,
+        attachments: list[str] | None = None,
+        client_id: str = "",
+    ) -> dict[str, Any]:
+        client_id = client_id or str(uuid.uuid4())
+        try:
+            qid = codex_queue.add(self.codex_home, session_id, text, attachments, client_id)
+        except codex_queue.CodexNoAnswer as exc:
+            return {"ok": False, "code": "submit_unconfirmed", "error": f"没收到 Codex 的确认，先看一眼对话：{exc}"}
+        except codex_queue.CodexQueueError as exc:
+            if platform.system() != "Darwin":
+                return {"ok": False, "code": "send_failed", "error": f"Codex 没有接收：{exc}"}
+            # An older Codex without the queue: type into the window instead.
+            res = ax_bridge.codex_send(text=text, title=title or self._title_of(session_id), force_clear=force_clear, images=attachments)
+            if not res.get("ok"):
+                res.setdefault("error", "Codex 桌面发送失败")
+            return res
+        done = {"ok": True, "transport": "codex_native", "queued": False, "status": STATUS_RUNNING, "frontmost_unchanged": True}
+        # A running conversation takes it when its turn ends; anything else is woken up, which shows no window.
+        if codex_queue.wait_taken(self.codex_home, qid, 0.6) or self.is_busy(session_id):
+            return done
+        # After a stop the app leaves its queue paused until something is sent from its own text box.
+        paused = self._latest_turn_status([session_id]).get(session_id, ("", ""))[0] == "interrupted"
+        codex_queue.wake(session_id)
+        if codex_queue.wait_taken(self.codex_home, qid, 1.0 if paused else 6.0):
+            return done
+        handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
+        if platform.system() != "Darwin":
+            return handed_over
+        with ax_bridge.screen("com.openai.codex") as scr:
+            if not scr.hold:
+                self._show(session_id)
+                scr.touched = True
+                if codex_queue.wait_taken(self.codex_home, qid, 1.2 if paused else 5.0):
+                    return {**done, "frontmost_unchanged": False}
+            # From here on the message must not be in two places: take it back before typing or holding it.
             try:
-                with contextlib.closing(_open_ro(self.state_db)) as con:
-                    tr = con.execute("SELECT name, title, first_user_message FROM threads WHERE id=?", (session_id,)).fetchone()
-                if tr:
-                    title = _clean_codex_title(str(tr["name"] or ""), str(tr["title"] or ""), str(tr["first_user_message"] or ""))
-            except Exception:
-                pass
-        res = ax_bridge.codex_send(text=text, title=title, force_clear=force_clear, images=attachments)
+                taken_back = codex_queue.delete(self.codex_home, session_id, qid)
+            except codex_queue.CodexQueueError:
+                taken_back = False
+            if not taken_back:
+                return done if codex_queue.wait_taken(self.codex_home, qid, 0.5) else handed_over
+            if scr.hold:
+                return ax_bridge.held(scr.hold)
+            res = ax_bridge.codex_send(
+                text=text, title=self._title_of(session_id) or title, force_clear=force_clear, images=attachments, on_screen=True
+            )
         if res.get("ok"):
-            return {
-                "ok": True,
-                "transport": res.get("transport", "codex_desktop_ax"),
-                "queued": False,
-                "status": STATUS_RUNNING,
-                "switched_session": bool(res.get("switchedSession")),
-                "frontmost_unchanged": res.get("frontmostUnchanged"),
-                "pasted_images": int(res.get("pastedImages") or 0),
-                "paste_method": res.get("pasteMethod", "none"),
-            }
-        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Codex 桌面发送失败"}
+            return {**done, "transport": res.get("transport", "codex_desktop_ax"), "frontmost_unchanged": False}
+        return {**res, "ok": False, "code": res.get("code") or "open_failed", "error": res.get("error") or "Codex 没能打开这个会话"}
+
+    @staticmethod
+    def _show(session_id: str) -> None:
+        subprocess.run(["open", "-g", f"codex://threads/{session_id}"], capture_output=True, timeout=8)
+
+    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
+        del text, since_ms
+        if not client_id or not self.history_db:
+            return False
+        with contextlib.closing(_open_ro(self.history_db)) as con:
+            rows = con.execute(
+                "SELECT item_json FROM thread_items WHERE thread_id=? AND item_type='userMessage' ORDER BY rollout_ordinal DESC LIMIT 12",
+                (session_id,),
+            ).fetchall()
+        return any(client_id in str(r["item_json"] or "") for r in rows)
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
-        del session_id, title
-        return ax_bridge.codex_stop()
+        """Codex has no outside way to stop a turn, so its own stop button is pressed, on this conversation only."""
+        want = title or self._title_of(session_id)
+        res = self._press_stop(session_id, want)
+        if res.get("ok") or res.get("code") not in ("not_displayed", "still_running"):
+            return res
+        with ax_bridge.screen("com.openai.codex") as scr:
+            if scr.hold:
+                return ax_bridge.held(scr.hold)
+            self._show(session_id)
+            scr.touched = True
+            for _ in range(6):
+                time.sleep(0.6)
+                res = self._press_stop(session_id, want)
+                if res.get("ok") or res.get("code") not in ("not_displayed", "not_generating", "still_running"):
+                    break
+        return res
+
+    def _press_stop(self, session_id: str, title: str) -> dict[str, Any]:
+        """The button takes the press even while the page behind it is not ready, so the turn itself has to confirm."""
+        res = ax_bridge.codex_stop(title=title)
+        if not res.get("ok"):
+            return res
+        for _ in range(8):
+            if not self.is_busy(session_id):
+                return res
+            time.sleep(0.2)
+        return {"ok": False, "code": "still_running", "error": "点了停止，但 Codex 还在跑"}
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
-        cur = ""
-        ax_models: list[str] = []
-        if platform.system() == "Darwin":
-            ml = ax_bridge.model_list(self.tool, live=live)
-            if ml.get("ok"):
-                cur = str(ml.get("currentModel") or "").strip()
-                ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
-        seen_keys: set[str] = set()
+        """Names from Codex's own list; the menu on the computer is never opened for this."""
         merged: list[str] = []
-
-        def _norm_k(v: str) -> str:
-            return re.sub(r"[^a-z0-9]+", "", (v or "").lower())
-
-        for m in ([cur] if cur else []) + ax_models:
-            nk = _norm_k(m)
-            if m and nk and nk not in seen_keys:
-                seen_keys.add(nk)
-                merged.append(m)
-        cache_file = self.codex_home / "models_cache.json"
-        if cache_file.is_file():
+        if live:
+            with contextlib.suppress(codex_queue.CodexQueueError):
+                merged = [name for name, _ in codex_queue.models(self.codex_home)]
+        if not merged:
             try:
-                raw = json.loads(cache_file.read_text(encoding="utf-8", errors="replace"))
-                rows = raw.get("models") if isinstance(raw, dict) else raw
-                if isinstance(rows, list):
-                    for item in rows:
-                        if not isinstance(item, dict):
-                            continue
-                        if str(item.get("visibility") or "").strip().lower() == "hide":
-                            continue
-                        slug = str(item.get("display_name") or item.get("slug") or item.get("id") or "").strip()
-                        nk = _norm_k(slug)
-                        if slug and nk and nk not in seen_keys:
-                            seen_keys.add(nk)
-                            merged.append(slug)
-            except Exception:
-                pass
-        return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+                raw = json.loads((self.codex_home / "models_cache.json").read_text(encoding="utf-8", errors="replace"))
+            except (OSError, json.JSONDecodeError):
+                raw = {}
+            for item in (raw.get("models") if isinstance(raw, dict) else raw) or []:
+                if isinstance(item, dict) and str(item.get("visibility") or "").strip().lower() != "hide":
+                    merged.append(str(item.get("display_name") or item.get("slug") or item.get("id") or "").strip())
+        cur = ""
+        if platform.system() == "Darwin":
+            ml = ax_bridge.model_list(self.tool)
+            cur = str(ml.get("currentModel") or "").strip() if ml.get("ok") else ""
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
-        del title, mode
+        def key(v: str) -> str:
+            return re.sub(r"[\W_]+", "", v.lower())
+
+        seen: set[str] = set()
+        out = []
+        for m in ([cur] if cur else []) + merged:
+            if m and key(m) and key(m) not in seen:
+                seen.add(key(m))
+                out.append(m)
+        return {"ok": True, "tool": self.tool, "current_model": cur, "models": out}
+
+    def _last_settings(self) -> tuple[str, dict[str, Any], str]:
+        """(folder, model and permissions, model id) of the conversation the user started last in the app."""
+        row = None
+        if self.state_db:
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(_open_ro(self.state_db)) as con:
+                row = con.execute(
+                    "SELECT cwd, model, reasoning_effort, approval_mode, sandbox_policy FROM threads "
+                    "WHERE source='vscode' AND thread_source='user' AND COALESCE(model, '') != '' AND archived=0 "
+                    "ORDER BY COALESCE(recency_at_ms, updated_at_ms, 0) DESC LIMIT 1"
+                ).fetchone()
+        if not row:
+            return str(Path.home()), {}, ""
+        out: dict[str, Any] = {"model": str(row["model"])}
+        if row["reasoning_effort"]:
+            out["effort"] = str(row["reasoning_effort"])
+        if '"disabled"' in str(row["sandbox_policy"]) or "danger-full-access" in str(row["sandbox_policy"]):
+            out["sandboxPolicy"] = {"type": "dangerFullAccess"}
+            if row["approval_mode"] in ("never", "on-request", "untrusted"):
+                out["approvalPolicy"] = str(row["approval_mode"])
+        cwd = str(row["cwd"] or "")
+        return (cwd if Path(cwd).is_dir() else str(Path.home())), out, str(row["model"])
+
+    def create_session(
+        self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "", client_id: str = ""
+    ) -> dict[str, Any]:
+        del mode
+        cwd, settings, picked = self._last_settings()
+        warning = ""
+        try:
+            if model:
+                def key(v: str) -> str:
+                    return re.sub(r"[\W_]+", "", v.lower())
+
+                hit = next((mid for name, mid in codex_queue.models(self.codex_home) if key(model) in (key(name), key(mid))), "")
+                if hit:
+                    settings["model"] = picked = hit
+                else:
+                    warning = f"Codex 没有「{model}」，已用当前模型"
+            name = title.strip() or re.sub(r"\s+", " ", text).strip()[:40] or "图片"
+            tid = codex_queue.start_thread(self.codex_home, name, cwd, settings)
+        except codex_queue.CodexQueueError:
+            return self._create_in_window(text, attachments, model)
+        res = self.send_message(tid, text, title=name, attachments=attachments, client_id=client_id)
+        if not res.get("ok"):
+            return res
+        out = {**res, "session_id": tid, "selected_model": picked}
+        if warning:
+            out["model_warning"] = warning
+        return out
+
+    def _create_in_window(self, text: str, attachments: list[str] | None, model: str) -> dict[str, Any]:
+        """For a Codex whose local service cannot start threads."""
+        if platform.system() != "Darwin":
+            return {"ok": False, "code": "create_failed", "error": "Codex 没能新建会话"}
+        started_ms = int(time.time() * 1000)
         res = ax_bridge.codex_new(text=text, images=attachments, model=model)
-        if res.get("ok"):
-            out: dict[str, Any] = {
-                "ok": True,
-                "session_id": "",
-                "transport": res.get("transport", "codex_desktop_ax"),
-                "selected_model": str(res.get("selectedModel") or ""),
-            }
-            if res.get("modelWarning"):
-                out["model_warning"] = str(res["modelWarning"])
-            return out
-        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Codex 桌面新聊天失败"}
+        if not res.get("ok"):
+            res.setdefault("error", "Codex 桌面新建对话失败")
+            return res
+        out: dict[str, Any] = {
+            "ok": True,
+            "session_id": self._new_thread_since(started_ms, text),
+            "transport": res.get("transport", "codex_desktop_ax"),
+            "selected_model": str(res.get("selectedModel") or ""),
+        }
+        if res.get("modelWarning"):
+            out["model_warning"] = str(res["modelWarning"])
+        return out
+
+    def _new_thread_since(self, started_ms: int, text: str, wait_s: float = 2.0) -> str:
+        """Exact id of the conversation just created, so the phone opens that one and not merely the newest."""
+        head = re.sub(r"\s+", "", text)[:40]
+        deadline = time.monotonic() + wait_s
+        while self.state_db:
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(_open_ro(self.state_db)) as con:
+                rows = con.execute(
+                    "SELECT id, first_user_message FROM threads WHERE COALESCE(recency_at_ms, updated_at_ms, 0) >= ? "
+                    "ORDER BY COALESCE(recency_at_ms, updated_at_ms, 0) DESC LIMIT 6",
+                    (started_ms,),
+                ).fetchall()
+                for r in rows:
+                    if head and head in re.sub(r"\s+", "", str(r["first_user_message"] or "")):
+                        return str(r["id"])
+            if time.monotonic() >= deadline:
+                return ""
+            time.sleep(0.25)
+        return ""

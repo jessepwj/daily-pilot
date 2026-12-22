@@ -259,6 +259,8 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .q-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
 .q-tag{flex:none;font-size:10px;font-weight:800;padding:1.5px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
 .q-tag.desk{background:rgba(217,119,6,.14);color:var(--warn)}
+.q-item.held{flex-wrap:wrap;row-gap:3px}
+.q-why{flex-basis:100%;font-size:11px;line-height:1.35;color:var(--warn)}
 .q-txt{flex:1;min-width:0;font-size:12px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .q-acts{flex:none;display:flex;align-items:center;gap:4px}
 .q-btn{height:24px;padding:0 7px;border-radius:7px;font-size:11px;font-weight:700;background:var(--card2);color:var(--ink);display:inline-flex;align-items:center;justify-content:center}
@@ -722,6 +724,37 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       for (var i = 0; i < ks.length - 40; i++) delete sentThumbsBySeq[ks[i]];
     }
   }
+  // One id per message the user sends. The computer sends an id at most once, so repeating a request whose answer got
+  // lost is safe.
+  function newMsgId() {
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
+  }
+  function lastServerSeq(d) {
+    var n = 0;
+    ((d && d.messages) || []).forEach(function (m) { if (!m._optId && Number(m.seq) > n) n = Number(m.seq); });
+    return n;
+  }
+  // Messages not confirmed yet are kept on disk: closing the app must not make a failed one vanish.
+  function saveUnsent() {
+    var out = {};
+    Object.keys(optimisticByKey).forEach(function (k) {
+      var rows = (optimisticByKey[k] || []).filter(function (o) { return o.markdown && !o.isInterrupt && o.state !== 'sent'; });
+      if (rows.length) out[k] = rows.map(function (o) { return { cid: o.cid, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '' }; });
+    });
+    safeSet('dp_ai_unsent_v1', JSON.stringify(out));
+  }
+  function loadUnsent() {
+    var saved = {};
+    try { saved = JSON.parse(safeGet('dp_ai_unsent_v1', '{}')) || {}; } catch (e) { return; }
+    Object.keys(saved).forEach(function (k) {
+      optimisticByKey[k] = (saved[k] || []).filter(function (o) {
+        return o && o.markdown && Date.now() - (o.ts_ms || 0) < 86400000;
+      }).map(function (o) {
+        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), markdown: o.markdown, images: [], ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
+          state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认', attLocalIds: [] };
+      });
+    });
+  }
   function getOptList(tool, sid) {
     var k = tool + ':' + sid;
     if (!optimisticByKey[k]) optimisticByKey[k] = [];
@@ -733,14 +766,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!list || !list.length || !Array.isArray(serverMsgs)) return;
     var tailUsers = serverMsgs.slice(-10).filter(function (m) { return m.role === 'user'; });
     optimisticByKey[k] = list.filter(function (op) {
-      if (op.state === 'failed') return true;
-      if (Date.now() - (op.ts_ms || 0) > 120000) return false;
+      // "没收到确认" may still have arrived; a definite failure stays until the user deals with it.
+      if (op.state === 'failed' && !op.maybeSent) return true;
+      if (op.state !== 'failed' && Date.now() - (op.ts_ms || 0) > 120000) return false;
       var om = normMatch(op.markdown);
       var matchedU = null;
       if (!om) {
-        if (op.state === 'uploading' || op.state === 'sending') return true;
+        if (op.state !== 'sent') return true;
         for (var j = tailUsers.length - 1; j >= 0; j--) {
           var uj = tailUsers[j];
+          if (Number(uj.seq) <= (op.afterSeq || 0)) break;
           var txt = String(uj.markdown || '');
           if (txt.indexOf('[已附图片]') >= 0 && (!uj.ts_ms || Math.abs((uj.ts_ms || 0) - (op.ts_ms || 0)) < 120000)) {
             matchedU = uj;
@@ -752,6 +787,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       for (var i = tailUsers.length - 1; i >= 0; i--) {
         var u = tailUsers[i];
+        // Only messages newer than the send count: "继续" twice in a row is two messages.
+        if (Number(u.seq) <= (op.afterSeq || 0)) break;
         var um = normMatch(u.markdown);
         if (um && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)) {
           matchedU = u;
@@ -938,6 +975,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       mode: res.mode || s.mode || (s.extra && s.extra.mode) || '',
       status: res.status || s.status || 'idle',
       can_send: res.can_send !== false,
+      send_hint: res.send_hint || '',
       total_messages: res.total_messages || (res.messages ? res.messages.length : 0),
       has_more: typeof res.has_more === 'boolean' ? res.has_more : ((res.total_messages || 0) > (res.messages ? res.messages.length : 0)),
       messages: res.messages || [],
@@ -1345,6 +1383,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       return;
     }
     btn.disabled = false;
+    document.getElementById('chatInput').placeholder = (currentDetail && currentDetail.can_send === false && currentDetail.send_hint) || PLACEHOLDER[activeTool] || '发送消息…';
     if (isRun && !txt && !hasImg) {
       btn.className = 'send-btn stop';
       btn.innerHTML = SVG.stop;
@@ -1371,14 +1410,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     qItems.forEach(function (it) {
       var attTxt = it.attachment_count ? ('[' + it.attachment_count + '图] ') : '';
       var preview = attTxt + (it.text || '（仅图片）');
-      qHtml += '<div class="q-item">'
-        + '<span class="q-tag">排队</span>'
-        + '<span class="q-txt">' + esc(preview) + '</span>'
+      var body = '<span class="q-txt">' + esc(preview) + '</span>';
+      if (it.sending) {
+        qHtml += '<div class="q-item"><span class="q-tag">发送中</span>' + body + '</div>';
+        return;
+      }
+      qHtml += '<div class="q-item' + (it.held ? ' held' : '') + '">'
+        + (it.held ? '<span class="q-tag desk">未发出</span>' : '<span class="q-tag">排队</span>')
+        + body
         + '<div class="q-acts">'
         + '<button type="button" class="q-btn now" data-qact="send_now" data-qid="' + esc(it.id) + '">立即发送</button>'
         + '<button type="button" class="q-btn" data-qact="edit" data-qid="' + esc(it.id) + '">编辑</button>'
         + '<button type="button" class="q-btn del" data-qact="cancel" data-qid="' + esc(it.id) + '" aria-label="取消排队">×</button>'
-        + '</div></div>';
+        + '</div>' + (it.held ? '<div class="q-why">' + esc(it.held) + '</div>' : '') + '</div>';
     });
     dQueued.forEach(function (txt) {
       qHtml += '<div class="q-item"><span class="q-tag desk">桌面队列</span><span class="q-txt">' + esc(txt) + '</span></div>';
@@ -1432,9 +1476,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
 
     if (action === 'edit') {
+      var before = '', after = '';
       if (targetItem) {
         var inp = document.getElementById('chatInput');
+        before = inp.value;
         inp.value = inp.value ? ((targetItem.text || '') + '\n' + inp.value) : (targetItem.text || '');
+        after = inp.value;
         saveDraft();
         autoGrow(inp);
         inp.focus();
@@ -1451,8 +1498,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       });
       if (resEdit && resEdit.ok) {
         if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
-      } else if (resEdit && resEdit.code === 'queue_item_not_found') {
-        toast('该消息刚刚已发出');
+      } else {
+        var inpE = document.getElementById('chatInput');
+        if (currentDetail && currentDetail.id === sid && inpE.value === after) { inpE.value = before; saveDraft(); autoGrow(inpE); syncSendBtn(); }
+        delete pendingRemovedQids[qid];
+        toast(resEdit && resEdit.code === 'queue_item_not_found' ? '该消息刚刚已发出' : ((resEdit && resEdit.error) || '没撤回来，仍在队列里'));
         clearSessionEtags(tool, sid);
         refreshCurrent(true);
       }
@@ -1489,7 +1539,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var optId = 'opt_' + (optSeq++);
       var optObj = null;
       if (targetItem) {
-        optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), state: 'sending', errText: '', isInterrupt: true };
+        optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastServerSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
         getOptList(tool, sid).push(optObj);
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
         clearSessionEtags(tool, sid);
@@ -1525,7 +1575,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           }
         }
         if (targetItem && currentDetail && currentDetail.id === sid) {
-          currentDetail.queued_items.push(targetItem);
+          if (resNow && resNow.queued_items) currentDetail.queued_items = filterPendingRemoved(resNow.queued_items);
+          else currentDetail.queued_items.push(targetItem);
           renderStream(true, false);
         }
         toast((resNow && resNow.error) || '插队失败，已放回队列');
@@ -1736,7 +1787,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var msgs = d.messages || [];
     var last1 = msgs.length ? messageSig(msgs[msgs.length - 1], msgs.length - 1, d.tool, d.status === 'running') : '';
     var last2 = msgs.length > 1 ? messageSig(msgs[msgs.length - 2], msgs.length - 2, d.tool, false) : '';
-    var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length; }).join(',');
+    var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length + (x.sending ? 's' : '') + (x.held || ''); }).join(',');
     var da = (d.desktop_actions || []).map(function (x) { return x.label || ''; }).join(',');
     var dq = (d.desktop_queued || []).length;
     return [d.id, d.status, d.mode, d.model, d.total_messages, msgs.length, last2, last1, qi, da, dq].join('#');
@@ -1803,14 +1854,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       } else if (msg._optState === 'sending') {
         html += '<div class="msg-foot"><span class="opt-status">' + (msg._optErr ? esc(msg._optErr) : '发送中…') + '</span></div>';
       } else if (msg._optState === 'failed') {
-        html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button></div>';
+        html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
       } else {
         html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span><button type="button" data-copy-idx="' + stashCopy(msg.markdown) + '">' + SVG.copy + '<span>复制</span></button></div>';
       }
     } else if (msg.images && msg.images.length > 0) {
       if (msg._optState === 'uploading') html += '<div class="msg-foot"><span class="opt-status">上传图片中…</span></div>';
       else if (msg._optState === 'sending') html += '<div class="msg-foot"><span class="opt-status">发送中…</span></div>';
-      else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">发送失败</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button></div>';
+      else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
       else html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span></div>';
     } else if (role === 'assistant' && !msg.markdown && msg.status !== 'running' && (msg.thinking || msg.thinking_lazy || (msg.steps && msg.steps.length > 0)) && !(m.status === 'running' && mi === (m.messages || []).length - 1)) {
       html += '<div class="msg-foot"><span class="opt-status">本轮模型未返回正文（仅思考/步骤）</span></div>';
@@ -1889,17 +1940,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (target.closest('#btnLoadMore')) { loadEarlier(); return; }
       var rb = target.closest('[data-opt-retry]');
       if (rb) { retryOptimisticMsg(rb.getAttribute('data-opt-retry')); return; }
-      var eb = target.closest('[data-opt-edit]');
+      var eb = target.closest('[data-opt-edit],[data-opt-drop]');
       if (eb) {
         if (!currentDetail) return;
-        var oid = eb.getAttribute('data-opt-edit');
+        var oid = eb.getAttribute('data-opt-edit') || eb.getAttribute('data-opt-drop');
         var list = getOptList(currentDetail.tool, currentDetail.id);
         var hit = list.find(function (x) { return x._optId === oid; });
         if (hit) {
-          var inp = document.getElementById('chatInput');
-          inp.value = inp.value ? (hit.markdown + '\n' + inp.value) : (hit.markdown || '');
-          saveDraft(); autoGrow(inp); inp.focus();
+          if (eb.hasAttribute('data-opt-edit')) {
+            var inp = document.getElementById('chatInput');
+            inp.value = inp.value ? (hit.markdown + '\n' + inp.value) : (hit.markdown || '');
+            saveDraft(); autoGrow(inp); inp.focus();
+          }
           optimisticByKey[currentDetail.tool + ':' + currentDetail.id] = list.filter(function (x) { return x._optId !== oid; });
+          saveUnsent();
           currentDetail.messages = currentDetail.messages.filter(function (x) { return x._optId !== oid; });
           renderStream(true, false);
         }
@@ -2762,6 +2816,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       currentDetail.mode = nextMode;
       currentDetail.status = nextStatus;
       currentDetail.can_send = res.can_send !== false;
+      currentDetail.send_hint = res.send_hint || '';
       currentDetail.total_messages = nextTotal;
       if (!res.incremental && typeof res.has_more === 'boolean') {
         currentDetail.has_more = res.has_more;
@@ -2847,12 +2902,32 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!currentDetail || !optId) return;
     var list = getOptList(currentDetail.tool, currentDetail.id);
     var op = list.find(function (x) { return x._optId === optId; });
-    if (!op) return;
+    if (!op || op.state === 'sending' || op.state === 'uploading') return;
+    op.ts_ms = Date.now();
+    op.maybeSent = false;
+    op.state = 'sending';
+    op.errText = '';
+    if (!op.cid) op.cid = newMsgId();
+    currentDetail.messages = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, currentDetail.messages.filter(function (m) { return !m._optId; }));
+    renderStream(true, false);
     dispatchOptimisticSend(currentDetail.tool, currentDetail.id, currentDetail.title, op, op.attLocalIds || [], getBaselineAssistant(currentDetail));
   }
 
   async function dispatchOptimisticSend(tool, sid, title, optObj, attLocalIds, replyBase) {
     var uploadedIds = [];
+    function here() { return currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
+    function failed(res) {
+      var list = getOptList(tool, sid);
+      optObj.state = 'failed';
+      optObj.errText = (res && res.error) || '发送失败';
+      // The computer looked and could not tell, or the answer got lost on the way.
+      optObj.maybeSent = !!res && (res.code === 'submit_unconfirmed' || res.code === 'write_unconfirmed' || res.code === 'in_progress');
+      // After a definite answer a retry is a new message; after a lost answer it must stay the same one.
+      if (res && res.code === 'submit_unconfirmed') optObj.cid = newMsgId();
+      if (list.indexOf(optObj) < 0) list.push(optObj);
+      saveUnsent();
+    }
+    saveUnsent();
     if (attLocalIds && attLocalIds.length > 0) {
       optObj.state = 'uploading';
       if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) renderStream(true, false);
@@ -2860,9 +2935,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       for (var i = 0; i < upResults.length; i++) {
         var up = upResults[i];
         if (!up || !up.ok || !up.attachment_id) {
-          optObj.state = 'failed';
-          optObj.errText = (up && up.error) || '图片上传失败';
-          if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+          failed({ error: (up && up.error) || '图片上传失败' });
+          if (here()) {
+            currentDetail.status = 'idle';
             currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
             renderStream(true, false);
           }
@@ -2880,14 +2955,33 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       text: optObj.markdown,
       attachment_ids: uploadedIds,
       mode: 'auto',
-      queue_if_busy: false
+      queue_if_busy: false,
+      client_msg_id: optObj.cid
     });
+    if (res && res.ok && res.queued && Array.isArray(res.queued_items)) {
+      // It could not go right now and waits on the computer: show it in the queue bar with the reason.
+      markNetOk();
+      optimisticByKey[tool + ':' + sid] = getOptList(tool, sid).filter(function (x) { return x !== optObj; });
+      saveUnsent();
+      clearSessionEtags(tool, sid);
+      watchReply(tool, sid, title, replyBase);
+      if (here()) {
+        if (res.held) currentDetail.status = 'idle';
+        currentDetail.queued_items = filterPendingRemoved(res.queued_items);
+        currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
+        renderStream(true, false);
+        syncSendBtn();
+        schedulePoll(1500);
+      }
+      return;
+    }
     if (res && res.ok) {
       markNetOk();
       optObj.state = 'sent';
+      saveUnsent();
       clearSessionEtags(tool, sid);
       watchReply(tool, sid, title, replyBase);
-      if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+      if (here()) {
         currentDetail.status = 'running';
         lastEtag = '';
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
@@ -2895,9 +2989,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         schedulePoll(1200);
       }
     } else {
-      optObj.state = 'failed';
-      optObj.errText = (res && res.error) || '发送失败';
-      if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+      failed(res);
+      if (here()) {
         var stillSending = getOptList(tool, sid).some(function (x) { return x.state === 'sending' || x.state === 'uploading'; });
         if (!stillSending && (!currentDetail.queued_items || !currentDetail.queued_items.length)) {
           currentDetail.status = 'idle';
@@ -2985,7 +3078,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
       var qRes = await callHub('POST', '/hub/send', {
         tool: tool, session_id: sid, title: title, text: txt,
-        attachment_ids: uploadedIds, mode: 'queue', queue_if_busy: true
+        attachment_ids: uploadedIds, mode: 'queue', queue_if_busy: true, client_msg_id: newMsgId()
       });
       if (qRes && qRes.ok) {
         markNetOk();
@@ -3075,9 +3168,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     // 0ms optimistic user bubble straight into chat stream
     var optObj = {
       _optId: 'opt_' + (optSeq++),
+      cid: newMsgId(),
       markdown: txt,
       images: previewThumbs,
       ts_ms: Date.now(),
+      afterSeq: lastServerSeq(currentDetail),
       state: attLocalIds.length ? 'uploading' : 'sending',
       errText: '',
       attLocalIds: attLocalIds
@@ -3483,6 +3578,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('btnLdNew').onclick = function () { closeLeft(); openNew(); };
   document.getElementById('btnNewCancel').onclick = function () { closeModal('newModal'); };
   document.getElementById('btnNewCancel2').onclick = function () { closeModal('newModal'); };
+  var newChatId = '', newChatText = '';
   document.getElementById('btnNewSubmit').onclick = async function () {
     var txt = document.getElementById('newPrompt').value.trim();
     if (!txt) { toast('请输入内容'); return; }
@@ -3495,8 +3591,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var chkM = document.getElementById('newAutoMentions');
       payload.auto_mentions = chkM ? !!chkM.checked : true;
     }
+    // Same text again after a lost answer is the same conversation, not a second one.
+    if (!newChatId || newChatText !== txt) { newChatId = newMsgId(); newChatText = txt; }
+    payload.client_msg_id = newChatId;
     var btn = this; btn.disabled = true; btn.textContent = '发送中…';
     var res = await callHub('POST', '/hub/new', payload);
+    if (res && (res.ok || res.code === 'submit_unconfirmed')) newChatId = '';
     btn.disabled = false; btn.textContent = '发送';
     if (res && res.ok) {
       safeSet('dp_ai_new_draft_v1', '');
@@ -3519,6 +3619,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   syncSendBtn();
   loadLocalState();
+  loadUnsent();
   hydrateSnapshot();
   if (HAS && window.DP_PC.consumePendingOpen) {
     try {

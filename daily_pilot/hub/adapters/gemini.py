@@ -161,6 +161,7 @@ class GeminiAdapter:
         after_seq: int = 0,
         from_seq: int = 0,
         before_seq: int = 0,
+        navigate: bool = True,
     ) -> dict[str, Any]:
         if platform.system() != "Darwin":
             return {"ok": False, "error": "Gemini 桌面控制当前仅支持 macOS"}
@@ -178,6 +179,8 @@ class GeminiAdapter:
                 cur_st = ax_bridge.gemini_status(ttl=1.0)
                 cur_title = _strip_gemini_win_title(str(cur_st.get("windowTitle") or ""))
                 if cur_title != session_id:
+                    if not navigate:
+                        return {"ok": False, "code": "not_displayed", "error": "Gemini 没显示这个对话"}
                     sel = ax_bridge.gemini_select(session_id)
                     if not sel.get("ok"):
                         return {"ok": False, "error": sel.get("error") or f"无法切换到「{session_id}」"}
@@ -245,6 +248,10 @@ class GeminiAdapter:
             out.update(meta)
             return out
 
+    def read_shown(self, session_id: str, limit: int = 40) -> dict[str, Any]:
+        """For background checks: Gemini only exposes the open conversation, and a check must not switch it."""
+        return self.read_session(session_id, limit=limit, navigate=False)
+
     def is_busy(self, session_id: str = "active") -> bool:
         del session_id
         if platform.system() != "Darwin":
@@ -309,17 +316,22 @@ class GeminiAdapter:
         auto_mentions: bool = True,
         mode: str = "",
         already_prepended: list[str] | None = None,
+        title: str = "",
     ) -> dict[str, Any]:
         self._invalidate_read_cache()
-        if session_id and session_id != self.SESSION_ID:
+        # "active" means the conversation the phone was looking at, which need not be the one on screen any more.
+        want = session_id if session_id and session_id != self.SESSION_ID else title.strip()
+        if want in ("", "Gemini", "当前对话"):
+            want = ""
+        if want:
             cur_st = ax_bridge.gemini_status(ttl=1.0)
-            if _strip_gemini_win_title(str(cur_st.get("windowTitle") or "")) != session_id:
-                sel = ax_bridge.gemini_select(session_id)
+            if _strip_gemini_win_title(str(cur_st.get("windowTitle") or "")) != want:
+                sel = ax_bridge.gemini_select(want)
                 if not sel.get("ok"):
                     return {
                         "ok": False,
                         "code": sel.get("code", "select_failed"),
-                        "error": sel.get("error") or f"无法切换到「{session_id}」，已中止发送以避免发错会话",
+                        "error": sel.get("error") or f"无法切换到「{want}」，已中止发送以避免发错会话",
                     }
         applied: list[str] = list(already_prepended or [])
         send_text = text
@@ -328,7 +340,7 @@ class GeminiAdapter:
             if not eff_mode and platform.system() == "Darwin":
                 eff_mode = str(ax_bridge.gemini_status(ttl=1.0).get("currentMode") or "").strip().lower()
             send_text, applied = self._apply_task_mentions(text, eff_mode, auto_mentions=True)
-        res = ax_bridge.gemini_send(text=send_text, force_clear=force_clear, images=attachments)
+        res = ax_bridge.gemini_send(text=send_text, title=want, force_clear=force_clear, images=attachments)
         if res.get("ok"):
             out: dict[str, Any] = {
                 "ok": True,
@@ -354,11 +366,11 @@ class GeminiAdapter:
         auto_mentions: bool = False,
         mode: str = "",
     ) -> dict[str, Any]:
-        del title
         with self._lock:
             return self._send_locked(
                 session_id,
                 text,
+                title=title,
                 force_clear=force_clear,
                 attachments=attachments,
                 auto_mentions=auto_mentions,
@@ -366,10 +378,10 @@ class GeminiAdapter:
             )
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
-        del session_id, title
+        want = session_id if session_id and session_id != self.SESSION_ID else title.strip()
         with self._lock:
             self._invalidate_read_cache()
-            return ax_bridge.gemini_stop()
+            return ax_bridge.gemini_stop(title="" if want in ("Gemini", "当前对话") else want)
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
         cur = ""
@@ -377,10 +389,6 @@ class GeminiAdapter:
         models: list[str] = []
         if platform.system() == "Darwin":
             ml = ax_bridge.model_list(self.tool, live=live)
-            if not live and ml.get("ok") and not (ml.get("models") or []) and not self.is_busy():
-                ml_live = ax_bridge.model_list(self.tool, live=True)
-                if ml_live.get("ok"):
-                    ml = ml_live
             if ml.get("ok"):
                 cur = str(ml.get("currentModel") or "").strip()
                 cur_mode = str(ml.get("currentMode") or "").strip().lower()

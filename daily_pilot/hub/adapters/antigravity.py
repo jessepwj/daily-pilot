@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import copy
 import json
+import mimetypes
 import os
 import platform
 import re
 import sqlite3
-import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +249,7 @@ class AntigravityAdapter:
         self._ann_cache: dict[tuple[str, int], bool] = {}
         self._selected_model_cache: dict[str, str] = {}
         self._session_locks: dict[str, threading.Lock] = {}
+        self._models_cache: tuple[float, list[tuple[str, str]]] = (0.0, [])
 
     def _session_lock(self, session_id: str) -> threading.Lock:
         with self._cache_lock:
@@ -361,10 +365,6 @@ class AntigravityAdapter:
     def brain_dir(self) -> Path:
         return self.base_dir / "brain"
 
-    @property
-    def agentapi_bin(self) -> Path:
-        return self.base_dir / "bin" / "agentapi"
-
     def discover_daemon(self) -> dict[str, Any] | None:
         if not self.daemon_dir.is_dir():
             return None
@@ -387,8 +387,15 @@ class AntigravityAdapter:
                 return {"pid": pid, "http_port": port, "csrf_token": token, "path": str(p)}
         return None
 
-    def _rpc(self, daemon: dict[str, Any], method: str, payload: dict[str, Any], timeout: float = 4.0) -> dict[str, Any]:
-        url = f"http://127.0.0.1:{daemon['http_port']}/product.v1.ConversationService/{method}"
+    def _rpc(
+        self,
+        daemon: dict[str, Any],
+        method: str,
+        payload: dict[str, Any],
+        timeout: float = 4.0,
+        service: str = "product.v1.ConversationService",
+    ) -> dict[str, Any]:
+        url = f"http://127.0.0.1:{daemon['http_port']}/{service}/{method}"
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -400,7 +407,33 @@ class AntigravityAdapter:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8") or "{}")
+
+    def _ls(self, daemon: dict[str, Any], method: str, payload: dict[str, Any], timeout: float = 6.0) -> dict[str, Any]:
+        """The calls the Antigravity window itself makes: addressed by conversation id, no window involved."""
+        return self._rpc(daemon, method, payload, timeout=timeout, service="exa.language_server_pb.LanguageServerService")
+
+    @staticmethod
+    def _rpc_error(exc: Exception) -> str:
+        if isinstance(exc, urllib.error.HTTPError):
+            raw = exc.read().decode("utf-8", errors="ignore")
+            try:
+                return str(json.loads(raw).get("message") or raw)[:200]
+            except (json.JSONDecodeError, AttributeError):
+                return raw[:200] or f"HTTP {exc.code}"
+        return str(exc)[:200]
+
+    @staticmethod
+    def _not_offered(exc: Exception) -> bool:
+        """This Antigravity version has no such local call (as opposed to refusing this particular one)."""
+        if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (404, 405, 415, 501):
+            return False
+        raw = exc.read()
+        exc.read = lambda *_: raw  # type: ignore[method-assign]
+        try:
+            return json.loads(raw).get("code") in (None, "unimplemented")
+        except (json.JSONDecodeError, AttributeError):
+            return True
 
     def detect(self) -> dict[str, Any]:
         daemon = self.discover_daemon()
@@ -409,8 +442,8 @@ class AntigravityAdapter:
             "tool": self.tool,
             "installed": installed,
             "running": daemon is not None,
-            "can_send": bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
-            "send_mode": "desktop_ax" if platform.system() == "Darwin" else "agentapi",
+            "can_send": bool(daemon),
+            "send_mode": "native",
         }
 
     def _read_db_summary_one(self, conversation_id: str) -> dict[str, Any]:
@@ -496,8 +529,8 @@ class AntigravityAdapter:
                         status=status,
                         last_preview=preview,
                         updated_ms=upd,
-                        can_send=bool(daemon) if platform.system() == "Darwin" else bool(self.agentapi_bin.is_file()),
-                        send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
+                        can_send=bool(daemon),
+                        send_mode="native",
                         pinned=bool(ann.get("pinned")),
                     )
             except Exception:
@@ -519,8 +552,8 @@ class AntigravityAdapter:
                 status=status,
                 last_preview=tail_prev or _strip_user_text(str(r.get("preview") or "")),
                 updated_ms=iso_to_ms(r.get("last_modified_time")),
-                can_send=bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
-                send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
+                can_send=bool(daemon),
+                send_mode="native",
             )
 
         items = sorted(merged.values(), key=lambda x: (0 if x["pinned"] else 1, -x["updated_ms"]))
@@ -643,8 +676,8 @@ class AntigravityAdapter:
                     title=title or "未命名对话",
                     project=proj,
                     status=status,
-                    can_send=bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
-                    send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
+                    can_send=bool(daemon),
+                    send_mode="native",
                 ),
                 "messages": [],
                 "total_messages": 0,
@@ -653,7 +686,7 @@ class AntigravityAdapter:
                 "first_seq": 0,
                 "last_seq": 0,
                 "status": status,
-                "can_send": bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file()),
+                "can_send": bool(daemon),
             }
 
         try:
@@ -667,7 +700,7 @@ class AntigravityAdapter:
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
         )
 
-        can_send = bool(daemon) if platform.system() == "Darwin" else bool(daemon and self.agentapi_bin.is_file())
+        can_send = bool(daemon)
         resolved_title = title or "未命名对话"
         desktop_actions: list[dict[str, Any]] = []
         desktop_queued: list[str] = []
@@ -675,8 +708,8 @@ class AntigravityAdapter:
         if platform.system() == "Darwin" and daemon:
             try:
                 ax_st = ax_bridge.antigravity_status(ttl=4.0)
-                active_t = str(ax_st.get("activeTitle") or ax_st.get("windowTitle") or "").strip()
-                if ax_st.get("ok") and self._titles_match(active_t, resolved_title):
+                # A minimized window shows whatever was there when it went down.
+                if ax_st.get("ok") and ax_st.get("activeSession") == session_id and not ax_st.get("minimized"):
                     desktop_actions = list(ax_st.get("desktopActions") or [])
                     desktop_queued = list(ax_st.get("desktopQueued") or [])
                     selected_model = _format_selected_model(str(ax_st.get("selectedModel") or ""))
@@ -704,7 +737,7 @@ class AntigravityAdapter:
                 last_preview=clean_preview(last_preview),
                 updated_ms=messages[-1]["ts_ms"] if messages else iso_to_ms(db_row.get("last_modified_time")),
                 can_send=can_send,
-                send_mode="desktop_ax" if platform.system() == "Darwin" else "agentapi",
+                send_mode="native",
             ),
             "messages": sliced,
             "status": status,
@@ -934,22 +967,6 @@ class AntigravityAdapter:
 
         return view_messages, last_model, last_preview
 
-    @staticmethod
-    def _titles_match(a: str, b: str) -> bool:
-        def _norm(s: str) -> str:
-            return re.sub(r"[\s,，。：:…\.]+", " ", (s or "").strip().lower()).strip()
-
-        na, nb = _norm(a), _norm(b)
-        if not na or not nb:
-            return False
-        if na == nb:
-            return True
-        if len(nb) >= 4 and (na.startswith(nb) or nb.startswith(na)):
-            return True
-        if len(nb) >= 5 and (nb in na or (len(na) >= 5 and na in nb)):
-            return True
-        return False
-
     def _parse_transcript(
         self, session_id: str, tr_path: Path, status: str, fast_tail: bool = False
     ) -> tuple[list[dict[str, Any]], str, str] | None:
@@ -960,13 +977,98 @@ class AntigravityAdapter:
             return None
         return self._read_transcript_incremental(session_id, tr_path, tr_st, status)
 
-    def _format_attachments_prompt(self, text: str, attachments: list[str] | None) -> str:
-        imgs = [str(p) for p in (attachments or []) if p]
-        if not imgs:
-            return text
-        lines = "\n".join(f"- {p}" for p in imgs)
-        body = text.strip() if text and text.strip() else "请查看并分析上面附带的图片。"
-        return f"[手机附带图片，请直接用 read_file 查看以下本地图片文件：\n{lines}]\n\n{body}"
+    def _last_config(self, daemon: dict[str, Any], session_id: str) -> dict[str, Any]:
+        """Settings (model, permissions, planning mode) of the user's latest message in a conversation.
+
+        A message sent without them silently falls back to Antigravity's default model.
+        """
+        total = int(self._read_db_summary_one(session_id).get("step_count") or 0)
+        model = ""
+        offsets = [o for o in (total - 150, total - 1200) if o > 0] + [0]
+        for off in offsets:
+            res = self._ls(daemon, "GetCascadeTrajectorySteps", {"cascadeId": session_id, "stepOffset": off}, timeout=8.0)
+            for step in reversed(res.get("steps") or []):
+                model = model or str((step.get("metadata") or {}).get("generatorModel") or "")
+                ui = step.get("userInput") or {}
+                cfg = ui.get("userConfig") or ui.get("lastUserConfig")
+                if (cfg or {}).get("plannerConfig"):
+                    return copy.deepcopy(cfg)
+        return {"plannerConfig": {"planModel": model}} if model else {}
+
+    def _recent_config(self, daemon: dict[str, Any]) -> dict[str, Any]:
+        """What the user last used anywhere, for a brand-new conversation."""
+        for cid in list(self._read_db_summaries(limit=6)):
+            try:
+                cfg = self._last_config(daemon, cid)
+            except Exception:
+                continue
+            if (cfg.get("plannerConfig") or {}).get("declarativeMixinConfig"):
+                return cfg
+        return {}
+
+    def _model_choices(self, daemon: dict[str, Any]) -> list[tuple[str, str]]:
+        """[(label shown in the app, internal model id)] straight from the app, no menu opened."""
+        now = time.monotonic()
+        with self._cache_lock:
+            if self._models_cache[1] and now - self._models_cache[0] < 300.0:
+                return self._models_cache[1]
+        res = self._ls(daemon, "GetCascadeModelConfigData", {})
+        out = []
+        for m in res.get("clientModelConfigs") or []:
+            label = str(m.get("label") or "").strip()
+            mid = str((m.get("modelOrAlias") or {}).get("model") or "").strip()
+            if label and mid and not m.get("disabled"):
+                out.append((label, mid))
+        with self._cache_lock:
+            self._models_cache = (time.monotonic(), out)
+        return out
+
+    @staticmethod
+    def _config_label(cfg: dict[str, Any], choices: list[tuple[str, str]]) -> str:
+        pc = cfg.get("plannerConfig") or {}
+        label = next((lb for lb, mid in choices if mid == pc.get("planModel")), "")
+        return f"Orchestrator · {label}" if label and pc.get("planExecuteConfig") else label
+
+    def _with_model(self, cfg: dict[str, Any], model: str, choices: list[tuple[str, str]]) -> dict[str, Any] | None:
+        """Copy of cfg using the model the phone picked; None when the app does not offer it."""
+
+        def key(v: str) -> str:
+            return re.sub(r"[\W_]+", "", v.lower())
+
+        if key(model) == key(self._config_label(cfg, choices)):
+            return cfg
+        mid = next((m for lb, m in choices if key(lb) == key(model)), "")
+        if not mid:
+            return None
+        out = copy.deepcopy(cfg)
+        pc = out.setdefault("plannerConfig", {})
+        pc["planModel"] = mid
+        pc.pop("requestedModel", None)
+        pc.pop("planExecuteConfig", None)
+        return out
+
+    @staticmethod
+    def _media(attachments: list[str] | None) -> list[dict[str, str]]:
+        out = []
+        for p in attachments or []:
+            mime = mimetypes.guess_type(p)[0] or "image/jpeg"
+            out.append({"mimeType": mime, "inlineData": base64.b64encode(Path(p).read_bytes()).decode("ascii")})
+        return out
+
+    def _post_message(
+        self, daemon: dict[str, Any], session_id: str, text: str, attachments: list[str] | None, cfg: dict[str, Any], client_id: str
+    ) -> None:
+        payload: dict[str, Any] = {
+            "cascadeId": session_id,
+            "items": [{"text": text}] if text else [],
+            "clientMessageId": client_id or str(uuid.uuid4()),
+        }
+        media = self._media(attachments)
+        if media:
+            payload["media"] = media
+        if cfg:
+            payload["cascadeConfig"] = cfg
+        self._ls(daemon, "SendUserCascadeMessage", payload, timeout=20.0)
 
     def send_message(
         self,
@@ -975,7 +1077,7 @@ class AntigravityAdapter:
         title: str = "",
         force_clear: bool = False,
         attachments: list[str] | None = None,
-        steer: bool = False,
+        client_id: str = "",
     ) -> dict[str, Any]:
         if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id or session_id.startswith("-"):
             return {"ok": False, "code": "invalid_session_id", "error": "无效的会话 ID"}
@@ -984,59 +1086,41 @@ class AntigravityAdapter:
         daemon = self.discover_daemon()
         if not daemon:
             return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行"}
+        try:
+            cfg = self._last_config(daemon, session_id)
+        except Exception as exc:
+            return {"ok": False, "code": "read_failed", "error": f"读取会话设置失败：{self._rpc_error(exc)}"}
+        try:
+            self._post_message(daemon, session_id, text, attachments, cfg, client_id)
+        except urllib.error.HTTPError as exc:
+            if self._not_offered(exc) and platform.system() == "Darwin":
+                return ax_bridge.antigravity_send(
+                    text=text,
+                    title=self._resolve_session_title(session_id, title),
+                    session_id=session_id,
+                    force_clear=force_clear,
+                    images=attachments,
+                )
+            return {"ok": False, "code": "send_failed", "error": f"Antigravity 没有接收：{self._rpc_error(exc)}"}
+        except Exception as exc:
+            # The request left but the answer did not come back: it may have been accepted.
+            return {"ok": False, "code": "submit_unconfirmed", "error": f"没收到 Antigravity 的确认：{self._rpc_error(exc)}"}
+        return {
+            "ok": True,
+            "transport": "antigravity_native",
+            "queued": False,
+            "status": STATUS_RUNNING,
+            "frontmost_unchanged": True,
+        }
 
-        # Primary path on macOS: normal desktop composer input (produces real USER_INPUT bubble + real image paste)
-        if platform.system() == "Darwin":
-            resolved_title = self._resolve_session_title(session_id, title)
-            res = ax_bridge.antigravity_send(
-                text=text,
-                title=resolved_title,
-                force_clear=force_clear,
-                images=attachments,
-                steer=steer,
-            )
-            if res.get("ok"):
-                return {
-                    "ok": True,
-                    "transport": res.get("transport", "antigravity_desktop_ax"),
-                    "queued": False,
-                    "status": STATUS_RUNNING,
-                    "steered": bool(res.get("steered")),
-                    "frontmost_unchanged": res.get("frontmostUnchanged"),
-                }
-            return {
-                "ok": False,
-                "code": res.get("code", "ax_failed"),
-                "error": res.get("error") or "发送到 Antigravity 桌面端失败",
-            }
-
-        text = self._format_attachments_prompt(text, attachments)
-        if not self.agentapi_bin.is_file():
-            return {"ok": False, "code": "agentapi_missing", "error": "未找到 Antigravity agentapi 工具"}
-        env = dict(os.environ)
-        env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{daemon['http_port']}"
-        env["ANTIGRAVITY_CSRF_TOKEN"] = daemon["csrf_token"]
-
-        for cmd in (
-            [str(self.agentapi_bin), "send-message", "--as-user", session_id, text],
-            [str(self.agentapi_bin), "send-message", "--title=来自手机", session_id, text],
-        ):
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=15)
-            except subprocess.TimeoutExpired:
-                return {"ok": False, "code": "timeout", "error": "发送到 Antigravity 超时"}
-            if proc.returncode == 0:
-                return {
-                    "ok": True,
-                    "transport": "antigravity_agentapi_user" if "--as-user" in cmd else "antigravity_agentapi",
-                    "queued": False,
-                    "status": STATUS_RUNNING,
-                }
-            err_txt = (proc.stderr or proc.stdout or "").strip()
-            if "--as-user" in cmd and any(w in err_txt.lower() for w in ("sidecar", "forbidden", "permission", "only available")):
-                continue
-            return {"ok": False, "code": "send_failed", "error": err_txt[:240] or "Antigravity 发送失败"}
-        return {"ok": False, "code": "send_failed", "error": "Antigravity 拒绝接收消息"}
+    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
+        del text, since_ms
+        daemon = self.discover_daemon()
+        if not daemon or not client_id:
+            return False
+        total = int(self._read_db_summary_one(session_id).get("step_count") or 0)
+        res = self._ls(daemon, "GetCascadeTrajectorySteps", {"cascadeId": session_id, "stepOffset": max(0, total - 60)})
+        return any((s.get("userInput") or {}).get("clientMessageId") == client_id for s in res.get("steps") or [])
 
     def _resolve_session_title(self, session_id: str, title: str = "") -> str:
         t = (title or "").strip()
@@ -1071,24 +1155,20 @@ class AntigravityAdapter:
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
         with self._cache_lock:
             self._conv_cache.pop(session_id, None)
-        resolved_title = self._resolve_session_title(session_id, title)
-        res = ax_bridge.antigravity_stop(title=resolved_title)
-        if res.get("ok"):
-            return {
-                "ok": True,
-                "stopped": True,
-                "transport": res.get("transport", "antigravity_desktop_ax"),
-                "frontmost_unchanged": res.get("frontmostUnchanged"),
-            }
-        return {
-            "ok": False,
-            "code": res.get("code", "ax_failed"),
-            "error": res.get("error") or "停止 Antigravity 失败",
-        }
+        daemon = self.discover_daemon()
+        if not daemon:
+            return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行"}
+        try:
+            self._ls(daemon, "CancelCascadeInvocation", {"cascadeId": session_id})
+        except Exception as exc:
+            if self._not_offered(exc) and platform.system() == "Darwin":
+                return ax_bridge.antigravity_stop(title=self._resolve_session_title(session_id, title), session_id=session_id)
+            return {"ok": False, "code": "stop_failed", "error": f"停止失败：{self._rpc_error(exc)}"}
+        return {"ok": True, "stopped": True, "transport": "antigravity_native", "frontmost_unchanged": True}
 
     def desktop_action(self, session_id: str, label: str, title: str = "") -> dict[str, Any]:
-        resolved_title = self._resolve_session_title(session_id, title)
-        res = ax_bridge.antigravity_action(label=label, title=resolved_title)
+        del title
+        res = ax_bridge.antigravity_action(label=label, session_id=session_id)
         if res.get("ok"):
             return {
                 "ok": True,
@@ -1103,89 +1183,61 @@ class AntigravityAdapter:
         }
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
-        cur = ""
-        ax_models: list[str] = []
-        if platform.system() == "Darwin":
-            ml = ax_bridge.model_list(self.tool, live=live)
-            if not live and (not ml.get("ok") or not (ml.get("models") or [])):
-                ml_live = ax_bridge.model_list(self.tool, live=True)
-                if ml_live.get("ok"):
-                    ml = ml_live
-            if ml.get("ok"):
-                cur = str(ml.get("currentModel") or "").strip()
-                ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
-        seen_keys: set[str] = set()
-        merged: list[str] = []
-
-        def _ag_k(v: str) -> str:
-            x = (v or "").lower().replace("中", "medium").replace("高", "high").replace("低", "low")
-            return re.sub(r"[^a-z0-9]+", "", x)
-
-        if ax_models:
-            for m in ax_models:
-                nk = _ag_k(m)
-                if m and nk and nk not in seen_keys:
-                    seen_keys.add(nk)
-                    merged.append(m)
-            if cur:
-                ck = _ag_k(cur)
-                if ck and ck not in seen_keys:
-                    merged.insert(0, cur)
-            return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
-        if cur:
-            seen_keys.add(_ag_k(cur))
-            merged.append(cur)
+        daemon = self.discover_daemon()
+        if not daemon:
+            return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行", "models": []}
+        if live:
+            with self._cache_lock:
+                self._models_cache = (0.0, [])
         try:
-            for tr in sorted(self.brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))[-20:]:
-                try:
-                    for line in tr.read_text(encoding="utf-8", errors="ignore").splitlines():
-                        if '"model"' not in line:
-                            continue
-                        obj = json.loads(line)
-                        mv = str(obj.get("model") or "").strip()
-                        nk = _ag_k(mv)
-                        if mv and nk and nk not in seen_keys:
-                            seen_keys.add(nk)
-                            merged.append(mv)
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+            choices = self._model_choices(daemon)
+        except Exception as exc:
+            return {"ok": False, "code": "read_failed", "error": f"读取模型列表失败：{self._rpc_error(exc)}", "models": []}
+        cur = self._config_label(self._recent_config(daemon), choices)
+        labels = [lb for lb, _ in choices]
+        if cur and cur not in labels:
+            labels.insert(0, cur)
+        return {"ok": True, "tool": self.tool, "current_model": cur, "models": labels}
 
-    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
-        del mode
+    def create_session(
+        self,
+        text: str,
+        title: str = "",
+        attachments: list[str] | None = None,
+        model: str = "",
+        mode: str = "",
+        client_id: str = "",
+    ) -> dict[str, Any]:
+        del title, mode
         daemon = self.discover_daemon()
         if not daemon:
             return {"ok": False, "code": "app_not_running", "error": "Antigravity 桌面端未运行"}
-        text = self._format_attachments_prompt(text, attachments)
-        model_warning = ""
-        selected_model = ""
-        if model and platform.system() == "Darwin":
-            mr = ax_bridge.model_set(self.tool, model)
-            selected_model = str(mr.get("currentModel") or "")
-            if not mr.get("ok"):
-                model_warning = str(mr.get("error") or f"未能切换模型至 {model}")
-        payload: dict[str, Any] = {"prompt": [{"text": text}]}
-        if title:
-            payload["title"] = title
+        warning = ""
+        selected = ""
+        cfg: dict[str, Any] = {}
         try:
-            res = self._rpc(daemon, "CreateConversation", payload, timeout=10.0)
-            conv = res.get("conversation") or {}
-            cid = str(conv.get("id") or "")
-            if cid:
-                out: dict[str, Any] = {
-                    "ok": True,
-                    "session_id": cid,
-                    "transport": "antigravity_conversation_service",
-                    "selected_model": selected_model,
-                }
-                if model_warning:
-                    out["model_warning"] = model_warning
-                return out
-            return {"ok": False, "error": "创建对话未返回会话 ID"}
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="ignore")[:200]
-            return {"ok": False, "error": f"创建对话失败 ({exc.code})：{body}"}
+            cfg = self._recent_config(daemon)
+            choices = self._model_choices(daemon)
+            if model:
+                picked = self._with_model(cfg, model, choices)
+                if picked is None:
+                    warning = f"Antigravity 没有「{model}」，已用当前模型"
+                else:
+                    cfg = picked
+            selected = self._config_label(cfg, choices)
         except Exception as exc:
-            return {"ok": False, "error": f"创建对话失败：{exc}"}
+            warning = f"没能读到模型设置，已用默认模型：{self._rpc_error(exc)}"
+        cid = ""
+        try:
+            cid = str(self._ls(daemon, "StartCascade", {"source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"}).get("cascadeId") or "")
+            if not cid:
+                return {"ok": False, "code": "create_failed", "error": "创建对话未返回会话 ID"}
+            self._post_message(daemon, cid, text, attachments, cfg, client_id)
+        except urllib.error.HTTPError as exc:
+            return {"ok": False, "code": "create_failed", "error": f"创建对话失败：{self._rpc_error(exc)}"}
+        except Exception as exc:
+            return {"ok": False, "code": "submit_unconfirmed", "error": f"没收到 Antigravity 的确认：{self._rpc_error(exc)}"}
+        out: dict[str, Any] = {"ok": True, "session_id": cid, "transport": "antigravity_native", "selected_model": selected}
+        if warning:
+            out["model_warning"] = warning
+        return out

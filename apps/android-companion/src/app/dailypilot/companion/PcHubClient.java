@@ -55,6 +55,7 @@ final class PcHubClient {
     private static volatile long sLastOfflineLogMs = 0L;
     private static volatile boolean sNetCallbackRegistered = false;
     private static final ConcurrentHashMap<Integer, HttpURLConnection> sActiveConns = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> sOnceHosts = ConcurrentHashMap.newKeySet();
     private static final HostnameVerifier ALLOWED_HOST_VERIFIER = (hostname, session) -> isAllowedHostIp(hostname);
 
     private PcHubClient() { }
@@ -325,7 +326,8 @@ final class PcHubClient {
         String httpMethod = (method == null || method.isEmpty()) ? "GET" : method.toUpperCase();
         boolean isWrite = "POST".equals(httpMethod) || "PUT".equals(httpMethod);
         int waitSec = isWrite ? 0 : parseWaitSeconds(path);
-        int readTimeoutMs = isWrite ? 24_000 : Math.max(12_000, waitSec * 1000 + 8_000);
+        // Sending through a window can take a while: the computer may wait until nobody is typing.
+        int readTimeoutMs = isWrite ? 55_000 : Math.max(12_000, waitSec * 1000 + 8_000);
         byte[] bodyBytes = null;
         if (isWrite && bodyJson != null && !bodyJson.isEmpty()) {
             try { bodyBytes = bodyJson.getBytes("UTF-8"); } catch (Throwable ignored) { }
@@ -347,7 +349,9 @@ final class PcHubClient {
             }
         }
 
-        boolean isSafeRetryPost = isWrite && "/hub/watch_check".equals(rawPath);
+        // A message id makes a repeat harmless, but only on a computer that knows about ids.
+        boolean isSafeRetryPost = isWrite && ("/hub/watch_check".equals(rawPath)
+                || (sOnceHosts.contains(host.id) && bodyJson != null && bodyJson.contains("\"client_msg_id\"")));
         String pinHex = normalizePin(host.hubCertSha256);
         String lastErr = "无法连接电脑 AI Hub";
         String resolvedId = host.id;
@@ -387,6 +391,7 @@ final class PcHubClient {
                     if (isWrite) writeStarted = true;
                     int code = conn.getResponseCode();
                     int rtt = (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);
+                    if ("1".equals(conn.getHeaderField("X-DailyPilot-Once"))) sOnceHosts.add(host.id);
                     String respEtag = conn.getHeaderField("ETag");
                     if (code == 304) {
                         PcHosts.recordLastHub(ctx, resolvedId, c.baseUrl, c.linkLabel, rtt);

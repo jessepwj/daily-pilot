@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -14,12 +15,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import home_dir
+from daily_pilot.config import atomic_write_text, home_dir
+from daily_pilot.hub import focus
 
 _SWIFT_SRC = Path(__file__).with_name("macos_ax.swift")
 _COMPILE_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
-_PASTE_LOCK = threading.Lock()
+_PASTE_LOCK = threading.RLock()
 _STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_GEN: dict[str, int] = {}
 _SWR_INFLIGHT: set[str] = set()
@@ -75,6 +77,9 @@ def ensure_binary() -> Path | None:
             raise RuntimeError(f"swiftc compile failed: {(proc.stderr or proc.stdout).strip()[:400]}")
         tmp.chmod(0o755)
         tmp.replace(bin_path)
+        for old in bin_path.parent.glob("dp-ax-ctl-*"):
+            if old != bin_path:
+                old.unlink(missing_ok=True)
         return bin_path
 
 
@@ -131,15 +136,59 @@ def invalidate(key: str | None = None) -> None:
             _STATUS_CACHE.clear()
 
 
+def presence() -> dict[str, Any]:
+    return run_ax("presence", timeout=4.0)
+
+
+def held(code: str) -> dict[str, Any]:
+    """Nothing was sent; the caller keeps the message and tries again later."""
+    return {"ok": False, "code": code, "error": focus.HOLD_REASONS.get(code, "稍后再试")}
+
+
+def _acting(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
+    """Run a command that changes something: covered window first, the front of the screen only if there is no other way."""
+    with _PASTE_LOCK:
+        res = run_ax(cmd, *args, timeout=timeout)
+        if res.get("ok") or res.get("code") != "needs_foreground":
+            return res
+        hold = focus.wait_for_pause()
+        if hold:
+            return held(hold)
+        return run_ax(cmd, *args, "--allow-foreground", timeout=timeout + 8.0)
+
+
+class _Screen:
+    hold = ""
+    touched = False
+
+
+@contextlib.contextmanager
+def screen(bundle_id: str):
+    """Borrow the screen for something only the app itself can do, then put front app and minimized window back."""
+    scr = _Screen()
+    with _PASTE_LOCK:
+        scr.hold = focus.wait_for_pause()
+        before = {} if scr.hold else run_ax("screen-save", "--bundle", bundle_id, timeout=4.0)
+        try:
+            yield scr
+        finally:
+            if scr.touched:
+                args = ["--bundle", bundle_id, "--pid", str(before.get("frontPid") or 0)]
+                if before.get("minimized"):
+                    args.append("--minimize")
+                run_ax("screen-restore", *args, timeout=6.0)
+
+
 def _send_with_text_file(
     cmd: str,
     text: str,
     title: str = "",
+    session_id: str = "",
     force_clear: bool = False,
     images: list[str] | None = None,
     model: str = "",
     timeout: float = 18.0,
-    extra_args: list[str] | None = None,
+    on_screen: bool = False,
 ) -> dict[str, Any]:
     fd, path = tempfile.mkstemp(prefix="dp-hub-msg-", suffix=".txt")
     img_list = [str(p) for p in (images or []) if p]
@@ -147,23 +196,21 @@ def _send_with_text_file(
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text or "")
         args: list[str] = ["--text-file", path]
-        if title:
-            args += ["--title", title]
-        if model:
-            args += ["--model", model]
+        for flag, value in (("--session", session_id), ("--title", title), ("--model", model)):
+            if value:
+                args += [flag, value]
         if force_clear:
             args.append("--force-clear")
-        if extra_args:
-            args += list(extra_args)
         for img_path in img_list:
             args += ["--image-file", img_path]
-        with _PASTE_LOCK:
-            return run_ax(cmd, *args, timeout=max(timeout, 24.0) if img_list else timeout)
+        # Long texts are typed in small pieces when the text box refuses them whole.
+        budget = timeout + len(text or "") / 400.0 + (8.0 if img_list else 0.0)
+        if on_screen:
+            return run_ax(cmd, *args, "--allow-foreground", timeout=budget + 8.0)
+        return _acting(cmd, *args, timeout=budget)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(path)
-        except OSError:
-            pass
 
 
 def list_windows() -> dict[str, Any]:
@@ -174,8 +221,10 @@ def claude_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
     return _cached_swr("claude_status", ttl, stale_ttl, lambda: run_ax("claude-status", timeout=8.0))
 
 
-def claude_send(text: str, title: str = "", force_clear: bool = False, images: list[str] | None = None) -> dict[str, Any]:
-    res = _send_with_text_file("claude-send", text, title=title, force_clear=force_clear, images=images)
+def claude_send(
+    text: str, title: str = "", session_id: str = "", force_clear: bool = False, images: list[str] | None = None
+) -> dict[str, Any]:
+    res = _send_with_text_file("claude-send", text, title=title, session_id=session_id, force_clear=force_clear, images=images)
     invalidate("claude_status")
     return res
 
@@ -190,8 +239,11 @@ def codex_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
     return _cached_swr("codex_status", ttl, stale_ttl, lambda: run_ax("codex-status", timeout=8.0))
 
 
-def codex_send(text: str, title: str = "", force_clear: bool = False, images: list[str] | None = None) -> dict[str, Any]:
-    res = _send_with_text_file("codex-send", text, title=title, force_clear=force_clear, images=images)
+def codex_send(
+    text: str, title: str = "", force_clear: bool = False, images: list[str] | None = None, on_screen: bool = False
+) -> dict[str, Any]:
+    """on_screen: the caller already has the screen (see screen())."""
+    res = _send_with_text_file("codex-send", text, title=title, force_clear=force_clear, images=images, on_screen=on_screen)
     invalidate("codex_status")
     return res
 
@@ -210,8 +262,8 @@ def gemini_read() -> dict[str, Any]:
     return run_ax("gemini-read", timeout=10.0)
 
 
-def gemini_send(text: str, force_clear: bool = False, images: list[str] | None = None) -> dict[str, Any]:
-    res = _send_with_text_file("gemini-send", text, force_clear=force_clear, images=images)
+def gemini_send(text: str, title: str = "", force_clear: bool = False, images: list[str] | None = None) -> dict[str, Any]:
+    res = _send_with_text_file("gemini-send", text, title=title, force_clear=force_clear, images=images)
     invalidate("gemini_status")
     return res
 
@@ -233,60 +285,71 @@ def gemini_mode(mode: str) -> dict[str, Any]:
     return res
 
 
+def _saved_models(tool: str, models: list[str] | None = None) -> list[str]:
+    """Names last read from an app's menu, kept on disk so the menu need not be opened again."""
+    path = home_dir() / "cache" / "hub" / "models.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    if models:
+        data[tool] = models
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps(data, ensure_ascii=False))
+    return [str(m) for m in data.get(tool) or []]
+
+
 def model_list(tool: str, live: bool = False, ttl: float = 8.0) -> dict[str, Any]:
+    """Current model plus the names last read from the app's menu. live=True opens that menu once to read it again."""
     t = (tool or "").strip().lower()
     if live:
         with _PASTE_LOCK:
             res = run_ax("model-list", "--tool", t, "--live", timeout=14.0)
-        if res.get("ok"):
-            with _CACHE_LOCK:
-                _STATUS_CACHE[f"model_list_live:{t}"] = (time.monotonic(), res)
-        return res
-    with _CACHE_LOCK:
-        live_hit = _STATUS_CACHE.get(f"model_list_live:{t}")
-    base = _cached(f"model_list:{t}", ttl, lambda: run_ax("model-list", "--tool", t, timeout=8.0))
-    if live_hit and live_hit[1].get("models") and not base.get("models"):
-        merged = dict(base)
-        merged["models"] = live_hit[1]["models"]
-        return merged
-    return base
+        invalidate(f"model_list:{t}")
+    else:
+        res = _cached(f"model_list:{t}", ttl, lambda: run_ax("model-list", "--tool", t, timeout=8.0))
+    names = [str(m) for m in res.get("models") or []] if live else []
+    return {**res, "models": _saved_models(t, names)} if res.get("ok") else res
 
 
 def model_set(tool: str, model: str) -> dict[str, Any]:
     t = (tool or "").strip().lower()
-    with _PASTE_LOCK:
-        res = run_ax("model-set", "--tool", t, "--model", model, timeout=14.0)
+    res = _acting("model-set", "--tool", t, "--model", model, timeout=14.0)
     invalidate(f"{t}_status")
     invalidate(f"model_list:{t}")
     return res
 
 
 def gemini_select(title: str) -> dict[str, Any]:
-    with _PASTE_LOCK:
-        res = run_ax("gemini-select", "--title", title, timeout=10.0)
+    res = _acting("gemini-select", "--title", title, timeout=10.0)
     invalidate("gemini_status")
     return res
 
 
-def claude_stop() -> dict[str, Any]:
-    with _PASTE_LOCK:
-        res = run_ax("claude-stop", timeout=8.0)
-    invalidate("claude_status")
+def _stop(tool: str, title: str = "", session_id: str = "") -> dict[str, Any]:
+    args: list[str] = []
+    for flag, value in (("--session", session_id), ("--title", title)):
+        if value:
+            args += [flag, value]
+    res = _acting(f"{tool}-stop", *args, timeout=10.0)
+    invalidate(f"{tool}_status")
     return res
 
 
-def codex_stop() -> dict[str, Any]:
-    with _PASTE_LOCK:
-        res = run_ax("codex-stop", timeout=8.0)
-    invalidate("codex_status")
-    return res
+def claude_stop(title: str = "", session_id: str = "") -> dict[str, Any]:
+    return _stop("claude", title, session_id)
 
 
-def gemini_stop() -> dict[str, Any]:
-    with _PASTE_LOCK:
-        res = run_ax("gemini-stop", timeout=8.0)
-    invalidate("gemini_status")
-    return res
+def codex_stop(title: str = "") -> dict[str, Any]:
+    return _stop("codex", title)
+
+
+def gemini_stop(title: str = "") -> dict[str, Any]:
+    return _stop("gemini", title)
+
+
+def antigravity_stop(title: str = "", session_id: str = "") -> dict[str, Any]:
+    return _stop("antigravity", title, session_id)
 
 
 def _cached_swr(key: str, ttl: float, stale_ttl: float, fn) -> dict[str, Any]:
@@ -328,38 +391,15 @@ def antigravity_status(ttl: float = 4.0, stale_ttl: float = 18.0) -> dict[str, A
     return _cached_swr("antigravity_status", ttl, stale_ttl, lambda: run_ax("antigravity-status", timeout=8.0))
 
 
-def antigravity_stop(title: str = "") -> dict[str, Any]:
-    args = ["--title", title] if title else []
-    with _PASTE_LOCK:
-        res = run_ax("antigravity-stop", *args, timeout=8.0)
-    invalidate("antigravity_status")
-    return res
-
-
-def antigravity_action(label: str, title: str = "") -> dict[str, Any]:
-    args = ["--label", label]
-    if title:
-        args += ["--title", title]
-    with _PASTE_LOCK:
-        res = run_ax("antigravity-action", *args, timeout=8.0)
+def antigravity_action(label: str, session_id: str = "") -> dict[str, Any]:
+    res = _acting("antigravity-action", "--label", label, "--session", session_id, timeout=8.0)
     invalidate("antigravity_status")
     return res
 
 
 def antigravity_send(
-    text: str,
-    title: str = "",
-    force_clear: bool = False,
-    images: list[str] | None = None,
-    steer: bool = False,
+    text: str, title: str = "", session_id: str = "", force_clear: bool = False, images: list[str] | None = None
 ) -> dict[str, Any]:
-    res = _send_with_text_file(
-        "antigravity-send",
-        text=text,
-        title=title,
-        force_clear=force_clear,
-        images=images,
-        extra_args=["--steer"] if steer else None,
-    )
+    res = _send_with_text_file("antigravity-send", text, title=title, session_id=session_id, force_clear=force_clear, images=images)
     invalidate("antigravity_status")
     return res

@@ -179,10 +179,22 @@ def _extract_claude_blocks(content: Any) -> tuple[str, list[tuple[str, dict[str,
     return "\n\n".join(texts), steps, thoughts, ask_user
 
 
+_INTERRUPTED = "中断"
+
+
+def _still_running(pending_tool: bool, pending_turn: bool, ended: bool, age_s: float) -> bool:
+    """ended: the record itself says the turn is over, so do not wait for the file to go quiet."""
+    return not ended and ((pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6)
+
+
 def _format_user_content(raw: str) -> tuple[str, str]:
     s = _SYS_TAG_RE.sub("", raw or "").strip()
     if not s:
         return "", ""
+    if s.startswith("[Request interrupted by user"):
+        return "（已停止）", _INTERRUPTED
+    if s.startswith(("[Image: source:", "[Image: original ", "Base directory for this skill:")):
+        return "", ""  # notes the app adds for the model, not something anybody wrote
     m_cross = _CROSS_MSG_RE.search(s)
     if m_cross:
         return m_cross.group(2).strip(), f"来自 {m_cross.group(1)}"
@@ -330,6 +342,7 @@ class ClaudeAdapter:
         pending_ask = False
         pending_tool = False
         pending_turn = False
+        ended = False
         last_ts = mtime_ms
         for line in lines:
             line = line.strip()
@@ -354,8 +367,10 @@ class ClaudeAdapter:
                 elif sub in ("turn_duration", "stop_hook_summary"):
                     pending_turn = False
                     pending_tool = False
+                    ended = sub == "turn_duration"
             elif typ in ("api-request", "api-request-blob", "call-started"):
                 pending_turn = True
+                ended = False
             elif typ == "assistant":
                 msg = obj.get("message") or {}
                 m_name = _valid_model(msg.get("model"))
@@ -384,18 +399,20 @@ class ClaudeAdapter:
                     pending_turn = True
                 else:
                     txt, _, _, _ = _extract_claude_blocks(content)
-                    clean, _ = _format_user_content(txt)
+                    clean, tag = _format_user_content(txt)
                     if clean and not last_preview:
                         last_preview = clean
                     if clean:
-                        pending_turn = True
+                        ended = tag == _INTERRUPTED
+                        pending_turn = not ended
+                        pending_tool = pending_tool and not ended
 
         age_s = max(0.0, time.time() - st.st_mtime)
         if last_err:
             status = STATUS_ERROR
         elif pending_ask:
             status = STATUS_WAITING_USER
-        elif (pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6:
+        elif _still_running(pending_tool, pending_turn, ended, age_s):
             status = STATUS_RUNNING
 
         res_tail = {
@@ -521,16 +538,13 @@ class ClaudeAdapter:
 
         status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail_status)
         ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok"))
+        can_send = bool(ax_st.get("ok")) and bool(r.get("app_session"))
         if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok"):
             sb_hit = _find_sidebar_hit(ax_st.get("sidebar") or [], title)
             if sb_hit and sb_hit.get("running"):
                 status = STATUS_RUNNING
-            elif ax_st.get("generating"):
-                wt = _norm_key(str(ax_st.get("windowTitle") or ""))
-                tk = _norm_key(title)
-                if tk and wt and (tk in wt or wt in tk):
-                    status = STATUS_RUNNING
+            elif ax_st.get("generating") and r.get("app_session") and ax_st.get("activeSession") == r["app_session"]:
+                status = STATUS_RUNNING
         if status == STATUS_RUNNING and messages and messages[-1].get("role") == "assistant" and not str(messages[-1].get("markdown") or "").strip():
             messages[-1] = {**messages[-1], "status": STATUS_RUNNING}
 
@@ -556,7 +570,7 @@ class ClaudeAdapter:
             "messages": sliced,
             "status": status,
             "can_send": can_send,
-            "send_hint": "" if can_send else "请确认 Claude 桌面版已打开",
+            "send_hint": "" if can_send else ("请确认 Claude 桌面版已打开" if r.get("app_session") else "这个会话不是在 Claude 桌面版里开的，只能看"),
             **meta,
         }
 
@@ -630,7 +644,7 @@ class ClaudeAdapter:
                 tail_status = STATUS_ERROR
             elif pending_ask:
                 tail_status = STATUS_WAITING_USER
-            elif (pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6:
+            elif _still_running(pending_tool, pending_turn, bool(state.get("ended")), age_s):
                 tail_status = STATUS_RUNNING
             else:
                 tail_status = STATUS_IDLE
@@ -669,6 +683,7 @@ class ClaudeAdapter:
         pending_ask: bool = state["pending_ask"]
         pending_tool: bool = state["pending_tool"]
         pending_turn: bool = bool(state.get("pending_turn"))
+        ended: bool = bool(state.get("ended"))
         last_ts: int = state["last_ts"]
 
         for line in text.splitlines():
@@ -694,8 +709,10 @@ class ClaudeAdapter:
                 elif sub in ("turn_duration", "stop_hook_summary"):
                     pending_turn = False
                     pending_tool = False
+                    ended = sub == "turn_duration"
             elif typ in ("api-request", "api-request-blob", "call-started"):
                 pending_turn = True
+                ended = False
             elif typ == "attachment":
                 att = obj.get("attachment") or {}
                 if att.get("type") == "queued_command":
@@ -728,10 +745,15 @@ class ClaudeAdapter:
                         continue
                 raw_u, _, _, _ = _extract_claude_blocks(content)
                 clean_u, tag_u = _format_user_content(raw_u)
+                if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content):
+                    clean_u = f"[已附图片] {clean_u}".strip()
                 if not clean_u:
                     continue
                 last_err = ""
-                pending_turn = True
+                ended = tag_u == _INTERRUPTED
+                pending_turn = not ended
+                if ended:
+                    pending_tool = pending_ask = False
                 if pending_steps or pending_thinking:
                     seq += 1
                     messages.append(
@@ -812,29 +834,73 @@ class ClaudeAdapter:
         state["pending_ask"] = pending_ask
         state["pending_tool"] = pending_tool
         state["pending_turn"] = pending_turn
+        state["ended"] = ended
         state["last_ts"] = last_ts
 
-    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
+    def _app_session(self, session_id: str) -> tuple[str, str]:
+        """(id the desktop app shows in its page address, title)."""
+        info = self._load_registry().get(session_id) or {}
+        if not info.get("app_session"):
+            self._reg_cache = (0.0, {})
+            info = self._load_registry().get(session_id) or {}
+        title = str(info.get("title") or "")
         if not title:
-            reg = self._load_registry()
-            title = (reg.get(session_id) or {}).get("title") or ""
-            if not title:
-                p = self._find_session_file(session_id)
-                if p:
-                    title = self._tail_summary(p)["title"]
-        res = ax_bridge.claude_send(text=text, title=title, force_clear=force_clear, images=attachments)
-        if res.get("ok"):
-            return {
-                "ok": True,
-                "transport": res.get("transport", "claude_desktop_ax"),
-                "queued": False,
-                "status": STATUS_RUNNING,
-                "switched_session": bool(res.get("switchedSession")),
-                "frontmost_unchanged": res.get("frontmostUnchanged"),
-                "pasted_images": int(res.get("pastedImages") or 0),
-                "paste_method": res.get("pasteMethod", "none"),
-            }
-        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
+            p = self._find_session_file(session_id)
+            title = self._tail_summary(p)["title"] if p else ""
+        return str(info.get("app_session") or ""), title
+
+    def send_message(
+        self,
+        session_id: str,
+        text: str,
+        title: str = "",
+        force_clear: bool = False,
+        attachments: list[str] | None = None,
+        client_id: str = "",
+    ) -> dict[str, Any]:
+        del client_id
+        app_id, known_title = self._app_session(session_id)
+        if not app_id:
+            return {"ok": False, "code": "session_not_in_app", "error": "这个会话不是在 Claude 桌面版里开的，没法从手机发"}
+        started_ms = int(time.time() * 1000)
+        res = ax_bridge.claude_send(
+            text=text, title=known_title or title, session_id=app_id, force_clear=force_clear, images=attachments
+        )
+        if not res.get("ok"):
+            # The window could not tell; the conversation's own record can.
+            if res.get("code") in ("submit_unconfirmed", "ax_timeout") and self._wait_delivered(session_id, text, started_ms):
+                res = {**res, "ok": True}
+            else:
+                return {**res, "ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
+        return {
+            "ok": True,
+            "transport": res.get("transport", "claude_desktop_ax"),
+            "queued": False,
+            "status": STATUS_RUNNING,
+            "switched_session": bool(res.get("switchedSession")),
+            "frontmost_unchanged": res.get("frontmostUnchanged"),
+            "pasted_images": int(res.get("pastedImages") or 0),
+        }
+
+    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
+        del client_id
+        head = re.sub(r"\s+", "", text)[:60]
+        if not head:
+            return False
+        res = self.read_session(session_id, limit=12)
+        return any(
+            m.get("role") == "user" and int(m.get("ts_ms") or 0) >= since_ms - 1500 and head in re.sub(r"\s+", "", str(m.get("markdown") or ""))
+            for m in res.get("messages") or []
+        )
+
+    def _wait_delivered(self, session_id: str, text: str, since_ms: int, wait_s: float = 3.0) -> bool:
+        deadline = time.monotonic() + wait_s
+        while True:
+            if self.was_delivered(session_id, text, "", since_ms):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.3)
 
     def is_busy(self, session_id: str) -> bool:
         p = self._find_session_file(session_id)
@@ -843,25 +909,23 @@ class ClaudeAdapter:
             if tail["status"] == STATUS_RUNNING:
                 return True
             if platform.system() == "Darwin":
-                reg = self._load_registry()
-                title = (reg.get(session_id) or {}).get("title") or tail["title"] or ""
                 ax_st = ax_bridge.claude_status(ttl=1.5)
-                if ax_st.get("ok") and ax_st.get("generating"):
-                    wt = str(ax_st.get("windowTitle") or "")
-                    if title and _norm_key(title) and (_norm_key(title) in _norm_key(wt) or _norm_key(wt) in _norm_key(title)):
-                        return True
+                if ax_st.get("ok") and ax_st.get("generating") and not ax_st.get("minimized"):
+                    return ax_st.get("activeSession") == ((self._load_registry().get(session_id) or {}).get("app_session") or None)
         return False
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
-        del session_id, title
-        return ax_bridge.claude_stop()
+        app_id, known_title = self._app_session(session_id)
+        if not app_id:
+            return {"ok": False, "code": "session_not_in_app", "error": "这个会话不是在 Claude 桌面版里开的，没法从手机停"}
+        return ax_bridge.claude_stop(title=known_title or title, session_id=app_id)
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
         cur = ""
         ax_models: list[str] = []
         if platform.system() == "Darwin":
             ml = ax_bridge.model_list(self.tool, live=live)
-            if not live and (not ml.get("ok") or not (ml.get("models") or [])):
+            if not live and ml.get("ok") and not ml.get("models"):
                 ml_live = ax_bridge.model_list(self.tool, live=True)
                 if ml_live.get("ok"):
                     ml = ml_live
@@ -899,14 +963,27 @@ class ClaudeAdapter:
     def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", mode: str = "") -> dict[str, Any]:
         del title, mode
         res = ax_bridge.claude_new(text=text, images=attachments, model=model)
-        if res.get("ok"):
-            out: dict[str, Any] = {
-                "ok": True,
-                "session_id": "",
-                "transport": res.get("transport", "claude_desktop_ax"),
-                "selected_model": str(res.get("selectedModel") or ""),
-            }
-            if res.get("modelWarning"):
-                out["model_warning"] = str(res["modelWarning"])
-            return out
-        return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面新建对话失败"}
+        if not res.get("ok"):
+            return {"ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面新建对话失败"}
+        out: dict[str, Any] = {
+            "ok": True,
+            "session_id": self._cli_id(str(res.get("sessionId") or "")),
+            "transport": res.get("transport", "claude_desktop_ax"),
+            "selected_model": str(res.get("selectedModel") or ""),
+        }
+        if res.get("modelWarning"):
+            out["model_warning"] = str(res["modelWarning"])
+        return out
+
+    def _cli_id(self, app_id: str, wait_s: float = 2.5) -> str:
+        """The id the phone uses for the conversation the app just created (the app records it a moment later)."""
+        deadline = time.monotonic() + wait_s
+        while app_id:
+            self._reg_cache = (0.0, {})
+            for cid, info in self._load_registry().items():
+                if info.get("app_session") == app_id:
+                    return cid
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.3)
+        return ""
