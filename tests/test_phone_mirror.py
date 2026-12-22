@@ -639,6 +639,8 @@ def test_require_installs_the_pinned_scrcpy_on_the_spot_when_it_is_missing(box, 
 
 
 def test_a_command_that_looks_at_or_moves_the_screen_never_reaches_the_phone_when_the_window_fails(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot.phone import steps
+
     ran: list[Any] = []
     monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")                                   # the hardware is fine, the window does not come up
     monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
@@ -650,13 +652,26 @@ def test_a_command_that_looks_at_or_moves_the_screen_never_reaches_the_phone_whe
         lambda: control.take_screenshot(SERIAL), lambda: control.look_screen(serial=SERIAL), lambda: control.tap_xy(1, 2, serial=SERIAL),
         lambda: control.tap_text("ok", serial=SERIAL), lambda: control.swipe(1, 2, 3, 4, serial=SERIAL),
         lambda: control.press_key("home", serial=SERIAL), lambda: control.open_app("settings", serial=SERIAL),
-        lambda: control.long_press(1, 2, serial=SERIAL),
+        lambda: control.long_press(1, 2, serial=SERIAL), lambda: steps.do_steps([{"click": [1, 2]}], serial=SERIAL),
     ]
     for call in calls:
         mirror.reset()
         with pytest.raises(mirror.MirrorRequired):
             call()
     assert ran == []
+
+
+def test_one_phone_under_two_addresses_needs_one_window(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    import daily_pilot.phone.adb as adb
+
+    monkeypatch.setattr(mirror, "find_scrcpy", lambda s=None: str(box.fake))
+    monkeypatch.setattr(adb, "_registered_serials", lambda: {"100.74.1.2:5555", "192.168.1.8:5555"})
+    first = mirror.ensure_mirror("100.74.1.2:5555", home=box.home, force=True)
+    mirror.reset()
+    second = mirror.ensure_mirror("192.168.1.8:5555", home=box.home, force=True)
+    assert first["status"] == "started" and (second["status"], second["pid"]) == ("running", first["pid"])
+    other = mirror.ensure_mirror("192.168.1.9:5555", home=box.home, force=True)       # somebody else's phone gets its own
+    assert other["status"] == "started" and other["pid"] != first["pid"]
 
 
 def test_nothing_an_ai_can_run_turns_the_mirror_off(box, capsys, monkeypatch: pytest.MonkeyPatch) -> None:

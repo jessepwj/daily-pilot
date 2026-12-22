@@ -904,7 +904,10 @@ def test_antigravity_parses_phone_agentapi_system_messages(tmp_path: Path):
         sys_msg(7, "2026-12-20T15:00:14Z", "system", "MESSAGE_PRIORITY_HIGH", "Background command is still running after 30s: ls"),
         sys_msg(8, "2026-12-20T15:00:15Z", "system", "MESSAGE_PRIORITY_HIGH", "Task id \"x\" finished"),
         sys_msg(9, "2026-12-20T15:00:16Z", "system", "MESSAGE_PRIORITY_HIGH", "<voice_call_context>hi</voice_call_context>"),
-        sys_msg(10, "2026-12-20T15:00:17Z", "1fff7458-9c3d-4854-ac25-283e107f2936/task-905", "MESSAGE_PRIORITY_HIGH", "【定时巡检】"),
+        sys_msg(10, "2026-12-20T15:00:16Z", "1fff7458-9c3d-4854-ac25-283e107f2936/task-904", "MESSAGE_PRIORITY_HIGH", "Task id \"x/task-904\" finished with result: ok"),
+        # Its own timer, and another conversation: shown, but not as the person's words
+        sys_msg(10, "2026-12-20T15:00:17Z", "1fff7458-9c3d-4854-ac25-283e107f2936/task-905", "MESSAGE_PRIORITY_HIGH", "【定时巡检】 (iteration 3)"),
+        sys_msg(10, "2026-12-20T15:00:18Z", "1fff7458-9c3d-4854-ac25-283e107f2936", "MESSAGE_PRIORITY_HIGH", "复审通过"),
         # Real phone message (plain)
         sys_msg(11, "2026-12-20T15:00:20Z", "system", "MESSAGE_PRIORITY_HIGH", "去快速测试啊我想要玩手机"),
         {"step_index": 12, "type": "PLANNER_RESPONSE", "created_at": "2026-12-20T15:00:25Z", "model": "m1", "content": "好的收到，立刻测完"},
@@ -932,16 +935,20 @@ def test_antigravity_parses_phone_agentapi_system_messages(tmp_path: Path):
     assert model == "m1"
 
     # Expected sequence: user(桌面第一句), assistant(steps+thinking settled), user(手机消息), assistant(reply), user([已附图片] 帮我看图), user(full long msg)
-    assert [(m["role"], m["markdown"]) for m in msgs] == [
-        ("user", "桌面第一句"),
-        ("assistant", ""),
-        ("user", "去快速测试啊我想要玩手机"),
-        ("assistant", "好的收到，立刻测完"),
-        ("user", "[已附图片] 帮我看图"),
-        ("user", long_phone_body),
+    assert [(m["role"], m["markdown"], m["tag"]) for m in msgs] == [
+        ("user", "桌面第一句", ""),
+        ("assistant", "", ""),
+        ("user", "【定时巡检】", "定时"),
+        ("user", "复审通过", "跨会话消息"),
+        ("user", "去快速测试啊我想要玩手机", ""),
+        ("assistant", "好的收到，立刻测完", ""),
+        ("user", "[已附图片] 帮我看图", ""),
+        ("user", long_phone_body, ""),
     ]
     assert len(msgs[1]["steps"]) == 1 and msgs[1]["thinking"] == "先看下"
-    assert "/tmp/daily-pilot-uploads" not in msgs[4]["markdown"]
+    assert "/tmp/daily-pilot-uploads" not in msgs[6]["markdown"]
+    # An answer without a further step is where it stopped.
+    assert [bool(m.get("end")) for m in msgs] == [False] * 5 + [True, False, False]
 
 
 def test_gemini_send_aborts_when_session_select_fails(monkeypatch):
@@ -1003,7 +1010,7 @@ def test_queue_loop_retries_transient_and_keeps_what_needs_the_user(tmp_path: Pa
         assert attempts["nonretry"] == ["do not retry"]
         assert svc.queued_count("codex", "s1") == 0
         held = svc.list_queued("codex", "s2")
-        assert len(held) == 1 and "草稿" in held[0]["held"]
+        assert len(held) == 1 and "打字" in held[0]["held"]
     finally:
         svc.stop_worker()
         server.server_close()
@@ -1698,6 +1705,7 @@ def test_antigravity_orchestrator_model_from_annotation(tmp_path: Path, monkeypa
 
 def test_gemini_watch_check_normalizes_markdown_baseline_and_claude_sticky_err(tmp_path: Path):
     import http.client
+    from daily_pilot.hub.adapters import claude as claude_module
     from daily_pilot.hub.adapters.claude import ClaudeAdapter
 
     # 1. Gemini markdown baseline_prev > 100 chars must NOT false-alert after 5.5s
@@ -1747,15 +1755,14 @@ def test_gemini_watch_check_normalizes_markdown_baseline_and_claude_sticky_err(t
     ad = ClaudeAdapter()
     state = {
         "messages": [], "pending_steps": [], "pending_thinking": [], "step_by_use_id": {},
-        "seq": 0, "model": "sonnet", "title": "", "last_err": "", "pending_ask": False,
-        "pending_tool": False, "last_ts": 0,
+        "seq": 0, "model": "sonnet", "title": "", "turn": claude_module._new_turn(), "last_ts": 0,
     }
     chunk = "\n".join([
         json.dumps({"type": "system", "subtype": "api_error", "timestamp": "2026-12-21T14:00:00Z"}),
         json.dumps({"type": "user", "timestamp": "2026-12-21T14:01:00Z", "message": {"content": "重试一下"}}),
     ])
     ad._apply_chunk(state, chunk)
-    assert state["last_err"] == ""
+    assert state["turn"]["last_err"] == "" and state["turn"]["pending_turn"]
 
 
 def test_antigravity_expands_truncated_thinking_and_system_msg(tmp_path: Path):

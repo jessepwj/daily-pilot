@@ -71,6 +71,7 @@ final class PcHubClient {
                     @Override public void onAvailable(Network network) {
                         invalidateLocalIps();
                         PcHosts.clearLastHubRouteCache();
+                        AiReplyWatch.askAgain();  // a question kept over the old network is never answered
                     }
                     @Override public void onLost(Network network) {
                         invalidateLocalIps();
@@ -302,7 +303,7 @@ final class PcHubClient {
         int end = rawPath.indexOf('&', start);
         String v = end >= 0 ? rawPath.substring(start, end) : rawPath.substring(start);
         try {
-            return Math.max(0, Math.min(12, Integer.parseInt(v.trim())));
+            return Math.max(0, Math.min(300, Integer.parseInt(v.trim())));
         } catch (Throwable ignored) {
             return 0;
         }
@@ -325,9 +326,9 @@ final class PcHubClient {
 
         String httpMethod = (method == null || method.isEmpty()) ? "GET" : method.toUpperCase();
         boolean isWrite = "POST".equals(httpMethod) || "PUT".equals(httpMethod);
-        int waitSec = isWrite ? 0 : parseWaitSeconds(path);
+        int waitSec = parseWaitSeconds(path);
         // Sending through a window can take a while: the computer may wait until nobody is typing.
-        int readTimeoutMs = isWrite ? 55_000 : Math.max(12_000, waitSec * 1000 + 8_000);
+        int readTimeoutMs = isWrite && waitSec == 0 ? 55_000 : Math.max(12_000, waitSec * 1000 + 8_000);
         byte[] bodyBytes = null;
         if (isWrite && bodyJson != null && !bodyJson.isEmpty()) {
             try { bodyBytes = bodyJson.getBytes("UTF-8"); } catch (Throwable ignored) { }
@@ -350,7 +351,7 @@ final class PcHubClient {
         }
 
         // A message id makes a repeat harmless, but only on a computer that knows about ids.
-        boolean isSafeRetryPost = isWrite && ("/hub/watch_check".equals(rawPath)
+        boolean isSafeRetryPost = isWrite && (rawPath.startsWith("/hub/watch_check")
                 || (sOnceHosts.contains(host.id) && bodyJson != null && bodyJson.contains("\"client_msg_id\"")));
         String pinHex = normalizePin(host.hubCertSha256);
         String lastErr = "无法连接电脑 AI Hub";
@@ -390,7 +391,7 @@ final class PcHubClient {
                     }
                     if (isWrite) writeStarted = true;
                     int code = conn.getResponseCode();
-                    int rtt = (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);
+                    int rtt = waitSec > 0 ? 0 : (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);  // 0: a kept question says nothing about the link
                     if ("1".equals(conn.getHeaderField("X-DailyPilot-Once"))) sOnceHosts.add(host.id);
                     String respEtag = conn.getHeaderField("ETag");
                     if (code == 304) {

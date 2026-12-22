@@ -14,21 +14,29 @@ import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 手机已发 AI 会话的后台完成追踪器（零 idle 耗电）：
- * - 仅当有「手机发出去且尚未完成」的追踪项时才启动轻量轮询（每 3s 调一次 POST /hub/watch_check）；
- * - 全部完成或超时（30 分钟）后立即退出线程，平时 0 请求、0 电量开销；
+ * 手机已发 AI 会话的后台完成追踪器：
+ * - 仅当有「手机发出去且尚未完成」的追踪项时才有线程，平时 0 请求；
+ * - 问一次，电脑等到有结果（或 4 分钟）才答，期间手机可以睡：一小时约 15 次请求，不是每 3 秒一次。所以能一直等到 12 小时；
+ * - 旧版电脑端不会等，仍旧每 3–5 秒问一次，最多 30 分钟；
  * - 若用户此刻正亮屏解锁且盯着同一个会话则静默跳过，否则触发微信式弹窗 + 震动 + 息屏亮屏展示。
  */
 final class AiReplyWatch {
     private static final String FILE_NAME = "ai_watches.json";
-    private static final long EXPIRE_MS = 30L * 60_000L;
+    private static final long EXPIRE_MS = 12L * 3600_000L;
+    private static final long EXPIRE_POLLING_MS = 30L * 60_000L;
+    private static final int WAIT_S = 240;
     private static final Object LOCK = new Object();
     private static final List<JSONObject> WATCHES = new ArrayList<>();
     private static boolean loaded = false;
     private static Thread worker = null;
     private static Context appCtx = null;
+    // Does the computer keep the question until there is an answer? Assumed until it answers at once.
+    private static volatile boolean held = true;
+    private static final AtomicInteger REQ = new AtomicInteger(1 << 30);  // far from the ids the page counts up from 1
+    private static volatile int asking = 0;
 
     private static volatile boolean fgVisible = false;
     private static volatile String fgTool = "";
@@ -132,6 +140,13 @@ final class AiReplyWatch {
             persistLocked(app);
             ensureWorkerLocked();
         }
+        askAgain();
+    }
+
+    /** The list or the network has changed: end the question the computer is keeping, the loop asks a new one. */
+    static void askAgain() {
+        PcHubClient.cancelRequest(asking);
+        synchronized (LOCK) { LOCK.notifyAll(); }
     }
 
     static void untrack(Context ctx, String tool, String sessionId) {
@@ -189,9 +204,10 @@ final class AiReplyWatch {
                     return;
                 }
                 boolean pruned = false;
+                long expireMs = held ? EXPIRE_MS : EXPIRE_POLLING_MS;
                 for (int i = WATCHES.size() - 1; i >= 0; i--) {
                     long sent = WATCHES.get(i).optLong("sent_at_ms", 0L);
-                    if (now - sent >= EXPIRE_MS) {
+                    if (now - sent >= expireMs) {
                         WATCHES.remove(i);
                         pruned = true;
                     } else if (sent < oldestMs) {
@@ -203,8 +219,8 @@ final class AiReplyWatch {
                     worker = null;
                     return;
                 }
-                long baseSleepMs = (now - oldestMs) > 180_000L ? 5000L : 3000L;
-                long sleepMs = failStreak <= 0 ? baseSleepMs : Math.min(60_000L, 5000L * (1L << Math.min(4, failStreak - 1)));
+                long baseSleepMs = held ? 400L : (now - oldestMs) > 180_000L ? 5000L : 3000L;
+                long sleepMs = failStreak <= 0 ? baseSleepMs : failStreak >= 10 ? 300_000L : Math.min(60_000L, 5000L * (1L << Math.min(4, failStreak - 1)));
                 try { LOCK.wait(sleepMs); } catch (InterruptedException interrupted) {
                     worker = null;
                     return;
@@ -214,7 +230,7 @@ final class AiReplyWatch {
                 snap = new ArrayList<>();
                 long checkTime = System.currentTimeMillis();
                 for (JSONObject o : WATCHES) {
-                    if (checkTime - o.optLong("sent_at_ms", 0L) >= EXPIRE_MS) continue;
+                    if (checkTime - o.optLong("sent_at_ms", 0L) >= expireMs) continue;
                     try { snap.add(new JSONObject(o.toString())); } catch (Throwable ignored) { }
                 }
                 if (snap.isEmpty()) continue;
@@ -222,19 +238,19 @@ final class AiReplyWatch {
 
             // Even when the user is viewing the chat, still check silently so finished watches
             // are removed immediately and never pop later as zombie alerts on tab switch/lock.
-            // Brief partial wakelock while checking over Tailscale/5G with screen off
+            // With the screen off: awake while asking and while telling the user, asleep while the computer keeps the question
             PowerManager.WakeLock wl = null;
             try {
                 PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
                 if (pm != null && !pm.isInteractive()) {
                     wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dailypilot:ai_watch_poll");
                     wl.setReferenceCounted(false);
-                    wl.acquire(16000L);
+                    wl.acquire(held ? 5000L : 16000L);
                 }
             } catch (Throwable ignored) { }
 
             try {
-                checkByHost(app, snap);
+                checkByHost(app, snap, wl);
             } finally {
                 if (wl != null) {
                     try { if (wl.isHeld()) wl.release(); } catch (Throwable ignored) { }
@@ -243,7 +259,7 @@ final class AiReplyWatch {
         }
     }
 
-    private static void checkByHost(Context app, List<JSONObject> snap) {
+    private static void checkByHost(Context app, List<JSONObject> snap, PowerManager.WakeLock wl) {
         // Group by host_id (normally 1 host)
         List<String> hostIds = new ArrayList<>();
         for (JSONObject o : snap) {
@@ -251,6 +267,8 @@ final class AiReplyWatch {
             if (!hostIds.contains(hid)) hostIds.add(hid);
         }
         boolean anyOk = false;
+        // One question is out at a time; with two computers neither may keep it long.
+        String path = "/hub/watch_check?wait=" + (hostIds.size() > 1 ? 10 : WAIT_S);
         for (String hid : hostIds) {
             JSONArray items = new JSONArray();
             for (JSONObject o : snap) {
@@ -259,9 +277,14 @@ final class AiReplyWatch {
             if (items.length() == 0) continue;
             JSONObject payload = new JSONObject();
             try { payload.put("items", items); } catch (Throwable ignored) { }
-            JSONObject res = PcHubClient.requestJson(app, hid, "POST", "/hub/watch_check", payload.toString());
+            int id = REQ.incrementAndGet();
+            asking = id;
+            JSONObject res = PcHubClient.requestJson(app, hid, "POST", path, payload.toString(), id);
+            if (wl != null) try { wl.acquire(16000L); } catch (Throwable ignored) { }
+            if (res != null && res.optBoolean("cancelled", false)) { anyOk = true; continue; }
             if (res == null || !res.optBoolean("ok", false)) continue;
             anyOk = true;
+            held = res.optBoolean("held", false);
             JSONArray results = res.optJSONArray("results");
             if (results == null) continue;
 

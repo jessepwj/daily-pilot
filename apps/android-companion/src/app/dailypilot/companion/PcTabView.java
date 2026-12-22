@@ -186,6 +186,7 @@ final class PcTabView {
                 root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 web.loadUrl(PAGE);
             } else {
+                web.onResume();
                 evalJs("window.dpPcVisible&&window.dpPcVisible(true)");
                 if (chrome != null && lastStatusColor != 0) chrome.barColor(lastStatusColor);
             }
@@ -204,7 +205,11 @@ final class PcTabView {
         main.removeCallbacks(pollPeers);
         stopDiscovery();
         evalJs("window.dpPcVisible&&window.dpPcVisible(false)");
+        try { if (web != null) web.onPause(); } catch (Throwable ignored) { }
     }
+
+    /** 选好还没发出去的图片只在内存里，这时不能把页面收掉。 */
+    boolean hasPicked() { return !pickedFiles.isEmpty(); }
 
     void openSession(String tool, String sessionId, String title) {
         String t = tool == null ? "" : tool.trim().toLowerCase();

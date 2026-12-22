@@ -20,8 +20,9 @@ MAX_WAIT_S = 6.0
 HOLD_REASONS = {
     "user_active": "电脑正在有人操作，停手后自动发",
     "screen_locked": "电脑锁屏了，解锁后自动发",
-    "draft_protected": "电脑输入框里有没发的草稿。点「立即发送」先发这条，草稿会放回去",
+    "draft_protected": "电脑上正有人在这个对话里打字，停手后自动发。点「立即发送」现在就发，打了一半的字会放回去",
 }
+RETRY_S = {"user_active": 5.0, "screen_locked": 15.0, "draft_protected": 20.0}
 
 
 def wait_for_pause(max_wait_s: float = MAX_WAIT_S) -> str:

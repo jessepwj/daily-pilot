@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge, codex_queue
+from daily_pilot.hub import ax_bridge, codex_queue, images
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -30,6 +30,8 @@ from daily_pilot.hub.models import (
 
 _HEARTBEAT_RE = re.compile(r"<heartbeat>.*?</heartbeat>", re.S | re.I)
 _XML_TAG_RE = re.compile(r"<[^>]+>")
+
+_APP = "com.openai.codex"
 
 
 def _latest_db(base: Path, pattern: str) -> Path | None:
@@ -299,8 +301,7 @@ class CodexAdapter:
         sdb = self.state_db
         if not sdb:
             return []
-        ax_st = ax_bridge.codex_status(ttl=2.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok"))
+        can_send = ax_bridge.app_ready(_APP)
         rows: list[sqlite3.Row] = []
         proj_map: dict[str, str] = {}
         try:
@@ -378,7 +379,8 @@ class CodexAdapter:
         except json.JSONDecodeError:
             return seq
         if itype == "userMessage":
-            txt, tag = _heartbeat(_clean_codex_user_text(_extract_item_text(obj)))
+            pics = images.refs(obj.get("id"), obj.get("content"))
+            txt, tag = _heartbeat(images.marked(_clean_codex_user_text(_extract_item_text(obj)), obj.get("content")))
             if not txt:
                 return seq
             if pending_steps or pending_thinking:
@@ -397,7 +399,7 @@ class CodexAdapter:
                 pending_steps.clear()
                 pending_thinking.clear()
             seq += 1
-            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag))
+            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag, image_refs=pics))
         elif itype == "agentMessage":
             txt, tag = _heartbeat(_extract_item_text(obj).strip())
             if txt:
@@ -412,6 +414,7 @@ class CodexAdapter:
                         thinking="\n\n".join(pending_thinking),
                         model=model,
                         tag=tag,
+                        end=obj.get("phase") == "final_answer",
                     )
                 )
                 pending_steps.clear()
@@ -423,6 +426,14 @@ class CodexAdapter:
         elif itype in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"):
             pending_steps.extend(_codex_steps_from_item(itype, obj))
         return seq
+
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        hdb = self.history_db
+        if not hdb:
+            return None
+        with contextlib.closing(_open_ro(hdb)) as con:
+            row = con.execute("SELECT item_json FROM thread_items WHERE thread_id=? AND item_id=?", (session_id, message_id)).fetchone()
+        return images.nth(json.loads(row["item_json"] or "{}").get("content"), n) if row else None
 
     def read_session(
         self,
@@ -647,15 +658,19 @@ class CodexAdapter:
             seq += 1
             messages.append(make_message(seq=seq, role="error", markdown=t_err[:600], ts_ms=upd_ms, status=STATUS_ERROR))
 
-        ax_st = ax_bridge.codex_status(ttl=4.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok"))
+        can_send = ax_bridge.app_ready(_APP)
 
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
         )
 
+        try:
+            waiting = codex_queue.pending(self.codex_home, session_id)
+        except (sqlite3.Error, OSError):
+            waiting = []
         return {
             "ok": True,
+            "waiting": [{**w, "id": f"app:{w['id']}", "chars": len(w["text"]), "next": False, "acts": ["cancel"]} for w in waiting],
             "session": make_session(
                 tool=self.tool,
                 session_id=session_id,
@@ -724,7 +739,7 @@ class CodexAdapter:
         handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
         if platform.system() != "Darwin":
             return handed_over
-        with ax_bridge.screen("com.openai.codex") as scr:
+        with ax_bridge.screen(_APP) as scr:
             if not scr.hold:
                 self._show(session_id)
                 scr.touched = True
@@ -745,6 +760,20 @@ class CodexAdapter:
         if res.get("ok"):
             return {**done, "transport": res.get("transport", "codex_desktop_ax"), "frontmost_unchanged": False}
         return {**res, "ok": False, "code": res.get("code") or "open_failed", "error": res.get("error") or "Codex 没能打开这个会话"}
+
+    def waiting_action(self, session_id: str, waiting_id: str, action: str) -> dict[str, Any]:
+        """Take a message out of Codex's own queue."""
+        qid = waiting_id.partition(":")[2]
+        text = next((w["text"] for w in codex_queue.pending(self.codex_home, session_id) if w["id"] == qid), None)
+        if text is None:
+            return {"ok": False, "code": "queue_item_not_found", "error": "这条已经不在 Codex 的排队里了"}
+        if action != "cancel":
+            return {"ok": False, "code": "unsupported", "error": "Codex 排着的消息要等这轮结束"}
+        try:
+            gone = codex_queue.delete(self.codex_home, session_id, qid)
+        except codex_queue.CodexQueueError as exc:
+            return {"ok": False, "code": "send_failed", "error": f"没撤成：{exc}"}
+        return {"ok": True, "cancelled_text": text} if gone else {"ok": False, "code": "queue_item_not_found", "error": "这条刚被 Codex 取走了"}
 
     @staticmethod
     def _show(session_id: str) -> None:
@@ -767,7 +796,7 @@ class CodexAdapter:
         res = self._press_stop(session_id, want)
         if res.get("ok") or res.get("code") not in ("not_displayed", "still_running"):
             return res
-        with ax_bridge.screen("com.openai.codex") as scr:
+        with ax_bridge.screen(_APP) as scr:
             if scr.hold:
                 return ax_bridge.held(scr.hold)
             self._show(session_id)

@@ -106,9 +106,23 @@ def run_ax(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
         err = (proc.stderr or "").strip() or f"exit {proc.returncode}"
         return {"ok": False, "code": "ax_empty", "error": err[:240]}
     try:
-        return json.loads(raw)
+        res = json.loads(raw)
     except json.JSONDecodeError:
         return {"ok": False, "code": "ax_bad_json", "error": raw[:240]}
+    if res.get("draftFile"):
+        res["warning"] = _keep_draft(Path(res.pop("draftFile")))
+    return res
+
+
+def _keep_draft(path: Path) -> str:
+    """Somebody's draft stepped aside for a message and could not go back: keep the text and say where it is."""
+    kept = home_dir() / "run" / "drafts" / path.name
+    try:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(path, kept)
+    except OSError:
+        kept = path
+    return f"电脑输入框里原来的草稿没能放回去，已存成文件：{kept}"
 
 
 def _cached(key: str, ttl: float, fn) -> dict[str, Any]:
@@ -217,8 +231,17 @@ def list_windows() -> dict[str, Any]:
     return run_ax("windows", timeout=6.0)
 
 
-def claude_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("claude_status", ttl, stale_ttl, lambda: run_ax("claude-status", timeout=8.0))
+def app_ready(bundle_id: str) -> bool:
+    """Open, and this Mac lets us work its window. Asks the system, not the app: reading a window keeps the app itself
+    busy for a tenth of a second, which adds up while a phone looks on."""
+    if platform.system() != "Darwin":
+        return False
+    st = _cached_swr("running", 8.0, 60.0, lambda: run_ax("running", timeout=4.0))
+    return bool(st.get("trusted")) and bundle_id in (st.get("apps") or [])
+
+
+def claude_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("claude_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("claude-status", timeout=8.0))
 
 
 def claude_send(
@@ -229,14 +252,27 @@ def claude_send(
     return res
 
 
+def claude_waiting(session_id: str, title: str = "", do: str = "", text: str = "") -> dict[str, Any]:
+    """What is queued for the end of the turn in Claude's own window; do="send" or "remove" acts on the one with this text."""
+    if not do:
+        return _acting("claude-waiting", "--session", session_id, "--title", title, timeout=9.0)
+    with tempfile.NamedTemporaryFile("w", prefix="dp-hub-msg-", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write(text)
+    try:
+        return _acting("claude-waiting", "--session", session_id, "--title", title, "--do", do, "--text-file", f.name, timeout=12.0)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(f.name)
+
+
 def claude_new(text: str, images: list[str] | None = None, model: str = "") -> dict[str, Any]:
     res = _send_with_text_file("claude-new", text, images=images, model=model)
     invalidate("claude_status")
     return res
 
 
-def codex_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("codex_status", ttl, stale_ttl, lambda: run_ax("codex-status", timeout=8.0))
+def codex_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("codex_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("codex-status", timeout=8.0))
 
 
 def codex_send(
@@ -254,8 +290,8 @@ def codex_new(text: str, images: list[str] | None = None, model: str = "") -> di
     return res
 
 
-def gemini_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("gemini_status", ttl, stale_ttl, lambda: run_ax("gemini-status", timeout=8.0))
+def gemini_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("gemini_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("gemini-status", timeout=8.0))
 
 
 def gemini_read() -> dict[str, Any]:
@@ -393,8 +429,8 @@ def _cached_swr(key: str, ttl: float, stale_ttl: float, fn) -> dict[str, Any]:
     return res
 
 
-def antigravity_status(ttl: float = 4.0, stale_ttl: float = 18.0) -> dict[str, Any]:
-    return _cached_swr("antigravity_status", ttl, stale_ttl, lambda: run_ax("antigravity-status", timeout=8.0))
+def antigravity_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("antigravity_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("antigravity-status", timeout=8.0))
 
 
 def antigravity_action(label: str, session_id: str = "") -> dict[str, Any]:

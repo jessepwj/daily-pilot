@@ -9,7 +9,7 @@ import CoreGraphics
 //   --allow-foreground is passed; then the front app, the minimized state, the mouse and the clipboard are put back.
 // - "frontmostUnchanged" is false whenever the screen was used at any moment, even though it was put back.
 // - Types only into the conversation that was asked for: checked by id where the app exposes one, never by similar title.
-// - Protects non-empty drafts unless --force-clear is explicitly passed.
+// - A draft somebody is writing is left alone unless --force-clear is passed; one nobody is writing steps aside and comes back.
 // - Never auto-clicks permission/approval prompts.
 
 let claudeBundleId = "com.anthropic.claudefordesktop"
@@ -183,8 +183,23 @@ func activateAndWait(_ app: NSRunningApplication) {
     }
 }
 
+// Seconds since a person last touched mouse or keyboard. The hardware counter also jumps when we type into an app
+// ourselves, which made every message look like somebody at the computer; the session counter does not. Clicks and pastes
+// we make on screen do reach it, so the time of the last one is kept in a file.
+let ownInputMark = NSTemporaryDirectory() + "daily-pilot-own-input"
+
+func userIdleSeconds() -> Double {
+    let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    if let at = (try? FileManager.default.attributesOfItem(atPath: ownInputMark))?[.modificationDate] as? Date,
+       idle > Date().timeIntervalSince(at) - 0.3 {
+        return max(idle, 3600)
+    }
+    return idle
+}
+
 func restoreScreen() {
     guard screen.used else { return }
+    defer { FileManager.default.createFile(atPath: ownInputMark, contents: nil) }
     if let w = screen.reminimize {
         AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         screen.reminimize = nil
@@ -213,29 +228,75 @@ func setDraftAside(_ comp: AXUIElement, restore: @escaping (String) -> Bool) {
     usleep(150_000)
 }
 
-func putDraftBack() {
-    guard let d = draftAside else { return }
+// Returns the file the draft is kept in when it could not go back into the box, otherwise "".
+func putDraftBack() -> String {
+    guard let d = draftAside else { return "" }
     draftAside = nil
     for _ in 0..<12 {
         if d.restore(d.text) {
             try? FileManager.default.removeItem(atPath: d.file)
-            return
+            return ""
         }
         usleep(120_000)
     }
+    return d.file
 }
 
-// The sidebar entry of the conversation that was on screen before we showed another one.
-var returnTo: AXUIElement? = nil
+// Is somebody writing in this very box? A draft in a conversation that was not on screen, or behind another app, is not
+// being written right now: it steps aside for the message and comes back.
+func isBeingWritten(_ app: NSRunningApplication) -> Bool {
+    return returnTo == nil && frontApp()?.processIdentifier == app.processIdentifier && userIdleSeconds() < 45
+}
+
+// The buttons that take a picture or file out of the text box again, one for each. What somebody attached there cannot
+// step aside, and would go out together with our message.
+func filesInBox(_ comp: AXUIElement) -> [AXUIElement] {
+    guard let size = copyFrame(comp) else { return [] }
+    var box = comp
+    for _ in 0..<9 {
+        guard let p = copyAttr(box, kAXParentAttribute), CFGetTypeID(p) == AXUIElementGetTypeID() else { break }
+        let up = p as! AXUIElement
+        guard let f = copyFrame(up), f.height < size.height + 330 else { break }  // the box around the text, not the page
+        box = up
+    }
+    var out: [AXUIElement] = []
+    walkBFS(box, maxNodes: 900, maxDepth: 22) { el, _ in
+        if copyString(el, kAXRoleAttribute) == "AXButton" {
+            let name = nameOf(el).lowercased()
+            if ["remove", "移除", "删除"].contains(where: { name.hasPrefix($0) }) && !name.contains("queue") && !name.contains("队列") { out.append(el) }
+        }
+        return true
+    }
+    return out
+}
+
+func takeFilesOut(_ comp: AXUIElement) {
+    for _ in 0..<12 {
+        guard let b = filesInBox(comp).first, press(b) else { return }
+        usleep(150_000)
+    }
+}
+
+// The sidebar entry of the conversation that was on screen before we showed another one, and the window it is in.
+var returnTo: (entry: AXUIElement, win: AXUIElement)? = nil
 
 func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
-    putDraftBack()  // while its own conversation is still the one on screen
+    let draftFile = putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
+        let ours = shownSessionId(b.win)
         usleep(250_000)
-        AXUIElementPerformAction(b, kAXPressAction as CFString)
+        // The page changes a moment after the press. Until it has, its address still names the conversation we are
+        // leaving, and the next command would believe that and type into the other one.
+        if AXUIElementPerformAction(b.entry, kAXPressAction as CFString) == .success {
+            for _ in 0..<40 {
+                usleep(50_000)
+                if shownSessionId(b.win) != ours { break }
+            }
+        }
     }
     restoreScreen()
     var out = obj
+    if !draftFile.isEmpty { out["draftFile"] = draftFile }
     out["frontmostUnchanged"] = !screen.used
     jsonPrint(out)
     exit(code)
@@ -819,7 +880,7 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     return (hasImages && prefix.isEmpty && !hadSendBtn, submitMethod)
 }
 
-func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool) -> (submitted: Bool, method: String) {
+func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool, stillThere: () -> Bool) -> (submitted: Bool, method: String) {
     let pb = NSPasteboard.general
     let snap = snapshotPasteboard(pb)
     bringUp(app, win)
@@ -860,6 +921,7 @@ func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, w
         usleep(240_000)
     }
 
+    if !stillThere() { return (false, "strayed") }
     if let sendBtn = findElectronSendButton(win) {
         if AXUIElementPerformAction(sendBtn, kAXPressAction as CFString) != .success {
             if let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
@@ -1035,8 +1097,7 @@ func sameTitle(_ a: String, _ b: String) -> Bool {
 
 // Switching the page under somebody who is working in that very app is worse than sending a little later.
 func refuseIfInUse(_ app: NSRunningApplication, label: String) {
-    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
-    if idle < 3.0 && frontApp()?.processIdentifier == app.processIdentifier && !allowForeground {
+    if userIdleSeconds() < 3.0 && frontApp()?.processIdentifier == app.processIdentifier && !allowForeground {
         finish(["ok": false, "code": "user_active", "error": "正在电脑上使用 \(label)"], 6)
     }
 }
@@ -1068,7 +1129,7 @@ func showSession(_ app: NSRunningApplication, _ win: AXUIElement, label: String,
             usleep(100_000)
             if shownSessionId(win) == id {
                 usleep(150_000)
-                returnTo = back
+                returnTo = back.map { ($0, win) }
                 return
             }
         }
@@ -1085,6 +1146,7 @@ func squash(_ s: String) -> String {
 
 struct Delivery {
     var sent = false
+    var strayed = false  // the window went to another conversation while we were typing; nothing was sent
     var inject = "none"
     var submit = "none"
     var paste = "none"
@@ -1094,9 +1156,11 @@ struct Delivery {
     }
 }
 
-func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String,
+func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String, session id: String = "",
              composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String], forceClear: Bool) -> Delivery {
     var d = Delivery()
+    // Asked again right before sending: a message in the wrong conversation is worse than one that is late.
+    func stillThere() -> Bool { id.isEmpty || shownSessionId(win) == id }
     var box = composer(win)
     if box == nil {  // most likely behind a dialog somebody left open
         postKey(app.processIdentifier, keyCode: 53)
@@ -1106,9 +1170,12 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
     guard let comp = box else {
         finish(["ok": false, "code": "composer_not_found", "error": "未找到 \(label) 输入框，可能有弹窗挡着"], 4)
     }
+    if !filesInBox(comp).isEmpty {
+        finish(["ok": false, "code": "draft_files", "error": "电脑的 \(label) 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发"], 3)
+    }
     let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        finish(["ok": false, "code": "draft_protected", "error": "\(label) 输入框里有没发的草稿，没有动它", "existingChars": existing.count], 3)
+    if !existing.isEmpty && !forceClear && isBeingWritten(app) {
+        finish(["ok": false, "code": "draft_protected", "error": "\(label) 输入框里正有人在写", "existingChars": existing.count], 3)
     }
     if !existing.isEmpty {
         refuseIfInUse(app, label: label)
@@ -1119,6 +1186,7 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         d.pasted = pr.pasted
         d.paste = pr.method
         if pr.pasted < images.count {
+            takeFilesOut(comp)
             finish(["ok": false, "code": "image_failed", "error": "图片没能贴进 \(label)"], 5)
         }
     }
@@ -1130,6 +1198,15 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         // Compare the whole text: a long message cut in half must not go out.
         typed = squash(inj.actual).contains(want)
     }
+    func takeBack() -> Delivery {
+        for c in [comp, composer(win)].compactMap({ $0 }) where !want.isEmpty && squash(copyString(c, kAXValueAttribute) ?? "").contains(want) {
+            AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, "" as CFTypeRef)
+        }
+        if d.pasted > 0 { takeFilesOut(comp) }
+        d.strayed = true
+        return d
+    }
+    if !stillThere() { return takeBack() }
     if typed {
         let sub = submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: d.pasted > 0)
         d.sent = sub.submitted
@@ -1143,11 +1220,25 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         if !text.isEmpty {
             needScreen("\(label) 没有在后台接收，要弹出一下电脑窗口")
         }
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0)
+        if !stillThere() { return takeBack() }
+        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0, stillThere: stillThere)
+        if fb.method == "strayed" { return takeBack() }
         d.sent = fb.submitted
         d.submit = fb.method
     }
     return d
+}
+
+// Shows the conversation and sends into it; starts over when somebody switches the page in between.
+func deliverInto(_ id: String, _ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String,
+                 composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String]) -> Delivery {
+    for _ in 0..<3 {
+        showSession(app, win, label: label, id: id, title: argText("--title"))
+        let d = deliver(app, appEl, win, label: label, session: id, composer: composer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+        if !d.strayed { return d }
+        usleep(400_000)
+    }
+    finish(["ok": false, "code": "page_changed", "error": "电脑上的 \(label) 正在来回切换会话，这条没有发"], 4)
 }
 
 func finishDelivery(_ d: Delivery, label: String, transport: String, extra: [String: Any] = [:]) -> Never {
@@ -1189,9 +1280,96 @@ func runClaudeSend() {
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
     let (app, appEl, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
     requireLiveWindow(app, win, label: "Claude")
-    showSession(app, win, label: "Claude", id: id, title: argText("--title"))
-    let d = deliver(app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    let d = deliverInto(id, app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images)
     finishDelivery(d, label: "Claude", transport: "claude_desktop_ax", extra: ["switchedSession": returnTo != nil])
+}
+
+// Messages queued for the end of the turn, in a list above Claude's text box: one shows with its buttons beside it,
+// several fold into a button that opens the list, each with a menu of its own.
+struct QueuedRow {
+    var text: String
+    var buttons: [AXUIElement]
+    var menu: AXUIElement?
+}
+
+func nameOf(_ el: AXUIElement) -> String {
+    let t = copyString(el, kAXTitleAttribute) ?? ""
+    return (t.isEmpty ? (copyString(el, kAXDescriptionAttribute) ?? "") : t).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func copyChildren(_ el: AXUIElement) -> [AXUIElement] {
+    return (copyAttr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+}
+
+func findNamed(_ win: AXUIElement, role: String, _ match: (String) -> Bool) -> AXUIElement? {
+    var hit: AXUIElement? = nil
+    walkBFS(win, maxNodes: 6000, maxDepth: 55) { el, _ in
+        guard (copyString(el, kAXRoleAttribute) ?? "") == role else { return true }
+        if match(nameOf(el)) || (role == "AXStaticText" && match(copyString(el, kAXValueAttribute) ?? "")) { hit = el }
+        return hit == nil
+    }
+    return hit
+}
+
+func claudeQueuedRows(_ win: AXUIElement) -> [QueuedRow] {
+    func row(_ parts: [AXUIElement]) -> QueuedRow? {
+        let words = parts.filter { copyString($0, kAXRoleAttribute) == "AXStaticText" }.compactMap { copyString($0, kAXValueAttribute) }
+        guard let text = words.first, !text.isEmpty else { return nil }
+        return QueuedRow(text: text, buttons: parts.filter { copyString($0, kAXRoleAttribute) == "AXButton" },
+                         menu: parts.first { copyString($0, kAXRoleAttribute) == "AXPopUpButton" })
+    }
+    func all(_ el: AXUIElement) -> [AXUIElement] {
+        var out: [AXUIElement] = []
+        walkBFS(el, maxNodes: 60, maxDepth: 6) { e, _ in out.append(e); return true }
+        return out
+    }
+    if let list = findNamed(win, role: "AXList", { $0 == "Queued messages" }) {
+        return copyChildren(list).compactMap { row(all($0)) }
+    }
+    if let head = findNamed(win, role: "AXStaticText", { $0 == "1 message queued" }), let parent = copyAttr(head, kAXParentAttribute) {
+        let kids = copyChildren(parent as! AXUIElement)
+        if let i = kids.firstIndex(where: { CFEqual($0, head) }) { return row(Array(kids[(i + 1)...].prefix(8))).map { [$0] } ?? [] }
+    }
+    return []
+}
+
+func runClaudeWaiting() {
+    let id = argText("--session")
+    if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    let (app, _, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
+    requireLiveWindow(app, win, label: "Claude")
+    showSession(app, win, label: "Claude", id: id, title: argText("--title"))
+    var opened = false
+    if let fold = findNamed(win, role: "AXButton", { $0.range(of: #"^\d+ messages queued"#, options: .regularExpression) != nil }) {
+        opened = press(fold)
+        for _ in 0..<10 where findNamed(win, role: "AXList", { $0 == "Queued messages" }) == nil { usleep(80_000) }
+    }
+    func done(_ out: [String: Any], _ code: Int32 = 0) -> Never {
+        if opened, let fold = findNamed(win, role: "AXButton", { $0 == "Collapse queued messages" }) { _ = press(fold) }
+        finish(out, code)
+    }
+    var rows = claudeQueuedRows(win)
+    let doing = argText("--do")
+    if !doing.isEmpty {
+        let label = doing == "send" ? "Send now" : "Remove from queue"
+        let want = squash(readTextArg(allowEmpty: false))
+        guard let row = rows.first(where: { squash($0.text) == want }) else {
+            done(["ok": false, "code": "queue_item_not_found", "error": "电脑上已经没有这条排队了"], 4)
+        }
+        var button = row.buttons.first { nameOf($0) == label }
+        if button == nil, let menu = row.menu, press(menu) {
+            for _ in 0..<10 where button == nil {
+                usleep(80_000)
+                button = findNamed(win, role: "AXMenuItem", { $0 == label })
+            }
+        }
+        guard let b = button, shownSessionId(win) == id, press(b) else {
+            done(["ok": false, "code": "action_not_found", "error": "电脑上没找到「\(label)」按钮"], 4)
+        }
+        usleep(200_000)
+        rows.removeAll { squash($0.text) == want }
+    }
+    done(["ok": true, "waiting": rows.map { $0.text }])
 }
 
 func runNew(bundleId: String, label: String, tool: String, transport: String, buttons: [String], requirePress: Bool) {
@@ -1211,7 +1389,7 @@ func runNew(bundleId: String, label: String, tool: String, transport: String, bu
     guard let newBtn = findByDescExact(win, buttons, requirePress: requirePress, maxNodes: 4000) else {
         finish(["ok": false, "code": "new_button_not_found", "error": "未找到 \(label) 新建对话按钮"], 4)
     }
-    returnTo = back
+    returnTo = back.map { ($0, win) }
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
     let wantModel = argText("--model")
@@ -1257,8 +1435,7 @@ func runAntigravitySend() {
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
     let (app, appEl, win) = openWindow(antigravityBundleId, label: "Antigravity", manualAX: true)
     requireLiveWindow(app, win, label: "Antigravity")
-    showSession(app, win, label: "Antigravity", id: id, title: argText("--title"))
-    let d = deliver(app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    let d = deliverInto(id, app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images)
     finishDelivery(d, label: "Antigravity", transport: "antigravity_desktop_ax")
 }
 
@@ -1295,6 +1472,9 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
             if stop == nil { usleep(100_000) }
         }
     }
+    if !id.isEmpty && shownSessionId(win) != id {
+        finish(["ok": false, "code": "page_changed", "error": "电脑上刚好切到了别的会话，没有点停止，请再点一次"], 4)
+    }
     guard let btn = stop else {
         finish(["ok": false, "code": "not_generating", "error": "\(label) 这个会话没有在生成", "transport": transport], 4)
     }
@@ -1323,8 +1503,12 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
 }
 
 func runPresence() {
-    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
-    jsonPrint(["ok": true, "idleSeconds": idle, "locked": screenLocked(), "frontmost": frontmostInfo()])
+    jsonPrint(["ok": true, "idleSeconds": userIdleSeconds(), "locked": screenLocked(), "frontmost": frontmostInfo()])
+}
+
+func runRunning() {
+    let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleIdentifier }
+    jsonPrint(["ok": true, "trusted": AXIsProcessTrusted(), "apps": apps])
 }
 
 // For things only the app itself can do on screen (opening a Codex conversation by link): note how it was, put it back.
@@ -1645,9 +1829,12 @@ func runGeminiSend() {
     guard let input = findGeminiPrompt(win) else {
         finish(["ok": false, "code": "composer_not_found", "error": "未找到 Gemini 输入框"], 4)
     }
+    if !filesInBox(input).isEmpty {
+        finish(["ok": false, "code": "draft_files", "error": "电脑的 Gemini 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发"], 3)
+    }
     let existing = (copyString(input, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        finish(["ok": false, "code": "draft_protected", "error": "Gemini 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count], 3)
+    if !existing.isEmpty && !forceClear && isBeingWritten(app) {
+        finish(["ok": false, "code": "draft_protected", "error": "Gemini 输入框里正有人在写", "existingChars": existing.count], 3)
     }
     if !existing.isEmpty {
         refuseIfInUse(app, label: "Gemini")
@@ -2815,11 +3002,13 @@ case "ui-tree": runUiTree()
 case "ui-act": runUiAct()
 case "ui-live": runUiLive()
 case "presence": runPresence()
+case "running": runRunning()
 case "screen-save": runScreenSave()
 case "screen-restore": runScreenRestore()
 case "claude-status": runClaudeStatus()
 case "claude-send": runClaudeSend()
 case "claude-new": runNew(bundleId: claudeBundleId, label: "Claude", tool: "claude", transport: "claude_desktop_ax", buttons: ["New", "New session", "新建"], requirePress: true)
+case "claude-waiting": runClaudeWaiting()
 case "claude-stop": runStop(bundleId: claudeBundleId, label: "Claude", transport: "claude_desktop_ax", manualAX: true, find: findStopButton)
 case "codex-status": runCodexStatus()
 case "codex-send": runCodexSend()

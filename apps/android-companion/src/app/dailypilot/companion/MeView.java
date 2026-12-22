@@ -72,11 +72,17 @@ final class MeView {
                 root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 web.loadUrl(PAGE);
             } else {
+                web.onResume();
                 refresh();
             }
         } catch (Throwable t) {
             Store.log(act, "「我的」页打开失败：" + t);
         }
+    }
+
+    /** 标签切走、离开 App 时调用：看不见的网页不许再画、再取数。 */
+    void onHide() {
+        try { if (web != null) web.onPause(); } catch (Throwable ignored) { }
     }
 
     /** 做完一个操作（暂停、恢复）后让页面马上重画。 */

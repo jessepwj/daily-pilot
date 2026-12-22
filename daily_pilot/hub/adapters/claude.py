@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge
+from daily_pilot.hub import ax_bridge, images
+from daily_pilot.hub.claude_log import ClaudeLog, default_logs, size_of
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -27,16 +28,23 @@ from daily_pilot.hub.models import (
     slice_messages,
     unified_diff_text,
 )
+from daily_pilot.hub.records import new_lines
 
 _CROSS_MSG_RE = re.compile(r'<cross-session-message[^>]*from-name="([^"]+)"[^>]*>(.*?)</cross-session-message>', re.S)
 _CROSS_MSG_SIMPLE_RE = re.compile(r"<cross-session-message[^>]*>(.*?)</cross-session-message>", re.S)
 _SCHEDULED_TASK_RE = re.compile(r'<scheduled-task[^>]*name="([^"]+)"[^>]*>(.*?)</scheduled-task>', re.S)
 _CMD_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
-_SYS_TAG_RE = re.compile(r"<(?:system-reminder|local-command-caveat|command-message)[^>]*>.*?</[^>]+>", re.S)
+# Text Claude Code writes into the record for the model (reminders, "a background command finished"): nobody typed it.
+_SYS_TAG_RE = re.compile(r"<(system-reminder|local-command-caveat|command-message|task-notification)\b[^>]*>.*?</\1>", re.S)
+_NOTICE_RE = re.compile(r"\s*(?:<task-notification\b|\[SYSTEM NOTIFICATION - NOT USER INPUT\])")
 
 
 def _norm_key(s: str) -> str:
     return re.sub(r"[\s,，。：:()（）]+", "", (s or "").lower())
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"\s+", "", s)
 
 
 def _valid_model(raw: Any) -> str:
@@ -182,12 +190,92 @@ def _extract_claude_blocks(content: Any) -> tuple[str, list[tuple[str, dict[str,
 _INTERRUPTED = "中断"
 
 
-def _still_running(pending_tool: bool, pending_turn: bool, ended: bool, age_s: float) -> bool:
-    """ended: the record itself says the turn is over, so do not wait for the file to go quiet."""
-    return not ended and ((pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6)
+_APP = "com.anthropic.claudefordesktop"
+_ANSWERED = ("end_turn", "stop_sequence")
+
+
+def _status(turn: dict[str, Any], age_s: float, over_ms: int) -> str:
+    """State of a conversation from its record: turn = what its last lines say, age_s = since the last write,
+    over_ms = when the desktop app closed its last turn, 0 when the app says nothing (a session of the command line)."""
+    if turn["last_err"]:
+        return STATUS_ERROR
+    if turn["pending_ask"]:
+        return STATUS_WAITING_USER
+    if turn["ended"]:  # the record itself says so, do not wait for the file to go quiet
+        return STATUS_IDLE
+    if over_ms and (turn["pending_tool"] or turn["pending_turn"]):
+        # The model may think or a command may run for many minutes without a line being written.
+        going = over_ms + 1000 < turn["spoke_ms"] and age_s < 1800
+    else:
+        going = (turn["pending_tool"] and age_s < 300) or (turn["pending_turn"] and age_s < 180) or age_s < (1.5 if turn["answered"] else 6)
+    return STATUS_RUNNING if going else STATUS_IDLE
+
+
+def _new_turn() -> dict[str, Any]:
+    return {"last_err": "", "pending_ask": False, "pending_tool": False, "pending_turn": False, "ended": False, "answered": False, "spoke_ms": 0}
+
+
+def _turn_goes_on(turn: dict[str, Any], ts_ms: int) -> None:
+    turn.update(pending_turn=True, ended=False, answered=False, spoke_ms=max(turn["spoke_ms"], ts_ms))
+
+
+def _follow_turn(turn: dict[str, Any], obj: dict[str, Any], ts_ms: int) -> None:
+    """Lines of the record that are nobody's message but tell how the turn is going."""
+    if obj.get("type") in ("api-request", "api-request-blob", "call-started"):
+        _turn_goes_on(turn, ts_ms)
+    elif obj.get("type") == "system":
+        sub = str(obj.get("subtype") or "")
+        if sub == "api_error":
+            turn.update(last_err="API Error", pending_turn=False, pending_tool=False)
+        elif sub in ("turn_duration", "stop_hook_summary"):
+            turn.update(pending_turn=False, pending_tool=False, ended=sub == "turn_duration")
+
+
+def _follow_result(turn: dict[str, Any], ts_ms: int) -> None:
+    turn.update(pending_tool=False, pending_ask=False)
+    _turn_goes_on(turn, ts_ms)
+
+
+def _follow_user(turn: dict[str, Any], tag: str, ts_ms: int) -> None:
+    """Somebody, or the app in their place, said something."""
+    stopped = tag == _INTERRUPTED
+    turn.update(last_err="", ended=stopped, pending_turn=not stopped, answered=False)
+    if stopped:
+        turn.update(pending_tool=False, pending_ask=False)
+    elif tag not in ("命令", "系统"):  # many of these get no answer at all
+        _turn_goes_on(turn, ts_ms)
+
+
+def _follow_reply(turn: dict[str, Any], obj: dict[str, Any], text: str, steps: bool, thoughts: bool, asks: bool, ts_ms: int) -> None:
+    reason = str((obj.get("message") or {}).get("stop_reason") or "")
+    if asks:
+        turn["pending_ask"] = True
+    turn["pending_tool"] = steps and reason == "tool_use"
+    if _is_api_error(obj, text):
+        turn.update(last_err=text.strip(), pending_turn=False, answered=False)
+        return
+    if text.strip() or steps or thoughts:
+        turn["last_err"] = ""
+    if not turn["last_err"]:
+        over = reason in _ANSWERED
+        turn.update(pending_turn=not over, answered=over and (bool(text.strip()) or turn["answered"]), ended=False)
+        turn["spoke_ms"] = max(turn["spoke_ms"], ts_ms)
+
+
+def _is_api_error(obj: dict[str, Any], text: str) -> bool:
+    return bool(text.strip()) and (bool(obj.get("isApiErrorMessage")) or text.lstrip().startswith("API Error:"))
+
+
+def _made_by_app(obj: dict[str, Any]) -> str:
+    """Tag of a message the app wrote in the person's place: a timer's instructions, or a remark for the model."""
+    if not obj.get("isMeta"):
+        return ""
+    return "定时" if obj.get("turnOrigin") == "scheduled" or obj.get("wakeupSource") else "系统"
 
 
 def _format_user_content(raw: str) -> tuple[str, str]:
+    if _NOTICE_RE.match(raw or ""):
+        return "", ""
     s = _SYS_TAG_RE.sub("", raw or "").strip()
     if not s:
         return "", ""
@@ -220,8 +308,12 @@ def _format_user_content(raw: str) -> tuple[str, str]:
 
 class ClaudeAdapter:
     tool = "claude"
+    # Sent while it is replying, a message is read at the next step; the work under way goes on.
+    joins_running_turn = True
 
-    def __init__(self, projects_dir: Path | None = None, app_session_dirs: list[Path] | None = None) -> None:
+    def __init__(
+        self, projects_dir: Path | None = None, app_session_dirs: list[Path] | None = None, app_logs: list[Path] | None = None
+    ) -> None:
         home = Path.home()
         if projects_dir:
             self.projects_dir = Path(projects_dir)
@@ -235,6 +327,9 @@ class ClaudeAdapter:
             self.app_session_dirs = [Path(appdata) / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
         else:
             self.app_session_dirs = [home / "Library" / "Application Support" / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
+        self.app_log = ClaudeLog(app_logs if app_logs is not None else default_logs(home, platform.system() == "Windows"))
+        self._waiting_text: dict[tuple[str, int, int], str] = {}
+        self._queue_read_at: dict[str, float] = {}
         self._cache_lock = threading.Lock()
         self._reg_cache: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
         self._file_index: dict[str, Path] = {}
@@ -286,6 +381,12 @@ class ClaudeAdapter:
                 return p
         return None
 
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        path = self._find_session_file(session_id)
+        row = images.jsonl_row(path, message_id) if path else {}
+        body = row.get("attachment") or {}
+        return images.nth(body.get("prompt") if body else (row.get("message") or {}).get("content"), n)
+
     def _recent_jsonl_files(self, limit: int = 90) -> list[Path]:
         if not self.projects_dir.is_dir():
             return []
@@ -306,26 +407,21 @@ class ClaudeAdapter:
             out.append(p)
         return out
 
-    def _tail_summary(self, path: Path) -> dict[str, Any]:
+    def _over(self, app_id: str) -> int:
+        return self.app_log.over(app_id) if app_id else 0
+
+    def _tail_summary(self, path: Path, app_id: str = "") -> dict[str, Any]:
         title = ""
         last_preview = ""
-        status = STATUS_IDLE
         model = ""
         try:
             st = path.stat()
             ck = (str(path), st.st_mtime_ns, st.st_size)
+            age_s = max(0.0, time.time() - st.st_mtime)
             with self._cache_lock:
                 hit = self._tail_cache.get(ck)
             if hit is not None:
-                res = dict(hit)
-                # Refresh age-based running status without re-reading the file
-                age_s = max(0.0, time.time() - st.st_mtime)
-                if res["status"] == STATUS_RUNNING and age_s >= 6:
-                    keep_tool = bool(res.get("_pending_tool")) and age_s < 300
-                    keep_turn = bool(res.get("_pending_turn")) and age_s < 180
-                    if not (keep_tool or keep_turn):
-                        res["status"] = STATUS_IDLE
-                return res
+                return {**hit, "status": _status(hit["turn"], age_s, self._over(app_id))}
             mtime_ms = int(st.st_mtime * 1000)
             size = st.st_size
             with path.open("rb") as f:
@@ -335,14 +431,10 @@ class ClaudeAdapter:
         except OSError:
             return {"title": "", "last_preview": "", "status": STATUS_IDLE, "updated_ms": 0, "model": ""}
 
-        lines = chunk.splitlines()
+        lines = chunk.split("\n")
         if size > 65536 and lines:
             lines = lines[1:]
-        last_err = ""
-        pending_ask = False
-        pending_tool = False
-        pending_turn = False
-        ended = False
+        turn = _new_turn()
         last_ts = mtime_ms
         for line in lines:
             line = line.strip()
@@ -358,77 +450,43 @@ class ClaudeAdapter:
                 last_ts = ts
             if typ == "custom-title" and obj.get("customTitle"):
                 title = str(obj["customTitle"]).strip()
-            elif typ == "system":
-                sub = str(obj.get("subtype") or "")
-                if sub == "api_error":
-                    last_err = "API Error"
-                    pending_turn = False
-                    pending_tool = False
-                elif sub in ("turn_duration", "stop_hook_summary"):
-                    pending_turn = False
-                    pending_tool = False
-                    ended = sub == "turn_duration"
-            elif typ in ("api-request", "api-request-blob", "call-started"):
-                pending_turn = True
-                ended = False
             elif typ == "assistant":
                 msg = obj.get("message") or {}
                 m_name = _valid_model(msg.get("model"))
                 if m_name:
                     model = m_name
-                txt, steps, _, is_ask = _extract_claude_blocks(msg.get("content"))
-                stop_reason = str(msg.get("stop_reason") or "")
-                if txt.strip():
-                    if "API Error:" in txt:
-                        last_err = txt.strip()[:100]
-                        pending_turn = False
-                    else:
-                        last_err = ""
-                        last_preview = txt.strip()
-                        pending_turn = stop_reason not in ("end_turn", "stop_sequence")
-                elif not last_err:
-                    pending_turn = stop_reason not in ("end_turn", "stop_sequence")
-                pending_ask = is_ask
-                pending_tool = bool(steps) and stop_reason == "tool_use"
+                txt, steps, thoughts, is_ask = _extract_claude_blocks(msg.get("content"))
+                _follow_reply(turn, obj, txt, bool(steps), bool(thoughts), is_ask, ts)
+                if txt.strip() and not turn["last_err"]:
+                    last_preview = txt.strip()
             elif typ == "user":
-                msg = obj.get("message") or {}
-                content = msg.get("content")
+                content = (obj.get("message") or {}).get("content")
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-                    pending_tool = False
-                    pending_ask = False
-                    pending_turn = True
+                    _follow_result(turn, ts)
                 else:
                     txt, _, _, _ = _extract_claude_blocks(content)
                     clean, tag = _format_user_content(txt)
                     if clean and not last_preview:
                         last_preview = clean
                     if clean:
-                        ended = tag == _INTERRUPTED
-                        pending_turn = not ended
-                        pending_tool = pending_tool and not ended
-
-        age_s = max(0.0, time.time() - st.st_mtime)
-        if last_err:
-            status = STATUS_ERROR
-        elif pending_ask:
-            status = STATUS_WAITING_USER
-        elif _still_running(pending_tool, pending_turn, ended, age_s):
-            status = STATUS_RUNNING
+                        _follow_user(turn, tag or _made_by_app(obj), ts)
+                    elif _NOTICE_RE.match(txt or ""):
+                        _turn_goes_on(turn, ts)
+            else:
+                _follow_turn(turn, obj, ts)
 
         res_tail = {
             "title": title,
-            "last_preview": last_preview or last_err,
-            "status": status,
+            "last_preview": last_preview or turn["last_err"][:100],
             "updated_ms": last_ts,
             "model": model,
-            "_pending_tool": pending_tool,
-            "_pending_turn": pending_turn,
+            "turn": turn,
         }
         with self._cache_lock:
             if len(self._tail_cache) >= 128:
                 self._tail_cache.pop(next(iter(self._tail_cache)))
             self._tail_cache[ck] = res_tail
-        return dict(res_tail)
+        return {**res_tail, "status": _status(turn, age_s, self._over(app_id))}
 
     def detect(self) -> dict[str, Any]:
         installed = self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
@@ -444,7 +502,8 @@ class ClaudeAdapter:
     def list_sessions(self, limit: int = 35) -> list[dict[str, Any]]:
         reg = self._load_registry()
         files = self._recent_jsonl_files(limit=max(limit * 3, 70))
-        ax_st = ax_bridge.claude_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        # The records and the app's log tell how each conversation goes. The window only adds what is marked unread.
+        ax_st = ax_bridge.claude_status(ttl=20.0) if platform.system() == "Darwin" else {}
         sidebar = ax_st.get("sidebar") or []
         can_send = bool(ax_st.get("ok"))
 
@@ -464,7 +523,7 @@ class ClaudeAdapter:
             app_key = (r or {}).get("app_session") or cid
             if app_key in seen_app_sessions:
                 continue
-            tail = self._tail_summary(p)
+            tail = self._tail_summary(p, str((r or {}).get("app_session") or ""))
             title = (r or {}).get("title") or tail["title"] or ""
             if not title and p.stat().st_size < 4096:
                 continue
@@ -475,9 +534,10 @@ class ClaudeAdapter:
 
             sb_hit = _find_sidebar_hit(sidebar, title)
             if sb_hit:
-                if sb_hit.get("error"):
+                told = self._over(str((r or {}).get("app_session") or ""))
+                if sb_hit.get("error") and not told:
                     status = STATUS_ERROR
-                elif sb_hit.get("running") and status != STATUS_WAITING_USER:
+                elif sb_hit.get("running") and not told and status != STATUS_WAITING_USER:
                     status = STATUS_RUNNING
                 elif sb_hit.get("unread"):
                     unread = True
@@ -532,14 +592,16 @@ class ClaudeAdapter:
         except OSError:
             return {"ok": False, "error": "无法读取 Claude 会话文件"}
 
-        messages, last_err, pending_ask, model, title, tail_status, updated_ms = self._read_incremental(
-            path, st, reg_title, reg_model
+        messages, turn, model, title, status, updated_ms = self._read_incremental(
+            path, st, reg_title, reg_model, str(r.get("app_session") or "")
         )
-
-        status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail_status)
-        ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok")) and bool(r.get("app_session"))
-        if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok"):
+        # It has answered; what the window still shows as busy for some seconds are the hooks that run after it.
+        # (Longer than that it is something the record does not tell, like shortening its memory.)
+        done = turn["answered"] and time.time() - st.st_mtime < 20
+        told = self._over(str(r.get("app_session") or ""))
+        ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" and not told else {}
+        can_send = bool(r.get("app_session")) and (bool(ax_st.get("ok")) or ax_bridge.app_ready(_APP))
+        if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok") and not done:
             sb_hit = _find_sidebar_hit(ax_st.get("sidebar") or [], title)
             if sb_hit and sb_hit.get("running"):
                 status = STATUS_RUNNING
@@ -548,12 +610,15 @@ class ClaudeAdapter:
         if status == STATUS_RUNNING and messages and messages[-1].get("role") == "assistant" and not str(messages[-1].get("markdown") or "").strip():
             messages[-1] = {**messages[-1], "status": STATUS_RUNNING}
 
+        # Once the turn is over, whatever was held is in the record or starts the next turn.
+        waiting = self._not_read_yet(session_id, r["app_session"], title, messages) if status == STATUS_RUNNING and r.get("app_session") else []
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
         )
 
         return {
             "ok": True,
+            "waiting": waiting,
             "session": make_session(
                 tool=self.tool,
                 session_id=session_id,
@@ -575,8 +640,8 @@ class ClaudeAdapter:
         }
 
     def _read_incremental(
-        self, path: Path, st: os.stat_result, init_title: str, init_model: str
-    ) -> tuple[list[dict[str, Any]], str, bool, str, str, str, int]:
+        self, path: Path, st: os.stat_result, init_title: str, init_model: str, app_id: str = ""
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], str, str, str, int]:
         pkey = str(path)
         ino = int(getattr(st, "st_ino", 0))
         size = int(st.st_size)
@@ -595,10 +660,7 @@ class ClaudeAdapter:
                     "pending_thinking": [],
                     "step_by_use_id": {},
                     "seq": 0,
-                    "last_err": "",
-                    "pending_ask": False,
-                    "pending_tool": False,
-                    "pending_turn": False,
+                    "turn": _new_turn(),
                     "last_ts": 0,
                     "last_preview": "",
                 }
@@ -607,55 +669,18 @@ class ClaudeAdapter:
                 self._read_cache[pkey] = state
 
             if size > state["offset"]:
-                try:
-                    with path.open("rb") as f:
-                        f.seek(state["offset"])
-                        chunk = f.read(size - state["offset"])
-                    nl = chunk.rfind(b"\n")
-                    if nl == len(chunk) - 1:
-                        complete = chunk
-                    else:
-                        head = chunk[: nl + 1] if nl >= 0 else b""
-                        tail_b = chunk[nl + 1 :]
-                        tail_ok = False
-                        if tail_b.strip():
-                            try:
-                                json.loads(tail_b)
-                                tail_ok = True
-                            except Exception:
-                                tail_ok = False
-                        complete = chunk if tail_ok else head
-                    if complete:
-                        self._apply_chunk(state, complete.decode("utf-8", errors="ignore"))
-                        state["offset"] += len(complete)
-                except OSError:
-                    pass
+                for piece in new_lines(path, state["offset"]):
+                    self._apply_chunk(state, piece.decode("utf-8", errors="ignore"))
+                    state["offset"] += len(piece)
 
-            last_err = state["last_err"]
-            pending_ask = state["pending_ask"]
-            pending_tool = state["pending_tool"]
-            pending_turn = bool(state.get("pending_turn"))
+            turn = dict(state["turn"])
             model = state["model"] or init_model
             title = init_title or state["title"]
             updated_ms = max(state["last_ts"], mtime_ms)
-
-            age_s = max(0.0, time.time() - st.st_mtime)
-            if last_err:
-                tail_status = STATUS_ERROR
-            elif pending_ask:
-                tail_status = STATUS_WAITING_USER
-            elif _still_running(pending_tool, pending_turn, bool(state.get("ended")), age_s):
-                tail_status = STATUS_RUNNING
-            else:
-                tail_status = STATUS_IDLE
+            status = _status(turn, max(0.0, time.time() - st.st_mtime), self._over(app_id))
 
             view_messages = list(state["messages"])
             if state["pending_steps"] or state["pending_thinking"]:
-                syn_status = (
-                    STATUS_WAITING_USER
-                    if pending_ask
-                    else (STATUS_RUNNING if tail_status == STATUS_RUNNING else STATUS_DONE)
-                )
                 view_messages.append(
                     make_message(
                         seq=state["seq"] + 1,
@@ -665,11 +690,11 @@ class ClaudeAdapter:
                         steps=list(state["pending_steps"]),
                         thinking="\n\n".join(state["pending_thinking"]),
                         model=model,
-                        status=syn_status,
+                        status=status if status in (STATUS_WAITING_USER, STATUS_RUNNING) else STATUS_DONE,
                     )
                 )
 
-        return view_messages, last_err, pending_ask, model, title, tail_status, updated_ms
+        return view_messages, turn, model, title, status, updated_ms
 
     def _apply_chunk(self, state: dict[str, Any], text: str) -> None:
         messages: list[dict[str, Any]] = state["messages"]
@@ -679,14 +704,10 @@ class ClaudeAdapter:
         seq: int = state["seq"]
         model: str = state["model"]
         title: str = state["title"]
-        last_err: str = state["last_err"]
-        pending_ask: bool = state["pending_ask"]
-        pending_tool: bool = state["pending_tool"]
-        pending_turn: bool = bool(state.get("pending_turn"))
-        ended: bool = bool(state.get("ended"))
+        turn: dict[str, Any] = state["turn"]
         last_ts: int = state["last_ts"]
 
-        for line in text.splitlines():
+        for line in text.split("\n"):  # not splitlines: that also breaks at line separators inside a message
             line = line.strip()
             if not line:
                 continue
@@ -700,28 +721,18 @@ class ClaudeAdapter:
                 last_ts = ts_ms
             if typ == "custom-title" and obj.get("customTitle"):
                 title = str(obj["customTitle"]).strip()
-            elif typ == "system":
-                sub = str(obj.get("subtype") or "")
-                if sub == "api_error":
-                    last_err = "API Error"
-                    pending_turn = False
-                    pending_tool = False
-                elif sub in ("turn_duration", "stop_hook_summary"):
-                    pending_turn = False
-                    pending_tool = False
-                    ended = sub == "turn_duration"
-            elif typ in ("api-request", "api-request-blob", "call-started"):
-                pending_turn = True
-                ended = False
             elif typ == "attachment":
                 att = obj.get("attachment") or {}
-                if att.get("type") == "queued_command":
+                # A queued entry is what the person sent while a turn was running, or a notice of the app itself
+                if att.get("type") == "queued_command" and att.get("commandMode") != "task-notification":
                     raw_q = att.get("prompt") or ""
                     txt_q, _, _, _ = _extract_claude_blocks(raw_q)
                     clean_q, tag_q = _format_user_content(txt_q)
+                    pics_q = images.refs(obj.get("uuid"), raw_q)
+                    clean_q = images.marked(clean_q, raw_q)
                     if clean_q:
                         seq += 1
-                        messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送"))
+                        messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送", image_refs=pics_q))
             elif typ == "user":
                 msg = obj.get("message") or {}
                 content = msg.get("content")
@@ -738,22 +749,19 @@ class ClaudeAdapter:
                                 if b.get("is_error"):
                                     step_by_use_id[uid]["is_error"] = True
                     if had_result:
-                        pending_tool = False
-                        pending_ask = False
-                        pending_turn = True
+                        _follow_result(turn, ts_ms)
                     if had_result and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
                         continue
                 raw_u, _, _, _ = _extract_claude_blocks(content)
                 clean_u, tag_u = _format_user_content(raw_u)
-                if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content):
-                    clean_u = f"[已附图片] {clean_u}".strip()
+                tag_u = tag_u or _made_by_app(obj)
+                pics_u = images.refs(obj.get("uuid"), content)
+                clean_u = images.marked(clean_u, content)
                 if not clean_u:
+                    if _NOTICE_RE.match(raw_u or ""):      # not shown, but it does start a turn
+                        _turn_goes_on(turn, ts_ms)
                     continue
-                last_err = ""
-                ended = tag_u == _INTERRUPTED
-                pending_turn = not ended
-                if ended:
-                    pending_tool = pending_ask = False
+                _follow_user(turn, tag_u, ts_ms)
                 if pending_steps or pending_thinking:
                     seq += 1
                     messages.append(
@@ -770,7 +778,7 @@ class ClaudeAdapter:
                     pending_steps.clear()
                     pending_thinking.clear()
                 seq += 1
-                messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u))
+                messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u, image_refs=pics_u))
             elif typ == "assistant":
                 msg = obj.get("message") or {}
                 m_name = _valid_model(msg.get("model"))
@@ -782,16 +790,9 @@ class ClaudeAdapter:
                     pending_steps.append(st_obj)
                     if uid:
                         step_by_use_id[uid] = st_obj
-                if is_ask:
-                    pending_ask = True
-                if step_pairs or thoughts:
-                    last_err = ""
-                stop_reason = str(msg.get("stop_reason") or "")
-                pending_tool = bool(step_pairs) and stop_reason == "tool_use"
+                _follow_reply(turn, obj, txt, bool(step_pairs), bool(thoughts), is_ask, ts_ms)
                 if txt.strip():
-                    if "API Error:" in txt:
-                        last_err = txt.strip()
-                        pending_turn = False
+                    if _is_api_error(obj, txt):
                         seq += 1
                         messages.append(
                             make_message(
@@ -808,8 +809,6 @@ class ClaudeAdapter:
                         pending_steps.clear()
                         pending_thinking.clear()
                     else:
-                        last_err = ""
-                        pending_turn = stop_reason not in ("end_turn", "stop_sequence")
                         seq += 1
                         messages.append(
                             make_message(
@@ -820,21 +819,17 @@ class ClaudeAdapter:
                                 steps=list(pending_steps),
                                 thinking="\n\n".join(pending_thinking),
                                 model=model,
+                                end=turn["answered"],
                             )
                         )
                         pending_steps.clear()
                         pending_thinking.clear()
-                elif not last_err:
-                    pending_turn = stop_reason not in ("end_turn", "stop_sequence")
+            else:
+                _follow_turn(turn, obj, ts_ms)
 
         state["seq"] = seq
         state["model"] = model
         state["title"] = title
-        state["last_err"] = last_err
-        state["pending_ask"] = pending_ask
-        state["pending_tool"] = pending_tool
-        state["pending_turn"] = pending_turn
-        state["ended"] = ended
         state["last_ts"] = last_ts
 
     def _app_session(self, session_id: str) -> tuple[str, str]:
@@ -872,6 +867,16 @@ class ClaudeAdapter:
                 res = {**res, "ok": True}
             else:
                 return {**res, "ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
+        astray = self._went_to_another(app_id, text, started_ms)
+        if astray:
+            other = next((i["title"] for i in self._load_registry().values() if i["app_session"] == astray and i["title"]), "") or "另一个会话"
+            return {"ok": False, "code": "wrong_conversation", "error": f"电脑把这条发进了「{other}」，没有发到这里"}
+        held = next((r for r in reversed(self.app_log.waiting(app_id)) if r["size"] == size_of(text)), None)
+        if held:
+            with self._cache_lock:
+                self._waiting_text[(app_id, held["at_ms"], held["size"])] = text
+                while len(self._waiting_text) > 200:
+                    self._waiting_text.pop(next(iter(self._waiting_text)))
         return {
             "ok": True,
             "transport": res.get("transport", "claude_desktop_ax"),
@@ -881,6 +886,73 @@ class ClaudeAdapter:
             "frontmost_unchanged": res.get("frontmostUnchanged"),
             "pasted_images": int(res.get("pastedImages") or 0),
         }
+
+    def _went_to_another(self, app_id: str, text: str, since_ms: int) -> str:
+        """Id of the conversation the app really gave our message to, when that is not the one asked for."""
+        rows, size = self.app_log.sent(since_ms), size_of(text)
+        if any(r["session"] == app_id for r in rows):
+            return ""
+        return next((r["session"] for r in reversed(rows) if abs(r["size"] - size) <= 1), "")
+
+    def _not_read_yet(self, session_id: str, app_id: str, title: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Messages the app has taken while the turn runs and the model has not read: sent from the phone or typed there."""
+        def read(r: dict[str, Any]) -> bool:
+            said = [str(m.get("markdown") or "") for m in messages[-60:] if m.get("role") == "user" and int(m.get("ts_ms") or 0) >= r["at_ms"] - 1500]
+            if r["text"]:
+                return any(_squash(r["text"]) in _squash(x) for x in said)
+            # Typed at the computer: only its length is known, and what is held for the next step is not held for long.
+            return any(size_of(x) == r["size"] for x in said) or (r["how"] == "next" and time.time() * 1000 - r["at_ms"] > 120_000)
+
+        rows = self.app_log.waiting(app_id)
+        with self._cache_lock:
+            for r in rows:
+                r["text"] = self._waiting_text.get((app_id, r["at_ms"], r["size"]), "")
+        rows = [r for r in rows if not read(r)]
+        if (any(r["how"] == "later" and not r["text"] for r in rows) or self.app_log.unsure(app_id)) and platform.system() == "Darwin":
+            self._read_app_queue(app_id, title)
+        return [
+            {
+                "id": f"app:{r['at_ms']}-{r['size']}",
+                "text": r["text"],
+                "chars": r["size"],
+                "images": r["images"],
+                "at_ms": r["at_ms"],
+                "next": r["how"] == "next",
+                "acts": ["send_now", "cancel"] if r["how"] == "later" and r["text"] else [],
+            }
+            for r in rows
+        ]
+
+    def _read_app_queue(self, app_id: str, title: str) -> None:
+        """Texts typed at the computer are only in the app's window. Look once, not on every poll, and not while waiting for it."""
+        with self._cache_lock:
+            if time.monotonic() - self._queue_read_at.get(app_id, -60.0) < 15.0:
+                return
+            self._queue_read_at[app_id] = time.monotonic()
+
+        def look() -> None:
+            res = ax_bridge.claude_waiting(app_id, title)
+            if not res.get("ok"):
+                return
+            texts = [str(t) for t in res.get("waiting") or []]
+            rows = self.app_log.settle(app_id, [size_of(t) for t in texts])
+            with self._cache_lock:
+                for r, text in zip(rows, texts):
+                    self._waiting_text[(app_id, r["at_ms"], r["size"])] = text
+
+        threading.Thread(target=look, daemon=True, name="claude-queue").start()
+
+    def waiting_action(self, session_id: str, waiting_id: str, action: str) -> dict[str, Any]:
+        """Send a message queued in the app now, or take it out."""
+        app_id, title = self._app_session(session_id)
+        at, _, size = waiting_id.partition(":")[2].partition("-")
+        with self._cache_lock:
+            text = self._waiting_text.get((app_id, int(at or 0), int(size or 0)), "") if (at + size).isdigit() else ""
+        if not text:
+            return {"ok": False, "code": "queue_item_not_found", "error": "这条已经不在电脑的排队里了"}
+        self.app_log.acting_on(app_id, int(at), int(size))
+        res = ax_bridge.claude_waiting(app_id, title, do="send" if action == "send_now" else "remove", text=text)
+        return {**res, "cancelled_text": text} if res.get("ok") and action == "cancel" else res
 
     def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
         del client_id
@@ -905,13 +977,16 @@ class ClaudeAdapter:
     def is_busy(self, session_id: str) -> bool:
         p = self._find_session_file(session_id)
         if p:
-            tail = self._tail_summary(p)
+            app_id = str((self._load_registry().get(session_id) or {}).get("app_session") or "")
+            tail = self._tail_summary(p, app_id)
             if tail["status"] == STATUS_RUNNING:
                 return True
+            if tail["turn"]["answered"] or self._over(app_id):
+                return False
             if platform.system() == "Darwin":
                 ax_st = ax_bridge.claude_status(ttl=1.5)
                 if ax_st.get("ok") and ax_st.get("generating") and not ax_st.get("minimized"):
-                    return ax_st.get("activeSession") == ((self._load_registry().get(session_id) or {}).get("app_session") or None)
+                    return ax_st.get("activeSession") == (app_id or None)
         return False
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:

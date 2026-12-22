@@ -149,7 +149,10 @@ def make_message(
     tag: str = "",
     thinking: str = "",
     model: str = "",
+    image_refs: list[str] | None = None,
+    end: bool = False,
 ) -> dict[str, Any]:
+    """end: with this it finished answering and stopped, by the app's own record. The phone never folds such a message."""
     out: dict[str, Any] = {
         "seq": int(seq),
         "role": role,  # user | assistant | system | error
@@ -163,6 +166,10 @@ def make_message(
         out["thinking"] = _cap_text(thinking.strip(), 8000)
     if model:
         out["model"] = str(model)
+    if image_refs:
+        out["image_refs"] = image_refs
+    if end:
+        out["end"] = True
     return out
 
 

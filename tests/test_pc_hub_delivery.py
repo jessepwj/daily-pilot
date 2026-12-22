@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
+import types
 import urllib.error
 
 import pytest
@@ -14,6 +16,8 @@ from daily_pilot.hub import ax_bridge, codex_queue, focus
 from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
 from daily_pilot.hub.adapters.claude import ClaudeAdapter
 from daily_pilot.hub.adapters.codex import CodexAdapter
+from daily_pilot.hub.claude_log import ClaudeLog
+from daily_pilot.hub.records import new_lines
 from daily_pilot.hub.server import HubService
 
 
@@ -242,14 +246,358 @@ def test_interrupt_while_the_screen_is_taken_waits_in_the_queue(hub):
     assert "再点一次" in svc.stop_session({"tool": "codex", "session_id": "s1"})["error"]
 
 
+def test_send_now_tapped_twice_stops_and_sends_once(hub):
+    fake = Fake(busy=True)
+    held = threading.Event()
+
+    def stop(session_id, title=""):
+        fake.stopped.append(session_id)
+        held.wait(5)
+        fake.busy = False
+        return {"ok": True}
+
+    fake.stop_session = stop
+    svc = hub(fake)
+    qid = svc.send_message(msg("就一次", mode="queue"))["queue_id"]
+    out = []
+    first = threading.Thread(target=lambda: out.append(svc.queue_action({"queue_id": qid, "action": "send_now"})))
+    first.start()
+    assert until(lambda: fake.stopped)
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["on_its_way"]
+    held.set()
+    first.join(5)
+    assert out[0]["ok"] and out[0]["interrupted"] and fake.stopped == ["s1"] and fake.sent == ["就一次"]
+
+
+def test_an_app_that_reads_along_is_not_stopped_unless_asked(hub):
+    fake = Fake(busy=True)
+    fake.joins_running_turn = True
+    svc = hub(fake)
+    qid = svc.send_message(msg("插一句", mode="queue"))["queue_id"]
+    res = svc.queue_action({"queue_id": qid, "action": "send_now"})
+    assert res["ok"] and not res["interrupted"] and fake.stopped == [] and fake.sent == ["插一句"]
+
+    fake.stop_session = lambda sid, title="": fake.stopped.append(sid) or setattr(fake, "busy", False) or {"ok": True}
+    qid = svc.send_message(msg("别做了", mode="queue"))["queue_id"]
+    assert svc.queue_action({"queue_id": qid, "action": "send_now", "interrupt": True})["interrupted"]
+    assert fake.stopped == ["s1"] and fake.sent == ["插一句", "别做了"]
+
+
+def test_queued_message_joins_a_running_turn_unless_it_should_wait(hub):
+    fake = Fake(busy=True)
+    fake.joins_running_turn = True
+    svc = hub(fake)
+    svc.start_worker()
+    svc.send_message(msg("做完再看", sid="s2", mode="queue", after_turn=True))
+    svc.send_message(msg("现在看", mode="queue"))
+    assert until(lambda: fake.sent == ["现在看"])
+    time.sleep(1.2)
+    assert fake.sent == ["现在看"] and svc.queued_count("codex", "s2") == 1
+    fake.busy = False
+    assert until(lambda: fake.sent == ["现在看", "做完再看"]) and fake.stopped == []
+
+
+def test_second_stop_right_after_the_first_is_not_pressed(hub):
+    fake = Fake(busy=True, stop={"ok": True, "withdrawn": "还没答的话"})
+    svc = hub(fake)
+    assert svc.stop_session({"tool": "codex", "session_id": "s1"})["withdrawn"] == "还没答的话"
+    # The app has started its own queued message by now; only the first answer gives the text back.
+    assert svc.stop_session({"tool": "codex", "session_id": "s1"}) == {"ok": True}
+    svc.stop_session({"tool": "codex", "session_id": "s2"})
+    assert fake.stopped == ["s1", "s2"]
+
+
+def test_message_the_app_took_back_goes_along_with_the_next(hub):
+    fake = Fake(busy=True)
+    fake.stop_session = lambda sid, title="": setattr(fake, "busy", False) or {"ok": True, "withdrawn": "先查一下"}
+    svc = hub(fake)
+    qid = svc.send_message(msg("再改一下", mode="queue"))["queue_id"]
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
+    assert fake.sent == ["先查一下\n\n再改一下"]
+
+
+def test_send_now_that_cannot_stop_goes_back_to_waiting(hub):
+    fake = Fake(busy=True, stop={"ok": False, "code": "user_active", "error": "有人在用"})
+    svc = hub(fake)
+    qid = svc.send_message(msg("等会儿", mode="queue"))["queue_id"]
+    res = svc.queue_action({"queue_id": qid, "action": "send_now"})
+    assert not res["ok"] and res["queued_count"] == 1 and not res["queued_items"][0]["sending"]
+    fake.busy = False
+    svc.start_worker()
+    assert until(lambda: fake.sent == ["等会儿"])
+
+
+def test_actions_are_recorded_without_their_content(hub, tmp_path):
+    svc = hub(Fake())
+    body = msg("私密的话", sid="0123456789abcdef", mode="queue")
+    svc.note("send", body, svc.send_message(body), time.monotonic())
+    raw = (tmp_path / "hub_actions.jsonl").read_text(encoding="utf-8")
+    row = json.loads(raw)
+    assert row["do"] == "send" and row["session"] == "0123456789abc" and row["chars"] == 4 and row["queued"] and "私密" not in raw
+
+
+# ---- waiting inside the desktop app
+
+
+def _app_line(what, ago=0):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago)) + " [info] " + what + "\n"
+
+
+def _handed(where, text, how, ago=0):
+    n = len(text.encode("utf-16-le")) // 2
+    return _app_line(f"LocalSessions.sendMessage: sessionId={where}, messageLength={n}, imageCount=0, toolStates=0, priority={how}", ago)
+
+
+def test_app_log_follows_what_is_still_unread(tmp_path):
+    path = tmp_path / "main.log"
+    log = ClaudeLog([tmp_path / "missing.log", path])
+    assert log.waiting("local_a") == []
+
+    def add(*lines):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(lines))
+        return [(r["size"], r["how"]) for r in log.waiting("local_a")]
+
+    assert add(_handed("local_a", "一", "(default)"), _handed("local_a", "插话", "next"), _handed("local_b", "别处", "next")) == [(2, "next")]
+    assert add(_handed("local_a", "等会儿", "later"), _handed("local_a", "再等会儿", "later")) == [(2, "next"), (3, "later"), (4, "later")]
+    assert add(_app_line("[LocalSessionManager] flushed held steers (1 steer(s)) for local_a")) == [(3, "later"), (4, "later")]
+    assert add(_app_line("LocalSessions.promoteQueuedMessage: sessionId=local_a, uuid=x")) == [(3, "next"), (4, "later")]
+    assert add(_app_line("[LocalSessionManager] drained 1 deferred send(s) as 1 message(s) for local_a")) == []
+    assert add(_handed("local_a", "删掉", "later"), _app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=y")) == []
+    assert add(_handed("local_a", "一条", "later"), _handed("local_a", "两条了", "later"),
+               _app_line("[LocalSessionManager] drained 2 deferred send(s) as 1 message(s) (2 merged into 1) for local_a")) == []
+    # Which of several was taken out: ours is known, somebody else's is settled by the list in the window.
+    add(_handed("local_a", "一一", "later", ago=3), _handed("local_a", "二二二", "later", ago=2), _handed("local_a", "三三三三", "later", ago=1))
+    log.acting_on("local_a", *[(r["at_ms"], r["size"]) for r in log.waiting("local_a") if r["size"] == 2][0])
+    assert add(_app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=z")) == [(3, "later"), (4, "later")] and not log.unsure("local_a")
+    add(_app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=z"), _handed("local_a", "五五五五五", "later"))
+    assert log.unsure("local_a")
+    assert [r["size"] for r in log.settle("local_a", [5, 3])] == [5, 3] and not log.unsure("local_a")
+    assert log.settle("local_a", []) == [] == log.waiting("local_a")
+    # Half a line is read when the rest arrives, and a new file starts from the beginning.
+    whole = _handed("local_a", "断开的", "later")
+    assert add(whole[:40]) == [] and add(whole[40:]) == [(3, "later")]
+    path.unlink()
+    assert add(_app_line("Loaded 3 persisted sessions from here")) == []
+    assert log.waiting("local_b") == []
+
+
+def test_messages_the_model_has_not_read_are_shown(tmp_path, monkeypatch):
+    log = tmp_path / "main.log"
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[log])
+    ad._load_registry = lambda: {"cli-1": {"app_session": "local_one", "title": "甲", "cwd": "", "model": "", "mode": ""}}
+    looked = []
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda ttl=0: {"ok": True, "generating": True, "activeSession": "local_one"})
+
+    def window(session_id, title="", do="", text=""):
+        looked.append((do, text))
+        return {"ok": True, "waiting": ["电脑上 打的"]}
+
+    monkeypatch.setattr(ax_bridge, "claude_waiting", window)
+
+    def send(**kw):
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(_handed("local_one", kw["text"], "next"))
+        return {"ok": True}
+
+    monkeypatch.setattr(ax_bridge, "claude_send", send)
+    now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    (tmp_path / "p").mkdir()
+    record = tmp_path / "p" / "cli-1.jsonl"
+    record.write_text(json.dumps({"type": "user", "timestamp": now, "message": {"role": "user", "content": "先做这个"}}) + "\n", encoding="utf-8")
+    assert ad.send_message("cli-1", "手机插一句")["ok"]
+    rows = ad.read_session("cli-1")["waiting"]
+    assert [(r["text"], r["next"], r["acts"]) for r in rows] == [("手机插一句", True, [])] and looked == []
+
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(_handed("local_one", "电脑上\n打的", "later"))
+    assert ad.read_session("cli-1")["waiting"][1]["text"] == ""  # not known yet; the window is read meanwhile
+    assert until(lambda: ad.read_session("cli-1")["waiting"][1]["text"] == "电脑上 打的") and looked == [("", "")]
+    later = ad.read_session("cli-1")["waiting"][1]
+    assert ad.waiting_action("cli-1", later["id"], "cancel")["cancelled_text"] == "电脑上 打的" and looked[-1] == ("remove", "电脑上 打的")
+    assert ad.waiting_action("cli-1", "app:1-2", "send_now")["code"] == "queue_item_not_found"
+
+    # Once the model has it, it is in the record and no longer waiting.
+    with open(record, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "attachment", "timestamp": now, "attachment": {"type": "queued_command", "prompt": "手机插一句"}}) + "\n")
+    assert [r["text"] for r in ad.read_session("cli-1")["waiting"]] == ["电脑上 打的"]
+
+
+def test_codex_queue_is_shown_and_can_be_taken_back(tmp_path, monkeypatch):
+    con = sqlite3.connect(tmp_path / "queue_1.sqlite")
+    con.execute("CREATE TABLE queued_items (id TEXT, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER)")
+    body = {"UserInput": {"content": [{"type": "text", "text": "排在 Codex 里"}, {"type": "localImage", "path": "/x.png"}]}}
+    con.execute("INSERT INTO queued_items VALUES ('q1', 't1', ?, 0, 5)", (json.dumps(body),))
+    con.execute("INSERT INTO queued_items VALUES ('q2', 't2', 'broken', 0, 6)")
+    con.commit()
+    con.close()
+    assert codex_queue.pending(tmp_path, "t1") == [{"id": "q1", "text": "排在 Codex 里", "images": 1, "at_ms": 5}]
+    assert codex_queue.pending(tmp_path, "t2")[0]["text"] == "" and codex_queue.pending(tmp_path / "none", "t1") == []
+    ad = CodexAdapter.__new__(CodexAdapter)
+    ad.codex_home = tmp_path
+    monkeypatch.setattr(codex_queue, "delete", lambda home, tid, qid: (tid, qid) == ("t1", "q1"))
+    assert ad.waiting_action("t1", "app:q1", "cancel") == {"ok": True, "cancelled_text": "排在 Codex 里"}
+    assert ad.waiting_action("t1", "app:gone", "cancel")["code"] == "queue_item_not_found"
+
+
+def test_queue_action_reaches_the_app(hub):
+    fake = Fake()
+    fake.waiting_action = lambda sid, wid, action: {"ok": True, "cancelled_text": f"{sid} {wid}"}
+    svc = hub(fake)
+    res = svc.queue_action({"tool": "codex", "session_id": "s1", "queue_id": "app:1-2", "action": "cancel"})
+    assert res == {"ok": True, "cancelled_text": "s1 app:1-2", "action": "cancel"}
+
+
+# ---- is it still at it, and what was an answer
+
+
+def _record(tmp_path, log_lines="", app="local_one"):
+    """A Claude conversation written line by line: say(kind, text, ...) -> what the phone gets."""
+    log = tmp_path / "main.log"
+    log.write_text(log_lines, encoding="utf-8")
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[log])
+    ad._load_registry = lambda: {"cli-1": {"app_session": app, "title": "甲", "cwd": "", "model": "", "mode": ""}}
+    (tmp_path / "p").mkdir()
+    path = tmp_path / "p" / "cli-1.jsonl"
+    path.touch()
+
+    def say(kind, text="", stop="end_turn", ago=0.0, **more):
+        at = time.time() - ago
+        row = {"type": kind, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(at)) + f"{int(at % 1 * 1000):03d}Z", **more}
+        if kind == "assistant":
+            blocks = [{"type": "text", "text": text}] if text else [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}]
+            row["message"] = {"role": "assistant", "stop_reason": stop if text else "tool_use", "content": blocks}
+        elif kind == "user":
+            row["message"] = {"role": "user", "content": text or [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        os.utime(path, (at, at))
+        return ad.read_session("cli-1")
+
+    return say, log, ad
+
+
+def test_answers_and_what_the_app_says_in_my_place_are_marked(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, _ = _record(tmp_path)
+    say("user", "几点上线")
+    say("assistant", "我查一下", stop="tool_use")
+    say("assistant", "今晚三点")
+    say("user", "【巡检】看一眼", isMeta=True, turnOrigin="scheduled", wakeupSource="schedule_wakeup")
+    say("assistant", "正常")
+    say("user", "Stop hook feedback: 存盘", isMeta=True)
+    rows = say("assistant", "已存")["messages"]
+    assert [(m["markdown"], m["tag"], bool(m.get("end"))) for m in rows] == [
+        ("几点上线", "", False), ("我查一下", "", False), ("今晚三点", "", True),
+        ("【巡检】看一眼", "定时", False), ("正常", "", True),
+        ("Stop hook feedback: 存盘", "系统", False), ("已存", "", True),
+    ]
+
+
+def test_claude_state_follows_the_record_and_the_app_log(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    closed = "[CCD CycleHealth] healthy cycle for local_one (12s, hadFirstResponse=true)"
+    say, log, ad = _record(tmp_path, _app_line(closed, ago=3000))
+    listed = lambda: next(s["status"] for s in ad.list_sessions(5) if s["id"] == "cli-1")
+    # Thinking or a command for ten minutes without a line: the app has not closed the turn, so it is running.
+    say("user", "想清楚再说", ago=700)
+    assert say("assistant", ago=600)["status"] == listed() == "running" and ad.is_busy("cli-1")
+    # A tool answered and then nothing: as long as the app says so, too. A day later that is no turn any more.
+    assert say("user", ago=590)["status"] == "running"
+    assert say("user", ago=4000)["status"] == "idle"
+    # It has answered: free right away, whatever hooks still run.
+    assert say("assistant", "好了", ago=2)["status"] == listed() == "idle" and not ad.is_busy("cli-1")
+    # Its next turn fails inside the app: the log closes it although the record just stops.
+    assert say("user", "再来", ago=1.2)["status"] == "running"
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(_app_line(closed.replace("healthy", "unhealthy")))
+    assert ad.read_session("cli-1")["status"] == listed() == "idle"
+
+
+def test_the_window_is_not_read_for_what_the_log_already_tells(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge, "app_ready", lambda bundle: True)
+    looked = []
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda ttl=0: looked.append(ttl) or {"ok": True, "generating": True, "activeSession": "local_one"})
+    say, log, ad = _record(tmp_path, _app_line("[CCD CycleHealth] healthy cycle for local_one (12s, hadFirstResponse=true)", ago=3000))
+    res = say("assistant", "好了", ago=30)
+    assert res["status"] == "idle" and res["can_send"] and not ad.is_busy("cli-1") and looked == []
+    log.write_text("", encoding="utf-8")  # an app that writes other things: then the window has to do
+    ad.app_log._over.clear()
+    assert ad.read_session("cli-1")["status"] == "running" and looked
+
+
+def test_without_the_app_log_silence_means_idle_after_a_while(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, _ = _record(tmp_path, app="")
+    assert say("user", "你好", ago=100)["status"] == "running"
+    assert say("user", "你好", ago=200)["status"] == "idle"
+    # Commands of the app itself often get no answer; an error of the service is one.
+    assert say("user", "<command-name>/compact</command-name>", ago=0)["status"] == "running"
+    failed = say("assistant", "API Error: 500", isApiErrorMessage=True)
+    assert failed["status"] == "error" and failed["messages"][-1]["role"] == "error"
+    assert say("assistant", "刚才那句「API Error: 500」是服务器的问题")["status"] == "running"  # just said, not yet quiet
+    assert say("user", "[Request interrupted by user]")["status"] == "idle"
+
+
+def test_long_records_are_read_piece_by_piece(tmp_path):
+    path = tmp_path / "r.jsonl"
+    rows = [json.dumps({"n": i, "text": "甲\u2028乙" * (i % 7)}, ensure_ascii=False) for i in range(60)]
+    path.write_text("\n".join(rows) + '\n{"half": ', encoding="utf-8")
+    pieces = list(new_lines(path, 0, block=97))
+    assert len(pieces) > 5 and [ln for p in pieces for ln in p.decode("utf-8").split("\n") if ln] == rows
+    end = sum(map(len, pieces))
+    assert list(new_lines(path, end)) == []
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("1}")  # complete now, though its newline is still missing
+    assert b"".join(new_lines(path, end)) == b'{"half": 1}' and list(new_lines(tmp_path / "none", 0)) == []
+
+
+def test_line_separators_inside_a_message_do_not_lose_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, ad = _record(tmp_path)
+    path = tmp_path / "p" / "cli-1.jsonl"
+    path.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "一\u2028二\x85三"}}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert ad.read_session("cli-1")["messages"][0]["markdown"] == "一\u2028二\x85三"
+
+
+def test_codex_says_which_message_is_the_answer():
+    ad, rows = CodexAdapter.__new__(CodexAdapter), []
+    for n, phase in enumerate(("commentary", "final_answer")):
+        row = {"item_type": "agentMessage", "created_at_ms": n, "item_json": json.dumps({"text": phase, "phase": phase})}
+        ad._apply_codex_row(row, rows, [], [], n, "")
+    assert [m.get("end") for m in rows] == [None, True]
+
+
 # ---- right conversation
+
+
+def test_message_that_ended_up_elsewhere_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: {"ok": True})
+
+    def send(n, lines):
+        log = tmp_path / f"{n}.log"
+        log.write_text(lines, encoding="utf-8")
+        ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[tmp_path / "none.log", log])
+        ad._load_registry = lambda: {
+            "cli-1": {"app_session": "local_one", "title": "甲"}, "cli-2": {"app_session": "local_two", "title": "乙"},
+        }
+        return ad.send_message("cli-1", "你好")
+
+    res = send(0, _handed("local_two", "你好", "next"))
+    assert res["code"] == "wrong_conversation" and "乙" in res["error"]
+    # Somebody else's message, an old one, or no record at all says nothing about ours.
+    others = _handed("local_two", "别的一条消息", "next"), _handed("local_two", "你好", "next", ago=60), "", _handed("local_two", "你好", "next") + _handed("local_one", "你好", "next")
+    for n, lines in enumerate(others, 1):
+        assert send(n, lines)["ok"]
 
 
 def test_claude_addresses_the_conversation_by_id(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: seen.update(kw) or {"ok": True})
     monkeypatch.setattr(ax_bridge, "claude_stop", lambda **kw: seen.update(stop=kw) or {"ok": True})
-    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[])
     ad._load_registry = lambda: {"cli-1": {"app_session": "local_abc", "title": "Claude 相关"}}
     assert ad.send_message("cli-1", "hi")["ok"]
     assert seen["session_id"] == "local_abc"
@@ -463,3 +811,64 @@ def test_send_now_past_a_draft_asks_the_app_to_put_it_back(hub):
     svc = hub(fake)
     qid = svc.send_message(msg("先发"))["queue_id"]
     assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"] and seen == [False, True]
+
+
+def test_files_left_in_the_box_wait_for_somebody(hub):
+    fake = Fake({"ok": False, "code": "draft_files", "error": "放着图片"}, {"ok": True})
+    svc = hub(fake)
+    svc.start_worker()
+    qid = svc.send_message(msg("排着", mode="queue"))["queue_id"]
+    assert until(lambda: [q["held"] for q in svc.list_queued("codex", "s1")] == ["放着图片"])
+    time.sleep(1.2)
+    assert len(fake.sent) == 1  # no trying again behind their back
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
+
+
+def test_draft_that_could_not_go_back_is_kept(tmp_path, monkeypatch):
+    left = tmp_path / "daily-pilot-draft-1.txt"
+    left.write_text("写了一半", encoding="utf-8")
+    monkeypatch.setattr(ax_bridge, "home_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(ax_bridge, "ensure_binary", lambda: "x")
+    monkeypatch.setattr(ax_bridge.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({"ok": True, "draftFile": str(left)}), stderr="", returncode=0))
+    res = ax_bridge.run_ax("claude-send")
+    kept = tmp_path / "home" / "run" / "drafts" / left.name
+    assert kept.read_text(encoding="utf-8") == "写了一半" and str(kept) in res["warning"] and "draftFile" not in res
+
+
+NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<output-file>/tmp/x/tasks/b1.output</output-file>\n"
+          "<status>completed</status>\n<summary>Background command \"build\" completed (exit code 0)</summary>\n</task-notification>")
+
+
+def _claude_record(tmp_path, rows):
+    proj = tmp_path / "-Users-x"
+    proj.mkdir()
+    (proj / "s-1.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    return ad.read_session("s-1")["messages"]
+
+
+def test_the_apps_own_notices_are_not_shown_as_the_persons_messages(tmp_path):
+    def queued(prompt, mode, n):
+        return {"type": "attachment", "timestamp": f"2026-12-22T14:0{n}:00Z", "attachment": {"type": "queued_command", "commandMode": mode, "prompt": prompt}}
+
+    msgs = _claude_record(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-22T14:00:00Z", "message": {"content": "开始吧"}},
+        queued(NOTICE, "task-notification", 1),
+        queued("做完再测一遍", "prompt", 2),
+        {"type": "user", "timestamp": "2026-12-22T14:03:00Z", "message": {"content": NOTICE}},
+        {"type": "user", "timestamp": "2026-12-22T14:04:00Z", "message": {"content": "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated event.\n\n" + NOTICE}},
+        {"type": "user", "timestamp": "2026-12-22T14:05:00Z", "message": {"content": "<system-reminder>a <b>bold</b> note</system-reminder>\n真正的话"}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:06:00Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "好了"}]}},
+    ])
+    assert [(m["role"], m["markdown"], m.get("tag") or "") for m in msgs] == [
+        ("user", "开始吧", ""), ("user", "做完再测一遍", "排队发送"), ("user", "真正的话", ""), ("assistant", "好了", "")]
+
+
+def test_a_person_may_still_quote_a_notice(tmp_path):
+    msgs = _claude_record(tmp_path, [
+        {"type": "attachment", "timestamp": "2026-12-22T14:00:00Z",
+         "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "手机上显示了这个：\n" + NOTICE}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:06:00Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "看到了"}]}},
+    ])
+    assert msgs[0]["markdown"] == "手机上显示了这个：" and msgs[0]["tag"] == "排队发送"
