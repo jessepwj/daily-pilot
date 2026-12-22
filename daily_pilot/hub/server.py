@@ -32,8 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import ax_bridge, focus, images
-from daily_pilot.hub.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
+from daily_pilot.hub import apps, ax_bridge, focus, images
+from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.images import detect_image_type
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
@@ -364,6 +364,11 @@ def _host_display_name() -> str:
     return socket.gethostname() or "My PC"
 
 
+def _generic(adapter: Any) -> bool:
+    """Whether this app has no adapter of its own."""
+    return getattr(adapter, "generic", False) is True
+
+
 def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Call an adapter with the options it knows. (Retrying on TypeError could run a send twice.)"""
     params = inspect.signature(fn).parameters.values()
@@ -384,6 +389,10 @@ _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
 _MAX_TRIES = 3
 _STALE_QUEUE_S = 12 * 3600
 _MAX_WATCH_S = 300.0
+_IN_USE_S = 600.0
+# The own way of one of the four does not exist here, or did not find what it was looking for: certainly nothing was sent.
+_NO_OWN_WAY = {"unsupported_os"}
+_NOT_FOUND = {"composer_not_found", "send_button_not_found", "new_button_not_found", "session_not_in_sidebar", "session_not_found", "not_displayed", *_NO_OWN_WAY}
 
 
 class HubService:
@@ -393,7 +402,7 @@ class HubService:
     stays there with the reason, and the queue survives a restart of this service (when queue_path is given).
     """
 
-    def __init__(self, adapters: dict[str, Any] | None = None, token: str = "", queue_path: Path | None = None) -> None:
+    def __init__(self, adapters: dict[str, Any] | None = None, token: str = "", queue_path: Path | None = None, find_agents: Any = None) -> None:
         self.token = token
         self.started_at = time.time()
         self.host_name = _host_display_name()
@@ -407,6 +416,12 @@ class HubService:
         self._tool_cache: dict[str, tuple[float, list[dict[str, Any]], int]] = {}
         self._tool_locks = {name: threading.Lock() for name in self.adapters}
         self._tool_epoch = {name: 0 for name in self.adapters}
+        # Other AI apps join while they are open (hub/apps.py says which programs those are).
+        self._find_agents = find_agents if adapters is not None else apps.find_apps
+        self._agents_at = -1e9
+        self._agents_lock = threading.Lock()
+        self._off: set[str] = set()  # of the four: not on this computer, or taken off the phone
+        self._windows: dict[str, Any] = {}  # the four as ordinary windows, for when their own way fails
         self._last_client_ts: float = 0.0
         self._watch_lock = threading.Lock()
         self._watch_turn: dict[str, int] = {}
@@ -472,6 +487,103 @@ class HubService:
         self._stop_evt.set()
         self._queue_kick.set()
 
+    # ---- whichever AI apps are there
+
+    def refresh_agents(self, max_age_s: float = 12.0) -> None:
+        """Apps opened or closed since the last look. This asks for the list of programs only; a window is read once the
+        phone opens that app (Chromium apps have to work for it for as long as somebody reads them)."""
+        if self._find_agents is None:
+            return
+        with self._agents_lock:
+            if time.monotonic() - self._agents_at < max_age_s:
+                return
+            self._agents_at = time.monotonic()
+            try:
+                found = {a.slug: a for a in self._find_agents()}
+                hidden = {tool for bundle, tool in apps.own_ids().items() if bundle in apps.settings()["hide"]}
+            except Exception:
+                return
+            self._off = hidden | {name for name, ad in self.adapters.items() if not getattr(ad, "installed", True)}
+            for slug, app in found.items():
+                have = self.adapters.get(slug)
+                if have is not None and not _generic(have):
+                    continue
+                if have is None or have.app != app:
+                    self._tool_locks.setdefault(slug, threading.Lock())
+                    self._tool_epoch.setdefault(slug, 0)
+                    self.adapters = {**self.adapters, slug: AnyAppAdapter(app)}  # a new dict: others may be walking the old one
+            for name, ad in self.adapters.items():
+                if _generic(ad):
+                    ad.open = name in found
+
+    def _adapter(self, tool: str) -> Any:
+        """One it has not heard of may just have been opened."""
+        if tool and tool not in self.adapters:
+            self.refresh_agents(1.0)
+        return self.adapters.get(tool)
+
+    def use(self, tool: str) -> None:
+        """The phone is at this app: its window is worth reading for the next minutes."""
+        ad = self._adapter(tool)
+        if _generic(ad):
+            ad.used = time.monotonic()
+
+    def _in_use(self) -> list[str]:
+        """The apps worth asking without being told to: the four own ones, others only while the phone is at them."""
+        now = time.monotonic()
+        return [n for n, ad in self.adapters.items() if n not in self._off and (not _generic(ad) or (ad.open and now - ad.used < _IN_USE_S))]
+
+    def agent_rows(self, states: dict[str, str]) -> list[dict[str, Any]]:
+        out = []
+        for name, ad in self.adapters.items():
+            generic = _generic(ad)
+            if (generic and not ad.open) or name in self._off:
+                continue
+            row = {"tool": name, "label": str(getattr(ad, "label", "") or name.capitalize()), "generic": generic, "state": states.get(name, "idle")}
+            if generic:
+                row["bundle"] = ad.app.bundle
+            out.append(row)
+        return out
+
+    def known_agents(self) -> list[dict[str, Any]]:
+        with self._cache_lock:
+            states = self._summarize_tool_states({k: v[1] for k, v in self._tool_cache.items()})
+        return self.agent_rows(states)
+
+    def agents(self, others: bool = False) -> dict[str, Any]:
+        """The tabs of the phone page; with others=True also what could be added or brought back."""
+        self.refresh_agents(1.0 if others else 12.0)
+        out: dict[str, Any] = {"ok": True, "agents": self.known_agents()}
+        if others and self._find_agents is not None:
+            out["others"] = apps.other_apps()
+            out["hidden"] = apps.hidden_apps()
+        return out
+
+    def choose_agent(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action") or "")
+        tool, bundle = str(body.get("tool") or ""), str(body.get("bundle") or "").strip()
+        if tool and not bundle:
+            ad = self.adapters.get(tool)
+            bundle = ad.app.bundle if _generic(ad) else next((b for b, t in apps.own_ids().items() if t == tool), "")
+        if action not in ("show", "hide") or not bundle:
+            return {"ok": False, "code": "bad_action", "error": "要写清是显示还是隐藏哪个软件"}
+        apps.choose(bundle, action == "show")
+        self._agents_at = -1e9
+        return self.agents(others=True)
+
+    def _by_window(self, tool: str, code: str) -> Any:
+        """One of the four through its window, by the rules that work for any app: when its own way did not find its way
+        around (an update moved things), and on Windows, where some have none."""
+        if code not in _NOT_FOUND or tool not in apps.LABELS or _generic(self.adapters.get(tool)) or self._find_agents is None:
+            return None
+        app = apps.own_app(tool)
+        if app is None:
+            return None
+        ad = self._windows.get(tool)
+        if ad is None or ad.app != app:
+            ad = self._windows[tool] = AnyAppAdapter(app)
+        return ad
+
     def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
         with self._cache_lock:
             entry = self._tool_cache.get(tool)
@@ -503,7 +615,8 @@ class HubService:
         rows_by_tool: dict[str, list[dict[str, Any]]] = {}
         status: dict[str, Any] = {}
         missing = {}
-        for name in self.adapters:
+        self.refresh_agents()
+        for name in self._in_use():
             limit = 15 if name == "gemini" else 35
             hit = None if fresh else self._cached_rows(name, limit)
             if hit is None:
@@ -532,6 +645,9 @@ class HubService:
         except Exception:
             pass
         while not self._stop_evt.wait(8.0):
+            for ad in [*self.adapters.values(), *self._windows.values()]:
+                if _generic(ad):
+                    ad.rest()
             if self._last_client_ts <= 0.0 or (time.monotonic() - self._last_client_ts) >= 90.0:
                 continue
             try:
@@ -562,7 +678,7 @@ class HubService:
             return
         kept = []
         for it in rows if isinstance(rows, list) else []:
-            if not isinstance(it, dict) or it.get("tool") not in self.adapters or not it.get("id"):
+            if not isinstance(it, dict) or not it.get("tool") or not it.get("id"):
                 continue
             if it.get("state") == "sending":
                 # Interrupted mid-send: ask the conversation itself whether the message arrived.
@@ -586,7 +702,9 @@ class HubService:
 
     def _deliver(self, item: dict[str, Any], **options: Any) -> dict[str, Any]:
         """Hand one message to its app. A failure answer other than submit_unconfirmed means it was certainly not sent."""
-        adapter = self.adapters[item["tool"]]
+        adapter = self._adapter(item["tool"])
+        if adapter is None:
+            return {"ok": False, "code": "app_not_running", "error": "电脑上没有打开这个软件，打开以后点「立即发送」"}
         item["tried_ms"] = int(time.time() * 1000)
         try:
             res = _call(
@@ -607,6 +725,11 @@ class HubService:
             return res
         if self._delivered(item):
             return {"ok": True, "transport": "confirmed_by_record"}
+        window = self._by_window(item["tool"], code) if item.get("title") else None
+        if window is not None:
+            again = window.send_message(item["session_id"], item["text"], title=item["title"], force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None)
+            if again.get("ok") or again.get("code") in {"submit_unconfirmed", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
+                return again
         if code in _LOST_ANSWER and not hasattr(adapter, "was_delivered"):
             return {"ok": False, "code": "submit_unconfirmed", "error": "没确认这条发没发出去，先看一眼对话再决定要不要重发"}
         return res
@@ -756,8 +879,13 @@ class HubService:
 
     def ping(self) -> dict[str, Any]:
         tools_info = []
+        self.refresh_agents()
+        now_open = {n: ad for n, ad in self.adapters.items() if not _generic(ad)}
+        for name, ad in self.adapters.items():
+            if _generic(ad) and ad.open:  # without reading its window
+                tools_info.append({"tool": name, "label": ad.label, "installed": True, "running": True, "can_send": True, "send_mode": "any_app", "generic": True})
         with ThreadPoolExecutor(max_workers=4) as ex:
-            futs = {ex.submit(ad.detect): name for name, ad in self.adapters.items()}
+            futs = {ex.submit(ad.detect): name for name, ad in now_open.items()}
             for fut in as_completed(futs):
                 name = futs[fut]
                 try:
@@ -783,7 +911,7 @@ class HubService:
 
     def list_sessions(self, tool: str = "", query: str = "", only_attention: bool = False, limit: int = 50, fresh: bool = False) -> dict[str, Any]:
         limit = max(1, min(100, limit))
-        if tool and tool in self.adapters and not only_attention:
+        if self._adapter(tool) and not only_attention:
             try:
                 rows = self._tool_rows(tool, max(limit, 35), fresh)
                 tools_status = {tool: {"ok": True, "count": len(rows)}}
@@ -804,19 +932,18 @@ class HubService:
                 "sessions": rows[:limit],
                 "counts": {tool: len(rows)},
                 "tools_status": tools_status,
+                "agents": self.known_agents(),
             }
 
         rows_by_tool, tools_status = self._all_rows(fresh)
         # Keep tie order and response serialization stable across cache hits/misses.
-        all_sessions = sort_sessions([row for name in self.adapters for row in rows_by_tool.get(name, [])])
-        tools_status = {name: tools_status[name] for name in self.adapters}
+        names = list(self.adapters)
+        all_sessions = sort_sessions([row for name in names for row in rows_by_tool.get(name, [])])
+        tools_status = {name: tools_status.get(name, {"ok": True, "count": 0}) for name in names}
         counts = {
             "all": len(all_sessions),
             "attention": sum(1 for s in all_sessions if s.get("attention") or s.get("status") in ATTENTION_STATUSES or s.get("unread")),
-            "claude": sum(1 for s in all_sessions if s.get("tool") == "claude"),
-            "antigravity": sum(1 for s in all_sessions if s.get("tool") == "antigravity"),
-            "codex": sum(1 for s in all_sessions if s.get("tool") == "codex"),
-            "gemini": sum(1 for s in all_sessions if s.get("tool") == "gemini"),
+            **{name: len(rows_by_tool.get(name, [])) for name in names},
         }
 
         filtered = all_sessions
@@ -866,7 +993,7 @@ class HubService:
                     rest = msgs[1:]
                     return {**res, "messages": rest, "after_seq": known_seq, "first_seq": int(rest[0]["seq"]) if rest else 0}
             return self.read_session(tool, session_id, limit=limit, compact=compact)
-        adapter = self.adapters.get(tool)
+        adapter = self._adapter(tool)
         if not adapter:
             return {"ok": False, "error": f"未知的 AI 工具：{tool}"}
         eff_limit = max(1, min(300, limit))
@@ -972,14 +1099,15 @@ class HubService:
                 out[k] = st[k]
         return out
 
-    @staticmethod
-    def _pick_default_session(rows: list[dict[str, Any]], want_id: str = "") -> dict[str, Any] | None:
+    def _pick_default_session(self, rows: list[dict[str, Any]], want_id: str = "") -> dict[str, Any] | None:
         if not rows:
             return None
         if want_id:
             for r in rows:
                 if str(r.get("id") or "") == want_id:
                     return r
+        if getattr(self.adapters.get(str(rows[0].get("tool") or "")), "reads_screen", False):
+            return next((r for r in rows if r.get("is_active")), None)  # reading another one would switch the computer's window
         for r in rows:
             if str(r.get("status") or "") == STATUS_RUNNING:
                 return r
@@ -1004,8 +1132,9 @@ class HubService:
     def bootstrap(self, tool: str, session_id: str = "", limit: int = 18, fresh: bool = False, compact: bool = False) -> dict[str, Any]:
         """Single round-trip load: returns sessions list, default/selected detail, and 4-AI status dots."""
         t = (tool or "").strip().lower()
-        if t not in self.adapters:
+        if not self._adapter(t):
             return {"ok": False, "error": f"未知的 AI 工具：{t}"}
+        threading.Thread(target=self.refresh_agents, daemon=True).start()  # what was opened since shows with the next status
         s_res = self.list_sessions(tool=t, limit=35, fresh=fresh)
         rows = s_res.get("sessions") or []
         picked = self._pick_default_session(rows, session_id)
@@ -1019,14 +1148,18 @@ class HubService:
             for k, tc in self._tool_cache.items():
                 if k != t:
                     rows_by_tool[k] = tc[1]
+        states = self._summarize_tool_states(rows_by_tool)
+        why = str((s_res.get("tools_status") or {}).get(t, {}).get("error") or "")
         return {
             "ok": True,
             "tool": t,
+            **({"trouble": why} if why else {}),
+            "agents": self.agent_rows(states),
             "host_name": self.host_name,
             "sessions": rows,
             "active_id": active_id,
             "detail": detail,
-            "tools_status": self._summarize_tool_states(rows_by_tool),
+            "tools_status": states,
             "cert_sha256": self.cert_sha256,
         }
 
@@ -1037,7 +1170,8 @@ class HubService:
         tools_out: dict[str, Any] = {}
         rows_by_tool: dict[str, list[dict[str, Any]]] = {}
 
-        targets = [name for name in self.adapters if name != excl]
+        self.refresh_agents()
+        targets = [name for name in self._in_use() if name != excl]
 
         def _load_one(name: str) -> tuple[str, list[dict[str, Any]], str, dict[str, Any] | None]:
             s_res = self.list_sessions(tool=name, limit=25)
@@ -1070,18 +1204,21 @@ class HubService:
                 if tc:
                     rows_by_tool[excl] = tc[1]
 
+        states = self._summarize_tool_states(rows_by_tool)
         return {
             "ok": True,
             "host_name": self.host_name,
             "tools": tools_out,
-            "tools_status": self._summarize_tool_states(rows_by_tool),
+            "tools_status": states,
+            "agents": self.agent_rows(states),
             "cert_sha256": self.cert_sha256,
         }
 
     def tools_status_summary(self) -> dict[str, Any]:
-        """Lightweight status-dot summary (<200B) for the 4 desktop AI apps."""
+        """Which AI apps are there and what each is doing, for the tabs of the phone page."""
         rows_by_tool, _ = self._all_rows()
-        return {"ok": True, "tools": self._summarize_tool_states(rows_by_tool)}
+        states = self._summarize_tool_states(rows_by_tool)
+        return {"ok": True, "tools": states, "agents": self.agent_rows(states)}
 
     def save_upload(self, raw: bytes) -> dict[str, Any]:
         if not raw:
@@ -1169,6 +1306,11 @@ class HubService:
             if time.monotonic() - at < 2.0:
                 return {x: v for x, v in res.items() if x != "withdrawn"}
             res = _call(adapter.stop_session, session_id, title=title)
+            code = str(res.get("code") or "")
+            window = self._by_window(str(getattr(adapter, "tool", "")), code) if title else None
+            if window is not None:
+                again = window.stop_session(session_id, title)
+                res = again if again.get("ok") or code in _NO_OWN_WAY else res
             if res.get("ok"):
                 self._last_stop[k] = (time.monotonic(), res)
         return res
@@ -1269,7 +1411,7 @@ class HubService:
 
         if not text and not attachments:
             return {"ok": False, "code": "empty_text", "error": "消息内容和图片不能同时为空"}
-        adapter = self.adapters.get(tool)
+        adapter = self._adapter(tool)
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
 
@@ -1379,7 +1521,7 @@ class HubService:
 
         # send_now: into the running turn where the app reads it at the next step, otherwise stop first. Whatever fails,
         # the message stays in the queue.
-        adapter = self.adapters[t]
+        adapter = self._adapter(t)
         want_title = title or item.get("title", "")
         # "Now" means now: a draft in the text box is put aside and put back. (Stopping the turn and then refusing to send
         # because of the draft would be the worst of both.)
@@ -1474,6 +1616,12 @@ class HubService:
             auto_mentions=auto_mentions,
             client_id=client_id,
         )
+        code = str(res.get("code") or "")
+        window = self._by_window(tool, code)
+        if window is not None:
+            again = window.create_session(text, attachments=attachments or None, model=model)
+            if again.get("ok") or again.get("code") == "submit_unconfirmed" or code in _NO_OWN_WAY:
+                res = {**again, "session_id": ""}  # its number is found in the app's own records, as after a window of its own
         if res.get("ok"):
             self.invalidate_sessions(tool)
         return res
@@ -1501,8 +1649,8 @@ class HubService:
             turn = self._watch_turn[phone] = self._watch_turn.get(phone, 0) + 1
         deadline = time.monotonic() + min(wait_s, _MAX_WATCH_S)
         items = [x for x in body.get("items") or [] if isinstance(x, dict)]
-        # Looking at Gemini means reading its window.
-        pause = 3.0 if any(x.get("tool") == "gemini" for x in items) else 1.0
+        # Looking at some means reading their window.
+        pause = 3.0 if any(getattr(self._adapter(str(x.get("tool") or "")), "reads_screen", False) for x in items) else 1.0
         while True:
             res = self.watch_check({"items": items})
             rows = res.get("results") or []
@@ -1537,7 +1685,7 @@ class HubService:
             baseline_prev = str(raw.get("baseline_preview") or "").strip()
             norm_base_prev = _plain_preview(baseline_prev, 110) if baseline_prev else ""
             saw_running = bool(raw.get("saw_running"))
-            if tool not in self.adapters:
+            if not self._adapter(tool):
                 continue
 
             # Resolve newly created session id (e.g. Claude / Codex /hub/new)
@@ -1774,6 +1922,8 @@ def make_handler(service: HubService):
                 vals = q.get(k)
                 return vals[0] if vals else default
 
+            service.use(qstr("tool").lower())
+
             def qint(k: str, default: int) -> int:
                 try:
                     return int(qstr(k, str(default)))
@@ -1893,6 +2043,9 @@ def make_handler(service: HubService):
                 if path == "/hub/windows":
                     self._send_json(200, service.list_windows())
                     return
+                if path == "/hub/agents":
+                    self._send_json(200, service.agents(others=qstr("others") == "1"))
+                    return
                 if path == "/hub/peek.jpg":
                     data, meta = capture_peek_jpeg(max_width=qint("w", 1080), quality=qint("q", 72))
                     if data is not None:
@@ -1941,6 +2094,8 @@ def make_handler(service: HubService):
                 self._send_json(400, {"ok": False, "error": "json_object_required"})
                 return
 
+            if path != "/hub/watch_check":
+                service.use(str(body.get("tool") or "").strip().lower())
             wait = (urllib.parse.parse_qs(parsed.query).get("wait") or ["0"])[0]
             wait_s = float(wait) if wait.isdigit() else 0.0
             do = {
@@ -1949,6 +2104,7 @@ def make_handler(service: HubService):
                 "/hub/new": service.create_session,
                 "/hub/stop": service.stop_session,
                 "/hub/queue/action": service.queue_action,
+                "/hub/agents": service.choose_agent,
                 "/hub/desktop/action": service.desktop_action,
                 "/hub/watch_check": (lambda b: service.watch_wait(b, wait_s, self.client_address[0])) if wait_s else service.watch_check,
                 "/hub/rotate_token": lambda _body: service.rotate_token(),

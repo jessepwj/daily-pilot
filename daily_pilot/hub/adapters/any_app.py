@@ -93,6 +93,19 @@ def _same_text(want: str, got: str) -> bool:
     return a == b or (len(a) > 12 and difflib.SequenceMatcher(None, a[:3000], b[:3000], autojunk=False).ratio() > 0.93)
 
 
+def _said(messages: list[Message]) -> list[tuple[str, str]]:
+    return [(x.role, squash(x.markdown)[:200]) for x in messages if x.markdown]
+
+
+def _goes_on(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> bool:
+    """Whether these are the messages of the same conversation, read a little later: its end is still there, perhaps
+    longer, perhaps with more behind it. What is far up may be gone."""
+    if not old or not new or (old[0] == new[0] and len(new) < len(old) - 1):
+        return False
+    ends = [old[-1], next((x for x in reversed(old) if x[0] == "user"), old[-1])]
+    return any(role == r and t.startswith(text) for role, text in ends for r, t in new)
+
+
 class Driver:
     """One app's window."""
 
@@ -112,6 +125,9 @@ class Driver:
         self._via, self._pid = "", None
         self._stop_seen = False  # after a message of mine, so it can be trusted
         self._moved = False  # show() had to change the conversation on screen
+        self._here: tuple[str, list[tuple[str, str]]] | None = None  # what was opened last, for apps that never mark it
+        self._was: tuple[str, list[tuple[str, str]], set[str]] = ("", [], set())  # the conversation at the last look, and the list
+        self.renamed: dict[str, str] = {}  # many apps name a conversation after its first answer
         self._stop_missed = 0
 
     @property
@@ -153,8 +169,9 @@ class Driver:
             if m.stop is not None:
                 self._stop_at = time.monotonic()
             if messages:
+                self._place(m)
                 last = m.messages[-1] if m.messages else None
-                tail = f"{last.markdown[-400:]}\0{last.steps[-1:]}" if last else ""
+                tail = f"{last.markdown[-400:]}\0{last.steps[-1:]}" if last else self._tail[0]
                 if tail != self._tail[0]:
                     self._tail = (tail, time.monotonic() if self._tail[1] else -1e9)  # nothing is known at first sight
                 self._last = (time.monotonic(), m)
@@ -162,19 +179,21 @@ class Driver:
 
     def busy(self, m: UIMap) -> bool:
         """Is it answering? The stop button says so. An app in which none was ever seen is answering while its text grows."""
-        if m.stop is None and time.monotonic() - self._stop_at < 2.0:
-            # Caught between two drawings? "Finished" is only said when the button stays away.
-            for _ in range(3):
+        if m.stop is not None:
+            return True
+        now = time.monotonic()
+        if not self.learned.get("stop"):
+            return m.working or now - self._tail[1] < 4.0
+        if now - self._stop_at < 2.0 or now - self._tail[1] < 1.5:
+            # Caught between two drawings? "Finished" is only said when the button stays away and nothing more is written.
+            for _ in range(4):
                 time.sleep(0.25)
-                m = self.look(messages=False)
+                m = self.look()
                 if m.stop is not None:
                     return True
             self._stop_at = -1e9
-        if m.stop is not None:
-            return True
-        if self.learned.get("stop"):
-            return False
-        return m.working or time.monotonic() - self._tail[1] < 4.0
+            return time.monotonic() - self._tail[1] < 1.2
+        return False
 
     @staticmethod
     def _looks(m: UIMap, b: uimap.Node) -> dict[str, Any]:
@@ -214,6 +233,44 @@ class Driver:
         self._stop_missed += 1
         if self.learned.get("stop") and self._stop_missed >= 2:
             self.learned.put("stop", None)
+
+    def _place(self, m: UIMap) -> None:
+        """Which conversation is on screen. An app that never marks it in its list is still at the one opened last, as long
+        as its messages are there. One that goes on under another name was renamed."""
+        now = _said(m.messages)
+        keys = {r.key for r in m.rows}
+        was, said, before = self._was
+        fresh = [r for r in m.rows if r.key not in before]
+        new = m.current() or (fresh[0] if len(fresh) == 1 else None)
+        if was and keys and was not in keys and new is not None and new.key not in before and _goes_on(said, now):
+            self.renamed[was] = new.key
+            if self._here is not None and self._here[0] == was:
+                self._here = (new.key, now)
+        if m.current() is not None:
+            self.learned.put("marks", True)
+            self._here = None
+        elif self._here is not None and not self.learned.get("marks"):
+            row = next((r for r in m.rows if r.key == self._here[0]), None)
+            if row is not None and _goes_on(self._here[1], now):
+                row.current = True
+                self._here = (row.key, now)
+        cur = m.current()
+        if cur is not None and now:
+            self._was = (cur.key, now, keys)
+
+    def key(self, key: str) -> str:
+        """The present name of a conversation the phone knows from earlier."""
+        for _ in range(5):
+            key = self.renamed.get(key, key)
+        return key
+
+    def settle(self, m: UIMap, row: uimap.Row) -> UIMap:
+        """This conversation is on screen, though the app does not say so: keep it in mind."""
+        self.learned.put("marks", None)
+        next((r for r in m.rows if r.key == row.key), row).current = True
+        self._here = (row.key, _said(m.messages))
+        self._was = (row.key, self._here[1], {r.key for r in m.rows})
+        return m
 
     def _changed(self) -> None:
         self._last = None
@@ -268,32 +325,57 @@ class Driver:
         """Bring a conversation on screen (inside the app; the app itself stays where it is)."""
         m = self.look()
         self._moved = False
-        if not key or self.shows(m, key, title):
-            return m
-        self._moved = True
-        row = next((r for r in m.rows if r.key == key), None)
-        if row is None:
-            same = [r for r in m.rows if title and norm(r.title) == norm(title)]
-            row = same[0] if len(same) == 1 else None
+        for _ in range(3):
+            if not key or self.shows(m, key, title):
+                return m
+            row = self._row(m, key, title)
+            if row is not None and (m.messages or self._here is None or self._here[0] != key):
+                break
+            time.sleep(0.3)  # caught between two drawings, perhaps
+            m = self.look()
         if row is None:
             raise Trouble("not_listed", f"{self.app.name} 的列表里找不到这个对话，先在电脑上点开它一次")
+        self._moved = True
         m = self._alive(m)
-        row = next((r for r in m.rows if r.key == row.key), row)
-        before = [(x.role, x.markdown[:80]) for x in m.messages]
-        for op in ("press", "click"):
-            res = self._act(op, row.node)
-            if not res.get("ok"):
+        row = self._row(m, row.key, row.title) or row
+        if self.learned.get("marks") or len(m.rows) < 2:
+            got = self._open(m, row)
+        else:
+            got = self._open(m, row, ("press",), 1.6)
+            if got is None:
+                # An app that marks nothing, and nothing changed: it may have been there already. Going elsewhere and
+                # coming back tells.
+                away = self._open(self.look(), next(r for r in m.rows if r.key != row.key), ("press",), 2.5)
+                got = self._open(away or self.look(), row, ("press", "click") if away else ("click",))
+        if got is None:
+            raise Trouble("not_displayed", f"没能在 {self.app.name} 里切到「{row.title}」，为免发错对话没有继续")
+        return got
+
+    @staticmethod
+    def _row(m: UIMap, key: str, title: str) -> uimap.Row | None:
+        same = [r for r in m.rows if r.key == key] or [r for r in m.rows if title and norm(r.title) == norm(title)]
+        return same[0] if len(same) == 1 else None
+
+    def _open(self, m: UIMap, row: uimap.Row, ops: tuple[str, ...] = ("press", "click"), wait_s: float = 3.5) -> UIMap | None:
+        """Press a list entry. None when nothing shows that it opened."""
+        before, title = _said(m.messages), m.title
+        for op in ops:
+            row = self._row(m, row.key, row.title) or row
+            if not self._act(op, row.node).get("ok"):
                 continue
-            deadline = time.monotonic() + 3.5
-            while time.monotonic() < deadline:
+            start = time.monotonic()
+            while time.monotonic() - start < wait_s:
                 time.sleep(0.2)
                 m = self.look()
                 if self.shows(m, row.key, row.title):
                     return m
-                # Some apps never say which entry is open: other messages than before are proof enough.
-                if not any(r.current for r in m.rows) and not m.title and m.messages and [(x.role, x.markdown[:80]) for x in m.messages] != before:
-                    return m
-        raise Trouble("not_displayed", f"没能在 {self.app.name} 里切到「{row.title}」，为免发错对话没有继续")
+                if m.current() is not None or m.title not in ("", title):
+                    continue
+                # Some apps never say which entry is open: other messages than before are proof enough, and so is a page
+                # that stays empty. More of the same only means that the old one is still being answered.
+                if (m.messages and not _goes_on(before, _said(m.messages))) or (before and not m.messages and time.monotonic() - start > 1.3):
+                    return self.settle(m, row)
+        return None
 
     def draft(self, m: UIMap) -> str:
         """What somebody typed and did not send. Some apps show the hint of an empty box as its text; _put_back finds out."""
@@ -309,10 +391,15 @@ class Driver:
         front = str((p.get("frontmost") or {}).get("bundleId") or "")
         return front == self.app.bundle and float(p.get("idleSeconds") or 0.0) < 45.0
 
-    def deliver(self, text: str, *, key: str = "", title: str = "", images: list[str] | None = None, force: bool = False) -> dict[str, Any]:
-        """Type a message into a conversation and send it."""
+    def deliver(self, text: str, *, key: str = "", title: str = "", images: list[str] | None = None, force: bool = False, known: list[Message] | None = None) -> dict[str, Any]:
+        """Type a message into a conversation and send it. known: what the phone last read there."""
         with self.lock:
             m = self._alive(self.show(key, title))
+            cur = m.current()
+            if key and cur is not None and cur.key.startswith(cur.title) and sum(1 for r in m.rows if norm(r.title) == norm(cur.title)) > 1:
+                # Only told apart by their place in the list, and that changes with every new one.
+                if known and not _goes_on(_said(known), _said(m.messages)):
+                    raise Trouble("wrong_conversation", f"{self.app.name} 里有几个都叫「{cur.title}」，分不清是哪个，没有发。先在电脑上给它改个名")
             if m.composer is None:
                 raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
             if m.how.get("composer") == "shape" and m.send is None and m.stop is None and not self.learned.get("send"):
@@ -461,15 +548,15 @@ class Driver:
             m = self._alive(self.show(key, title))
             if m.stop is None:
                 return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
-            for op in ("press", "click"):
+            for op in ("press", "press", "click"):
                 if m.stop is None:
                     break
-                self._act(op, m.stop)
-                deadline = time.monotonic() + 2.5
+                self._act(op, m.stop)  # a page that is just being redrawn may lose a press
+                deadline = time.monotonic() + 1.4
                 while time.monotonic() < deadline:
                     time.sleep(0.2)
                     m = self.look()
-                    if m.stop is None:
+                    if m.stop is None and not self.busy(m):  # and not just caught between two drawings
                         return {"ok": True, "stopped": True}
             return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
 
@@ -481,6 +568,7 @@ class Driver:
             if m.composer is not None and not m.messages and m.current() is None:
                 return m  # already on an empty page
             was = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new)).key)
+            self._here = None
             for op in ("press", "click"):
                 if m.new is None or not self._act(op, m.new).get("ok"):
                     continue
@@ -646,6 +734,7 @@ _PARTS = {
 
 
 class AnyAppAdapter:
+    generic = True
     reads_screen = True  # what the window shows is all there is: opening a conversation switches it on the computer too
     CURRENT = "active"
 
@@ -657,7 +746,9 @@ class AnyAppAdapter:
         self.history = History(app.slug)
         self._counts: dict[str, int] = {}
         self._last_rows: list[dict[str, Any]] = []
-        self._row_ts: dict[str, tuple[str, int]] = {}
+        self._going, self._sent_at = False, -1e9
+        self.open = True  # as of the last look at the list of programs
+        self.used = -1e9  # when the phone last asked for this app
 
     # ---- listing and reading
 
@@ -730,24 +821,29 @@ class AnyAppAdapter:
         try:
             with self.driver.lock:
                 self.driver.wake()
-                m = self.driver.look(1.0)
-                want = "" if session_id in ("", self.CURRENT) else session_id
+                # A window is read once a second while it answers, less often while nothing happens.
+                m = self.driver.look(1.0 if self._going or time.monotonic() - self._sent_at < 20.0 else 2.5)
+                want = self._key(session_id)
                 title = self._title_of(want)
                 if want and not Driver.shows(m, want, title):
                     if not navigate:
                         return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
                     m = self.driver.show(want, title)
+                if want and self._key(session_id) != want:
+                    self.history.rename(want, self._key(session_id))
+                    want = self._key(session_id)
         except Trouble as t:
-            chat = self.history.chats.get(session_id)
+            chat = self.history.chats.get(self._key(session_id) or session_id)
             if not chat or not chat["messages"]:
                 return t.answer()
             note = f"{t.text}，下面是上次读到的内容"
         if m is not None and not note:
             key, title = self._current(m)
-            if session_id not in ("", self.CURRENT) and key != session_id:
-                key, title = session_id, self._title_of(session_id) or title
+            if want and key != want:
+                key, title = want, self._title_of(want) or title
             chat = self.history.merge(key, title, m.messages, at_end=not m.scrolled_up)
             status = self._status(m)
+            self._going = status == STATUS_RUNNING
             if self.driver.minimized and not self.driver._revived:
                 note = "电脑上这个窗口是最小化的，内容可能不是最新"
         else:
@@ -776,6 +872,9 @@ class AnyAppAdapter:
         """For background checks, which must not switch what the computer shows."""
         return self.read_session(session_id, limit=limit, navigate=False)
 
+    def _key(self, session_id: str) -> str:
+        return "" if session_id in ("", self.CURRENT) else self.driver.key(session_id)
+
     def _title_of(self, session_id: str) -> str:
         row = next((r for r in self._last_rows if r["id"] == session_id), None)
         return str(row["title"]) if row else str((self.history.chats.get(session_id) or {}).get("title") or "")
@@ -785,9 +884,10 @@ class AnyAppAdapter:
             m = self.driver.look(0.6)
         except Trouble:
             return False
-        if session_id in ("", self.CURRENT) or Driver.shows(m, session_id, self._title_of(session_id)):
+        key = self._key(session_id)
+        if not key or Driver.shows(m, key, self._title_of(key)):
             return self.driver.busy(m)
-        return any(r.key == session_id and r.status == "running" for r in m.rows)
+        return any(r.key == key and r.status == "running" for r in m.rows)
 
     # ---- sending
 
@@ -796,16 +896,18 @@ class AnyAppAdapter:
         return sum(1 for x in messages if x.role == "user" and squash(text) and squash(text) in squash(x.markdown))
 
     def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None, client_id: str = "") -> dict[str, Any]:
-        key = "" if session_id in ("", self.CURRENT) else session_id
+        key = self._key(session_id)
         try:
             if client_id:
                 self._counts[client_id] = self._mine(self.driver.look(2.0).messages, text)
-            res = self.driver.deliver(text, key=key, title=title or self._title_of(key), images=attachments, force=force_clear)
+            known = (self.history.chats.get(key) or {}).get("messages")
+            res = self.driver.deliver(text, key=key, title=title or self._title_of(key), images=attachments, force=force_clear, known=known)
         except Trouble as t:
             if t.code in ("submit_failed", "no_composer", "fill_failed", "unsure_composer"):
                 self.driver.learned.put("trouble", t.text)
             return t.answer()
         self.driver.learned.put("trouble", "")
+        self._sent_at = time.monotonic()
         return res
 
     def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
@@ -816,10 +918,11 @@ class AnyAppAdapter:
             m = self.driver.look()
         except Trouble:
             return False
-        return Driver.shows(m, session_id, self._title_of(session_id)) and self._mine(m.messages, text) > self._counts[client_id]
+        key = self._key(session_id)
+        return (not key or Driver.shows(m, key, self._title_of(key))) and self._mine(m.messages, text) > self._counts[client_id]
 
     def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
-        key = "" if session_id in ("", self.CURRENT) else session_id
+        key = self._key(session_id)
         try:
             return self.driver.stop(key, title or self._title_of(key))
         except Trouble as t:
@@ -829,17 +932,21 @@ class AnyAppAdapter:
         del title  # these apps name a conversation themselves
         try:
             with self.driver.lock:
-                self.driver.new_chat()
+                known = {r.key for r in self.driver.new_chat().rows}
                 warning = "" if not model or self.driver.set_model(model) else f"没能切到 {model}，用的是电脑上当前的模型"
                 res = self.driver.deliver(text, images=attachments)
                 time.sleep(0.5)
-                sid, shown = self._current(self.driver.look())
+                m = self.driver.look()
+                fresh = [r for r in m.rows if r.key not in known]
+                if m.current() is None and len(fresh) == 1:
+                    self.driver.settle(m, fresh[0])
+                sid, shown = self._current(m)
         except Trouble as t:
             return t.answer()
         return {**res, "session_id": sid, "title": shown, **({"model_warning": warning} if warning else {})}
 
     def desktop_action(self, session_id: str, label: str, title: str = "") -> dict[str, Any]:
-        key = "" if session_id in ("", self.CURRENT) else session_id
+        key = self._key(session_id)
         try:
             return self.driver.press_label(key, title or self._title_of(key), label)
         except Trouble as t:

@@ -204,12 +204,15 @@ class CodexAdapter:
     def history_db(self) -> Path | None:
         return _latest_db(self.codex_home, "thread_history_*.sqlite")
 
+    @property
+    def installed(self) -> bool:
+        return self.state_db is not None or self.history_db is not None
+
     def detect(self) -> dict[str, Any]:
-        installed = self.state_db is not None or self.history_db is not None
         ax_st = ax_bridge.codex_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
         return {
             "tool": self.tool,
-            "installed": installed,
+            "installed": self.installed,
             "running": bool(ax_st.get("running")),
             "can_send": bool(ax_st.get("ok") and ax_st.get("hasComposer")),
             "send_mode": "native",

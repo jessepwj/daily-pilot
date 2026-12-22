@@ -9,6 +9,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using Accessibility;
@@ -19,6 +20,7 @@ static class Program
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool altTab);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -68,6 +70,15 @@ static class Program
     static bool frontUsed = false;
     static POINT mouseWas;
     static bool mouseUsed = false;
+    static double idleBefore = -1;           // Windows counts our own keys as somebody at the computer: noted before the first of them
+
+    static double IdleSeconds()
+    {
+        var li = new LASTINPUTINFO();
+        li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        GetLastInputInfo(ref li);
+        return unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0;
+    }
 
     // A minimized web window stops drawing and answers with an empty tree. Show it behind everything, without focus.
     static void MakeLive(IntPtr h)
@@ -88,14 +99,20 @@ static class Program
 
     static bool ToFront(IntPtr h)
     {
-        uint pid, me = GetCurrentThreadId(), other = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
-        for (int i = 0; i < 3; i++)
+        uint pid, me = GetCurrentThreadId();
+        for (int i = 0; i < 4; i++)
         {
-            if (GetForegroundWindow() == h) return true;
-            AttachThreadInput(me, other, true);
+            IntPtr now = GetForegroundWindow();
+            if (now == h) return true;
+            // Windows only lets the program with the last input change the front window: a mouse move by nothing at all.
+            var none = new INPUT[1];
+            SendInput(1, none, Marshal.SizeOf(typeof(INPUT)));
+            uint other = GetWindowThreadProcessId(now, out pid);
+            bool tied = i % 2 == 0 && AttachThreadInput(me, other, true);
             SetForegroundWindow(h);
-            AttachThreadInput(me, other, false);
-            Thread.Sleep(80);
+            if (tied) AttachThreadInput(me, other, false);
+            if (i == 2 && GetForegroundWindow() != h) SwitchToThisWindow(h, true);
+            Thread.Sleep(80 + 60 * i);
         }
         return GetForegroundWindow() == h;
     }
@@ -119,6 +136,7 @@ static class Program
     {
         PutBack();
         o["frontmostUnchanged"] = !frontUsed;
+        if (idleBefore >= 0) o["idleBefore"] = idleBefore;
         var js = new JavaScriptSerializer();
         js.MaxJsonLength = int.MaxValue;
         js.RecursionLimit = 64;
@@ -224,7 +242,8 @@ static class Program
             AutomationElement.ControlTypeProperty, AutomationElement.NameProperty, AutomationElement.AutomationIdProperty,
             AutomationElement.ClassNameProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty,
             AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsKeyboardFocusableProperty, AutomationElement.HelpTextProperty, AutomationElement.LocalizedControlTypeProperty,
-            ValuePattern.ValueProperty, SelectionItemPattern.IsSelectedProperty, ExpandCollapsePattern.ExpandCollapseStateProperty }) c.Add(p);
+            AutomationElement.IsTextPatternAvailableProperty,
+            ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, SelectionItemPattern.IsSelectedProperty, ExpandCollapsePattern.ExpandCollapseStateProperty }) c.Add(p);
         return c;
     }
 
@@ -304,6 +323,13 @@ static class Program
         return "Group";
     }
 
+    static string MsaaText(MsaaNode n)
+    {
+        var b = new StringBuilder();
+        foreach (var k in MsaaKids(n)) b.Append(MsaaKind(k) == "Text" ? Try(() => k.acc.get_accName(k.child), "") : MsaaText(k));
+        return b.ToString();
+    }
+
     static MsaaNode MsaaRootNow(IntPtr page)
     {
         var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
@@ -331,30 +357,51 @@ static class Program
         return s is int ? (int)s : 0;
     }
 
+    static object[] MsaaRow(MsaaNode n, int parent, int nth, out List<MsaaNode> kids)
+    {
+        string kind = MsaaKind(n), name = Try(() => n.acc.get_accName(n.child), "") ?? "";
+        bool plain = kind == "Text" || kind == "Group";
+        int x = 0, y = 0, w = 0, ht = 0, state = kind == "Text" ? 0 : MsaaState(n);
+        try { n.acc.accLocation(out x, out y, out w, out ht, n.child); } catch (Exception) { }
+        int flags = ((state & 1) != 0 ? 1 : 0) | ((state & 2) != 0 ? 2 : 0) | ((state & 4) != 0 ? 4 : 0) | ((state & 0x200) != 0 ? 8 : 0) | ((state & 0x40) != 0 ? 32 : 0) | ((state & 0x100000) != 0 ? 64 : 0);
+        string more = plain ? "" : Try(() => n.acc.get_accDescription(n.child), ""), value = plain ? "" : Try(() => n.acc.get_accValue(n.child), "");
+        kids = MsaaKids(n);
+        return new object[] { parent, nth, kind, "", Cap(name, 6000), Cap(more, 200), Cap(value, 24000), "", "", "", "", "", "", x, y, w, ht, flags };
+    }
+
     static void MsaaTree(IntPtr h, IntPtr page, int max, bool wasMin)
     {
         var sw = Stopwatch.StartNew();
         var rows = new List<object>();
-        var queue = new Queue<object[]>();
-        var root = MsaaRoot(page);
-        if (root == null) return;  // silent here: the other interface may answer
-        queue.Enqueue(new object[] { root, -1, 0 });
         bool truncated = false;
-        while (queue.Count > 0)
+        // Every question waits for the app's own window thread. Several at a time keep that thread going instead of
+        // waking it up for each: one level of the tree after the other, answers in the order of the page.
+        var work = new Thread(delegate()
         {
-            if (rows.Count >= max || sw.ElapsedMilliseconds > 9000) { truncated = true; break; }
-            var it = queue.Dequeue();
-            var n = (MsaaNode)it[0];
-            string kind = MsaaKind(n);
-            int state = MsaaState(n), x = 0, y = 0, w = 0, ht = 0;
-            try { n.acc.accLocation(out x, out y, out w, out ht, n.child); } catch (Exception) { }
-            int flags = ((state & 1) != 0 ? 1 : 0) | ((state & 2) != 0 ? 2 : 0) | ((state & 4) != 0 ? 4 : 0) | ((state & 0x200) != 0 ? 8 : 0) | ((state & 0x40) != 0 ? 32 : 0) | ((state & 0x100000) != 0 ? 64 : 0);
-            string value = kind == "Group" || kind == "Text" ? "" : Try(() => n.acc.get_accValue(n.child), "");
-            rows.Add(new object[] { it[1], it[2], kind, "", Cap(Try(() => n.acc.get_accName(n.child), ""), 6000), Cap(Try(() => n.acc.get_accDescription(n.child), ""), 200),
-                Cap(value, 24000), "", "", "", "", "", "", x, y, w, ht, flags });
-            int me = rows.Count - 1, i = 0;
-            foreach (var k in MsaaKids(n)) queue.Enqueue(new object[] { k, me, i++ });
-        }
+            var root = MsaaRoot(page);
+            if (root == null) return;
+            var level = new List<object[]> { new object[] { root, -1, 0 } };
+            while (level.Count > 0)
+            {
+                if (rows.Count + level.Count > max || sw.ElapsedMilliseconds > 9000) { truncated = true; return; }
+                var told = new object[level.Count][];
+                var kids = new List<MsaaNode>[level.Count];
+                Parallel.For(0, level.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, delegate(int j)
+                {
+                    told[j] = MsaaRow((MsaaNode)level[j][0], (int)level[j][1], (int)level[j][2], out kids[j]);
+                });
+                int first = rows.Count;
+                rows.AddRange(told);
+                var next = new List<object[]>();
+                for (int j = 0; j < kids.Length; j++)
+                    for (int i = 0; i < kids[j].Count; i++) next.Add(new object[] { kids[j][i], first + j, i });
+                level = next;
+            }
+        });
+        work.SetApartmentState(ApartmentState.MTA);
+        work.Start();
+        work.Join();
+        if (rows.Count == 0) return;  // silent here: the other interface may answer
         uint pid;
         GetWindowThreadProcessId(h, out pid);
         Finish(new Dictionary<string, object> { { "ok", true }, { "rows", rows }, { "truncated", truncated }, { "ms", (int)sw.ElapsedMilliseconds },
@@ -372,6 +419,7 @@ static class Program
         public abstract bool Plain();
         public abstract void Set(string text);
         public abstract void Focus();
+        public abstract bool Focused();
         public abstract System.Windows.Rect Box();
     }
 
@@ -388,6 +436,7 @@ static class Program
         }
         public override void Set(string text) { ((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).SetValue(text); }
         public override void Focus() { e.SetFocus(); }
+        public override bool Focused() { return e.Current.HasKeyboardFocus; }
         public override System.Windows.Rect Box() { return e.Current.BoundingRectangle; }
     }
 
@@ -395,7 +444,11 @@ static class Program
     {
         readonly MsaaNode n;
         public MsaaCtl(MsaaNode node) { n = node; }
-        public override string Text() { return Try(() => n.acc.get_accValue(n.child), "") ?? ""; }
+        public override string Text()
+        {
+            string v = Try(() => n.acc.get_accValue(n.child), "");
+            return string.IsNullOrEmpty(v) ? MsaaText(n) : v;
+        }
         public override bool Press()
         {
             if (string.IsNullOrEmpty(Try(() => n.acc.get_accDefaultAction(n.child), ""))) return false;
@@ -404,6 +457,7 @@ static class Program
         public override bool Plain() { return (MsaaState(n) & 0x40) == 0 && MsaaKids(n).Count == 0; }
         public override void Set(string text) { n.acc.set_accValue(n.child, text); }
         public override void Focus() { n.acc.accSelect(1, n.child); }
+        public override bool Focused() { return (MsaaState(n) & 4) != 0; }
         public override System.Windows.Rect Box()
         {
             int x, y, w, h;
@@ -429,20 +483,32 @@ static class Program
             e = k;
             if (e == null) break;
         }
-        if (e != null && Kind(e) == role && (name == "" || (e.Current.Name ?? "").StartsWith(name))) return new UiaCtl(e);
-        // The page was redrawn meanwhile: take the only control of the same kind and name, never guess between two.
-        AutomationElement hit = null;
-        if (name != "" || role == "Edit")
+        Func<AutomationElement, bool> same = delegate(AutomationElement c)
         {
-            foreach (AutomationElement c in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
-            {
-                try { if (Kind(c) != role || (name != "" && !(c.Current.Name ?? "").StartsWith(name))) continue; } catch (Exception) { continue; }
-                if (hit != null) { hit = null; break; }
-                hit = c;
-            }
+            try { return Kind(c) == role && (name != "" ? (c.Current.Name ?? "").StartsWith(name) : InPlace(new UiaCtl(c))); } catch (Exception) { return false; }
+        };
+        if (e != null && same(e)) return new UiaCtl(e);
+        // The page was redrawn meanwhile: take the only control of the same kind and name (or place), never guess between two.
+        AutomationElement hit = null;
+        foreach (AutomationElement c in root.FindAll(TreeScope.Descendants, Condition.TrueCondition))
+        {
+            if (!same(c)) continue;
+            if (hit != null) { hit = null; break; }
+            hit = c;
         }
         if (hit == null) Finish(Fail("stale", "界面刚变过，要重新识别"), 5);
         return new UiaCtl(hit);
+    }
+
+    // A control without a name is told by where it was: pages are redrawn while an answer is written, and the button that
+    // now has its number may be quite another one. A text box may have grown or shrunk.
+    static bool InPlace(Ctl c)
+    {
+        var p = Arg("--box").Split(',');
+        if (p.Length != 4 || Arg("--role") == "Edit") return true;
+        var r = c.Box();
+        double[] want = Array.ConvertAll(p, double.Parse);
+        return Math.Abs(r.X - want[0]) <= 24 && Math.Abs(r.Y - want[1]) <= 24 && Math.Abs(r.Width - want[2]) <= 6 && Math.Abs(r.Height - want[3]) <= 6;
     }
 
     static Ctl MsaaTarget(IntPtr page)
@@ -450,7 +516,10 @@ static class Program
         string role = Arg("--role"), name = Arg("--name");
         var root = MsaaRoot(page);
         if (root == null) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
-        Func<MsaaNode, bool> same = delegate(MsaaNode n) { return MsaaKind(n) == role && (name == "" || (Try(() => n.acc.get_accName(n.child), "") ?? "").StartsWith(name)); };
+        Func<MsaaNode, bool> same = delegate(MsaaNode n)
+        {
+            try { return MsaaKind(n) == role && (name != "" ? (Try(() => n.acc.get_accName(n.child), "") ?? "").StartsWith(name) : InPlace(new MsaaCtl(n))); } catch (Exception) { return false; }
+        };
         var at = root;
         foreach (int i in PathArg())
         {
@@ -462,7 +531,7 @@ static class Program
         MsaaNode hit = null;
         var queue = new Queue<MsaaNode>();
         queue.Enqueue(root);
-        for (int seen = 0; queue.Count > 0 && seen < 9000 && (name != "" || role == "Edit"); seen++)
+        for (int seen = 0; queue.Count > 0 && seen < 9000; seen++)
         {
             var n = queue.Dequeue();
             if (same(n))
@@ -542,8 +611,27 @@ static class Program
         foreach (var m in mods) Key(m, false, 0);
     }
 
+    // What is on the clipboard for one paste. The app reads it when it gets round to it, which can take seconds the first
+    // time; given back too early, the paste would bring in whatever the owner had copied.
+    class Lent : System.Windows.Forms.DataObject
+    {
+        public bool Read;
+        public override object GetData(string format, bool autoConvert)
+        {
+            if (format == "UnicodeText" || format == "Text" || format == "FileDrop") Read = true;
+            return base.GetData(format, autoConvert);
+        }
+    }
+
+    [DllImport("ole32.dll")] static extern int OleIsCurrentClipboard(System.Runtime.InteropServices.ComTypes.IDataObject o);
+
+    static void Pump(int ms)
+    {
+        for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < ms; Thread.Sleep(15)) System.Windows.Forms.Application.DoEvents();
+    }
+
     // The clipboard is borrowed and given back; clipboard histories are told to ignore what we put there.
-    static void Paste(string text, string[] files)
+    static void Paste(Ctl into, string text, string[] files)
     {
         var keep = new System.Windows.Forms.DataObject();
         bool had = false;
@@ -555,13 +643,25 @@ static class Program
                 if (old != null && old.GetDataPresent(f, false)) { var v = old.GetData(f, false); if (v != null) { keep.SetData(f, v); had = true; } }
         }
         catch (Exception) { }
-        var d = new System.Windows.Forms.DataObject();
+        var d = new Lent();
         if (files != null) d.SetData("FileDrop", files);
         else d.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
         d.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
-        System.Windows.Forms.Clipboard.SetDataObject(d, true, 8, 60);
+        System.Windows.Forms.Clipboard.SetDataObject(d, false, 8, 60);
+        Pump(120);
+        string want = Squash(text), was = Squash(into.Text()), last = "";
+        d.Read = false;  // whoever looked so far only watches the clipboard
         Chord("ctrl+v");
-        Thread.Sleep(files != null ? 900 : 350);
+        for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 6000; )
+        {
+            Pump(90);
+            if (files != null) { if (d.Read) break; continue; }
+            string now = Squash(into.Text());
+            if (now.Contains(want) || (d.Read && now != was && now == last)) break;  // rich boxes may turn "- " into a bullet
+            last = now;
+        }
+        Pump(files != null ? 700 : 60);
+        if (OleIsCurrentClipboard(d) != 0) return;  // somebody copied something meanwhile: that is theirs
         try { if (had) System.Windows.Forms.Clipboard.SetDataObject(keep, true, 8, 60); else System.Windows.Forms.Clipboard.Clear(); } catch (Exception) { }
     }
 
@@ -581,9 +681,23 @@ static class Program
         Thread.Sleep(200);
     }
 
+    // Keys go to whatever has the focus, and "select all, delete" in a list instead of the text box would be a disaster.
+    static void TakeFocus(IntPtr h, Ctl c)
+    {
+        for (int i = 0; i < 14; i++)
+        {
+            try { if (i % 5 == 0) c.Focus(); } catch (Exception) { }
+            if (i == 9) ClickOn(h, c);
+            Thread.Sleep(60);
+            if (Try(() => c.Focused(), false)) return;
+        }
+        Finish(Fail("no_focus", "输入框没拿到焦点"), 5);
+    }
+
     static void Act()
     {
         string op = Arg("--op");
+        idleBefore = IdleSeconds();
         IntPtr h = FindWindowOf(Arg("--bundle"));
         MakeLive(h);
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
@@ -621,10 +735,9 @@ static class Program
             {
                 NeedScreen("后台填不进输入框");
                 BringUp(h);
-                c.Focus();
-                Thread.Sleep(80);
+                TakeFocus(h, c);
                 if (Squash(c.Text()) != "") { Chord("ctrl+a"); Chord("delete"); Thread.Sleep(80); }
-                if (text != "") Paste(text, null);
+                if (text != "") Paste(c, text, null);
                 how = "paste";
                 got = c.Text();
             }
@@ -638,9 +751,8 @@ static class Program
             if (files.Count == 0) Finish(Fail("no_image", "没有图片"), 1);
             NeedScreen("图片只能粘贴进最前面的窗口");
             BringUp(h);
-            c.Focus();
-            Thread.Sleep(80);
-            Paste(null, files.ToArray());
+            TakeFocus(h, c);
+            Paste(c, null, files.ToArray());
             ok["how"] = "paste";
             Finish(ok, 0);
         }
@@ -648,8 +760,7 @@ static class Program
         {
             NeedScreen("按键只能发给最前面的窗口");
             BringUp(h);
-            c.Focus();
-            Thread.Sleep(80);
+            TakeFocus(h, c);
             Chord(Arg("--key"));
             Thread.Sleep(120);
             ok["how"] = "key";
@@ -670,9 +781,6 @@ static class Program
 
     static void Presence()
     {
-        var li = new LASTINPUTINFO();
-        li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
-        GetLastInputInfo(ref li);
         IntPtr d = OpenInputDesktop(0, false, 0x0001);
         bool locked = d == IntPtr.Zero;
         if (!locked) CloseDesktop(d);
@@ -680,7 +788,7 @@ static class Program
         GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         string front = "";
         try { if (pid != 0) front = Process.GetProcessById((int)pid).ProcessName; } catch { }
-        Finish(new Dictionary<string, object> { { "ok", true }, { "idleSeconds", unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0 }, { "locked", locked },
+        Finish(new Dictionary<string, object> { { "ok", true }, { "idleSeconds", IdleSeconds() }, { "locked", locked },
             { "frontmost", new Dictionary<string, object> { { "bundleId", front }, { "pid", (int)pid } } } }, 0);
     }
 
@@ -719,6 +827,8 @@ static class Program
             if (Cached<ExpandCollapseState>(e, ExpandCollapsePattern.ExpandCollapseStateProperty, ExpandCollapseState.LeafNode) == ExpandCollapseState.Expanded) flags |= 8;
             if (Cached<bool>(e, AutomationElement.IsKeyboardFocusableProperty, false)) flags |= 64;
             string kind = ct.ProgrammaticName.Replace("ControlType.", "");
+            // A text box that does not say so: only something one can write in takes the focus and hands out text ranges.
+            if (kind == "Group" && (flags & 64) != 0 && Cached<bool>(e, AutomationElement.IsTextPatternAvailableProperty, false)) flags |= 128;
             rows.Add(new object[] {
                 it[1], it[2], kind, Cached<string>(e, AutomationElement.LocalizedControlTypeProperty, ""), Cap(Cached<string>(e, AutomationElement.NameProperty, ""), 6000), "",
                 Cap(Cached<string>(e, ValuePattern.ValueProperty, ""), 24000), Cap(Cached<string>(e, AutomationElement.HelpTextProperty, ""), 200),

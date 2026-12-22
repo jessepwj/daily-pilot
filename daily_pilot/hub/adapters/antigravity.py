@@ -458,12 +458,15 @@ class AntigravityAdapter:
         except (json.JSONDecodeError, AttributeError):
             return True
 
+    @property
+    def installed(self) -> bool:
+        return self.base_dir.is_dir() and (self.db_path.is_file() or self.brain_dir.is_dir())
+
     def detect(self) -> dict[str, Any]:
         daemon = self.discover_daemon()
-        installed = self.base_dir.is_dir() and (self.db_path.is_file() or self.brain_dir.is_dir())
         return {
             "tool": self.tool,
-            "installed": installed,
+            "installed": self.installed,
             "running": daemon is not None,
             "can_send": bool(daemon),
             "send_mode": "native",

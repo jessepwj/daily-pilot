@@ -34,7 +34,7 @@ html[data-ai="antigravity"][data-theme="light"]{
   --radius:14px; --comp-radius:16px;
   color-scheme:light;
 }
-html[data-ai="codex"][data-theme="light"]{
+html[data-ai="codex"][data-theme="light"],html[data-ai="other"][data-theme="light"]{
   --bg:#FFFFFF; --bar:#FFFFFF; --card:#F7F7F8; --card2:#EFEFF1; --ink:#0D0D0D; --sub:#5A5E66; --dim:#8E8EA0; --line:#E4E4E7;
   --accent:#111111; --accent-ink:#FFFFFF; --accent-soft:rgba(16,163,127,.12);
   --user-bg:#F3F3F5; --user-ink:#0D0D0D;
@@ -80,7 +80,7 @@ html[data-ai="antigravity"][data-theme="dark"]{
   --diff-del-bg:rgba(248,113,113,.14); --diff-del-ink:#FCA5A5;
   color-scheme:dark;
 }
-html[data-ai="codex"][data-theme="dark"]{
+html[data-ai="codex"][data-theme="dark"],html[data-ai="other"][data-theme="dark"]{
   --bg:#0F0F10; --bar:#141416; --card:#1B1B1E; --card2:#252529; --ink:#F5F5F7; --sub:#A1A1AA; --dim:#71717A; --line:#27272A;
   --accent:#F5F5F7; --accent-ink:#0D0D0D; --accent-soft:rgba(16,163,127,.20);
   --user-bg:#252529; --user-ink:#F5F5F7; --think-bg:#18181B; --think-ink:#A1A1AA;
@@ -121,7 +121,13 @@ svg{display:block;flex:none}
 .app-tabs{flex:1;display:flex;align-items:center;gap:2px;padding:2.5px;border-radius:12px;background:var(--card2);min-width:0;overflow:hidden}
 .atab{flex:1 0 auto;height:32px;border-radius:9px;font-size:11.5px;font-weight:600;color:var(--sub);display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;min-width:0;padding:0 5px;transition:background .15s,color .15s}
 .atab.on{background:var(--card);color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.09)}
+.app-tabs.many{justify-content:flex-start;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.app-tabs.many::-webkit-scrollbar{display:none}
+.app-tabs.many .atab{flex:0 0 auto;padding:0 9px}
+.app-tabs.more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
 .atab .brand-ic{width:12px;height:12px;opacity:.72}
+.lt-ic{display:grid;place-items:center;border-radius:28%;background:hsl(var(--h) 52% 44%);color:#fff;font-style:normal;font-weight:800;width:18px;height:18px;font-size:11px;line-height:1}
+.atab .lt-ic{width:14px;height:14px;font-size:9px}
 .atab.on .brand-ic{opacity:1}
 @media (max-width:390px){
   .topbar{gap:2px;padding:7px 4px 6px}
@@ -299,6 +305,18 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .busy-seg button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .busy-stop{height:24px;padding:0 9px;border-radius:7px;font-size:11px;font-weight:700;background:rgba(220,38,38,.12);color:var(--bad);white-space:nowrap}
 
+/* What the general rules did not find in an app, and somebody to put it right */
+.fix-bar{flex:none;display:none;align-items:center;gap:8px;padding:6px 8px 6px 12px;background:var(--card2);color:var(--sub);font-size:12px;line-height:1.4}
+.fix-bar.on{display:flex}
+.fix-bar span{flex:1;min-width:0}
+.fix-bar .btn{flex:none}
+.fix-x{flex:none;width:28px;height:28px;color:var(--dim);font-size:16px;line-height:1}
+.app-row{padding:8px 0;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--line)}
+.app-row b{flex:1;min-width:0;font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-row .lt-ic,.app-row>svg{flex:none}
+.app-hd{margin:13px 0 2px;font-size:11.5px;font-weight:700;color:var(--dim)}
+.app-tip{margin:0 0 4px;font-size:12px;line-height:1.55;color:var(--sub)}
+
 /* Pending attachment thumbnail strip above composer */
 .att-strip{flex:none;display:none;align-items:center;gap:8px;padding:7px 12px 2px;background:var(--bar);overflow-x:auto;-webkit-overflow-scrolling:touch}
 .att-strip.on{display:flex}
@@ -468,6 +486,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     </div>
   </div>
 
+  <div class="fix-bar" id="fixBar"></div>
+
   <!-- Live Mirrored Conversation Stream -->
   <div class="stream" id="stream"></div>
 
@@ -504,7 +524,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     </div>
     <div class="ld-list" id="ldList"></div>
     <div class="ld-foot">
-      <span id="ldHostName">电脑</span>
+      <span id="ldHostName" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">电脑</span>
+      <button type="button" class="btn soft sm" id="btnOpenApps">管理软件</button>
       <button type="button" class="btn soft sm" id="btnOpenHosts">连接设置</button>
     </div>
   </div>
@@ -586,6 +607,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   </div>
 </div>
 
+<!-- Which AI apps are shown; also: who puts an app right -->
+<div class="mask" id="appsModal">
+  <div class="sheet" role="dialog" aria-modal="true">
+    <h3><span id="appsTitle">电脑上的 AI 软件</span><button type="button" class="btn soft sm" id="btnAppsClose">关闭</button></h3>
+    <div id="appsBox"></div>
+  </div>
+</div>
+
 <!-- Add/Edit Host Modal -->
 <div class="mask" id="editModal">
   <div class="sheet" role="dialog" aria-modal="true">
@@ -632,8 +661,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   };
   // Status bar colors match each AI's native top bar (--bar) for seamless fusion
   var BAR_COLOR = {
-    light: { claude: 0xFFFAF9F5, antigravity: 0xFFFFFFFF, codex: 0xFFFFFFFF, gemini: 0xFFF8FAFD },
-    dark:  { claude: 0xFF1E1D1A, antigravity: 0xFF0F172A, codex: 0xFF141416, gemini: 0xFF131314 }
+    light: { claude: 0xFFFAF9F5, antigravity: 0xFFFFFFFF, codex: 0xFFFFFFFF, gemini: 0xFFF8FAFD, other: 0xFFFFFFFF },
+    dark:  { claude: 0xFF1E1D1A, antigravity: 0xFF0F172A, codex: 0xFF141416, gemini: 0xFF131314, other: 0xFF141416 }
   };
 
   var SVG = {
@@ -679,9 +708,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var localState = null;
   var activeHostId = '';
   var activeTool = safeGet('dp_ai_tool', 'claude');
-  if (!TOOL_LABEL[activeTool]) activeTool = 'claude';
-
   var sessionsByTool = { claude: [], antigravity: [], codex: [], gemini: [] };
+  // The AI apps on the computer. Four have a look and a way of their own; others join while they are open there.
+  var OWN = ['claude', 'antigravity', 'codex', 'gemini'];
+  var agents = OWN.map(function (t) { return { tool: t, label: TOOL_LABEL[t] }; });
+  var agentsByHost = {};
+  try { agentsByHost = JSON.parse(safeGet('dp_ai_agents_v1', '{}')) || {}; } catch (e) { }
+  var tabsDrawn = OWN.join();
   var detailCache = {}; // key: tool + ':' + sid -> detail object
   var etagCache = {};   // key: tool + ':' + sid -> etag
   var bootstrapEtag = {}; // key: tool -> etag
@@ -872,6 +905,63 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
   }
 
+  function agentOf(tool) { return agents.find(function (a) { return a.tool === tool; }); }
+  function labelOf(tool) { return TOOL_LABEL[tool] || tool || ''; }
+  function toolNames() {
+    var out = agents.map(function (a) { return a.tool; });
+    if (activeTool && out.indexOf(activeTool) < 0) out.push(activeTool); // closed on the computer, still looked at here
+    return out;
+  }
+  function iconOf(tool) {
+    if (SVG.brand[tool]) return SVG.brand[tool];
+    var name = labelOf(tool), h = 7;
+    for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+    return '<i class="lt-ic" style="--h:' + h + '">' + esc(name.slice(0, 1).toUpperCase()) + '</i>';
+  }
+  // As the computer tells; a computer with an older Daily Pilot tells nothing, and the four stay.
+  function takeAgents(list, quiet) {
+    if (!Array.isArray(list)) return;
+    function rank(a) { var i = OWN.indexOf(a.tool); return i < 0 ? OWN.length : i; }
+    agents = list.filter(function (a) { return a && a.tool; }).map(function (a) {
+      return { tool: String(a.tool), label: String(a.label || a.tool), generic: !!a.generic, bundle: String(a.bundle || '') };
+    }).sort(function (a, b) { return rank(a) - rank(b); });
+    agents.forEach(function (a) {
+      TOOL_LABEL[a.tool] = a.label;
+      sessionsByTool[a.tool] = sessionsByTool[a.tool] || [];
+    });
+    if (!quiet && activeHostId) {
+      agentsByHost[activeHostId] = agents;
+      safeSet('dp_ai_agents_v1', JSON.stringify(agentsByHost));
+    }
+    drawTabs();
+  }
+  function hydrateAgents() {
+    takeAgents(agentsByHost[activeHostId] || OWN.map(function (t) { return { tool: t, label: TOOL_LABEL[t] }; }), true);
+  }
+  function drawTabs() {
+    var bar = document.getElementById('appTabs'), names = toolNames();
+    var sig = names.map(function (t) { return OWN.indexOf(t) >= 0 ? t : t + '=' + labelOf(t); }).join();
+    if (sig !== tabsDrawn) {
+      tabsDrawn = sig;
+      bar.innerHTML = names.map(function (t) {
+        var ic = SVG.brand[t] ? SVG.brand[t].replace('<svg ', '<svg class="brand-ic" ') : iconOf(t);
+        return '<button type="button" class="atab" data-ai="' + esc(t) + '">' + ic + '<span>' + esc(labelOf(t)) + '</span><i class="dot" data-dot="' + esc(t) + '"></i></button>';
+      }).join('');
+      bar.classList.toggle('many', names.length > 4);
+      updateTabDotsFromStatus(summarizeLocalToolStatuses());
+    }
+    document.querySelectorAll('#appTabs .atab').forEach(function (b) {
+      var on = b.getAttribute('data-ai') === activeTool;
+      if (on && !b.classList.contains('on') && names.length > 4) b.scrollIntoView({ block: 'nearest', inline: 'center' });
+      b.classList.toggle('on', on);
+    });
+    moreTabs();
+  }
+  function moreTabs() { // the last tab in sight fades out while there are more behind it
+    var bar = document.getElementById('appTabs');
+    bar.classList.toggle('more', bar.scrollWidth - bar.clientWidth - bar.scrollLeft > 8);
+  }
+
   // Hydrate compact SWR snapshot from localStorage synchronously for 0ms cold open
   function hydrateSnapshot() {
     var raw = safeGet('dp_ai_snap_v1', '');
@@ -880,7 +970,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var snap = JSON.parse(raw);
       if (!snap || !activeHostId || snap.hostId !== activeHostId) return;
       if (snap.sessions && typeof snap.sessions === 'object') {
-        ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+        toolNames().forEach(function (t) {
           if (Array.isArray(snap.sessions[t]) && snap.sessions[t].length) {
             sessionsByTool[t] = snap.sessions[t];
           }
@@ -938,7 +1028,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     try {
       var sMap = {};
       var dMap = {};
-      ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+      toolNames().forEach(function (t) {
         sMap[t] = (sessionsByTool[t] || []).slice(0, 15).map(function (s) {
           return {
             id: s.id, tool: t, title: s.title, project: s.project, model: s.model, mode: s.mode,
@@ -998,7 +1088,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var d = {
       tool: tool,
       id: resolvedId,
-      title: s.title || (detailCache[key] && detailCache[key].title) || TOOL_LABEL[tool],
+      title: s.title || (detailCache[key] && detailCache[key].title) || labelOf(tool),
       model: s.model || '',
       mode: res.mode || s.mode || (s.extra && s.extra.mode) || '',
       status: res.status || s.status || 'idle',
@@ -1011,6 +1101,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       desktop_actions: Array.isArray(res.desktop_actions) ? res.desktop_actions : [],
       desktop_queued: Array.isArray(res.desktop_queued) ? res.desktop_queued : [],
       waiting: Array.isArray(res.waiting) ? res.waiting : null,
+      problems: Array.isArray(res.problems) ? res.problems : [],
       joins: !!res.joins
     };
     hasMoreByKey[key] = d.has_more;
@@ -1228,6 +1319,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       || document.getElementById('editModal').classList.contains('on')
       || document.getElementById('newModal').classList.contains('on')
       || document.getElementById('hostsModal').classList.contains('on')
+      || document.getElementById('appsModal').classList.contains('on')
       || document.getElementById('rightMask').classList.contains('on')
       || document.getElementById('leftMask').classList.contains('on');
     if (HAS && window.DP_PC.setCanGoBack) window.DP_PC.setCanGoBack(!!can);
@@ -1237,6 +1329,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (document.getElementById('editModal').classList.contains('on')) { closeModal('editModal'); return true; }
     if (document.getElementById('newModal').classList.contains('on')) { closeModal('newModal'); return true; }
     if (document.getElementById('hostsModal').classList.contains('on')) { closeModal('hostsModal'); return true; }
+    if (document.getElementById('appsModal').classList.contains('on')) { closeModal('appsModal'); return true; }
     if (document.getElementById('rightMask').classList.contains('on')) { closeRight(); return true; }
     if (document.getElementById('leftMask').classList.contains('on')) { closeLeft(); return true; }
     return false;
@@ -1287,6 +1380,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       window.DP_PC.watchSession(JSON.stringify({
         host_id: activeHostId,
         tool: tool,
+        tool_label: labelOf(tool),
         session_id: sid || '',
         title: title || '',
         baseline_seq: (base && base.seq) || 0,
@@ -1300,14 +1394,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     try { window.DP_PC.unwatchSession(tool, sid || ''); } catch (e) { }
   }
   window.dpPcOpenSession = function (tool, sid, title) {
-    if (!tool || !TOOL_LABEL[tool]) return;
+    if (!tool) return;
     if (sid) {
       activeSessionIdByTool[tool] = sid;
       safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
       clearSessionEtags(tool, sid);
       delete bootstrapEtag[tool];
       if (activeTool === tool) {
-        selectSession(tool, sid, title || TOOL_LABEL[tool]);
+        selectSession(tool, sid, title || labelOf(tool));
         return;
       }
     }
@@ -1359,6 +1453,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }, 80);
   };
 
+  var agentsHost = '';
   function loadLocalState() {
     if (!HAS) {
       localState = {
@@ -1373,6 +1468,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var def = hosts.find(function (h) { return h.default_host; }) || hosts[0];
       activeHostId = def ? def.id : '';
     }
+    if (activeHostId !== agentsHost) { agentsHost = activeHostId; hydrateAgents(); }
     var cur = hosts.find(function (h) { return h.id === activeHostId; });
     document.getElementById('ldHostName').textContent = (cur && cur.name) || '电脑';
   }
@@ -1381,17 +1477,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var dark = localState && localState.skin === 'aurora';
     var mode = dark ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', mode);
-    document.documentElement.setAttribute('data-ai', activeTool);
-    document.querySelectorAll('#appTabs .atab').forEach(function (b) {
-      b.classList.toggle('on', b.getAttribute('data-ai') === activeTool);
-    });
-    document.getElementById('ldTitle').textContent = TOOL_LABEL[activeTool];
-    document.getElementById('ldIcon').innerHTML = SVG.brand[activeTool] || '';
-    document.getElementById('chatInput').placeholder = PLACEHOLDER[activeTool] || '发送消息…';
-    document.getElementById('newModalTitle').textContent = '新建 ' + TOOL_LABEL[activeTool] + ' 对话';
+    var look = OWN.indexOf(activeTool) >= 0 ? activeTool : 'other';
+    document.documentElement.setAttribute('data-ai', look);
+    drawTabs();
+    document.getElementById('ldTitle').textContent = labelOf(activeTool);
+    document.getElementById('ldIcon').innerHTML = iconOf(activeTool);
+    document.getElementById('chatInput').placeholder = PLACEHOLDER[activeTool] || '给 ' + labelOf(activeTool) + ' 发消息…';
+    document.getElementById('newModalTitle').textContent = '新建 ' + labelOf(activeTool) + ' 对话';
     document.getElementById('newTitleWrap').style.display = activeTool === 'antigravity' ? 'block' : 'none';
     if (HAS && window.DP_PC.setBarColor) {
-      var col = (BAR_COLOR[mode] && BAR_COLOR[mode][activeTool]) || 0xFFFAF9F5;
+      var col = (BAR_COLOR[mode] && BAR_COLOR[mode][look]) || 0xFFFAF9F5;
       try { window.DP_PC.setBarColor(col | 0); } catch (e) { }
     }
   }
@@ -1464,7 +1559,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       return;
     }
     btn.disabled = false;
-    document.getElementById('chatInput').placeholder = (currentDetail && currentDetail.can_send === false && currentDetail.send_hint) || PLACEHOLDER[activeTool] || '发送消息…';
+    document.getElementById('chatInput').placeholder = (currentDetail && currentDetail.can_send === false && currentDetail.send_hint) || PLACEHOLDER[activeTool] || '给 ' + labelOf(activeTool) + ' 发消息…';
     if (isRun && !txt && !hasImg) {
       btn.className = 'send-btn stop';
       btn.innerHTML = SVG.stop;
@@ -2292,13 +2387,30 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
 
+  // What does not work in an app that has no adapter of its own. One line, gone with a tap until something else is wrong.
+  var fixSeen = {};
+  function drawFixBar() {
+    var bar = document.getElementById('fixBar'), d = currentDetail, list = (d && d.problems) || [];
+    var sig = list.map(function (p) { return p.part; }).join();
+    var on = !!sig && fixSeen[d.tool] !== sig;
+    bar.classList.toggle('on', on);
+    if (!on) return;
+    var byHand = /^(login|dialog|tree)$/.test(list[0].part); // for a person, not for an AI
+    bar.innerHTML = '<span>' + esc(list[0].why) + (list.length > 1 ? '（还有 ' + (list.length - 1) + ' 处）' : '') + '</span>'
+      + '<button type="button" class="btn soft sm" id="btnFixGo">' + (byHand ? '看桌面' : '让 AI 修') + '</button>'
+      + '<button type="button" class="fix-x" id="btnFixX" aria-label="知道了">×</button>';
+    document.getElementById('btnFixGo').onclick = function () { if (byHand) openRight(); else openFix(d.tool); };
+    document.getElementById('btnFixX').onclick = function () { fixSeen[d.tool] = sig; drawFixBar(); };
+  }
+
   function renderStream(silent, keepScrollAnchor, stay) {
     bindStreamDelegationOnce();
     var stream = document.getElementById('stream');
+    drawFixBar();
     if (!currentDetail) { showSkeleton(); return; }
     var m = currentDetail;
     notifyActiveSession(m.tool, m.id);
-    document.getElementById('metaTitle').textContent = m.title || TOOL_LABEL[m.tool];
+    document.getElementById('metaTitle').textContent = m.title || labelOf(m.tool);
     var chipEl = document.getElementById('metaModel');
     var modeEl = document.getElementById('metaMode');
     var shortMdl = shortenModel(m.model);
@@ -2333,7 +2445,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (msgs.length === 0) {
       stream.setAttribute('data-session-key', '');
       copyStore = {};
-      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || TOOL_LABEL[m.tool]) + '</h2><p>这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。</p></div>';
+      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || labelOf(m.tool)) + '</h2><p>这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。</p></div>';
       return;
     }
 
@@ -2618,7 +2730,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function summarizeLocalToolStatuses() {
     var out = {};
-    ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+    toolNames().forEach(function (t) {
       var list = sessionsByTool[t] || [];
       var st = 'idle';
       for (var i = 0; i < list.length; i++) {
@@ -2700,7 +2812,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function updateTabDotsFromStatus(toolsMap) {
     if (!toolsMap) return;
-    ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
+    toolNames().forEach(function (t) {
       var st = toolsMap[t];
       var el = document.querySelector('[data-dot="' + t + '"]');
       if (!el) return;
@@ -2720,6 +2832,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (lastLinkLabel === 'Tailscale') pUrl += '&headers_only=1';
     callHub('GET', pUrl, null).then(function (r) {
       if (requestedHost !== activeHostId || !r || !r.ok || !r.tools) return;
+      takeAgents(r.agents);
       if (r.tools_status) updateTabDotsFromStatus(r.tools_status);
       Object.keys(r.tools).forEach(function (t) {
         var pack = r.tools[t];
@@ -2786,6 +2899,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     callHub('GET', url, null).then(function (r) {
       if (requestedEpoch !== loadEpoch || !r || !r.ok) return;
       if (r._etag) sessionsEtagByTool[t] = r._etag;
+      if (!r.not_modified) takeAgents(r.agents);
       if (!r.not_modified && Array.isArray(r.sessions)) {
         trackSessionsAndNotify(t, r.sessions);
       }
@@ -2845,7 +2959,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     } else {
       currentDetail = null;
       lastEtag = '';
-      document.getElementById('metaTitle').textContent = '加载 ' + TOOL_LABEL[tool] + '…';
+      document.getElementById('metaTitle').textContent = '加载 ' + labelOf(tool) + '…';
+      drawFixBar();
       document.getElementById('metaModel').style.display = 'none';
       document.getElementById('metaMode').style.display = 'none';
       if (cachedRows.length) renderSidebar();
@@ -2881,7 +2996,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           sessionsByTool[tool] = bRes.sessions;
           seedSeenIfNeeded(tool, bRes.sessions);
         }
+        takeAgents(bRes.agents);
         if (bRes.tools_status) updateTabDotsFromStatus(bRes.tools_status);
+        if (!bRes.active_id && !hadCache && agents.length && !agentOf(tool)) { switchApp(agents[0].tool); return; } // not on this computer
         var updatedDetail = (bRes.detail && bRes.detail.ok && bRes.active_id)
           ? cacheDetailPayload(tool, bRes.active_id, bRes.detail)
           : null;
@@ -2905,8 +3022,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
               syncSendBtn();
             }
           } else if (!hadCache) {
-            document.getElementById('metaTitle').textContent = TOOL_LABEL[tool];
-            document.getElementById('stream').innerHTML = '<div class="center-state"><h2>暂无对话</h2><p>点右上角「＋」在电脑端新建对话。</p></div>';
+            document.getElementById('metaTitle').textContent = labelOf(tool);
+            document.getElementById('stream').innerHTML = !agents.length
+              ? '<div class="center-state"><h2>电脑上没看到 AI 软件</h2><p>在电脑上打开一个，这里就会出现。认不出来的，点左上角菜单里的「管理软件」加进来。</p></div>'
+              : bRes.trouble
+                ? '<div class="center-state"><h2>' + esc(labelOf(tool)) + '</h2><p>' + esc(bRes.trouble) + '</p><button type="button" class="btn pri" id="btnRetry">重试</button></div>'
+                : '<div class="center-state"><h2>暂无对话</h2><p>点右上角「＋」在电脑端新建对话。</p></div>';
+            var again = document.getElementById('btnRetry');
+            if (again) again.onclick = function () { switchApp(tool); };
           }
           schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
           if (!prefetchedOnce) setTimeout(runPrefetchOnce, 450);
@@ -2929,7 +3052,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       schedulePoll(3000);
       return;
     }
-    document.getElementById('metaTitle').textContent = TOOL_LABEL[tool];
+    document.getElementById('metaTitle').textContent = labelOf(tool);
     document.getElementById('stream').innerHTML = '<div class="center-state"><h2>暂时连不上电脑</h2><p>' + esc((bRes && bRes.error) || '网络波动，稍后将自动重试') + '</p><code>daily-pilot pc hub start</code><div style="margin-top:12px"><button type="button" class="btn pri" id="btnRetry">重试</button></div></div>';
     var rb = document.getElementById('btnRetry');
     if (rb) rb.onclick = function () { switchApp(activeTool); };
@@ -2957,7 +3080,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       await refreshCurrent(true, myEpoch);
     } else {
       lastEtag = '';
-      currentDetail = { tool: tool, id: sid, title: title || TOOL_LABEL[tool], model: '', mode: '', status: 'idle', messages: [], total_messages: 0, can_send: true, queued_items: [], desktop_actions: [], desktop_queued: [] };
+      currentDetail = { tool: tool, id: sid, title: title || labelOf(tool), model: '', mode: '', status: 'idle', messages: [], total_messages: 0, can_send: true, queued_items: [], desktop_actions: [], desktop_queued: [] };
       document.getElementById('metaTitle').textContent = currentDetail.title;
       restoreDraft(tool, sid);
       renderSidebar();
@@ -3124,6 +3247,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         return { usedLongPoll: usedLongPoll, ok: true };
       }
       var s = res.session || {};
+      if (s.id && s.id !== currentDetail.id && (agentOf(currentDetail.tool) || {}).generic) {
+        moveSession(currentDetail.tool, currentDetail.id, s.id);
+        cKey = currentDetail.tool + ':' + currentDetail.id;
+      }
       var nextBaseMsgs = mergeIncomingMessages(currentDetail.messages, res.messages || [], !!res.incremental, Number(res.after_seq || 0));
       var mergedMsgs = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, nextBaseMsgs);
       var nextQ = filterPendingRemoved(res.queued_items);
@@ -3158,6 +3285,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       currentDetail.desktop_queued = nextDq;
       currentDetail.waiting = Array.isArray(res.waiting) ? res.waiting : null;
       currentDetail.joins = !!res.joins;
+      currentDetail.problems = Array.isArray(res.problems) ? res.problems : [];
+      drawFixBar();
       var changed = !silent || currentDetail._snapshot || detailSummarySig(currentDetail) !== prevSig;
       delete currentDetail._snapshot;
       rememberDetail(cKey, currentDetail);
@@ -3176,6 +3305,25 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       markNetFail(silent);
       return { usedLongPoll: usedLongPoll, ok: false };
     }
+  }
+
+  // Many apps name a conversation after its first answer, and the name is all there is to tell it by: it goes on under the
+  // new one, with everything the phone keeps for it.
+  function moveSession(tool, from, to) {
+    var a = tool + ':' + from, b = tool + ':' + to;
+    [draftsByKey, attsByKey, optimisticByKey, detailCache, hasMoreByKey, etagCache, deltaEtagCache].forEach(function (map) {
+      if (map[a] !== undefined && map[b] === undefined) map[b] = map[a];
+      delete map[a];
+    });
+    if (attsKey === a) attsKey = b;
+    Object.keys(sentThumbsBySeq).forEach(function (k) {
+      if (k.indexOf(a + ':') === 0) { sentThumbsBySeq[b + k.slice(a.length)] = sentThumbsBySeq[k]; delete sentThumbsBySeq[k]; }
+    });
+    if (activeSessionIdByTool[tool] === from) {
+      activeSessionIdByTool[tool] = to;
+      safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
+    }
+    if (currentDetail && currentDetail.tool === tool && currentDetail.id === from) currentDetail.id = to;
   }
 
   function schedulePoll(ms) {
@@ -3548,6 +3696,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (requestedEpoch !== loadEpoch || requestedTool !== activeTool) return;
         if (r && r.ok) {
           if (r._etag) sessionsEtagByTool[activeTool] = r._etag;
+          if (!r.not_modified) takeAgents(r.agents);
           if (!r.not_modified && Array.isArray(r.sessions)) {
             sessionsByTool[activeTool] = r.sessions;
             renderSidebar();
@@ -3606,6 +3755,68 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function openModal(id) { document.getElementById(id).classList.add('on'); syncBackState(); }
   function closeModal(id) { document.getElementById(id).classList.remove('on'); syncBackState(); }
+
+  // ---- which apps are shown, and who puts one right
+  function appRow(icon, name, act, attr, val) {
+    return '<div class="app-row">' + icon + '<b>' + esc(name) + '</b><button type="button" class="btn soft sm" data-act="' + act + '" ' + attr + '="' + esc(val) + '">'
+      + { hide: '隐藏', show: '显示', add: '添加', fix: '交给它' }[act] + '</button></div>';
+  }
+  function letterIcon(name) { TOOL_LABEL['?' + name] = name; return iconOf('?' + name); }
+  function appsSheet(title, html) {
+    document.getElementById('appsTitle').textContent = title;
+    document.getElementById('appsBox').innerHTML = html;
+    if (!document.getElementById('appsModal').classList.contains('on')) openModal('appsModal');
+  }
+  function drawApps(r) {
+    var old = r && /unknown route/.test(r.error || '');
+    if (!r || !r.ok) {
+      appsSheet('电脑上的 AI 软件', '<p class="app-tip">' + esc(old ? '电脑上的 Daily Pilot 版本太旧，更新以后才能在这里加软件。' : (r && r.error) || '没读到，关掉再开一次试试。') + '</p>');
+      return;
+    }
+    takeAgents(r.agents);
+    var html = '<p class="app-tip">AI 软件在电脑上一打开，这里就会自动多出来。</p>'
+      + agents.map(function (a) { return appRow(iconOf(a.tool), a.label, 'hide', 'data-tool', a.tool); }).join('');
+    if ((r.others || []).length) {
+      html += '<div class="app-hd">电脑上开着的其他软件</div><p class="app-tip">是 AI 对话软件但没自动认出来的，点「添加」。</p>'
+        + r.others.map(function (o) { return appRow(letterIcon(o.name), o.name, 'add', 'data-bundle', o.bundle); }).join('');
+    }
+    if ((r.hidden || []).length) {
+      html += '<div class="app-hd">已隐藏</div>' + r.hidden.map(function (o) { return appRow(o.tool ? iconOf(o.tool) : letterIcon(o.name), o.name, 'show', 'data-bundle', o.bundle); }).join('');
+    }
+    appsSheet('电脑上的 AI 软件', html);
+  }
+  function openApps() {
+    appsSheet('电脑上的 AI 软件', '<p class="app-tip">读取中…</p>');
+    callHub('GET', '/hub/agents?others=1', null).then(drawApps);
+  }
+  var fixFor = '';
+  function openFix(tool) {
+    fixFor = tool;
+    var who = agents.filter(function (a) { return /^(claude|codex|antigravity)$/.test(a.tool); });
+    appsSheet('让谁来修「' + labelOf(tool) + '」？', '<p class="app-tip">' + (who.length
+      ? '会在电脑上给它新开一个对话，让它照说明把没认出来的地方补上，修好后这里自动就好，不用重装。'
+      : '电脑上没有能动手修的 AI（Claude、Codex、Antigravity 都行）。') + '</p>'
+      + who.map(function (a) { return appRow(iconOf(a.tool), a.label, 'fix', 'data-tool', a.tool); }).join(''));
+  }
+  document.getElementById('appsBox').onclick = function (e) {
+    var b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    var act = b.getAttribute('data-act'), tool = b.getAttribute('data-tool') || '';
+    b.disabled = true;
+    b.textContent = '…';
+    if (act === 'fix') {
+      callHub('POST', '/hub/agents/fix', { tool: fixFor, via: tool, client_msg_id: newMsgId() }).then(function (r) {
+        closeModal('appsModal');
+        if (r && r.ok) watchReply(tool, r.session_id || '', '认出 ' + labelOf(fixFor), { seq: 0, prev: '' });
+        toast(r && r.ok ? '已交给 ' + labelOf(tool) + '，修完会提醒你' : (r && r.error) || '没交出去，再试一次');
+      });
+      return;
+    }
+    callHub('POST', '/hub/agents', { action: act === 'hide' ? 'hide' : 'show', tool: tool, bundle: b.getAttribute('data-bundle') || '' }).then(function (r) {
+      drawApps(r);
+      if (r && r.ok && act === 'hide' && tool === activeTool && agents.length) switchApp(agents[0].tool);
+    });
+  };
 
   function openHostsModal() {
     loadLocalState();
@@ -3694,9 +3905,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   /* Bind events */
-  document.querySelectorAll('#appTabs .atab').forEach(function (b) {
-    b.onclick = function () { switchApp(b.getAttribute('data-ai')); };
-  });
+  document.getElementById('appTabs').onclick = function (e) {
+    var b = e.target.closest('.atab');
+    if (b) switchApp(b.getAttribute('data-ai'));
+  };
+  document.getElementById('appTabs').onscroll = moreTabs;
+  document.getElementById('btnOpenApps').onclick = function () { closeLeft(); openApps(); };
+  document.getElementById('btnAppsClose').onclick = function () { closeModal('appsModal'); };
   document.getElementById('btnSidebar').onclick = openLeft;
   document.getElementById('btnMetaOpen').onclick = openLeft;
   document.getElementById('metaMode').onclick = async function (e) {
@@ -3743,7 +3958,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('rightMask').onclick = function (e) { if (e.target === e.currentTarget) closeRight(); };
   document.getElementById('btnPeekShot').onclick = function () { triggerPeek(false); };
   document.getElementById('btnFullDesk').onclick = function () { openRemote(true, ''); };
-  document.getElementById('btnCurAiWin').onclick = function () { openRemote(false, BUNDLE[activeTool] || ''); };
+  document.getElementById('btnCurAiWin').onclick = function () { openRemote(false, BUNDLE[activeTool] || (agentOf(activeTool) || {}).bundle || ''); };
   document.getElementById('btnImgClose').onclick = closeImg;
   document.getElementById('btnImgRefresh').onclick = function () { triggerPeek(true); };
   document.getElementById('btnImgRemote').onclick = function () { closeImg(); openRemote(true, ''); };
@@ -3898,7 +4113,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function openNew() {
     var saved = {};
     try { saved = JSON.parse(safeGet('dp_ai_new_draft_v1', '{}')) || {}; } catch (e) { saved = {}; }
-    document.getElementById('newModalTitle').textContent = '新建 ' + (TOOL_LABEL[activeTool] || '') + ' 对话';
+    document.getElementById('newModalTitle').textContent = '新建 ' + labelOf(activeTool) + ' 对话';
     document.getElementById('newPrompt').value = saved.prompt || '';
     document.getElementById('newTitle').value = saved.title || '';
     newSelectedMode = 'task';
@@ -3951,8 +4166,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       safeSet('dp_ai_new_draft_v1', '');
       closeModal('newModal');
       var newT = document.getElementById('newTitle').value.trim();
-      watchReply(activeTool, res.session_id || '', newT || TOOL_LABEL[activeTool], { seq: 0, prev: '' });
-      if (res.session_id) selectSession(activeTool, res.session_id, newT || TOOL_LABEL[activeTool]);
+      watchReply(activeTool, res.session_id || '', newT || labelOf(activeTool), { seq: 0, prev: '' });
+      if (res.session_id) selectSession(activeTool, res.session_id, newT || labelOf(activeTool));
       else switchApp(activeTool);
       var warn = [res.mode_warning, res.model_warning].filter(Boolean).join('；');
       toast(warn ? ('已新建对话（' + warn + '）') : '已在电脑端新建对话');
@@ -3975,7 +4190,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var poRaw = window.DP_PC.consumePendingOpen();
       if (poRaw) {
         var po = JSON.parse(poRaw);
-        if (po && po.tool && TOOL_LABEL[po.tool]) {
+        if (po && po.tool) {
           activeTool = po.tool;
           if (po.session_id) {
             activeSessionIdByTool[po.tool] = po.session_id;

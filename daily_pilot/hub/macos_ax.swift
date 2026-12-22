@@ -30,7 +30,7 @@ func jsonPrint(_ obj: Any) {
 }
 
 let _valueFlags: Set<String> = ["--text-file", "--title", "--label", "--image-file", "--text", "--session", "--bundle", "--pid", "--mouse", "--mode", "--model", "--tool",
-    "--path", "--role", "--name", "--op", "--key", "--window", "--max"]
+    "--path", "--role", "--name", "--box", "--op", "--key", "--window", "--max"]
 
 func argValue(_ flag: String) -> String? {
     let args = CommandLine.arguments
@@ -2873,8 +2873,16 @@ func uiNames(_ el: AXUIElement) -> String {
 // same kind and name. Never guess between two.
 func uiTarget(_ win: AXUIElement) -> AXUIElement {
     let role = argText("--role"), name = argText("--name")
+    // A control without a name is told by where it was: pages are redrawn while an answer is written, and the button that
+    // now has its number may be quite another one. A text box may have grown or shrunk.
+    let box = role == "AXTextArea" || role == "AXTextField" ? [] : argText("--box").split(separator: ",").compactMap { Double($0) }
+    func inPlace(_ el: AXUIElement) -> Bool {
+        guard box.count == 4 else { return true }
+        guard let f = copyFrame(el) else { return false }
+        return abs(f.minX - box[0]) <= 24 && abs(f.minY - box[1]) <= 24 && abs(f.width - box[2]) <= 6 && abs(f.height - box[3]) <= 6
+    }
     func same(_ el: AXUIElement) -> Bool {
-        (copyString(el, kAXRoleAttribute) ?? "") == role && (name.isEmpty || uiNames(el).hasPrefix(name))
+        (copyString(el, kAXRoleAttribute) ?? "") == role && (name.isEmpty ? inPlace(el) : uiNames(el).hasPrefix(name))
     }
     var el: AXUIElement? = win
     for part in argText("--path").split(separator: ".") {
@@ -2883,7 +2891,7 @@ func uiTarget(_ win: AXUIElement) -> AXUIElement {
     }
     if let hit = el, same(hit) { return hit }
     var hits: [AXUIElement] = []
-    if !name.isEmpty || role == "AXTextArea" || role == "AXTextField" {
+    if !name.isEmpty || box.count == 4 || role == "AXTextArea" || role == "AXTextField" {
         walkBFS(win, maxNodes: 9000, maxDepth: 80) { e, _ in
             if same(e) { hits.append(e) }
             return hits.count < 2

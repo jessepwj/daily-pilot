@@ -102,8 +102,36 @@ def tree(bundle: str, max_nodes: int = 9000, via: str = "") -> dict[str, Any]:
     return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []))
 
 
+class _Person:
+    """When somebody last touched the computer. Windows counts our own keys and clicks as well, and what an input method
+    does when a text box is used for the first time: whatever came while we were acting is left out."""
+
+    seen = ours = -1e9
+
+    def saw(self, at: float) -> None:
+        if at > self.ours + 0.3:
+            self.seen = max(self.seen, at)
+
+
+_PERSON = _Person()
+
+
 def presence() -> dict[str, Any]:
-    return run("presence", timeout=4.0)
+    p = run("presence", timeout=4.0)
+    if platform.system() == "Windows" and p.get("ok"):
+        now = time.monotonic()
+        _PERSON.saw(now - float(p.get("idleSeconds") or 0.0))
+        p["idleSeconds"] = now - _PERSON.seen
+    return p
+
+
+def _acting(*args: str, timeout: float) -> dict[str, Any]:
+    start = time.monotonic()
+    res = run("ui-act", *args, timeout=timeout)
+    if "idleBefore" in res:
+        _PERSON.saw(start - float(res["idleBefore"]))
+        _PERSON.ours = time.monotonic()
+    return res
 
 
 def _hold() -> str:
@@ -132,6 +160,8 @@ def act(bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, k
         args += ["--via", ref["via"]]  # two interfaces, two trees: the path only fits the one it was read from
     if ref.get("name"):
         args += ["--name", ref["name"]]
+    if ref.get("box"):
+        args += ["--box", ref["box"]]  # tells one nameless button from the next
     if key:
         args += ["--key", key]
     for p in images or []:
@@ -145,13 +175,13 @@ def act(bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, k
             args += ["--text-file", path]
             timeout += len(text) / 400.0
         with ax_bridge._PASTE_LOCK:
-            res = run("ui-act", *args, timeout=timeout)
+            res = _acting(*args, timeout=timeout)
             if res.get("ok") or res.get("code") != "needs_foreground" or not front:
                 return res
             hold = _hold()
             if hold:
                 return ax_bridge.held(hold)
-            return run("ui-act", *args, "--allow-foreground", timeout=timeout + 8.0)
+            return _acting(*args, "--allow-foreground", timeout=timeout + 8.0)
     finally:
         if path:
             with contextlib.suppress(OSError):

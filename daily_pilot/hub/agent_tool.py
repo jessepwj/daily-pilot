@@ -1,0 +1,490 @@
+"""Look at how an AI app was recognised, correct it, and give the correction to everybody.
+
+Behind `daily-pilot pc hub apps|check|tree|fix|submit`; docs/ANY_AGENT.md tells an AI how to use them.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import platform
+import re
+import secrets
+import shutil
+import subprocess
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from daily_pilot.config import home_dir, load_config, save_config
+from daily_pilot.hub import apps, ui_bridge, uimap
+from daily_pilot.hub.adapters.any_app import AnyAppAdapter, Trouble
+from daily_pilot.hub.uimap import Node, UIMap
+
+REPO = Path(__file__).resolve().parents[2]
+UPSTREAM = "jessepwj/daily-pilot"
+GUIDE = REPO / "docs" / "ANY_AGENT.md"
+SAMPLES = REPO / "tests" / "agents"
+PARTS = {
+    "composer": "输入框", "send": "发送按钮", "stop": "停止按钮", "new": "新建对话", "conversation": "对话列表", "transcript": "消息区",
+    "user": "我说的话", "assistant": "它说的话", "ignore": "不算消息的部分", "model": "模型按钮",
+}
+_TEST_TEXT = "这是 Daily Pilot 的连通测试，请只回复两个字：收到"
+
+
+def find(name: str) -> apps.App | None:
+    """An open app by its short id, its name or its program id. One of the four counts too, as a window."""
+    want = name.strip().lower()
+    if want in apps.LABELS:
+        return apps.own_app(want)
+    known = apps.find_apps()
+    for a in known:
+        if want in (a.slug, a.name.lower(), a.bundle.lower()):
+            return a
+    for a in apps.other_apps():
+        if want in (a["bundle"].lower(), a["name"].lower()):
+            return apps.App(apps.slug_of(a["name"], a["bundle"]), a["name"], a["bundle"])
+    return None
+
+
+def _missing(name: str) -> dict[str, Any]:
+    return {"ok": False, "error": f"没找到「{name}」。它要开着才能看；用 `daily-pilot pc hub apps` 看现在开着哪些"}
+
+
+def list_apps() -> dict[str, Any]:
+    found = apps.find_apps()
+    return {
+        "ok": True,
+        "apps": [{"slug": a.slug, "name": a.name, "bundle": a.bundle, "profile": bool(apps.profile_paths(a.slug))} for a in found],
+        "own": [{"slug": t, "name": label} for t, label in apps.LABELS.items() if apps.own_app(t)],
+        "others": apps.other_apps(),
+        "hidden": apps.hidden_apps(),
+    }
+
+
+# ---- what was recognised
+
+def _say(n: Node | None) -> str:
+    if n is None:
+        return ""
+    bits = [f"「{n.label[:40]}」" if n.label.strip() else "没有名字", n.role]
+    bits += [f"class={n.cls[:60]}"] if n.cls else []
+    bits += [f"id={(n.ident or n.dom)[:40]}"] if n.ident or n.dom else []
+    return f"{' '.join(bits)} @{n.x},{n.y} {n.w}x{n.h}"
+
+
+def report(app: apps.App, m: UIMap) -> dict[str, Any]:
+    how = {"profile": "按配置", "word": "靠名字", "class": "靠类名", "shape": "靠位置"}
+    parts = {}
+    for part in ("composer", "send", "stop", "new", "model", "transcript"):
+        n = getattr(m, part)
+        parts[part] = {"found": n is not None, "how": how.get(m.how.get(part, ""), ""), "what": _say(n)}
+    cur = m.current()
+    by = {"user": 0, "assistant": 0}
+    for x in m.messages:
+        by[x.role] = by.get(x.role, 0) + 1
+    return {
+        "app": app.name, "slug": app.slug, "bundle": app.bundle, "window": m.window, "parts": parts,
+        "conversations": {"how": how.get(m.how.get("conversations", ""), ""), "count": len(m.rows), "titles": [r.title for r in m.rows[:12]],
+                          "open": cur.title if cur else "", "marked": cur is not None, "same_name": len(m.rows) - len({r.title for r in m.rows})},
+        "messages": {"count": len(m.messages), **by, "tail": [{"role": x.role, "text": x.markdown[:120], "steps": len(x.steps)} for x in m.messages[-4:]]},
+        "problems": m.problems,
+    }
+
+
+def check(name: str, send: bool = False) -> dict[str, Any]:
+    """Read the window once and say what was recognised. send=True also goes through a whole round in a new conversation."""
+    app = find(name)
+    if app is None:
+        return _missing(name)
+    ad = AnyAppAdapter(app)
+    try:
+        m = ad.driver.look()
+    except Trouble as t:
+        return {"ok": False, "error": t.text, "code": t.code}
+    out = {**report(app, m), "profile_file": str(apps.local_dir() / f"{app.slug}.json")}
+    out["ok"] = m.composer is not None and not [p for p in m.problems if p["part"] not in ("new", "model")]
+    if send:
+        out["round"] = _round(ad)
+        out["ok"] = out["ok"] and all(s["ok"] for s in out["round"])
+    return out
+
+
+def _round(ad: AnyAppAdapter) -> list[dict[str, Any]]:
+    """A new conversation, one short message, the answer read back. Nothing else on the computer is touched."""
+    steps: list[dict[str, Any]] = []
+
+    def step(what: str, ok: bool, why: str = "") -> bool:
+        steps.append({"what": what, "ok": bool(ok), **({} if ok else {"why": why})})
+        return bool(ok)
+
+    res = ad.create_session(_TEST_TEXT)
+    if not step("新建对话并发出一条", bool(res.get("ok")), f"{res.get('error', '')}（{res.get('code', '')}）"):
+        return steps
+    sid = str(res.get("session_id") or "")
+    ran, end = False, time.monotonic() + 90
+    while time.monotonic() < end:
+        busy = ad.is_busy(sid)
+        ran = ran or busy
+        if ran and not busy:
+            break
+        if not ran and time.monotonic() > end - 70:
+            break
+        time.sleep(0.5)
+    step("看得出它在回复", ran, "发出以后一直没看到「正在回复」：停止按钮没认出来")
+    got = ad.read_session(sid)
+    msgs = got.get("messages") or []
+    mine = [x for x in msgs if x["role"] == "user" and uimap.squash(_TEST_TEXT) in uimap.squash(x["markdown"])]
+    step("我说的话只有一条", len(mine) == 1, f"读到 {len(mine)} 条")
+    answer = msgs[-1]["markdown"] if msgs and msgs[-1]["role"] == "assistant" else ""
+    step("读到它的回复", bool(answer.strip()), "最后一条不是它说的")
+    steps[-1]["text"] = answer[:80]
+    return steps
+
+
+# ---- the controls themselves
+
+def tree(name: str, find_text: str = "", part: str = "", lines: int = 160) -> dict[str, Any]:
+    """The window as text, one control per line, made to be read. Without a filter: what matters for sending."""
+    app = find(name)
+    if app is None:
+        return _missing(name)
+    raw = ui_bridge.tree(app.bundle)
+    if not raw.get("ok"):
+        return {"ok": False, "error": str(raw.get("error") or raw.get("code") or "读不到窗口")}
+    m = uimap.analyse(raw, app=app.name, profile=apps.load_profile(app.slug))
+    if m.root is None:
+        return {"ok": False, "error": "软件没有交出界面内容"}
+    top = m.root
+    if part == "list" and m.rows:
+        top = _shared(m.rows[0].node, m.rows[-1].node)
+    elif part == "messages" and m.transcript is not None:
+        top = m.transcript
+    elif part == "box" and m.composer is not None:
+        top = uimap._composer_area(m.composer, max(1, m.root.h))
+    marks = {id(n): PARTS[p] for p in ("composer", "send", "stop", "new", "model", "transcript") if (n := getattr(m, p)) is not None}
+    marks.update({id(r.node): "对话" for r in m.rows})
+    keep: set[int] | None = None
+    if find_text:
+        keep = set()
+        for n in [top, *top.below()]:
+            if re.search(find_text, f"{n.name} {n.value} {n.help} {n.hint} {n.tokens}", re.I):
+                keep.update(id(p) for p in [n, *n.up(), *n.kids])
+    out: list[str] = []
+
+    def walk(n: Node, depth: int) -> None:
+        if n.kind == "skip" or (keep is not None and id(n) not in keep):
+            return
+        plain = n.kind == "group" and not n.name and not n.cls and not n.ident and not n.dom and id(n) not in marks and len(n.kids) == 1
+        if not plain:
+            bits = [n.kind, *([f'"{re.sub(chr(10), " ", (n.name or n.value))[:70]}"'] if (n.name or n.value).strip() else [])]
+            bits += [f"提示={n.hint[:40]}"] if n.hint else []
+            bits += [f"class={n.cls[:90]}"] if n.cls else []
+            bits += [f"id={(n.ident or n.dom)[:50]}"] if n.ident or n.dom else []
+            bits += [f"@{n.x},{n.y} {n.w}x{n.h}"]
+            bits += [f"  ← {marks[id(n)]}"] if id(n) in marks else []
+            out.append("  " * min(depth, 24) + " ".join(bits))
+        for k in n.kids:
+            walk(k, depth + (0 if plain else 1))
+
+    walk(top, 0)
+    return {"ok": True, "app": app.name, "slug": app.slug, "lines": out[:lines], "more": max(0, len(out) - lines)}
+
+
+def _shared(a: Node, b: Node) -> Node:
+    ups = {id(p) for p in a.up()}
+    return next((p for p in b.up() if id(p) in ups), a)
+
+
+# ---- correcting
+
+def fix(name: str, rules: dict[str, dict[str, Any] | None], words: dict[str, list[str]] | None = None, send_by: str = "") -> dict[str, Any]:
+    """Write a correction for one app on this computer (a running Hub uses it at once) and look again."""
+    app = find(name)
+    if app is None:
+        return _missing(name)
+    wrong = [p for p in rules if p not in PARTS] + [w for w in (words or {}) if w not in uimap._word_table()]
+    if wrong:
+        return {"ok": False, "error": f"没有「{wrong[0]}」这一项。能写的部分：{'、'.join(PARTS)}；能加词的类：{'、'.join(uimap._word_table())}"}
+    for part, rule in rules.items():
+        for key in ("name", "class", "id", "hint", "under"):
+            try:
+                re.compile(str((rule or {}).get(key) or ""))
+            except re.error as exc:
+                return {"ok": False, "error": f"{part} 的 {key} 不是正确的正则表达式：{exc}"}
+    before = check(app.slug)
+    change: dict[str, Any] = {"app": app.name, "pick": rules, "words": words or {}}
+    if send_by:
+        change["send"] = send_by
+    path = apps.save_profile(app.slug, change)
+    after = check(app.slug)
+    out = {**after, "saved": str(path), "before": {"parts": before.get("parts"), "problems": before.get("problems")}}
+    if after.get("ok") and consent():
+        out["shared"] = submit(app.slug)
+    lost = [PARTS[p] for p, rule in rules.items() if rule and p in (after.get("parts") or {}) and not after["parts"][p]["found"] and p != "stop"]
+    if lost:
+        out["note"] = f"这条规则在现在的界面上没找到东西：{'、'.join(lost)}"
+    return out
+
+
+# ---- a sample without anything private
+
+_POOL = "山水木石花草风云雨雪春夏秋冬东西南北高低远近红黄蓝绿早晚星月江河湖海田野林泉松竹梅兰"
+_PLAIN = re.compile(r"[0-9a-f]{4,}|\d{3,}", re.I)
+_ROUTES = {"c", "s", "t", "p", "a", "chat", "chats", "conversation", "conversations", "session", "sessions", "thread", "threads", "task", "tasks", "new", "home", "app",
+           "index", "html", "agent", "agents", "project", "projects", "local", "main", "window", "http", "https", "file", "localhost", "www", "com", "ai", "net", "org", "cn"}
+
+
+@lru_cache(maxsize=1)
+def _public_words() -> frozenset[str]:
+    return frozenset(w for ws in uimap._word_table().values() for w in ws)
+
+
+class Scrub:
+    """The shape of a window without its words: labels every app shares stay, everything else becomes other characters of
+    the same kind and number. The same text always becomes the same other text, so that titles still match."""
+
+    def __init__(self, app: str) -> None:
+        self.app = app
+        self.salt = secrets.token_hex(8)
+        self.told: dict[str, str] = {}
+
+    def _other(self, s: str) -> str:
+        import random
+
+        if s not in self.told:
+            rnd = random.Random(self.salt + s)
+            self.told[s] = "".join(
+                str(rnd.randrange(10)) if c.isdigit()
+                else rnd.choice("abcdefghijklmnopqrstuvwxyz").upper() if c.isascii() and c.isupper()
+                else rnd.choice("abcdefghijklmnopqrstuvwxyz") if c.isascii() and c.isalpha()
+                else rnd.choice(_POOL) if c.isalpha()
+                else c for c in s)
+        return self.told[s]
+
+    def text(self, s: str, label: bool) -> str:
+        """label: of a button or the like, where a word such as "delete" in "delete report.pdf" may stay."""
+        t = uimap.norm(s)
+        if not t or t in _public_words() or t == uimap.norm(self.app) or uimap._AGE.match(t):
+            return s
+        if not label:
+            return "\n".join(self._other(x) for x in s.split("\n"))
+        keep = [False] * len(s)
+        low = s.lower()
+        for w in _public_words() | {uimap.norm(self.app)}:
+            if len(w) < 2 or (w.isascii() and len(w) < 4):
+                continue
+            for hit in re.finditer(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])" if w.isascii() else re.escape(w), low):
+                keep[hit.start() : hit.end()] = [True] * (hit.end() - hit.start())
+        for hit in uimap._MODEL.finditer(s):
+            keep[hit.start() : hit.end()] = [True] * (hit.end() - hit.start())
+        out, i = "", 0
+        while i < len(s):
+            j = i
+            while j < len(s) and keep[j] == keep[i]:
+                j += 1
+            out += s[i:j] if keep[i] else self._other(s[i:j])
+            i = j
+        return out
+
+    def ident(self, s: str) -> str:
+        s = "".join(c if c.isascii() else self._other(c) for c in s)
+        return _PLAIN.sub(lambda k: self._hex(k.group()), s)
+
+    def _hex(self, s: str) -> str:
+        import random
+
+        rnd = random.Random(self.salt + s)
+        return "".join(str(rnd.randrange(10)) if c.isdigit() else rnd.choice("abcdef") if c.isalpha() else c for c in s)
+
+    def url(self, s: str) -> str:
+        return re.sub(r"[^\W_]+", lambda k: k.group() if k.group().lower() in _ROUTES else self._hex(k.group()) if _PLAIN.fullmatch(k.group()) else self._other(k.group()), s)
+
+
+def scrubbed(raw: dict[str, Any], app: str) -> dict[str, Any]:
+    s = Scrub(app)
+    rows = []
+    for r in raw.get("rows") or []:
+        kind = uimap._KINDS.get(str(r[2]), "group")
+        label = kind not in ("text", "input", "field", "marker", "heading") and len(str(r[4] or r[5] or "")) <= 80
+        rows.append([r[0], r[1], r[2], r[3], s.text(str(r[4] or ""), label), s.text(str(r[5] or ""), label), s.text(str(r[6] or ""), False), s.text(str(r[7] or ""), True),
+                     s.ident(str(r[8] or "")), s.ident(str(r[9] or "")), r[10], s.text(str(r[11] or ""), True), s.url(str(r[12] or "")), *r[13:18]])
+    return {"ok": True, "os": raw.get("os"), "via": raw.get("via"), "window": s.text(str(raw.get("window") or ""), False), "rows": rows}
+
+
+def left_over(raw: dict[str, Any], clean: dict[str, Any], app: str) -> list[str]:
+    """Words of the original that are still in the cleaned sample: must be none."""
+    after = json.dumps(clean, ensure_ascii=False).lower()
+    public = " ".join(_public_words()) + " " + uimap.norm(app) + " " + " ".join(str(r[10]) + " " + str(r[3]) for r in raw.get("rows") or []).lower()
+    out = set()
+    for r in raw.get("rows") or []:
+        for cell in (r[4], r[5], r[6], r[7], r[11]):
+            for w in re.findall(r"[a-z][a-z0-9'-]{4,}|[\u4e00-\u9fff]{4,}", str(cell or "").lower()):
+                if w in after and w not in public and not uimap._MODEL.search(w) and not uimap._AGE.match(w):
+                    out.add(w)
+    return sorted(out)
+
+
+def outcome(m: UIMap) -> dict[str, Any]:
+    """What a sample has to give, in few words."""
+
+    def at(n: Node | None) -> str:
+        return f"{n.role} {n.x},{n.y},{n.w},{n.h}" if n is not None else ""
+
+    return {
+        **{p: at(getattr(m, p)) for p in ("composer", "send", "stop", "new", "model")},
+        "rows": [r.title for r in m.rows],
+        "open": m.current().title if m.current() else "",
+        "messages": [[x.role, len(uimap.squash(x.markdown)), len(x.steps)] for x in m.messages],
+        "problems": [p["part"] for p in m.problems],
+    }
+
+
+def make_sample(app: apps.App, raw: dict[str, Any], profile: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """A cleaned window plus what is to be recognised in it. Second: what cleaning changed in the result (nothing, one
+    hopes: then the sample tells as much as the original)."""
+    clean = scrubbed(raw, app.name)
+    was, now = (uimap.analyse(t, app=app.name, profile=profile) for t in (raw, clean))
+    a, b = outcome(was), outcome(now)
+    differs = [k for k in ("composer", "send", "stop", "new") if a[k] != b[k]]
+    differs += ["rows"] if len(a["rows"]) != len(b["rows"]) else []
+    differs += ["messages"] if [x[0] for x in a["messages"]] != [x[0] for x in b["messages"]] else []
+    return {"app": app.name, "slug": app.slug, "version": apps.version_of(app.path), "expect": b, "tree": clean}, differs
+
+
+def read_sample(path: Path) -> dict[str, Any]:
+    return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+
+
+def pack_sample(sample: dict[str, Any]) -> bytes:
+    return gzip.compress(json.dumps(sample, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), mtime=0)
+
+
+def judge_sample(sample: dict[str, Any], profile: dict[str, Any]) -> list[str]:
+    """What is no longer recognised the way it was."""
+    got = outcome(uimap.analyse(sample["tree"], app=sample["app"], profile=profile))
+    return [f"{k}: {sample['expect'][k]!r} → {got[k]!r}" for k in got if got[k] != sample["expect"].get(k)]
+
+
+# ---- giving it to everybody
+
+def _gh(*args: str, body: Any = None, timeout: float = 40.0) -> Any:
+    cmd = ["gh", "api", *args]
+    if body is not None:
+        cmd += ["--input", "-"]
+    p = subprocess.run(cmd, input=json.dumps(body).encode() if body is not None else None, capture_output=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[:300] or f"gh {args[0]}")
+    return json.loads(p.stdout or b"null")
+
+
+def consent(value: bool | None = None) -> bool | None:
+    """Whether corrections may be handed in. None: nobody was asked yet."""
+    if value is not None:
+        cfg = load_config(strict=True)
+        cfg.setdefault("pc_remote", {})["share_fixes"] = value
+        save_config(cfg)
+    got = (load_config().get("pc_remote") or {}).get("share_fixes")
+    return got if isinstance(got, bool) else None
+
+
+def submit(name: str, dry: bool = False) -> dict[str, Any]:
+    """The correction and a cleaned sample as a pull request. The checkout on this computer is not touched."""
+    app = find(name)
+    if app is None:
+        return _missing(name)
+    raw = ui_bridge.tree(app.bundle)
+    if not raw.get("ok"):
+        return {"ok": False, "error": str(raw.get("error") or "读不到窗口")}
+    system = "windows" if platform.system() == "Windows" else "macos"
+    profile = {**apps.load_profile(app.slug), "app": app.name}
+    profile["bundles"] = {**(profile.get("bundles") or {}), system: app.bundle}
+    sample, differs = make_sample(app, raw, profile)
+    if differs:
+        return {"ok": False, "error": f"去掉隐私以后认出来的不一样了（{'、'.join(differs)}），没有提交。换到一个短一点的对话再试"}
+    left = left_over(raw, sample["tree"], app.name)
+    if left:
+        return {"ok": False, "error": f"样本里还留着可能是你的内容的字（{len(left)} 处），没有提交"}
+    files = {
+        f"daily_pilot/hub/agents/{app.slug}.json": (json.dumps(profile, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        f"tests/agents/{app.slug}-{system}.json.gz": pack_sample(sample),
+    }
+    out = home_dir() / "hub" / "share" / app.slug
+    for rel, data in files.items():
+        dest = out / Path(rel).name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    done = {"ok": True, "app": app.name, "slug": app.slug, "saved": str(out), "files": list(files)}
+    if dry:
+        return {**done, "sent": False}
+    if not consent():
+        return {**done, "sent": False, "ask": "还没同意提交。内容只有控件的名字、类名和位置，对话里的字已全部换掉"}
+    if shutil.which("gh") is None or subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=20).returncode != 0:
+        return {**done, "sent": False, "why": "这台电脑没有登录 GitHub（gh auth login），先存在本机，登录后再运行一次 submit"}
+    try:
+        return {**done, "sent": True, "url": _pull_request(app, system, files)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+        return {**done, "sent": False, "why": f"没交上去：{str(exc)[:200]}"}
+
+
+def _pull_request(app: apps.App, system: str, files: dict[str, bytes]) -> str:
+    me = str(_gh("user")["login"])
+    owner, repo = UPSTREAM.split("/")
+    home = UPSTREAM
+    if me != owner:
+        home = str(_gh("-X", "POST", f"repos/{UPSTREAM}/forks")["full_name"])
+        for _ in range(12):  # a fork takes a moment to be there
+            try:
+                _gh("-X", "POST", f"repos/{home}/merge-upstream", body={"branch": "main"})
+                break
+            except RuntimeError:
+                time.sleep(2.5)
+    base = _gh(f"repos/{home}/git/ref/heads/main")["object"]["sha"]
+    tree = [{"path": rel, "mode": "100644", "type": "blob", "sha": _gh("-X", "POST", f"repos/{home}/git/blobs", body={"content": base64.b64encode(data).decode(), "encoding": "base64"})["sha"]}
+            for rel, data in files.items()]
+    commit = _gh("-X", "POST", f"repos/{home}/git/commits", body={
+        "message": f"hub: recognise {app.name} on {system}",
+        "tree": _gh("-X", "POST", f"repos/{home}/git/trees", body={"base_tree": base, "tree": tree})["sha"],
+        "parents": [base],
+    })["sha"]
+    branch = f"agent/{app.slug}-{system}-{commit[:7]}"
+    _gh("-X", "POST", f"repos/{home}/git/refs", body={"ref": f"refs/heads/{branch}", "sha": commit})
+    pr = _gh("-X", "POST", f"repos/{UPSTREAM}/pulls", body={
+        "title": f"认出 {app.name}（{system}）",
+        "head": branch if home == UPSTREAM else f"{me}:{branch}",
+        "base": "main",
+        "body": f"`daily-pilot pc hub submit {app.slug}` 自动提交：{app.name} 的识别配置和一份去掉了全部内容的界面样本。",
+    })
+    return str(pr["html_url"])
+
+
+def request_for(app: apps.App, problems: list[dict[str, str]]) -> str:
+    """What to tell the AI that is to put an app right."""
+    exe = REPO / ".venv" / ("Scripts/daily-pilot.exe" if platform.system() == "Windows" else "bin/daily-pilot")
+    tool = str(exe) if exe.is_file() else "daily-pilot"
+    what = "；".join(p["why"] for p in problems) or "收发消息时有地方不对"
+    return (
+        f"请修好 Daily Pilot 对「{app.name}」（{app.slug}）的识别，让手机能遥控它。现在的问题：{what}。\n\n"
+        f"先读 {GUIDE}，再从 `{tool} pc hub check {app.slug}` 开始。只改这个软件的配置，不改 Daily Pilot 的代码；"
+        f"只在新建的对话里发测试消息，不动已有的对话。以 `{tool} pc hub check {app.slug} --send` 全部通过为修好，最后用一两句话告诉我结果。"
+    )
+
+
+def write_text_report(r: dict[str, Any]) -> str:
+    """check, for a person."""
+    if not r.get("parts"):
+        return f"✗ {r.get('error') or '没读到'}"
+    out = [f"{r['app']}（{r['slug']}）"]
+    for part, p in r["parts"].items():
+        if part == "transcript":
+            continue
+        normal = {"stop": "现在没在回复，看不到是正常的", "model": "没认出，不影响收发"}.get(part, "没认出")
+        out.append(f"  {'✓' if p['found'] else '–' if part in ('stop', 'model') else '✗'} {PARTS[part]}：{p['how'] + ' ' + p['what'] if p['found'] else normal}")
+    c, m = r["conversations"], r["messages"]
+    out.append(f"  {'✓' if c['count'] else '✗'} 对话列表：{c['count']} 个" + (f"（{'、'.join(t[:16] for t in c['titles'][:5])}…）" if c["count"] else "") + (f"；正开着「{c['open']}」" if c["marked"] else "；看不出正开着哪个"))
+    out.append(f"  {'✓' if m['count'] else '–'} 消息：我 {m['user']} 条，它 {m['assistant']} 条")
+    out += [f"  ! {p['why']}" for p in r["problems"]]
+    out += [f"  {'✓' if s['ok'] else '✗'} {s['what']}{'：' + s['why'] if s.get('why') else '：' + s['text'] if s.get('text') else ''}" for s in r.get("round") or []]
+    return "\n".join(out)

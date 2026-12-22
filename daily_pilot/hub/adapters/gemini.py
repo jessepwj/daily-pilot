@@ -88,14 +88,17 @@ class GeminiAdapter:
     def _invalidate_read_cache(self) -> None:
         self._read_cache = (0.0, "", {})
 
+    @property
+    def installed(self) -> bool:
+        return platform.system() == "Darwin" and Path("/Applications/Gemini.app").is_dir()
+
     def detect(self) -> dict[str, Any]:
         if platform.system() != "Darwin":
             return {"tool": self.tool, "installed": False, "running": False, "can_send": False, "send_mode": "desktop_ax"}
-        installed = Path("/Applications/Gemini.app").is_dir()
         st = ax_bridge.gemini_status(ttl=2.5)
         return {
             "tool": self.tool,
-            "installed": installed,
+            "installed": self.installed,
             "running": bool(st.get("running")),
             "can_send": bool(st.get("ok") and st.get("hasComposer")),
             "send_mode": "desktop_ax",

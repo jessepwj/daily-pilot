@@ -488,12 +488,15 @@ class ClaudeAdapter:
             self._tail_cache[ck] = res_tail
         return {**res_tail, "status": _status(turn, age_s, self._over(app_id))}
 
+    @property
+    def installed(self) -> bool:
+        return self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
+
     def detect(self) -> dict[str, Any]:
-        installed = self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
         ax_st = ax_bridge.claude_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
         return {
             "tool": self.tool,
-            "installed": installed,
+            "installed": self.installed,
             "running": bool(ax_st.get("running")),
             "can_send": bool(ax_st.get("ok") and ax_st.get("hasComposer")),
             "send_mode": "desktop_ax",

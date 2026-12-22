@@ -23,7 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-DISABLED, SELECTED, FOCUSED, EXPANDED, CURRENT, READONLY, FOCUSABLE = 1, 2, 4, 8, 16, 32, 64
+DISABLED, SELECTED, FOCUSED, EXPANDED, CURRENT, READONLY, FOCUSABLE, EDITABLE = 1, 2, 4, 8, 16, 32, 64, 128
 
 _KINDS = {
     # macOS
@@ -47,6 +47,7 @@ _WINDOWS_STYLE = {
     "emphasis": "AXEmphasisStyleGroup", "强调": "AXEmphasisStyleGroup", "dialog": "AXApplicationDialog", "对话框": "AXApplicationDialog",
 }
 _EDITOR = re.compile(r"(?:^|\s)(?:ql-editor|ProseMirror|public-DraftEditor-content)(?:\s|$)")  # say nothing about being a text box
+_EMPTY_BOX = re.compile(r"(?:^|\s)(?:is-(?:editor-)?empty|ql-blank|cm-placeholder|\S*(?:editor|input|slate)-?placeholder\S*|placeholder)(?:\s|$)", re.I)
 _PRESSABLE = {"button", "menubutton", "link", "row", "item", "tab", "cell", "menuitem", "check"}
 _WORDS_FILE = Path(__file__).with_name("ui_words.json")
 
@@ -169,7 +170,7 @@ class Node:
 
     def ref(self) -> dict[str, str]:
         """How to find this control again when acting on it."""
-        return {"path": self.path(), "role": self.role, "name": self.name[:60]}
+        return {"path": self.path(), "role": self.role, "name": self.name[:60], "box": f"{self.x},{self.y},{self.w},{self.h}"}
 
     def box(self) -> tuple[int, int, int, int]:
         """left, top, right, bottom; wrappers without a size of their own take their contents'."""
@@ -233,6 +234,8 @@ class UIMap:
         c = self.composer
         if c is None or not squash(c.value) or norm(c.value) in (norm(c.hint), norm(c.desc), norm(c.title)):
             return ""
+        if any(_EMPTY_BOX.search(n.cls) for n in [c, *c.below()]):
+            return ""  # the text is the hint of an empty box
         return c.value.strip()
 
     def current(self) -> Row | None:
@@ -250,7 +253,7 @@ def parse(tree: dict[str, Any]) -> Node | None:
             n.kind = "group"
         if windows and n.kind == "input" and tree.get("via") == "msaa" and not n.flags & FOCUSABLE:
             n.kind = "group"  # bold text and code answer as "text" too
-        if n.kind == "group" and _EDITOR.search(n.cls):
+        if n.kind == "group" and (n.flags & EDITABLE or _EDITOR.search(n.cls)):
             n.kind = "input"
         if n.sub in ("AXTableHeaderContainer",):
             n.kind = "skip"
@@ -350,10 +353,24 @@ def _find_composer(root: Node, words: Words, W: int, H: int, top: int) -> tuple[
         if best is None or s > best[0]:
             best = (s, n)
     if best is None or best[0] < 2.0:
-        return None, ""
+        return _unlabelled_box(root, words, W, H)
     n = best[1]
     named = any(w in norm(f"{n.hint} {n.name} {n.value[:40]}") for w in words._t["composer"]) or _INPUT_CLASS.search(n.cls)
     return n, "word" if named else "shape"
+
+
+def _unlabelled_box(root: Node, words: Words, W: int, H: int) -> tuple[Node | None, str]:
+    """Older Chromium does not say that one can write in a box nobody labelled: what takes the focus, has no name, holds
+    nothing to press and sits with a send or attach button is one."""
+    boxes = [n for n in root.below("group") if n.flags & FOCUSABLE and not n.name and n.w >= 0.25 * W and 16 <= n.h <= 0.5 * H]
+    for n in sorted(boxes, key=lambda n: -(n.y + n.h)):
+        if any(True for _ in n.below("input", "field", *_PRESSABLE)):
+            continue
+        if any(words(k, b.label) for b in _buttons_near(root, n, H) for k in ("send", "attach")):
+            n.kind = "input"
+            n.value = "".join(t.value or t.name for t in n.below("text")).strip()
+            return n, "shape"
+    return None, ""
 
 
 def _composer_area(c: Node, H: int) -> Node:
@@ -491,7 +508,7 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
     good: list[tuple[float, list[Node]]] = []
     spare: list[list[Node]] = []
     for plain in (False, True):
-        for kind, cls, ident, ns in _row_groups(root, words, edge, W, plain):
+        for kind, cls, ident, ns in _by_heading(_row_groups(root, words, edge, W, plain), words):
             labels = [n.label for n in ns]
             if len(ns) == 1 and words("login", labels[0]):
                 continue  # "sign in to see your history" where the history would be
@@ -516,6 +533,21 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
             break
     rows = [n for s, ns in good for n in ns if words("nav", n.label) != 2 and words("new", n.label) != 2 and not (n.flags & EXPANDED and _is_folder(n))]
     return sorted(rows, key=lambda n: n.order)
+
+
+def _by_heading(groups: Iterable[tuple[str, str, str, list[Node]]], words: Words) -> Iterator[tuple[str, str, str, list[Node]]]:
+    """Without class names "Search" and "Settings" look the same as the conversations below them. What is under one
+    heading belongs together."""
+    for kind, cls, ident, ns in groups:
+        if any(words("nav", n.label) == 2 or _starts_new(n.label, words) for n in ns):
+            parts: dict[str, list[Node]] = {}
+            for n in ns:
+                parts.setdefault(_heading_before(n), []).append(n)
+            if len(parts) > 1:
+                for part in parts.values():
+                    yield kind, cls, ident, part
+                continue
+        yield kind, cls, ident, ns
 
 
 def _is_folder(n: Node) -> bool:

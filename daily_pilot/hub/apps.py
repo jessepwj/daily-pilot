@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import atomic_write_text, home_dir, load_config
+from daily_pilot.config import atomic_write_text, home_dir, load_config, save_config
 from daily_pilot.hub import ui_bridge
 
 _HERE = Path(__file__).parent
@@ -31,6 +31,7 @@ OWN_ADAPTER = {
     "com.google.antigravity": "antigravity",
 }
 _OWN_NAMES = {"claude": "claude", "chatgpt": "codex", "codex": "codex", "antigravity": "antigravity"}  # Windows process names
+LABELS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "antigravity": "Antigravity"}
 
 
 @dataclass(frozen=True)
@@ -78,24 +79,50 @@ def slug_of(name: str, bundle: str) -> str:
     return f"{s}-app" if s in {"claude", "codex", "gemini", "antigravity", "chatgpt"} else s
 
 
-def _settings() -> dict[str, Any]:
+def own_ids() -> dict[str, str]:
+    """Program -> the adapter it has of its own, on this kind of computer."""
+    return _OWN_NAMES if platform.system() == "Windows" else OWN_ADAPTER
+
+
+def own_app(tool: str) -> App | None:
+    """One of the four as a window like any other, when it is open."""
+    ids = own_ids()
+    a = next((a for a in ui_bridge.apps() if ids.get(str(a["bundle"]).lower()) == tool), None)
+    return App(tool, LABELS.get(tool, tool), str(a["bundle"]), str(a.get("path") or "")) if a else None
+
+
+def settings() -> dict[str, set[str]]:
+    """What the user chose on the phone: programs to show though their name says nothing, and apps not to show."""
     raw = (load_config().get("pc_remote") or {}).get("agents")
-    return raw if isinstance(raw, dict) else {}
+    raw = raw if isinstance(raw, dict) else {}
+    return {k: {str(b).lower() for b in raw.get(k) or []} for k in ("add", "hide")}
+
+
+def choose(bundle: str, show: bool) -> None:
+    """Show an app on the phone from now on, or do not."""
+    low = bundle.lower()
+    now = settings()
+    now["hide"].discard(low) if show else now["hide"].add(low)
+    if not show:
+        now["add"].discard(low)
+    elif low not in own_ids():
+        now["add"].add(low)
+    cfg = load_config(strict=True)
+    cfg.setdefault("pc_remote", {})["agents"] = {k: sorted(v) for k, v in now.items()}
+    save_config(cfg)
 
 
 def find_apps() -> list[App]:
     """AI apps that are open now and have no adapter of their own."""
-    cfg = _settings()
-    added = {str(b).lower() for b in cfg.get("add") or []}
-    hidden = {str(b).lower() for b in cfg.get("hide") or []}
+    chosen = settings()
     out: dict[str, App] = {}
     for a in ui_bridge.apps():
         bundle, name = str(a["bundle"]), str(a.get("name") or a["bundle"])
         low = bundle.lower()
-        if low in OWN_ADAPTER or (platform.system() == "Windows" and low in _OWN_NAMES) or low in hidden or talks_to_people(name, bundle):
+        if low in own_ids() or low in chosen["hide"] or talks_to_people(name, bundle):
             continue
         slug = slug_of(name, bundle)
-        if low in added or is_known(name, bundle) or profile_paths(slug):
+        if low in chosen["add"] or is_known(name, bundle) or profile_paths(slug):
             out.setdefault(slug, App(slug, name, bundle, str(a.get("path") or "")))
     return sorted(out.values(), key=lambda a: a.name.lower())
 
@@ -103,14 +130,22 @@ def find_apps() -> list[App]:
 def other_apps() -> list[dict[str, str]]:
     """Open programs the user could add by hand: not AI by name, and no place where real people read along."""
     mine = {a.bundle for a in find_apps()}
+    hidden = settings()["hide"]
     skip = re.compile(r"finder|explorer|system ?(?:settings|preferences)|daily ?pilot|textinputhost|applicationframehost", re.I)
     out = []
     for a in ui_bridge.apps():
         bundle, name = str(a["bundle"]), str(a.get("name") or a["bundle"])
-        if bundle in mine or bundle.lower() in OWN_ADAPTER or skip.search(f"{name} {bundle}") or talks_to_people(name, bundle):
+        if bundle in mine or bundle.lower() in hidden or bundle.lower() in own_ids() or skip.search(f"{name} {bundle}") or talks_to_people(name, bundle):
             continue
         out.append({"bundle": bundle, "name": name})
     return sorted(out, key=lambda a: a["name"].lower())
+
+
+def hidden_apps() -> list[dict[str, str]]:
+    """What the user took off the phone, to bring it back."""
+    names = {str(a["bundle"]).lower(): str(a.get("name") or "") for a in ui_bridge.apps()}
+    own = own_ids()
+    return [{"bundle": b, "tool": own.get(b, ""), "name": LABELS.get(own.get(b, "")) or names.get(b) or b.split(".")[-1]} for b in sorted(settings()["hide"])]
 
 
 def version_of(path: str) -> str:
