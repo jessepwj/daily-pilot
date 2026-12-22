@@ -1010,7 +1010,7 @@ def test_queue_loop_retries_transient_and_keeps_what_needs_the_user(tmp_path: Pa
         assert attempts["nonretry"] == ["do not retry"]
         assert svc.queued_count("codex", "s1") == 0
         held = svc.list_queued("codex", "s2")
-        assert len(held) == 1 and "草稿" in held[0]["held"]
+        assert len(held) == 1 and "打字" in held[0]["held"]
     finally:
         svc.stop_worker()
         server.server_close()
