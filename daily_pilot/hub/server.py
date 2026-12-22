@@ -383,6 +383,7 @@ _NEEDS_LOOK = {
 _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
 _MAX_TRIES = 3
 _STALE_QUEUE_S = 12 * 3600
+_MAX_WATCH_S = 300.0
 
 
 class HubService:
@@ -407,6 +408,8 @@ class HubService:
         self._tool_locks = {name: threading.Lock() for name in self.adapters}
         self._tool_epoch = {name: 0 for name in self.adapters}
         self._last_client_ts: float = 0.0
+        self._watch_lock = threading.Lock()
+        self._watch_turn: dict[str, int] = {}
         self._cache_lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
@@ -1491,6 +1494,28 @@ class HubService:
             res = {**res, "error": "电脑锁屏了，停不了" if res["code"] == "screen_locked" else "电脑正在有人操作，过几秒再点一次停止"}
         return res
 
+    def watch_wait(self, body: dict[str, Any], wait_s: float, phone: str = "") -> dict[str, Any]:
+        """watch_check, answered only when something is done or the time is up: a phone in a pocket then sleeps instead
+        of asking every few seconds. A newer question of the same phone ends the older one."""
+        with self._watch_lock:
+            turn = self._watch_turn[phone] = self._watch_turn.get(phone, 0) + 1
+        deadline = time.monotonic() + min(wait_s, _MAX_WATCH_S)
+        items = [x for x in body.get("items") or [] if isinstance(x, dict)]
+        # Looking at Gemini means reading its window.
+        pause = 3.0 if any(x.get("tool") == "gemini" for x in items) else 1.0
+        while True:
+            res = self.watch_check({"items": items})
+            rows = res.get("results") or []
+            left = deadline - time.monotonic()
+            if not rows or any(r["done"] for r in rows) or left <= 0 or self._watch_turn.get(phone) != turn:
+                return {**res, "held": True}
+            for x in items:  # what is learned while waiting counts for the next look, as if the phone had asked again
+                r = next((r for r in rows if r["watch_id"] == str(x.get("watch_id") or "")), None)
+                if r:
+                    x.update(saw_running=r["saw_running"], session_id=r["session_id"] or x.get("session_id"), title=r["title"] or x.get("title"))
+            if self._stop_evt.wait(min(pause, left)):
+                return {**res, "held": True}
+
     def watch_check(self, body: dict[str, Any]) -> dict[str, Any]:
         """Batch-check whether phone-sent sessions have finished, errored, or await user input."""
         raw_items = body.get("items") or []
@@ -1882,9 +1907,10 @@ def make_handler(service: HubService):
         def do_POST(self) -> None:  # noqa: N802
             if not self._authorize():
                 return
-            service.touch_activity()
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            if path != "/hub/watch_check":  # a phone in a pocket, waiting for an answer, looks at no list
+                service.touch_activity()
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
@@ -1915,6 +1941,8 @@ def make_handler(service: HubService):
                 self._send_json(400, {"ok": False, "error": "json_object_required"})
                 return
 
+            wait = (urllib.parse.parse_qs(parsed.query).get("wait") or ["0"])[0]
+            wait_s = float(wait) if wait.isdigit() else 0.0
             do = {
                 "/hub/send": service.send_message,
                 "/hub/mode": service.set_mode,
@@ -1922,7 +1950,7 @@ def make_handler(service: HubService):
                 "/hub/stop": service.stop_session,
                 "/hub/queue/action": service.queue_action,
                 "/hub/desktop/action": service.desktop_action,
-                "/hub/watch_check": service.watch_check,
+                "/hub/watch_check": (lambda b: service.watch_wait(b, wait_s, self.client_address[0])) if wait_s else service.watch_check,
                 "/hub/rotate_token": lambda _body: service.rotate_token(),
             }.get(path)
             if not do:

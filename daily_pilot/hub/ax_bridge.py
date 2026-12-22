@@ -231,8 +231,17 @@ def list_windows() -> dict[str, Any]:
     return run_ax("windows", timeout=6.0)
 
 
-def claude_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("claude_status", ttl, stale_ttl, lambda: run_ax("claude-status", timeout=8.0))
+def app_ready(bundle_id: str) -> bool:
+    """Open, and this Mac lets us work its window. Asks the system, not the app: reading a window keeps the app itself
+    busy for a tenth of a second, which adds up while a phone looks on."""
+    if platform.system() != "Darwin":
+        return False
+    st = _cached_swr("running", 8.0, 60.0, lambda: run_ax("running", timeout=4.0))
+    return bool(st.get("trusted")) and bundle_id in (st.get("apps") or [])
+
+
+def claude_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("claude_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("claude-status", timeout=8.0))
 
 
 def claude_send(
@@ -262,8 +271,8 @@ def claude_new(text: str, images: list[str] | None = None, model: str = "") -> d
     return res
 
 
-def codex_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("codex_status", ttl, stale_ttl, lambda: run_ax("codex-status", timeout=8.0))
+def codex_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("codex_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("codex-status", timeout=8.0))
 
 
 def codex_send(
@@ -281,8 +290,8 @@ def codex_new(text: str, images: list[str] | None = None, model: str = "") -> di
     return res
 
 
-def gemini_status(ttl: float = 4.0, stale_ttl: float = 20.0) -> dict[str, Any]:
-    return _cached_swr("gemini_status", ttl, stale_ttl, lambda: run_ax("gemini-status", timeout=8.0))
+def gemini_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("gemini_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("gemini-status", timeout=8.0))
 
 
 def gemini_read() -> dict[str, Any]:
@@ -420,8 +429,8 @@ def _cached_swr(key: str, ttl: float, stale_ttl: float, fn) -> dict[str, Any]:
     return res
 
 
-def antigravity_status(ttl: float = 4.0, stale_ttl: float = 18.0) -> dict[str, Any]:
-    return _cached_swr("antigravity_status", ttl, stale_ttl, lambda: run_ax("antigravity-status", timeout=8.0))
+def antigravity_status(ttl: float = 4.0) -> dict[str, Any]:
+    return _cached_swr("antigravity_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("antigravity-status", timeout=8.0))
 
 
 def antigravity_action(label: str, session_id: str = "") -> dict[str, Any]:

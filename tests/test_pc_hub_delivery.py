@@ -17,6 +17,7 @@ from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
 from daily_pilot.hub.adapters.claude import ClaudeAdapter
 from daily_pilot.hub.adapters.codex import CodexAdapter
 from daily_pilot.hub.claude_log import ClaudeLog
+from daily_pilot.hub.records import new_lines
 from daily_pilot.hub.server import HubService
 
 
@@ -514,6 +515,19 @@ def test_claude_state_follows_the_record_and_the_app_log(tmp_path, monkeypatch):
     assert ad.read_session("cli-1")["status"] == listed() == "idle"
 
 
+def test_the_window_is_not_read_for_what_the_log_already_tells(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge, "app_ready", lambda bundle: True)
+    looked = []
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda ttl=0: looked.append(ttl) or {"ok": True, "generating": True, "activeSession": "local_one"})
+    say, log, ad = _record(tmp_path, _app_line("[CCD CycleHealth] healthy cycle for local_one (12s, hadFirstResponse=true)", ago=3000))
+    res = say("assistant", "好了", ago=30)
+    assert res["status"] == "idle" and res["can_send"] and not ad.is_busy("cli-1") and looked == []
+    log.write_text("", encoding="utf-8")  # an app that writes other things: then the window has to do
+    ad.app_log._over.clear()
+    assert ad.read_session("cli-1")["status"] == "running" and looked
+
+
 def test_without_the_app_log_silence_means_idle_after_a_while(tmp_path, monkeypatch):
     monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
     say, _, _ = _record(tmp_path, app="")
@@ -525,6 +539,27 @@ def test_without_the_app_log_silence_means_idle_after_a_while(tmp_path, monkeypa
     assert failed["status"] == "error" and failed["messages"][-1]["role"] == "error"
     assert say("assistant", "刚才那句「API Error: 500」是服务器的问题")["status"] == "running"  # just said, not yet quiet
     assert say("user", "[Request interrupted by user]")["status"] == "idle"
+
+
+def test_long_records_are_read_piece_by_piece(tmp_path):
+    path = tmp_path / "r.jsonl"
+    rows = [json.dumps({"n": i, "text": "甲\u2028乙" * (i % 7)}, ensure_ascii=False) for i in range(60)]
+    path.write_text("\n".join(rows) + '\n{"half": ', encoding="utf-8")
+    pieces = list(new_lines(path, 0, block=97))
+    assert len(pieces) > 5 and [ln for p in pieces for ln in p.decode("utf-8").split("\n") if ln] == rows
+    end = sum(map(len, pieces))
+    assert list(new_lines(path, end)) == []
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("1}")  # complete now, though its newline is still missing
+    assert b"".join(new_lines(path, end)) == b'{"half": 1}' and list(new_lines(tmp_path / "none", 0)) == []
+
+
+def test_line_separators_inside_a_message_do_not_lose_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, ad = _record(tmp_path)
+    path = tmp_path / "p" / "cli-1.jsonl"
+    path.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "一\u2028二\x85三"}}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert ad.read_session("cli-1")["messages"][0]["markdown"] == "一\u2028二\x85三"
 
 
 def test_codex_says_which_message_is_the_answer():

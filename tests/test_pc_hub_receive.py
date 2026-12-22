@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import pytest
@@ -76,6 +77,34 @@ def test_reply_text_that_is_still_on_its_way_is_not_reported_as_missing():
     app.updated_ms -= 60_000
     done = svc.watch_check({"items": [item]})["results"][0]
     assert done["done"] and "没有文字回复" in done["preview"]
+
+
+def test_the_computer_keeps_the_question_until_there_is_an_answer():
+    app = App("问", "")
+    app.msgs.pop()
+    app.updated_ms = int(time.time() * 1000)
+    svc = hub(app)
+    item = {"watch_id": "w", "tool": "codex", "session_id": "s", "title": "", "sent_at_ms": app.updated_ms, "saw_running": True, "baseline_user_seq": 1}
+    ask = lambda wait: svc.watch_wait({"items": [dict(item)]}, wait, "phone")
+    start = time.monotonic()
+    res = ask(0.3)
+    assert res["held"] and not res["results"][0]["done"] and 0.2 < time.monotonic() - start < 1.5
+    got = []
+    waiting = threading.Thread(target=lambda: got.append(ask(20)))
+    waiting.start()
+    time.sleep(0.3)
+    app.show("问", "答")
+    waiting.join(5)
+    assert got and got[0]["results"][0]["done"] and got[0]["results"][0]["preview"] == "答"
+    # A new question of the same phone (its list has changed) lets go of the old one.
+    app.show("问")
+    old = threading.Thread(target=lambda: got.append(ask(20)))
+    old.start()
+    time.sleep(0.2)
+    ask(0.1)
+    old.join(4)
+    assert not old.is_alive()
+    assert svc.watch_wait({"items": []}, 20, "phone") == {"ok": True, "results": [], "held": True}
 
 
 # ---- Gemini

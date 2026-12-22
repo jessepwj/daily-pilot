@@ -645,9 +645,9 @@ final class PcHosts {
         String hid = hostId == null ? "" : hostId;
         String url = baseUrl == null ? "" : baseUrl;
         String link = linkLabel == null ? "" : linkLabel;
-        int rtt = Math.max(0, rttMs);
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
+            int rtt = rttMs > 0 ? rttMs : sLastHubRttMs;
             boolean routeChanged = !hid.equals(sLastHubHostId) || !url.equals(sLastHubUrl) || !link.equals(sLastHubLink);
             sLastHubHostId = hid;
             sLastHubUrl = url;

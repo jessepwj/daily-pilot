@@ -34,6 +34,7 @@ from daily_pilot.hub.models import (
     slice_messages,
     unified_diff_text,
 )
+from daily_pilot.hub.records import new_lines
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _CTX_BLOCK_RE = re.compile(
@@ -330,7 +331,7 @@ class AntigravityAdapter:
                 chunk = f.read(read_len).decode("utf-8", errors="ignore")
         except OSError:
             return "", ""
-        lines = chunk.splitlines()
+        lines = chunk.split("\n")
         if st.st_size > 32768 and lines:
             lines = lines[1:]
         preview = ""
@@ -734,7 +735,8 @@ class AntigravityAdapter:
         selected_model = ""
         if platform.system() == "Darwin" and daemon:
             try:
-                ax_st = ax_bridge.antigravity_status(ttl=4.0)
+                # The window has what is waiting for a tap and what is queued; while nothing runs, now and then is enough.
+                ax_st = ax_bridge.antigravity_status(ttl=30.0) if status == STATUS_IDLE else ax_bridge.antigravity_status(ttl=4.0)
                 # A minimized window shows whatever was there when it went down.
                 if ax_st.get("ok") and ax_st.get("activeSession") == session_id and not ax_st.get("minimized"):
                     desktop_actions = list(ax_st.get("desktopActions") or [])
@@ -808,37 +810,10 @@ class AntigravityAdapter:
                         self._read_cache.pop(next(iter(self._read_cache)))
                     self._read_cache[session_id] = state
 
-            new_chunk = b""
             if size > state["offset"]:
-                try:
-                    with tr_path.open("rb") as f:
-                        f.seek(state["offset"])
-                        chunk = f.read(size - state["offset"])
-                    nl = chunk.rfind(b"\n")
-                    if nl == len(chunk) - 1:
-                        new_chunk = chunk
-                    else:
-                        head = chunk[: nl + 1] if nl >= 0 else b""
-                        tail_b = chunk[nl + 1 :]
-                        tail_ok = False
-                        if tail_b.strip():
-                            try:
-                                json.loads(tail_b)
-                                tail_ok = True
-                            except Exception:
-                                tail_ok = False
-                        if tail_ok:
-                            new_chunk = chunk
-                        elif head:
-                            new_chunk = head
-                except OSError:
-                    new_chunk = b""
-
-            if new_chunk:
                 rows_to_apply: list[dict[str, Any]] = []
                 consumed_bytes = 0
-                raw_lines = new_chunk.splitlines(keepends=True)
-                for raw_ln_b in raw_lines:
+                for raw_ln_b in (ln for piece in new_lines(tr_path, state["offset"]) for ln in piece.splitlines(keepends=True)):
                     raw_ln = raw_ln_b.decode("utf-8", errors="ignore")
                     if not raw_ln.strip():
                         consumed_bytes += len(raw_ln_b)

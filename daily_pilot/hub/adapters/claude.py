@@ -28,6 +28,7 @@ from daily_pilot.hub.models import (
     slice_messages,
     unified_diff_text,
 )
+from daily_pilot.hub.records import new_lines
 
 _CROSS_MSG_RE = re.compile(r'<cross-session-message[^>]*from-name="([^"]+)"[^>]*>(.*?)</cross-session-message>', re.S)
 _CROSS_MSG_SIMPLE_RE = re.compile(r"<cross-session-message[^>]*>(.*?)</cross-session-message>", re.S)
@@ -189,6 +190,7 @@ def _extract_claude_blocks(content: Any) -> tuple[str, list[tuple[str, dict[str,
 _INTERRUPTED = "中断"
 
 
+_APP = "com.anthropic.claudefordesktop"
 _ANSWERED = ("end_turn", "stop_sequence")
 
 
@@ -429,7 +431,7 @@ class ClaudeAdapter:
         except OSError:
             return {"title": "", "last_preview": "", "status": STATUS_IDLE, "updated_ms": 0, "model": ""}
 
-        lines = chunk.splitlines()
+        lines = chunk.split("\n")
         if size > 65536 and lines:
             lines = lines[1:]
         turn = _new_turn()
@@ -500,7 +502,8 @@ class ClaudeAdapter:
     def list_sessions(self, limit: int = 35) -> list[dict[str, Any]]:
         reg = self._load_registry()
         files = self._recent_jsonl_files(limit=max(limit * 3, 70))
-        ax_st = ax_bridge.claude_status(ttl=2.0) if platform.system() == "Darwin" else {}
+        # The records and the app's log tell how each conversation goes. The window only adds what is marked unread.
+        ax_st = ax_bridge.claude_status(ttl=20.0) if platform.system() == "Darwin" else {}
         sidebar = ax_st.get("sidebar") or []
         can_send = bool(ax_st.get("ok"))
 
@@ -531,9 +534,10 @@ class ClaudeAdapter:
 
             sb_hit = _find_sidebar_hit(sidebar, title)
             if sb_hit:
-                if sb_hit.get("error"):
+                told = self._over(str((r or {}).get("app_session") or ""))
+                if sb_hit.get("error") and not told:
                     status = STATUS_ERROR
-                elif sb_hit.get("running") and status != STATUS_WAITING_USER:
+                elif sb_hit.get("running") and not told and status != STATUS_WAITING_USER:
                     status = STATUS_RUNNING
                 elif sb_hit.get("unread"):
                     unread = True
@@ -594,8 +598,9 @@ class ClaudeAdapter:
         # It has answered; what the window still shows as busy for some seconds are the hooks that run after it.
         # (Longer than that it is something the record does not tell, like shortening its memory.)
         done = turn["answered"] and time.time() - st.st_mtime < 20
-        ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok")) and bool(r.get("app_session"))
+        told = self._over(str(r.get("app_session") or ""))
+        ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" and not told else {}
+        can_send = bool(r.get("app_session")) and (bool(ax_st.get("ok")) or ax_bridge.app_ready(_APP))
         if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok") and not done:
             sb_hit = _find_sidebar_hit(ax_st.get("sidebar") or [], title)
             if sb_hit and sb_hit.get("running"):
@@ -664,29 +669,9 @@ class ClaudeAdapter:
                 self._read_cache[pkey] = state
 
             if size > state["offset"]:
-                try:
-                    with path.open("rb") as f:
-                        f.seek(state["offset"])
-                        chunk = f.read(size - state["offset"])
-                    nl = chunk.rfind(b"\n")
-                    if nl == len(chunk) - 1:
-                        complete = chunk
-                    else:
-                        head = chunk[: nl + 1] if nl >= 0 else b""
-                        tail_b = chunk[nl + 1 :]
-                        tail_ok = False
-                        if tail_b.strip():
-                            try:
-                                json.loads(tail_b)
-                                tail_ok = True
-                            except Exception:
-                                tail_ok = False
-                        complete = chunk if tail_ok else head
-                    if complete:
-                        self._apply_chunk(state, complete.decode("utf-8", errors="ignore"))
-                        state["offset"] += len(complete)
-                except OSError:
-                    pass
+                for piece in new_lines(path, state["offset"]):
+                    self._apply_chunk(state, piece.decode("utf-8", errors="ignore"))
+                    state["offset"] += len(piece)
 
             turn = dict(state["turn"])
             model = state["model"] or init_model
@@ -722,7 +707,7 @@ class ClaudeAdapter:
         turn: dict[str, Any] = state["turn"]
         last_ts: int = state["last_ts"]
 
-        for line in text.splitlines():
+        for line in text.split("\n"):  # not splitlines: that also breaks at line separators inside a message
             line = line.strip()
             if not line:
                 continue
@@ -996,7 +981,7 @@ class ClaudeAdapter:
             tail = self._tail_summary(p, app_id)
             if tail["status"] == STATUS_RUNNING:
                 return True
-            if tail["turn"]["answered"]:
+            if tail["turn"]["answered"] or self._over(app_id):
                 return False
             if platform.system() == "Darwin":
                 ax_st = ax_bridge.claude_status(ttl=1.5)

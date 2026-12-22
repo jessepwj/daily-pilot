@@ -104,7 +104,7 @@ class GeminiAdapter:
     def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
         if platform.system() != "Darwin":
             return []
-        st = ax_bridge.gemini_status(ttl=2.0)
+        st = ax_bridge.gemini_status(ttl=15.0)
         if not st.get("running"):
             return []
         if st.get("awaitingApproval"):

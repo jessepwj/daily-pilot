@@ -1505,6 +1505,11 @@ func runPresence() {
     jsonPrint(["ok": true, "idleSeconds": userIdleSeconds(), "locked": screenLocked(), "frontmost": frontmostInfo()])
 }
 
+func runRunning() {
+    let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleIdentifier }
+    jsonPrint(["ok": true, "trusted": AXIsProcessTrusted(), "apps": apps])
+}
+
 // For things only the app itself can do on screen (opening a Codex conversation by link): note how it was, put it back.
 func runScreenSave() {
     let f = frontApp()
@@ -2765,6 +2770,7 @@ snapshotOn = cmd.hasSuffix("-status") || cmd == "gemini-read" || (cmd == "model-
 switch cmd {
 case "windows": runWindows()
 case "presence": runPresence()
+case "running": runRunning()
 case "screen-save": runScreenSave()
 case "screen-restore": runScreenRestore()
 case "claude-status": runClaudeStatus()

@@ -31,6 +31,8 @@ from daily_pilot.hub.models import (
 _HEARTBEAT_RE = re.compile(r"<heartbeat>.*?</heartbeat>", re.S | re.I)
 _XML_TAG_RE = re.compile(r"<[^>]+>")
 
+_APP = "com.openai.codex"
+
 
 def _latest_db(base: Path, pattern: str) -> Path | None:
     if not base.is_dir():
@@ -299,8 +301,7 @@ class CodexAdapter:
         sdb = self.state_db
         if not sdb:
             return []
-        ax_st = ax_bridge.codex_status(ttl=2.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok"))
+        can_send = ax_bridge.app_ready(_APP)
         rows: list[sqlite3.Row] = []
         proj_map: dict[str, str] = {}
         try:
@@ -657,8 +658,7 @@ class CodexAdapter:
             seq += 1
             messages.append(make_message(seq=seq, role="error", markdown=t_err[:600], ts_ms=upd_ms, status=STATUS_ERROR))
 
-        ax_st = ax_bridge.codex_status(ttl=4.0) if platform.system() == "Darwin" else {}
-        can_send = bool(ax_st.get("ok"))
+        can_send = ax_bridge.app_ready(_APP)
 
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
@@ -739,7 +739,7 @@ class CodexAdapter:
         handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
         if platform.system() != "Darwin":
             return handed_over
-        with ax_bridge.screen("com.openai.codex") as scr:
+        with ax_bridge.screen(_APP) as scr:
             if not scr.hold:
                 self._show(session_id)
                 scr.touched = True
@@ -796,7 +796,7 @@ class CodexAdapter:
         res = self._press_stop(session_id, want)
         if res.get("ok") or res.get("code") not in ("not_displayed", "still_running"):
             return res
-        with ax_bridge.screen("com.openai.codex") as scr:
+        with ax_bridge.screen(_APP) as scr:
             if scr.hold:
                 return ax_bridge.held(scr.hold)
             self._show(session_id)
