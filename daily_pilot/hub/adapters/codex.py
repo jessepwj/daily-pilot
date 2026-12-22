@@ -413,6 +413,7 @@ class CodexAdapter:
                         thinking="\n\n".join(pending_thinking),
                         model=model,
                         tag=tag,
+                        end=obj.get("phase") == "final_answer",
                     )
                 )
                 pending_steps.clear()

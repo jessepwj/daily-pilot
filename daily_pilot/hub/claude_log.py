@@ -1,7 +1,7 @@
 """What Claude's desktop app writes down about messages, read from its own log.
 
-Two things are nowhere else: which conversation the app really handed a message to, and which messages it has taken but
-the model has not read yet. (Sent while a turn runs, a message is held until the model's next step, or until the end of
+Three things are nowhere else: which conversation the app really handed a message to, when it closed a turn, and which
+messages it has taken but the model has not read yet. (Sent while a turn runs, a message is held until the model's next step, or until the end of
 the turn when it was queued for later; the conversation's record gets it only then.) The log has no text, only length
 and time. It is a convenience: with no log, or one that says other things, there is simply nothing to report.
 """
@@ -21,6 +21,7 @@ _LINE_RE = re.compile(
     r"LocalSessions\.sendMessage: sessionId=(?P<sent>[\w-]+), messageLength=(?P<size>\d+)(?:.*?imageCount=(?P<images>\d+))?(?:.*?priority=(?P<how>[\w()]+))?"
     r"|flushed held steers \((?P<read>\d+) .*? for (?P<read_by>[\w-]+)"
     r"|drained (?P<started>\d+) deferred send.* for (?P<started_in>[\w-]+)"
+    r"|healthy cycle for (?P<over>[\w-]+) \("
     r"|LocalSessions\.cancelQueuedMessage: sessionId=(?P<cancelled>[\w-]+)"
     r"|LocalSessions\.promoteQueuedMessage: sessionId=(?P<promoted>[\w-]+)"
     r"|(?P<restart>Loaded \d+ persisted sessions)"
@@ -38,6 +39,7 @@ class ClaudeLog:
         self._waiting: dict[str, list[dict[str, Any]]] = {}
         self._acting_on: dict[str, tuple[int, int]] = {}
         self._unsure: set[str] = set()
+        self._over: dict[str, int] = {}
 
     def _update(self) -> None:
         for path in self.paths:
@@ -59,10 +61,13 @@ class ClaudeLog:
                 self._take(m)
 
     def _take(self, m: re.Match[str]) -> None:
-        if m["sent"]:
+        at_ms = int(time.mktime(time.strptime(m["at"], "%Y-%m-%d %H:%M:%S")) * 1000)
+        if m["over"]:
+            self._over[m["over"]] = at_ms
+        elif m["sent"]:
             row = {
                 "session": m["sent"],
-                "at_ms": int(time.mktime(time.strptime(m["at"], "%Y-%m-%d %H:%M:%S")) * 1000),
+                "at_ms": at_ms,
                 "size": int(m["size"]),
                 "images": int(m["images"] or 0),
                 "how": m["how"] or "",
@@ -101,6 +106,12 @@ class ClaudeLog:
         with self._lock:
             self._update()
             return [dict(r) for r in self._sent if r["at_ms"] >= since_ms - 1000]
+
+    def over(self, session: str) -> int:
+        """When the app last closed a turn of this conversation (finished, stopped or failed); 0 when it is not known."""
+        with self._lock:
+            self._update()
+            return self._over.get(session, 0)
 
     def waiting(self, session: str) -> list[dict[str, Any]]:
         """Messages held for the model's next step ("next") or the end of the turn ("later"), oldest first."""

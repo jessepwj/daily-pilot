@@ -447,6 +447,93 @@ def test_queue_action_reaches_the_app(hub):
     assert res == {"ok": True, "cancelled_text": "s1 app:1-2", "action": "cancel"}
 
 
+# ---- is it still at it, and what was an answer
+
+
+def _record(tmp_path, log_lines="", app="local_one"):
+    """A Claude conversation written line by line: say(kind, text, ...) -> what the phone gets."""
+    log = tmp_path / "main.log"
+    log.write_text(log_lines, encoding="utf-8")
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[log])
+    ad._load_registry = lambda: {"cli-1": {"app_session": app, "title": "甲", "cwd": "", "model": "", "mode": ""}}
+    (tmp_path / "p").mkdir()
+    path = tmp_path / "p" / "cli-1.jsonl"
+    path.touch()
+
+    def say(kind, text="", stop="end_turn", ago=0.0, **more):
+        at = time.time() - ago
+        row = {"type": kind, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(at)) + f"{int(at % 1 * 1000):03d}Z", **more}
+        if kind == "assistant":
+            blocks = [{"type": "text", "text": text}] if text else [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}]
+            row["message"] = {"role": "assistant", "stop_reason": stop if text else "tool_use", "content": blocks}
+        elif kind == "user":
+            row["message"] = {"role": "user", "content": text or [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        os.utime(path, (at, at))
+        return ad.read_session("cli-1")
+
+    return say, log, ad
+
+
+def test_answers_and_what_the_app_says_in_my_place_are_marked(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, _ = _record(tmp_path)
+    say("user", "几点上线")
+    say("assistant", "我查一下", stop="tool_use")
+    say("assistant", "今晚三点")
+    say("user", "【巡检】看一眼", isMeta=True, turnOrigin="scheduled", wakeupSource="schedule_wakeup")
+    say("assistant", "正常")
+    say("user", "Stop hook feedback: 存盘", isMeta=True)
+    rows = say("assistant", "已存")["messages"]
+    assert [(m["markdown"], m["tag"], bool(m.get("end"))) for m in rows] == [
+        ("几点上线", "", False), ("我查一下", "", False), ("今晚三点", "", True),
+        ("【巡检】看一眼", "定时", False), ("正常", "", True),
+        ("Stop hook feedback: 存盘", "系统", False), ("已存", "", True),
+    ]
+
+
+def test_claude_state_follows_the_record_and_the_app_log(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    closed = "[CCD CycleHealth] healthy cycle for local_one (12s, hadFirstResponse=true)"
+    say, log, ad = _record(tmp_path, _app_line(closed, ago=3000))
+    listed = lambda: next(s["status"] for s in ad.list_sessions(5) if s["id"] == "cli-1")
+    # Thinking or a command for ten minutes without a line: the app has not closed the turn, so it is running.
+    say("user", "想清楚再说", ago=700)
+    assert say("assistant", ago=600)["status"] == listed() == "running" and ad.is_busy("cli-1")
+    # A tool answered and then nothing: as long as the app says so, too. A day later that is no turn any more.
+    assert say("user", ago=590)["status"] == "running"
+    assert say("user", ago=4000)["status"] == "idle"
+    # It has answered: free right away, whatever hooks still run.
+    assert say("assistant", "好了", ago=2)["status"] == listed() == "idle" and not ad.is_busy("cli-1")
+    # Its next turn fails inside the app: the log closes it although the record just stops.
+    assert say("user", "再来", ago=1.2)["status"] == "running"
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(_app_line(closed.replace("healthy", "unhealthy")))
+    assert ad.read_session("cli-1")["status"] == listed() == "idle"
+
+
+def test_without_the_app_log_silence_means_idle_after_a_while(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, _ = _record(tmp_path, app="")
+    assert say("user", "你好", ago=100)["status"] == "running"
+    assert say("user", "你好", ago=200)["status"] == "idle"
+    # Commands of the app itself often get no answer; an error of the service is one.
+    assert say("user", "<command-name>/compact</command-name>", ago=0)["status"] == "running"
+    failed = say("assistant", "API Error: 500", isApiErrorMessage=True)
+    assert failed["status"] == "error" and failed["messages"][-1]["role"] == "error"
+    assert say("assistant", "刚才那句「API Error: 500」是服务器的问题")["status"] == "running"  # just said, not yet quiet
+    assert say("user", "[Request interrupted by user]")["status"] == "idle"
+
+
+def test_codex_says_which_message_is_the_answer():
+    ad, rows = CodexAdapter.__new__(CodexAdapter), []
+    for n, phase in enumerate(("commentary", "final_answer")):
+        row = {"item_type": "agentMessage", "created_at_ms": n, "item_json": json.dumps({"text": phase, "phase": phase})}
+        ad._apply_codex_row(row, rows, [], [], n, "")
+    assert [m.get("end") for m in rows] == [None, True]
+
+
 # ---- right conversation
 
 

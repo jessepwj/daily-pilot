@@ -189,7 +189,6 @@ html[data-ai="claude"] .think-card{border-left:2.5px solid var(--accent)}
 
 /* Tool & Diff Cards */
 .tools-wrap{width:100%;display:flex;flex-direction:column;gap:5px;margin-bottom:7px}
-html[data-ai="antigravity"] .tools-wrap{border-left:2px solid var(--accent-soft);padding-left:8px}
 .tool-card{width:100%;border-radius:10px;background:var(--card);border:1px solid var(--line);overflow:hidden}
 .tool-hd{width:100%;display:flex;align-items:center;gap:7px;padding:7px 9px;font-size:12px;text-align:left;min-width:0}
 .tool-ic{flex:none;width:22px;height:20px;border-radius:5px;background:var(--card2);color:var(--sub);display:grid;place-items:center}
@@ -214,11 +213,30 @@ html[data-ai="antigravity"] .tool-sum,html[data-ai="codex"] .tool-sum{font-famil
 .dln.add{background:var(--diff-add-bg);color:var(--diff-add-ink)}
 .dln.del{background:var(--diff-del-bg);color:var(--diff-del-ink)}
 .dln.hunk{color:var(--dim);background:var(--card);font-size:10.5px;padding-top:2px;padding-bottom:2px}
-.tool-group-hd{width:100%;padding:7px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:12px;font-weight:600;color:var(--sub);display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left}
-.tool-group-hd .tg-l{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-.tool-group-hd .tg-r{display:flex;align-items:center;gap:5px;flex:none;font-family:var(--mono);font-size:10.5px}
-.tool-group-items{display:none;flex-direction:column;gap:5px;margin-top:5px}
-.tool-group.open .tool-group-items{display:flex}
+
+/* What the AI did between two messages is one line; a tap opens it (rowsOf) */
+.work{width:100%;margin:-3px 0}
+.work-hd{max-width:100%;min-height:32px;display:flex;align-items:center;gap:6px;padding:2px 8px 2px 0;color:var(--sub);font-size:12.5px;text-align:left}
+.work-hd>svg{color:var(--dim)}
+.work-l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.work-r{flex:none;display:inline-flex;gap:5px;font-size:11px;color:var(--dim)}
+.work-r .add{color:var(--ok)}
+.work-r .del{color:var(--bad)}
+.work-hd [data-chev]{flex:none;color:var(--dim)}
+.work .dot{flex:none;width:6px;height:6px;border-radius:50%;margin:0 4px;background:var(--run)}
+.work.live .work-l{color:var(--ink)}
+html.tk .work .dot.run{opacity:.35}
+.work-in{margin:1px 0 6px 6px;padding-left:12px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.work-say{font-size:13px;line-height:1.58;color:var(--sub);padding:3px 0}
+.work .think-card{border:0;background:none;margin:0;border-radius:0}
+.work .think-hd{padding:5px 0;font-weight:500}
+.work .think-body{border:0;padding:2px 0 6px}
+.work .tool-card{border:0;background:none;border-radius:0}
+.work .tool-hd{padding:5px 0}
+.work .tool-sum{font-weight:500;color:var(--sub);font-family:var(--font)}
+.work .tool-body{border:1px solid var(--line);border-radius:9px;margin:2px 0 5px;overflow:hidden}
+.note{align-self:center;display:flex;align-items:center;gap:9px;color:var(--dim);font-size:11.5px}
+.note:before,.note:after{content:"";width:26px;height:1px;background:var(--line)}
 
 /* Safe Markdown */
 .md h1,.md h2,.md h3,.md h4{margin:11px 0 5px;line-height:1.34;font-weight:800}
@@ -630,6 +648,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     diff: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v10M7 10h10M7 19h10"/></svg>',
     read: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
     search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+    mail: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M4 7l8 6 8-6"/></svg>',
     tool: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>',
     chevD: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     chevU: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>',
@@ -902,7 +921,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return {
       tool: d.tool, id: d.id, title: d.title || '', model: d.model || '', mode: d.mode || '',
       status: d.status || 'idle', total_messages: d.total_messages || msgs.length,
-      can_send: d.can_send !== false, messages: msgs, queued_items: [], desktop_actions: [], desktop_queued: []
+      can_send: d.can_send !== false, messages: msgs, queued_items: [], desktop_actions: [], desktop_queued: [], waiting: [], joins: !!d.joins
     };
   }
   function writeSnapshotNow() {
@@ -982,7 +1001,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       messages: res.messages || [],
       queued_items: filterPendingRemoved(res.queued_items),
       desktop_actions: Array.isArray(res.desktop_actions) ? res.desktop_actions : [],
-      desktop_queued: Array.isArray(res.desktop_queued) ? res.desktop_queued : []
+      desktop_queued: Array.isArray(res.desktop_queued) ? res.desktop_queued : [],
+      waiting: Array.isArray(res.waiting) ? res.waiting : null,
+      joins: !!res.joins
     };
     hasMoreByKey[key] = d.has_more;
     rememberDetail(key, d);
@@ -1442,8 +1463,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         + '<button type="button" class="q-btn del" data-qact="cancel" data-qid="' + esc(it.id) + '" aria-label="取消排队">×</button>'
         + '</div>' + (it.held ? '<div class="q-why">' + esc(it.held) + '</div>' : '') + '</div>';
     });
-    dQueued.forEach(function (txt) {
-      qHtml += '<div class="q-item"><span class="q-tag desk">桌面队列</span><span class="q-txt">' + esc(txt) + '</span></div>';
+    if (currentDetail.waiting) {
+      var mine = getOptList(currentDetail.tool, currentDetail.id).map(function (o) { return normMatch(o.markdown); });
+      currentDetail.waiting.forEach(function (w) {
+        if (pendingRemovedQids[w.id] || (w.next && w.text && mine.indexOf(normMatch(w.text)) >= 0)) return;   // its bubble is in the conversation
+        var acts = w.acts || [];
+        qHtml += '<div class="q-item"><span class="q-tag desk">' + (w.next ? '马上看' : '电脑上排着') + '</span><span class="q-txt">'
+          + esc((w.images ? '[' + w.images + '图] ' : '') + (w.text || ('（' + w.chars + ' 字，正在读内容）'))) + '</span>'
+          + (acts.length ? '<div class="q-acts">'
+            + (acts.indexOf('send_now') >= 0 ? '<button type="button" class="q-btn now" data-wact="send_now" data-wid="' + esc(w.id) + '">现在就发</button>' : '')
+            + (acts.indexOf('cancel') >= 0 ? '<button type="button" class="q-btn" data-wact="cancel" data-wid="' + esc(w.id) + '">拿回来改</button>' : '') + '</div>' : '') + '</div>';
+      });
+    } else dQueued.forEach(function (txt) {
+      qHtml += '<div class="q-item"><span class="q-tag desk">电脑上排着</span><span class="q-txt">' + esc(txt) + '</span></div>';
     });
     if (dActs.length > 0) {
       qHtml += '<div class="desk-acts">';
@@ -1459,6 +1491,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       qb.querySelectorAll('[data-qact]').forEach(function (b) {
         b.onclick = function () { handleQueueAction(b.getAttribute('data-qact'), b.getAttribute('data-qid')); };
       });
+      qb.querySelectorAll('[data-wact]').forEach(function (b) {
+        b.onclick = function () { handleWaitingAction(b.getAttribute('data-wact'), b.getAttribute('data-wid')); };
+      });
       qb.querySelectorAll('[data-dact]').forEach(function (b) {
         b.onclick = function () { handleDesktopAction(b.getAttribute('data-dact')); };
       });
@@ -1470,6 +1505,24 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var ph2 = document.getElementById('btnPeekHandle');
       if (ph2) ph2.style.bottom = '124px';
     }
+  }
+
+  // A message queued in the app on the computer itself: send it now, or take it back into the box here.
+  async function handleWaitingAction(action, wid) {
+    if (!currentDetail) return;
+    var tool = currentDetail.tool, sid = currentDetail.id;
+    pendingRemovedQids[wid] = Date.now();
+    renderBusyAndQueueBars();
+    var res = await callHub('POST', '/hub/queue/action', { tool: tool, session_id: sid, title: currentDetail.title, queue_id: wid, action: action });
+    if (res && res.ok) {
+      if (action === 'cancel') restoreQueuedText(tool, sid, res.cancelled_text || '');
+      else toast('已让它现在看');
+    } else {
+      delete pendingRemovedQids[wid];
+      toast((res && res.error) || '没弄成，再试一次');
+    }
+    clearSessionEtags(tool, sid);
+    if (currentDetail && currentDetail.id === sid) { renderBusyAndQueueBars(); refreshCurrent(true); }
   }
 
   async function handleQueueAction(action, qid) {
@@ -1808,55 +1861,170 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var last2 = msgs.length > 1 ? messageSig(msgs[msgs.length - 2], msgs.length - 2, d.tool, '') : '';
     var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length + (x.sending ? 's' : '') + (x.held || ''); }).join(',');
     var da = (d.desktop_actions || []).map(function (x) { return x.label || ''; }).join(',');
-    var dq = (d.desktop_queued || []).length;
+    var dq = (d.waiting || d.desktop_queued || []).map(function (w) { return w.id ? w.id + (w.next ? 'n' : '') + (w.acts || []).length : 'x'; }).join(',');
     return [d.id, d.status, d.mode, d.model, d.total_messages, msgs.length, last2, last1, qi, da, dq].join('#');
   }
 
-  function buildMessageHtml(msg, mi, m) {
-    var seq = String(msg.seq != null ? msg.seq : mi);
+  function thinkHtml(msg) {
+    if (!msg.thinking) return '';
+    var seq = msg.seq, tk = 'th:' + seq, open = !!openKeys[tk];
+    return '<div class="think-card' + (open ? ' open' : '') + '" data-k="' + esc(tk) + '"'
+      + (msg.thinking_lazy ? ' data-lazy="1" data-seq="' + esc(seq) + '" data-kind="thinking"' : '') + '>'
+      + '<button type="button" class="think-hd" data-toggle="1"><span class="think-hd-l">' + SVG.think + '<span>' + (msg.thinking_lazy ? '思考过程（展开加载全文）' : '思考过程') + '</span></span><span data-chev="1">' + (open ? SVG.chevU : SVG.chevD) + '</span></button>'
+      + '<div class="think-body">' + esc(msg.thinking) + '</div></div>';
+  }
+
+  function stepsHtml(msg) {
+    return (msg.steps || []).map(function (st, si) { return renderToolCard(st, 'st:' + msg.seq + ':' + si, msg.seq, si); }).join('');
+  }
+
+  /* What the conversation shows. Answers stay: whatever the computer marks as the end of a turn, and the last thing said
+     before my next message. The thinking, the steps and what it said in between are one line that opens on a tap, as on
+     the computer; when a timer of its own set it going, that line says so. While it is still at it, its first words and
+     the ones before the last stay too: what is being read must not vanish the moment more comes. */
+  function rowsOf(m) {
+    var msgs = m.messages || [], rows = [], seg = [], since = 0, lastReal = -1, running = m.status === 'running';
+    msgs.forEach(function (x, i) { if (!x._optId) lastReal = i; });
+    function flush(going, isLast) {
+      if (!seg.length) return;
+      var said = [], bag = [];
+      seg.forEach(function (x, i) { if (x.markdown && x.role === 'assistant') said.push(i); });
+      var keep = going ? said.slice(0, 1).concat(said.slice(-2)) : said.slice(-1);
+      function close(to, live) {
+        if (bag.length) rows.push({ id: 'w' + bag[0].msg.seq, kind: 'work', parts: bag, live: live, timer: bag[0].timer ? bag[0].msg : null, ms: since && to > since ? to - since : 0 });
+        bag = [];
+      }
+      var asks = isLast && m.status === 'waiting_user', words = null;
+      seg.forEach(function (x, i) {
+        var did = (x.steps && x.steps.length) || x.thinking;
+        if (x.role === 'user') { bag.push(x.tag === '系统' ? { msg: x, note: true } : { msg: x, timer: true }); return; }
+        if (keep.indexOf(i) < 0) { bag.push({ msg: x, words: !!x.markdown }); return; }
+        if (did) bag.push({ msg: x, words: false });
+        words = { id: 'm' + x.seq, kind: 'msg', msg: x, foot: !going };
+        if (!going && !asks) return;   // over: what it still did after its last words goes into the same line
+        close(x.ts_ms, '');
+        rows.push(words);
+        words = null;
+        since = x.ts_ms;
+      });
+      var tail = seg[seg.length - 1];
+      close(tail.ts_ms, asks ? 'ask' : going && isLast ? 'run' : '');
+      if (words) rows.push(words);
+      if (isLast && !going && !asks && !said.length && seg.some(function (x) { return x.role === 'assistant'; })) rows.push({ id: 'none', kind: 'note', text: '这一轮没有文字回复' });
+      seg = [];
+    }
+    msgs.forEach(function (x, i) {
+      // What the app itself puts in (it shortened its memory, a remark for the model) does not end a turn either.
+      if (x.role === 'assistant' || (x.role === 'user' && x.tag === '系统')) {
+        seg.push(x);
+        if (x.end) { flush(false, false); since = 0; }
+        return;
+      }
+      flush(running && i > lastReal, i > lastReal);
+      if (x.role === 'user' && /^定时/.test(x.tag || '')) { seg.push(x); since = x.ts_ms; return; }
+      var id = (x._optId ? 'o' + x._optId : 'm' + x.seq);
+      if (x.role === 'user' && x.tag === '中断') rows.push({ id: id, kind: 'note', text: '已停止' + (x.ts_ms ? ' · ' + fmtTime(x.ts_ms) : '') });
+      else if (x.role === 'user' && /^(来自 |跨会话消息)/.test(x.tag || '')) rows.push({ id: id, kind: 'mail', msg: x });
+      else rows.push({ id: id, kind: 'msg', msg: x, foot: true });
+      since = x.ts_ms;
+    });
+    var quiet = !seg.length;
+    flush(running, true);
+    // It has my message and has not answered yet.
+    if (quiet && running && lastReal >= 0 && lastReal === msgs.length - 1) rows.push({ id: 'live', kind: 'work', parts: [], live: 'run', ms: 0 });
+    return rows;
+  }
+
+  function stepName(st) {
+    var n = String((st && (st.summary || st.tool)) || '');
+    return /^mcp__/.test(n) ? n.replace(/^mcp__.*?__/, '').replace(/_/g, ' ') : n;
+  }
+  function oneLine(text) { return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
+  function noteText(msg) { return /^（上下文/.test(msg.markdown) ? '前面的内容太长，已自动压缩' : '系统提示：' + oneLine(msg.markdown); }
+  function fmtSpan(ms) {
+    var s = Math.round(ms / 1000), min = Math.round(s / 60);
+    return s < 5 ? '' : s < 60 ? s + ' 秒' : min < 60 ? min + ' 分钟' : Math.floor(min / 60) + ' 小时' + (min % 60 ? ' ' + (min % 60) + ' 分' : '');
+  }
+
+  function workFacts(row) {
+    var f = { steps: 0, says: 0, note: '', add: 0, del: 0, files: {}, last: null };
+    row.parts.forEach(function (p) {
+      if (p.note) f.note = noteText(p.msg);
+      if (p.note || p.timer) return;
+      if (p.words) f.says++;
+      (p.msg.steps || []).forEach(function (st) {
+        f.steps++;
+        f.last = st;
+        if (st.kind === 'diff') { f.files[st.file_path || st.summary] = 1; f.add += st.added || 0; f.del += st.removed || 0; }
+      });
+    });
+    var n = Object.keys(f.files).length;
+    if (row.live) {
+      f.label = (row.live === 'ask' ? '等你回应：' : f.last ? '正在：' : '正在想…') + (f.last ? stepName(f.last) : '');
+      f.span = f.steps > 1 ? '第 ' + f.steps + ' 步' : '';
+    } else if (row.timer) {
+      f.label = row.timer.tag + '：' + oneLine(row.timer.markdown);
+      f.span = (f.steps ? f.steps + ' 步 ' : '') + fmtSpan(row.ms);
+    } else {
+      f.label = f.steps === 1 && !f.says ? stepName(f.last)
+        : f.steps ? '做了 ' + f.steps + ' 步' + (n ? ' · 改了 ' + n + ' 个文件' : '')
+        : f.says ? '中间说的 ' + f.says + ' 段话' : f.note || '思考过程';
+      f.span = fmtSpan(row.ms);
+    }
+    return f;
+  }
+
+  function rowSig(row, m) {
+    if (row.kind === 'note') return row.text;
+    var open = openKeys['wk:' + row.id] ? 'O' : '';
+    if (row.kind === 'mail') return open + messageSig(row.msg, 0, m.tool, '');
+    if (row.kind === 'msg') return messageSig(row.msg, 0, m.tool, row.foot ? 'F' : '');
+    var f = workFacts(row);
+    return [open, row.live, f.label, f.span, f.add, f.del].join('|') + (open ? row.parts.map(function (p) { return messageSig(p.msg, 0, m.tool, p.words ? 'W' : ''); }).join('~') : '');
+  }
+
+  function foldHtml(row, m, cls, icon, label, right, inside) {
+    var k = 'wk:' + row.id, open = !!openKeys[k];
+    return '<div class="work' + cls + (open ? ' open' : '') + '" data-row="' + esc(row.id) + '" data-sig="' + esc(rowSig(row, m)) + '" data-k="' + esc(k) + '">'
+      + '<button type="button" class="work-hd" data-fold="1">' + icon + '<span class="work-l">' + esc(label) + '</span>'
+      + (right ? '<span class="work-r">' + right + '</span>' : '') + '<span data-chev="1">' + (open ? SVG.chevU : SVG.chevD) + '</span></button>'
+      + (open ? '<div class="work-in">' + inside() + '</div>' : '') + '</div>';
+  }
+
+  function buildRowHtml(row, m) {
+    if (row.kind === 'note') return '<div class="note" data-row="' + esc(row.id) + '" data-sig="' + esc(row.text) + '">' + esc(row.text) + '</div>';
+    if (row.kind === 'msg') return buildMessageHtml(row, m);
+    if (row.kind === 'mail') {
+      var said = String(row.msg.markdown || '');
+      return foldHtml(row, m, '', SVG.mail, row.msg.tag + '：' + oneLine(said), '', function () { return '<div class="work-say">' + renderMd(said) + '</div>'; });
+    }
+    var f = workFacts(row);
+    var right = (f.add || f.del ? '<span class="add">+' + f.add + '</span><span class="del">−' + f.del + '</span>' : '') + (f.span ? '<span>' + esc(f.span) + '</span>' : '');
+    if (!row.parts.length) return '<div class="work live" data-row="live" data-sig="' + esc(rowSig(row, m)) + '"><div class="work-hd"><i class="dot run"></i><span class="work-l">' + esc(f.label) + '</span></div></div>';
+    return foldHtml(row, m, row.live ? ' live' : '', row.live ? '<i class="dot run"></i>' : row.timer ? SVG.think : SVG.tool, f.label, right, function () {
+      return row.parts.map(function (p) {
+        copyKeyPrefix = 'w' + p.msg.seq;
+        copyLocalIdx = 0;
+        var h = p.note ? '<div class="note">' + esc(noteText(p.msg)) + '</div>'
+          : p.timer ? '<div class="work-say">' + renderMd(p.msg.markdown) + '</div>'
+          : thinkHtml(p.msg) + stepsHtml(p.msg) + (p.words ? '<div class="work-say">' + renderMd(p.msg.markdown) + '</div>' : '');
+        copyKeyPrefix = '';
+        return h;
+      }).join('');
+    });
+  }
+
+  function buildMessageHtml(row, m) {
+    var msg = row.msg;
     var role = msg.role === 'user' ? 'user' : (msg.role === 'error' ? 'error' : 'assistant');
-    var sig = messageSig(msg, mi, m.tool, mi === (m.messages || []).length - 1 ? (m.status === 'running' ? 'R' : 'L') : '');
-    copyKeyPrefix = 'm' + seq;
+    copyKeyPrefix = row.id;
     copyLocalIdx = 0;
-    var html = '<div class="msg ' + role + '" data-msg-seq="' + esc(seq) + '" data-sig="' + esc(sig) + '">';
-    if (msg.tag) html += '<div class="msg-tag">' + esc(msg.tag) + '</div>';
+    var html = '<div class="msg ' + role + '" data-row="' + esc(row.id) + '" data-sig="' + esc(rowSig(row, m)) + '">';
+    if (msg.tag && msg.tag !== '排队发送') html += '<div class="msg-tag">' + esc(msg.tag) + '</div>';
     if (role === 'assistant' && m.tool === 'gemini' && msg.markdown) {
       html += '<div class="a-head">' + SVG.brand.gemini.replace('18', '14').replace('18', '14') + '<span>Gemini</span></div>';
     }
-    if (msg.thinking) {
-      var tk = 'th:' + seq;
-      var tkOpen = !!openKeys[tk];
-      var tLazy = msg.thinking_lazy ? (' data-lazy="1" data-seq="' + esc(seq) + '" data-kind="thinking"') : '';
-      var tLabel = msg.thinking_lazy ? ('思考过程（展开加载全文）') : '思考过程';
-      html += '<div class="think-card' + (tkOpen ? ' open' : '') + '" data-k="' + esc(tk) + '"' + tLazy + '>'
-        + '<button type="button" class="think-hd" data-toggle="1"><span class="think-hd-l">' + SVG.think + '<span>' + tLabel + '</span></span><span data-chev="1">' + (tkOpen ? SVG.chevU : SVG.chevD) + '</span></button>'
-        + '<div class="think-body">' + esc(msg.thinking) + '</div></div>';
-    }
-    if (msg.steps && msg.steps.length > 0) {
-      html += '<div class="tools-wrap">';
-      if (msg.steps.length <= 3) {
-        msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si, seq, si); });
-      } else {
-        var gk = 'grp:' + seq;
-        var gOpen = !!openKeys[gk];
-        var diffCnt = 0, addSum = 0, delSum = 0, errCnt = 0;
-        msg.steps.forEach(function (st) {
-          if (st.kind === 'diff') { diffCnt++; addSum += (st.added || 0); delSum += (st.removed || 0); }
-          if (st.is_error) errCnt++;
-        });
-        var summary = '已执行 ' + msg.steps.length + ' 步' + (diffCnt ? (' · 改 ' + diffCnt + ' 文件') : '') + (errCnt ? (' · ' + errCnt + ' 错') : '');
-        var rightBadges = '';
-        if (addSum || delSum) rightBadges += '<span class="tool-badge add">+' + addSum + '</span><span class="tool-badge del">-' + delSum + '</span>';
-        html += '<div class="tool-group' + (gOpen ? ' open' : '') + '" data-k="' + esc(gk) + '">'
-          + '<button type="button" class="tool-group-hd" data-toggle="1">'
-          + '<span class="tg-l">' + SVG.tool + '<span>' + esc(summary) + '</span></span>'
-          + '<span class="tg-r">' + rightBadges + '<span data-chev="1">' + (gOpen ? SVG.chevU : SVG.chevD) + '</span></span></button>'
-          + '<div class="tool-group-items">';
-        msg.steps.forEach(function (st, si) { html += renderToolCard(st, 'st:' + seq + ':' + si, seq, si); });
-        html += '</div></div>';
-      }
-      html += '</div>';
-    }
+    if (role === 'error') html += '<div class="tools-wrap">' + thinkHtml(msg) + stepsHtml(msg) + '</div>';
     var pics = msg.images && msg.images.length ? msg.images : [];
     var picRefs = Array.isArray(msg.image_refs) ? msg.image_refs : [];
     if (pics.length && pics.length === picRefs.length) {      // just sent from this phone: the small one is already here
@@ -1884,7 +2052,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         html += '<div class="msg-foot"><span class="opt-status">' + (msg._optErr ? esc(msg._optErr) : '发送中…') + '</span></div>';
       } else if (msg._optState === 'failed') {
         html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
-      } else {
+      } else if (msg._optState === 'sent') {
+        html += '<div class="msg-foot"><span class="opt-status">已送到</span></div>';
+      } else if (row.foot) {
         html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span><button type="button" data-copy-idx="' + stashCopy(text) + '">' + SVG.copy + '<span>复制</span></button></div>';
       }
     } else if (hasPics) {
@@ -1892,8 +2062,6 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       else if (msg._optState === 'sending') html += '<div class="msg-foot"><span class="opt-status">发送中…</span></div>';
       else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
       else html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span></div>';
-    } else if (role === 'assistant' && !msg.markdown && msg.status !== 'running' && (msg.thinking || msg.thinking_lazy || (msg.steps && msg.steps.length > 0)) && m.status !== 'running' && mi === (m.messages || []).length - 1) {
-      html += '<div class="msg-foot"><span class="opt-status">这一轮没有文字回复，只有上面的思考和操作</span></div>';
     }
     html += '</div>';
     copyKeyPrefix = '';
@@ -2005,12 +2173,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           if (nextEl && box.parentNode) box.parentNode.replaceChild(nextEl, box);
         }
       }
-      // Keep parent message data-sig in sync so next poll doesn't overwrite lazily-loaded content
-      var msgEl = document.querySelector('#stream .msg[data-msg-seq="' + seq + '"]');
-      if (msgEl) {
-        var mi = (currentDetail.messages || []).indexOf(msg);
-        msgEl.setAttribute('data-sig', messageSig(msg, mi, currentDetail.tool, mi === (currentDetail.messages || []).length - 1 ? (currentDetail.status === 'running' ? 'R' : 'L') : ''));
-      }
+      // The row now looks the way its signature should say, so the next poll leaves it alone.
+      var rowEl = box.isConnected ? box.closest('[data-row]') : document.querySelector('#stream [data-k="st:' + seq + ':' + stepStr + '"]');
+      rowEl = rowEl && rowEl.closest('[data-row]');
+      var row = rowEl && rowsOf(currentDetail).find(function (r) { return r.id === rowEl.getAttribute('data-row'); });
+      if (row) rowEl.setAttribute('data-sig', rowSig(row, currentDetail));
     });
   }
 
@@ -2057,6 +2224,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       var pic = target.closest('.msg-img[data-ref]');
       if (pic) { openPic(pic); return; }
+      var fold = target.closest('[data-fold="1"]');
+      if (fold) {
+        var fk = fold.parentElement.getAttribute('data-k');
+        if (openKeys[fk]) delete openKeys[fk]; else openKeys[fk] = true;
+        renderStream(true, false, true);
+        return;
+      }
       var tg = target.closest('[data-toggle="1"]');
       if (tg) {
         var box = tg.parentElement;
@@ -2070,7 +2244,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
 
-  function renderStream(silent, keepScrollAnchor) {
+  function renderStream(silent, keepScrollAnchor, stay) {
     bindStreamDelegationOnce();
     var stream = document.getElementById('stream');
     if (!currentDetail) { showSkeleton(); return; }
@@ -2132,12 +2306,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         + (loadingMore ? '加载中…' : ('↑ 加载更早消息' + (remain > 0 ? ('（还有 ' + remain + ' 条）') : ''))) + '</button></div>')
       : '';
 
+    var rows = rowsOf(m);
     var canPatch = stream.getAttribute('data-session-key') === sessionKey && !stream.querySelector('.skel-wrap, .center-state');
     if (!canPatch) {
       copyStore = {};
       stream.setAttribute('data-session-key', sessionKey);
       var allHtml = loadMoreHtml;
-      for (var fi = 0; fi < msgs.length; fi++) allHtml += buildMessageHtml(msgs[fi], fi, m);
+      for (var fi = 0; fi < rows.length; fi++) allHtml += buildRowHtml(rows[fi], m);
       stream.innerHTML = allHtml;
     } else {
       var lmWrap = document.getElementById('loadMoreWrap');
@@ -2153,23 +2328,21 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
 
       var existing = {};
-      var oldNodes = stream.querySelectorAll('.msg[data-msg-seq]');
+      var oldNodes = stream.querySelectorAll('[data-row]');
       for (var oi = 0; oi < oldNodes.length; oi++) {
-        existing[oldNodes[oi].getAttribute('data-msg-seq')] = oldNodes[oi];
+        existing[oldNodes[oi].getAttribute('data-row')] = oldNodes[oi];
       }
       var keepSeqs = {};
       var cursor = document.getElementById('loadMoreWrap');
       cursor = cursor ? cursor.nextElementSibling : stream.firstElementChild;
 
-      for (var mi = 0; mi < msgs.length; mi++) {
-        var msg = msgs[mi];
-        var seqStr = String(msg.seq != null ? msg.seq : mi);
-        var sig = messageSig(msg, mi, m.tool, mi === msgs.length - 1 ? (m.status === 'running' ? 'R' : 'L') : '');
-        keepSeqs[seqStr] = true;
-        var el = existing[seqStr];
+      for (var ri = 0; ri < rows.length; ri++) {
+        var row = rows[ri];
+        keepSeqs[row.id] = true;
+        var el = existing[row.id];
         if (el) {
-          if (el.getAttribute('data-sig') !== sig) {
-            var repl = makeElFromHtml(buildMessageHtml(msg, mi, m));
+          if (el.getAttribute('data-sig') !== rowSig(row, m)) {
+            var repl = makeElFromHtml(buildRowHtml(row, m));
             if (el === cursor) cursor = el.nextElementSibling;
             el.parentNode.replaceChild(repl, el);
             el = repl;
@@ -2180,8 +2353,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             cursor = el.nextElementSibling;
           }
         } else {
-          var fresh = makeElFromHtml(buildMessageHtml(msg, mi, m));
-          stream.insertBefore(fresh, cursor || null);
+          stream.insertBefore(makeElFromHtml(buildRowHtml(row, m)), cursor || null);
         }
       }
       for (var k in existing) {
@@ -2194,6 +2366,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
     watchPics(stream);
 
+    if (stay) return;   // something was opened or closed by a tap: what was tapped stays where it is
+    // Folded, a page of messages can be shorter than the screen: get the ones before it.
+    if (hasMore && !loadingMore && HAS && stream.scrollHeight <= stream.clientHeight + 60 && fillKey !== sessionKey + ':' + serverCount) {
+      fillKey = sessionKey + ':' + serverCount;
+      setTimeout(loadEarlier, 0);
+    }
     if (keepScrollAnchor) {
       stream.scrollTop = Math.max(0, stream.scrollHeight - prevScrollH + prevScrollT);
       syncToBottomBtn();
@@ -2201,6 +2379,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       setTimeout(function () { stream.scrollTop = stream.scrollHeight; stickToBottom = true; syncToBottomBtn(); }, 25);
     }
   }
+
+  var fillKey = '';
 
   function syncToBottomBtn() {
     document.getElementById('btnToBottom').classList.toggle('on', !stickToBottom);
@@ -2928,6 +3108,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       currentDetail.queued_items = nextQ;
       currentDetail.desktop_actions = nextDa;
       currentDetail.desktop_queued = nextDq;
+      currentDetail.waiting = Array.isArray(res.waiting) ? res.waiting : null;
+      currentDetail.joins = !!res.joins;
       var changed = !silent || currentDetail._snapshot || detailSummarySig(currentDetail) !== prevSig;
       delete currentDetail._snapshot;
       rememberDetail(cKey, currentDetail);
@@ -3162,7 +3344,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     autoGrow(inp);
     clearSessionEtags(tool, sid);
 
-    if (isRunning) {
+    if (isRunning && !currentDetail.joins) {
       // 0ms optimistic queue card in #queueBar
       var tmpId = 'tmp_' + (tmpQSeq++);
       var tmpCard = { id: tmpId, text: txt, attachment_count: attLocalIds.length, queued_at: Date.now() };

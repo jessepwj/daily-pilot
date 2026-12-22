@@ -76,6 +76,18 @@ def _extract_agentapi_user_text(raw: str) -> str:
     return body
 
 
+_WAKE_RE = re.compile(r"<SYSTEM_MESSAGE>\s*\[Message\]\s+timestamp=\S+\s+sender=(\S+)\s+priority=\S+\s+content=(.*?)\s*</SYSTEM_MESSAGE>\s*$", re.S)
+
+
+def _woken_by(raw: str) -> tuple[str, str]:
+    """(text, tag) of what set the conversation going without the person: a timer of its own, or another conversation."""
+    m = _WAKE_RE.search(raw or "")
+    if not m or m.group(1) == "system" or m.group(2).startswith(_SYS_MSG_NOISE_PREFIXES):
+        return "", ""
+    text = re.sub(r"\s*\(iteration \d+\)$", "", m.group(2)).strip()
+    return text, ("定时" if "/task-" in m.group(1) else "跨会话消息") if text else ""
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -853,8 +865,10 @@ class AntigravityAdapter:
                     t = obj.get("type")
                     if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
                         rows_to_apply.append(obj)
-                    elif t == "SYSTEM_MESSAGE" and _extract_agentapi_user_text(str(obj.get("content") or "")):
-                        rows_to_apply.append(obj)
+                    elif t == "SYSTEM_MESSAGE":
+                        raw_sys = str(obj.get("content") or "")
+                        if _extract_agentapi_user_text(raw_sys) or _woken_by(raw_sys)[0]:
+                            rows_to_apply.append(obj)
 
                 with self._cache_lock:
                     state["offset"] += consumed_bytes
@@ -877,10 +891,13 @@ class AntigravityAdapter:
                         typ = row.get("type")
                         ts_ms = iso_to_ms(row.get("created_at"))
                         if typ in ("USER_INPUT", "SYSTEM_MESSAGE"):
+                            raw_txt, tag = str(row.get("content") or ""), ""
                             if typ == "USER_INPUT":
-                                txt = _strip_user_text(str(row.get("content") or ""))
+                                txt = _strip_user_text(raw_txt)
                             else:
-                                txt = _extract_agentapi_user_text(str(row.get("content") or ""))
+                                txt = _extract_agentapi_user_text(raw_txt)
+                                if not txt:
+                                    txt, tag = _woken_by(raw_txt)
                             media = _media_blocks(row)
                             pics = images.refs(row.get("step_index"), media)
                             txt = images.marked(txt, media)
@@ -904,7 +921,7 @@ class AntigravityAdapter:
                                 pending_steps.clear()
                                 pending_thinking.clear()
                             seq += 1
-                            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, image_refs=pics))
+                            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag, image_refs=pics))
                             last_preview = txt
                         elif typ == "PLANNER_RESPONSE":
                             _flush_unpaired()
@@ -928,6 +945,7 @@ class AntigravityAdapter:
                                         thinking="\n\n".join(pending_thinking),
                                         model=last_model,
                                         status=STATUS_DONE,
+                                        end=not row.get("tool_calls"),
                                     )
                                 )
                                 pending_steps.clear()
@@ -951,6 +969,7 @@ class AntigravityAdapter:
                                         model=last_model,
                                         status=STATUS_DONE,
                                         tag="方案",
+                                        end=True,
                                     )
                                 )
                                 pending_steps.clear()

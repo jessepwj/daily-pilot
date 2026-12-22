@@ -25,7 +25,7 @@ vm.runInNewContext(source.slice(0,cut) + `
   currentDetail = {tool:'claude', id:'first', messages:[{seq:1,markdown:'abc'}], status:'idle'};
   window.test = {
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
-    writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList,
+    writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList, rowsOf, workFacts,
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
     switchTool(t) {activeTool = t; ++loadEpoch;},
@@ -57,8 +57,31 @@ function receiving() {
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old)), ['继续','好','继续']);
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old.concat([m(3,'user','继续')]))), ['继续','好','继续']);
 }
+function folding() {
+  let n = 0;
+  const m = (role, markdown, steps = 0, extra = {}) => ({seq: ++n, role, markdown, ts_ms: n * 60000, tag: '', steps: Array.from({length: steps}, (_, i) => ({summary: 's' + n + i})), ...extra});
+  const see = (status, ...messages) => { n = 0; return plain(app.rowsOf({status, messages})).map(r => r.kind === 'work' ? [r.id, r.live, app.workFacts(r).label] : r.kind === 'note' ? [r.id, r.text] : [r.id]); };
+  const work = () => [m('user','改一下'), m('assistant','先看看',1), m('assistant','找到了',4), m('user','（上下文已压缩延续）',0,{tag:'系统'}), m('assistant','改好了',3)];
+  // done: one line and the last answer, whatever was said in between
+  assert.deepEqual(see('idle', ...work()), [['m1'], ['w2','','做了 8 步'], ['m5']]);
+  // still at it: the first words and the last two stay, and the last line says what it does
+  assert.deepEqual(see('running', ...work(), m('assistant','还差测试',1), m('assistant','',2)),
+    [['m1'], ['w2','','s20'], ['m2'], ['w3','','做了 7 步'], ['m5'], ['w6','','s60'], ['m6'], ['w7','run','正在：s71']]);
+  assert.deepEqual(see('running', m('user','在吗')), [['m1'], ['live','run','正在想…']]);
+  assert.deepEqual(see('waiting_user', m('user','选'), m('assistant','两个做法',1), m('assistant','',1)), [['m1'], ['w2','','s20'], ['m2'], ['w3','ask','等你回应：s30']]);
+  // an answer is never folded away by what a timer or a finished background job sets off later
+  const end = {end: true};
+  assert.deepEqual(see('idle', m('user','几点'), m('assistant','查',1), m('assistant','三点',1,end), m('assistant','测试也过了',1,end),
+      m('user','巡检',0,{tag:'定时'}), m('assistant','看看',1), m('assistant','正常',2,end), m('user','巡检',0,{tag:'定时'}), m('assistant','',1)),
+    [['m1'], ['w2','','做了 2 步'], ['m3'], ['w4','','s40'], ['m4'], ['w5','','定时：巡检'], ['m7'], ['w8','','定时：巡检'], ['none','这一轮没有文字回复']]);
+  // stopped, mail, a message still on its way, and a page that starts in the middle of an answer
+  assert.deepEqual(see('idle', m('assistant','接着上页',2), m('user','停'), m('user','（已停止）',0,{tag:'中断',ts_ms:0}), m('user','来信',0,{tag:'来自 值班'}), m('user','路上',0,{_optId:'o1'})),
+    [['w1','','做了 2 步'], ['m1'], ['m2'], ['m3','已停止'], ['m4'], ['oo1']]);
+  assert.deepEqual(see('idle', m('user','（上下文已压缩延续）',0,{tag:'系统'})), [['w1','','前面的内容太长，已自动压缩']]);
+}
 async function main() {
   receiving();
+  folding();
   const first = app.refreshCurrent(true);
   const id1 = requests.at(-1).id;
   const second = app.refreshCurrent(true);

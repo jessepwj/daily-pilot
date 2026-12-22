@@ -907,6 +907,7 @@ class HubService:
             # Phones before App 1.21.8 only know the plain texts.
             res.setdefault("desktop_queued", [w["text"] or f"电脑上排着的一条（{w['chars']} 字）" for w in res.get("waiting") or []])
             res["can_stop"] = callable(getattr(adapter, "stop_session", None))
+            res["joins"] = bool(getattr(adapter, "joins_running_turn", False))
         return res
 
     def read_image(self, tool: str, session_id: str, ref: str, side: int) -> dict[str, Any]:
