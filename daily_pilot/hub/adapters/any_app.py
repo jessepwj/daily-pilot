@@ -201,11 +201,12 @@ class Driver:
         if m.stop is not None:
             return True
         now = time.monotonic()
-        cur = m.current()
-        if cur is not None and self.learned.get("rows_tell"):
-            return cur.status == "running"
         if not self.learned.get("stop") or self.draft(m):
-            # With text in the box, many apps show "send" where the stop button would be.
+            # With text in the box, many apps show "send" where the stop button would be. The mark in the list goes away
+            # some seconds later than the button, so it is only asked here.
+            cur = m.current()
+            if cur is not None and self.learned.get("rows_tell"):
+                return cur.status == "running"
             return m.working or now - self._tail[1] < 4.0
         if now - self._stop_at < 2.0 or now - self._tail[1] < 1.5:
             # Caught between two drawings? "Finished" is only said when the button stays away and nothing more is written.
