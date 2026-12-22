@@ -1385,4 +1385,35 @@ def test_grant_permissions_autodetects_xiaomi_and_sets_uid_overlay(monkeypatch: 
     assert ["shell", "appops", "set", "--uid", "app.dailypilot.companion", "10021", "allow"] in calls
 
 
+def test_android_manifest_locks_portrait_and_skips_translucent_activities() -> None:
+    import xml.etree.ElementTree as ET
+
+    android_ns = "{http://schemas.android.com/apk/res/android}"
+    manifest = ET.parse(REPO_ROOT / "apps" / "android-companion" / "AndroidManifest.xml").getroot()
+    app = manifest.find("application")
+    assert app is not None
+
+    activities = {
+        el.attrib[f"{android_ns}name"]: el
+        for el in app.findall("activity")
+    }
+    for name in (".MainActivity", ".SettingsActivity", ".LogActivity", ".PcRemoteActivity"):
+        assert name in activities, f"missing activity {name}"
+        assert activities[name].attrib.get(f"{android_ns}screenOrientation") == "portrait"
+
+    for name in (".RecWakeActivity", ".AiLockPopupActivity"):
+        assert name in activities, f"missing activity {name}"
+        assert "Theme.Translucent" in activities[name].attrib.get(f"{android_ns}theme", "")
+        assert f"{android_ns}screenOrientation" not in activities[name].attrib
+
+
+def test_timeline_view_handles_ai_reader_overlay_back() -> None:
+    src = (REPO_ROOT / "apps" / "android-companion" / "src" / "app" / "dailypilot" / "companion" / "TimelineView.java").read_text(encoding="utf-8")
+    assert "window.dpOverlayOpen" in src
+    assert "window.dpOverlayClose" in src
+    assert "dpTlHost" in src
+
+
+
+
 

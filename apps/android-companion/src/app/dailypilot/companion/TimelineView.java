@@ -10,6 +10,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -48,7 +49,7 @@ final class TimelineView {
     private static final String PAGE_RE = "/(\\d{4}-\\d{2}-\\d{2}|index|recall)\\.html";
     private static final String UA_TAG = " GlasscamApp/1";
     /** 页面里是不是正在输入（有焦点的输入框，或输入框里有没交出去的字）。 */
-    private static final String BUSY_JS = "(function(){if(window.dpRecallBusy&&window.dpRecallBusy())return true;var a=document.activeElement;"
+    private static final String BUSY_JS = "(function(){if(window.dpOverlayOpen&&window.dpOverlayOpen())return true;if(window.dpRecallBusy&&window.dpRecallBusy())return true;var a=document.activeElement;"
             + "if(a&&(a.tagName=='TEXTAREA'||a.tagName=='INPUT'||a.isContentEditable))return true;"
             + "var l=document.querySelectorAll('textarea,input[type=text]');"
             + "for(var i=0;i<l.length;i++)if(l[i].value)return true;return false;})()";
@@ -71,6 +72,7 @@ final class TimelineView {
     private String shownPath, shownHtml, shownBase, pageTitle = "";
     private int seq, inflight, pendingY;
     private boolean visible, firstDone, clearPending, refreshing, stale;
+    private volatile boolean pageOverlayOpen = false;
     private long lastFetch, displayedAt;
     private boolean newReaderAvailable;
     private final Runnable poll = new Runnable() {
@@ -172,6 +174,9 @@ final class TimelineView {
         s.setAllowContentAccess(false);
         s.setSupportMultipleWindows(false);
         s.setUserAgentString(s.getUserAgentString() + UA_TAG);   // 页面可以据此认出自己在 App 里
+        w.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void setOverlayOpen(boolean open) { pageOverlayOpen = open; }
+        }, "dpTlHost");
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String reader = sameBase() ? shownBase + "/recall.html" : null;
@@ -180,6 +185,7 @@ final class TimelineView {
             }
 
             @Override public void onPageFinished(WebView v, String url) {
+                pageOverlayOpen = false;
                 try {
                     String sk = MeView.skinOf(act.getApplicationContext());
                     v.evaluateJavascript("window.dpSetSkin&&window.dpSetSkin('" + sk + "')", null);
@@ -278,8 +284,13 @@ final class TimelineView {
         try { wv.destroy(); } catch (Throwable ignored) { }
     }
 
-    /** 返回键：先退回上一个看过的页面；没有可退的返回 false，让 App 照常处理。 */
+    /** 返回键：先关页面里的全屏阅读抽屉，再退回上一个看过的页面；没有可退的返回 false，让 App 照常处理。 */
     boolean back() {
+        if (pageOverlayOpen && wv != null) {
+            pageOverlayOpen = false;
+            wv.evaluateJavascript("window.dpOverlayClose&&window.dpOverlayClose()", null);
+            return true;
+        }
         if (back.isEmpty()) return false;
         if ("/recall.html".equals(shownPath) && wv != null) {
             final WebView view = wv;
@@ -462,6 +473,7 @@ final class TimelineView {
         try { b = Tl.base(act); } catch (Tl.Err e) { showError(e); return; }
         boolean same = path.equals(shownPath) && html.equals(shownHtml) && b.equals(shownBase);
         if (!same) {
+            pageOverlayOpen = false;
             shownBase = b;
             pendingY = path.equals(shownPath) ? wv.getScrollY() : 0;
             shownPath = path;

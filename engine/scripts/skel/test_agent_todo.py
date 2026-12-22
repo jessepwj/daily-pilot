@@ -714,6 +714,7 @@ def t_web():
     st7 = ls(owner="AI", remind_on="2026-10-23", action={"kind": "微信跟进", "to": "小周"})
     check("状态：旧的 AI 微信跟进仍是「AI 去办（10-23）」，没有 agent_text", st7["label"] == "AI 去办（10-23）" and "agent_text" not in st7)
     check("状态：没有任何 AI 代办字段的条目徽标和以前一样（open 没安排 → 无徽标；done → 已办）", ls() is None and ls(status="done", closed="2026-10-19")["label"] == "已办" and "agent_text" not in ls(status="done", closed="2026-10-19"))
+    check("状态：AI 全文读取上限已放宽到 20000 字", ST.AGENT_TEXT_MAX == 20000, str(ST.AGENT_TEXT_MAX))
     mk_fb = ls(status="open", owner="AI", action={"kind": "查资料"})
     check("状态：AI 查资料中 → AI 在办", mk_fb["label"] == "AI 在办")
 
@@ -721,7 +722,7 @@ def t_web():
     h_on, h_off = view.render_day(data, None, None), view.render_day(data_off, None, None)
     pay = lambda h: re.search(r'<script type="application/json" id="payload">(.*?)</script>', h, re.S).group(1)
     check("网页（没有 agent 键）：页面数据里没有 agent", '"agent"' not in pay(h_off) and '"agent"' in pay(h_on))
-    check("网页：CSS 和脚本里有 AI 替你办 / 在等别人的函数和样式", all(x in h_on for x in (".jb-ai{", ".jb-send{", ".aitx", "function aiHtml", "function waitHtml", "function aiDetail", "function aiGroup")))
+    check("网页：CSS 和脚本里有 AI 替你办 / 在等别人的函数和样式", all(x in h_on for x in (".jb-ai{", ".jb-send{", ".aitx", ".aitx-btn", "ai-reader", "function openAiReader", "function mdToHtml", "window.dpOverlayOpen", "function aiHtml", "function waitHtml", "function aiDetail", "function aiGroup")))
     if shutil.which("node"):
         for tag, h in (("on", h_on), ("off", h_off)):
             ok = True

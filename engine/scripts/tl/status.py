@@ -175,7 +175,7 @@ def ledger_state(item, today, learned_at=None):
     return out
 
 
-AGENT_TEXT_MAX = 6000
+AGENT_TEXT_MAX = 20000
 
 
 def prepared_text(prep):
