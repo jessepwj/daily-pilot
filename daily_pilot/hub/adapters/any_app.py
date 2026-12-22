@@ -21,7 +21,7 @@ from collections import deque
 from typing import Any
 
 from daily_pilot.config import atomic_write_text, home_dir
-from daily_pilot.hub import apps, focus, ui_bridge, uimap
+from daily_pilot.hub import apps, ax_bridge, focus, ui_bridge, uimap
 from daily_pilot.hub.models import (
     STATUS_ERROR,
     STATUS_IDLE,
@@ -45,9 +45,10 @@ class Trouble(Exception):
         super().__init__(text)
         self.code = code
         self.text = text
+        self.more: dict[str, Any] = {}
 
     def answer(self) -> dict[str, Any]:
-        return {"ok": False, "code": self.code, "error": self.text}
+        return {"ok": False, "code": self.code, "error": self.text, **{k: v for k, v in self.more.items() if v}}
 
 
 class Learned:
@@ -110,6 +111,7 @@ class Driver:
         self._stop_at = -1e9  # when a stop button was last seen
         self._via, self._pid = "", None
         self._stop_seen = False  # after a message of mine, so it can be trusted
+        self._moved = False  # show() had to change the conversation on screen
         self._stop_missed = 0
 
     @property
@@ -265,8 +267,10 @@ class Driver:
     def show(self, key: str, title: str = "") -> UIMap:
         """Bring a conversation on screen (inside the app; the app itself stays where it is)."""
         m = self.look()
+        self._moved = False
         if not key or self.shows(m, key, title):
             return m
+        self._moved = True
         row = next((r for r in m.rows if r.key == key), None)
         if row is None:
             same = [r for r in m.rows if title and norm(r.title) == norm(title)]
@@ -292,20 +296,18 @@ class Driver:
         raise Trouble("not_displayed", f"没能在 {self.app.name} 里切到「{row.title}」，为免发错对话没有继续")
 
     def draft(self, m: UIMap) -> str:
-        """What somebody typed and did not send. Placeholders that look like text are told apart once and remembered."""
+        """What somebody typed and did not send. Some apps show the hint of an empty box as its text; _put_back finds out."""
         d = m.draft
-        if not d or m.composer is None or squash(d) in [squash(x) for x in self.learned.get("empty", [])]:
-            return ""
-        hint = len(d) < 90 and (uimap.Words()("composer", d) or re.search(r"[…]|\.\.\.|[@/]\s?\S", d))
-        if hint:
-            self._act("fill", m.composer, text="", front=False)
-            left = self.look(messages=False)
-            if left.composer is not None and squash(left.composer.value) == squash(d):
-                self.learned.put("empty", [*self.learned.get("empty", []), d][-6:])
-                return ""
-            if left.composer is not None:
-                self._act("fill", left.composer, text=d, front=False)
-        return d
+        return "" if squash(d) in [squash(x) for x in self.learned.get("empty", [])] else d
+
+    def _being_written(self) -> bool:
+        """Is somebody writing in this very box? A draft in a conversation that was not on screen, or behind another app,
+        is not being written right now: it steps aside for the message and comes back."""
+        if self._moved:
+            return False
+        p = ui_bridge.presence()
+        front = str((p.get("frontmost") or {}).get("bundleId") or "")
+        return front == self.app.bundle and float(p.get("idleSeconds") or 0.0) < 45.0
 
     def deliver(self, text: str, *, key: str = "", title: str = "", images: list[str] | None = None, force: bool = False) -> dict[str, Any]:
         """Type a message into a conversation and send it."""
@@ -316,11 +318,15 @@ class Driver:
             if m.how.get("composer") == "shape" and m.send is None and m.stop is None and not self.learned.get("send"):
                 # A text box without a name, a class or a send button could be anything.
                 raise Trouble("unsure_composer", f"不确定 {self.app.name} 的哪个框是用来发消息的，为免打错地方没有发。{_LOOK_AGAIN}")
+            if m.attached and not force:
+                raise Trouble("draft_files", f"电脑的 {self.app.name} 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发")
             draft = self.draft(m)
-            if draft and not force:
+            if draft and not force and self._being_written():
                 raise Trouble("draft_protected", focus.HOLD_REASONS["draft_protected"])
             before = m
             box = m.composer
+            res: dict[str, Any] = {}
+            warning = ""
             try:
                 if images:
                     res = self._act("images", box, images=images, timeout=20.0)
@@ -336,31 +342,43 @@ class Driver:
             except Trouble as t:
                 if t.code != "submit_unconfirmed":
                     self._clear(text)
-                raise
-            finally:
                 if draft:
-                    self._put_back(draft)
+                    t.more["warning"] = self._put_back(draft)
+                raise
+            if draft:
+                warning = self._put_back(draft)
             self.sent.append(text)
-            return {"ok": True, "transport": "any_app", "how": how, "queued": False, "status": STATUS_RUNNING}
+            return {"ok": True, "transport": "any_app", "how": how, "queued": False, "status": STATUS_RUNNING, **({"warning": warning} if warning else {})}
 
     def _clear(self, text: str) -> None:
-        """Nothing was sent: do not leave my text behind in somebody's text box."""
+        """Nothing was sent: do not leave my text or pictures behind in somebody's text box."""
         try:
             m = self.look(messages=False)
+            for _ in range(8):
+                if not m.attached or not self._act("press", m.attached[0], front=False).get("ok"):
+                    break
+                time.sleep(0.15)
+                m = self.look(messages=False)
             if m.composer is not None and text and squash(text)[:24] in squash(m.composer.value):
                 self._act("fill", m.composer, text="", front=False)
         except Trouble:
             pass
 
-    def _put_back(self, draft: str) -> None:
+    def _put_back(self, draft: str) -> str:
+        """Give the box its text back. Returns what to tell the user when that did not work, else ""."""
         for _ in range(4):
             try:
                 m = self.look(messages=False)
+                if m.composer is not None and squash(m.composer.value) == squash(draft):
+                    # It is there without my doing: that was no draft but the hint of an empty box.
+                    self.learned.put("empty", [*self.learned.get("empty", []), draft][-6:])
+                    return ""
                 if m.composer is not None and self._act("fill", m.composer, text=draft).get("ok"):
-                    return
+                    return ""
             except Trouble:
                 pass
             time.sleep(0.4)
+        return ax_bridge.keep_draft(draft)
 
     def _gone(self, text: str, before: UIMap, wait_s: float) -> bool | None:
         """True: the text box let go of the message. False: it is still in there. None: cannot tell."""

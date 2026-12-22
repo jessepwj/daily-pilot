@@ -676,7 +676,12 @@ static class Program
         IntPtr d = OpenInputDesktop(0, false, 0x0001);
         bool locked = d == IntPtr.Zero;
         if (!locked) CloseDesktop(d);
-        Finish(new Dictionary<string, object> { { "ok", true }, { "idleSeconds", unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0 }, { "locked", locked } }, 0);
+        uint pid;
+        GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        string front = "";
+        try { if (pid != 0) front = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        Finish(new Dictionary<string, object> { { "ok", true }, { "idleSeconds", unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0 }, { "locked", locked },
+            { "frontmost", new Dictionary<string, object> { { "bundleId", front }, { "pid", (int)pid } } } }, 0);
     }
 
     static void Tree()

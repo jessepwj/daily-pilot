@@ -222,6 +222,7 @@ class UIMap:
     approvals: list[Node] = field(default_factory=list)
     dialog: str = ""  # what a window in front of the conversation says; its buttons are in approvals
     near: list[Node] = field(default_factory=list)  # buttons around the text box
+    attached: list[Node] = field(default_factory=list)  # those that take a picture or file out of the text box again
     scrolled_up: bool = False  # the end of the conversation is out of sight
     working: bool = False  # the last line says it is still at it ("Thinking…"); a stop button is the better sign
     how: dict[str, str] = field(default_factory=dict)  # part -> profile | word | class | shape
@@ -327,6 +328,7 @@ _MODEL = re.compile(
     r"|模型|\bmodel\b",
     re.I,
 )
+_DETACH = re.compile(r"^(?:remove |delete |移除|删除).*(?:附件|图片|照片|截图|文件|image|picture|photo|screenshot|file|attachment|\.[a-z0-9]{2,5}\b)", re.I)
 _AUTO_ID = re.compile(r"^(?:_r_|:r|radix-|base-ui|headlessui|react-aria|mui-|el-id|\d+$)|[0-9a-f]{12,}", re.I)
 
 
@@ -1092,6 +1094,7 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         if how:
             m.how["composer"] = how
     near = m.near = _buttons_near(root, m.composer, H) if m.composer is not None else []
+    m.attached = [n for n in near if _DETACH.search(norm(n.label))]
     for part in ("send", "stop"):
         node = chosen(part)
         if node is None:

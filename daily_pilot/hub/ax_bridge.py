@@ -125,6 +125,14 @@ def _keep_draft(path: Path) -> str:
     return f"电脑输入框里原来的草稿没能放回去，已存成文件：{kept}"
 
 
+def keep_draft(text: str) -> str:
+    """The same for a draft held in memory."""
+    fd, path = tempfile.mkstemp(prefix="dp-draft-", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    return _keep_draft(Path(path))
+
+
 def _cached(key: str, ttl: float, fn) -> dict[str, Any]:
     now = time.monotonic()
     with _CACHE_LOCK:
