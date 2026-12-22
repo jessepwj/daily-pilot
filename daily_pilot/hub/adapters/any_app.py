@@ -106,6 +106,8 @@ class Driver:
         self._last: tuple[float, UIMap] | None = None
         self._revived = False
         self._read_at = 0.0
+        self._tail = ("", 0.0)  # the end of the conversation, and when it last changed
+        self._stop_at = -1e9  # when a stop button was last seen
 
     @property
     def profile(self) -> dict[str, Any]:
@@ -136,9 +138,65 @@ class Driver:
             if self._last and max_age and time.monotonic() - self._last[0] < max_age:
                 return self._last[1]
             m = uimap.analyse(self.raw(), app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+            if m.stop is None:
+                m.stop = self._known_stop(m)
+            elif not self.learned.get("stop"):
+                self.learned.put("stop", {"named": True})
+            if m.stop is not None:
+                self._stop_at = time.monotonic()
             if messages:
+                last = m.messages[-1] if m.messages else None
+                tail = f"{last.markdown[-400:]}\0{last.steps[-1:]}" if last else ""
+                if tail != self._tail[0]:
+                    self._tail = (tail, time.monotonic() if self._tail[1] else -1e9)  # nothing is known at first sight
                 self._last = (time.monotonic(), m)
             return m
+
+    def busy(self, m: UIMap) -> bool:
+        """Is it answering? The stop button says so. An app in which none was ever seen is answering while its text grows."""
+        if m.stop is None and 0.0 < time.monotonic() - self._stop_at < 1.5:
+            time.sleep(0.35)  # caught between two drawings? "Finished" is only said when it is still gone
+            m = self.look(messages=False)
+            if m.stop is None:
+                self._stop_at = -1e9
+        if m.stop is not None:
+            return True
+        if self.learned.get("stop"):
+            return False
+        return m.working or time.monotonic() - self._tail[1] < 4.0
+
+    @staticmethod
+    def _looks(m: UIMap, b: uimap.Node) -> dict[str, Any]:
+        """What tells one nameless button by the text box from the others."""
+        c = m.composer or b
+        return {"role": b.role, "class": b.cls[:200], "name": b.label[:40], "x": c.right - b.x, "y": b.y - c.y - c.h}
+
+    def _known_stop(self, m: UIMap) -> uimap.Node | None:
+        want = self.learned.get("stop") or {}
+        if "role" not in want:
+            return None
+        for b in m.near:
+            got = self._looks(m, b)
+            if all(got[k] == want[k] for k in ("role", "class", "name")) and abs(got["x"] - want["x"]) < 40 and abs(got["y"] - want["y"]) < 60 and not b.flags & uimap.DISABLED:
+                return b
+        return None
+
+    def _learn_stop(self, before: UIMap, send: uimap.Node | None) -> None:
+        """Right after sending, a button that was not there before, where the send button was, stops the answer."""
+        if self.learned.get("stop"):
+            return
+        idle = {(b.role, b.cls, b.label) for b in before.near}
+        deadline = time.monotonic() + 1.2
+        while time.monotonic() < deadline:
+            m = self.look(messages=False)
+            if m.stop is not None:
+                return
+            for b in m.near:
+                here = send is None or (abs(b.x - send.x) < 44 and abs(b.y - send.y) < 60)
+                if here and (b.role, b.cls, b.label) not in idle and not b.flags & uimap.DISABLED and (send is None or (b.cls, b.label) != (send.cls, send.label)):
+                    self.learned.put("stop", self._looks(m, b))
+                    return
+            time.sleep(0.2)
 
     def _changed(self) -> None:
         self._last = None
@@ -338,6 +396,8 @@ class Driver:
             now = self.look(messages=False)
             button = self._send_button(before, now)
         ways = ["button", "return", "mod+return", "click"]
+        if button is None or button.kind not in ("button", "menubutton"):
+            ways = ["return", "mod+return", "button", "click"]  # a bare box with an arrow in it rarely answers a press
         first = str(self.profile.get("send") or self.learned.get("send") or "")
         ways.sort(key=lambda w: w != first)
         for way in ways:
@@ -357,6 +417,7 @@ class Driver:
             gone = self._gone(text, before, 3.0 if way == "button" else 1.6)
             if gone or (gone is None and not text):
                 self.learned.put("send", way)
+                self._learn_stop(before, button)
                 return way
         if self._gone(text, before, 0.0) is False:
             raise Trouble("submit_failed", f"{self.app.name} 的发送按钮{_LOOK_AGAIN}")
@@ -582,11 +643,10 @@ class AnyAppAdapter:
             out.append({"part": "send", "label": _PARTS["send"], "why": str(self.driver.learned.get("trouble"))})
         return out
 
-    @staticmethod
-    def _status(m: UIMap) -> str:
+    def _status(self, m: UIMap) -> str:
         if m.approvals:
             return STATUS_WAITING_USER
-        return STATUS_RUNNING if m.stop is not None else STATUS_IDLE
+        return STATUS_RUNNING if self.driver.busy(m) else STATUS_IDLE
 
     def _current(self, m: UIMap) -> tuple[str, str]:
         """Id and title of the conversation on screen."""
@@ -693,7 +753,7 @@ class AnyAppAdapter:
         except Trouble:
             return False
         if session_id in ("", self.CURRENT) or Driver.shows(m, session_id, self._title_of(session_id)):
-            return m.stop is not None
+            return self.driver.busy(m)
         return any(r.key == session_id and r.status == "running" for r in m.rows)
 
     # ---- sending
