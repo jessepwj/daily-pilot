@@ -1068,7 +1068,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
       var id = reqSeq++;
       pending[id] = function (r) {
-        if (r && r.ok && r.attachment_id) uploadedAs[localId] = r.attachment_id;
+        if (r && r.ok && r.attachment_id) { uploadedAs[localId] = r.attachment_id; saveUnsent(); } // the phone's own copy is gone now
         resolve(r);
       };
       window.DP_PC.hubUpload(id, activeHostId, localId);
@@ -1130,7 +1130,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       };
     });
   }
-  // The computer has cleaned them up: they have to be sent up again.
+  // The computer has cleaned them up. The phone's copies went when they were sent up, so the next try asks to choose them again.
   function forgetUploads(localIds) { (localIds || []).forEach(function (id) { delete uploadedAs[id]; }); }
   function dropPictures(localIds) {
     (localIds || []).forEach(function (id) {
@@ -3291,7 +3291,6 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     optObj.state = 'sending';
     optObj.errText = '';
-    if (uploadedIds.length) saveUnsent();   // the phone's own copies are gone now: remember where they are on the computer
     var res = await callHub('POST', '/hub/send', {
       tool: tool,
       session_id: sid,

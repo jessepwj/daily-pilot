@@ -86,6 +86,13 @@ async function pictures() {
   assert.equal(last(uploads).localId, 'L1');
   reply(last(uploads).id, {ok:false, error:'本地图片已失效，请重新选择'}); await tick();
   assert.equal(back.errText, '本地图片已失效，请重新选择');
+  // two pictures, the app is closed after the first went up: that one is not asked of the phone again
+  app.forget(); app.at(here);
+  send({_optId:'p3', cid:'c3', markdown:'两张', images:[], ts_ms:Date.now(), state:'uploading', attLocalIds:['L5','L6']}, ['L5','L6']);
+  reply(uploads.at(-2).id, {ok:true, attachment_id:'A5.jpg'}); await tick();
+  app.forget(); app.loadUnsent(); app.retryOptimisticMsg(app.getOptList('claude','pic').at(-1)._optId); await tick();
+  assert.deepEqual(uploads.slice(-3).map(u => u.localId), ['L5','L6','L6']);
+  app.forget(); app.saveUnsent(); app.at(here);
   // dropped: the file kept on the phone goes too; taken back to edit: the picture is in the strip again
   app.dropPictures(['L1']); assert.deepEqual(dropped, ['L1']);
   app.restoreDraft('claude','pic');
@@ -104,7 +111,7 @@ async function pictures() {
   app.retryOptimisticMsg(app.getOptList('claude','pic')[0]._optId); await tick();
   assert.deepEqual([last(uploads).localId, JSON.parse(last(requests).body).attachment_ids], ['L4', ['A4.jpg']]);
   assert.equal(uploads.filter(u => u.localId === 'L4').length, 1);
-  // waiting in line, then the computer says the picture is gone: it is sent up again the next time
+  // waiting in line, then the computer says the picture is gone: the old name is not used again (the phone then asks to choose it anew)
   app.at({...here, status:'running'}); let up = uploads.length;
   going = app.onSendOrStop(); reply(last(uploads).id, {ok:true, attachment_id:'A2.jpg'}); await tick();
   reply(last(requests).id, {ok:false, code:'invalid_attachment'}); await going;

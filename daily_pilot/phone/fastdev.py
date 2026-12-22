@@ -158,6 +158,7 @@ class Channel:
         if st:
             try:
                 self.sock = _open(st, 4.0)
+                self.used = time.monotonic() - IDLE_SECONDS      # it may have been waiting for long already: ask before relying on it
                 return
             except (OSError, EOFError, ValueError):
                 _forget(serial, st)
