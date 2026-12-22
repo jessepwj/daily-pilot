@@ -147,7 +147,11 @@ class Channel:
     """One connection to plfd on the phone. `start=False` only uses one that is already running."""
 
     def __init__(self, serial: str, start: bool = True) -> None:
-        self.serial, self.sock = serial, None
+        self.serial, self.sock, self.start, self.used = serial, None, start, time.monotonic()
+        self._connect()
+
+    def _connect(self) -> None:
+        serial = self.serial
         if not find_adb():
             return
         st = _load(serial)
@@ -157,7 +161,7 @@ class Channel:
                 return
             except (OSError, EOFError, ValueError):
                 _forget(serial, st)
-        if start:
+        if self.start:
             got = _start(serial)
             self.sock = got[0] if got else None
 
@@ -183,6 +187,7 @@ class Channel:
             send_frame(self.sock, command.encode("utf-8"))
             sent = True
             out = recv_frame(self.sock)
+            self.used = time.monotonic()
         except (OSError, EOFError, ValueError) as exc:
             self.close()
             if once and sent:
@@ -193,6 +198,8 @@ class Channel:
     def act(self, command: str, takes_ms: int = 0) -> int | None:
         """tap / swipe / key. The number of the last frame before it (-1: unknown), or None when it was not done.
         Raises LostReply when it went out but no answer came back: doing it again by another way could send twice."""
+        if self.sock is not None and time.monotonic() - self.used > IDLE_SECONDS - 15 and self.call("ping") is None:
+            self._connect()          # the phone's side closes when nothing is asked for a while: that is not a lost answer
         out = self.call(command, timeout=8 + takes_ms / 1000, once=True)
         if out is None or not out.startswith(b"ok"):
             return None

@@ -28,7 +28,7 @@ vm.runInNewContext(source.slice(0,cut) + `
   window.test = {
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
     writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList, rowsOf, workFacts,
-    saveUnsent, loadUnsent, dispatchOptimisticSend, retryOptimisticMsg, dropPictures, putBackPictures, fetchPic,
+    saveUnsent, loadUnsent, dispatchOptimisticSend, retryOptimisticMsg, dropPictures, putBackPictures, fetchPic, restoreDraft, onSendOrStop,
     forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
@@ -88,9 +88,28 @@ async function pictures() {
   assert.equal(back.errText, '本地图片已失效，请重新选择');
   // dropped: the file kept on the phone goes too; taken back to edit: the picture is in the strip again
   app.dropPictures(['L1']); assert.deepEqual(dropped, ['L1']);
+  app.restoreDraft('claude','pic');
   app.putBackPictures('claude','pic',['L2'],['data:y']);
   assert.deepEqual(plain(app.strip()), [{local_id:'L2', thumb:'data:y'}]);
-  app.putBackPictures('claude','somewhere else',['L3'],[]); assert.equal(last(dropped), 'L3');
+  // pictures stay with their conversation: another one neither shows nor sends them
+  app.putBackPictures('claude','other',['L3'],[]);
+  app.restoreDraft('claude','other'); assert.deepEqual(plain(app.strip()).map(a => a.local_id), ['L3']);
+  app.restoreDraft('claude','pic'); assert.deepEqual(plain(app.strip()).map(a => a.local_id), ['L2']);
+  assert.deepEqual(dropped, ['L1']);
+  // the app is closed between the picture going up and the message going out: the next start knows the picture is there
+  app.forget(); app.at(here);
+  going = send({_optId:'p2', cid:'c2', markdown:'看图', images:[], ts_ms:Date.now(), state:'uploading', attLocalIds:['L4']}, ['L4']);
+  reply(last(uploads).id, {ok:true, attachment_id:'A4.jpg'}); await tick();
+  app.forget(); app.loadUnsent();
+  app.retryOptimisticMsg(app.getOptList('claude','pic')[0]._optId); await tick();
+  assert.deepEqual([last(uploads).localId, JSON.parse(last(requests).body).attachment_ids], ['L4', ['A4.jpg']]);
+  assert.equal(uploads.filter(u => u.localId === 'L4').length, 1);
+  // waiting in line, then the computer says the picture is gone: it is sent up again the next time
+  app.at({...here, status:'running'}); let up = uploads.length;
+  going = app.onSendOrStop(); reply(last(uploads).id, {ok:true, attachment_id:'A2.jpg'}); await tick();
+  reply(last(requests).id, {ok:false, code:'invalid_attachment'}); await going;
+  assert.deepEqual(plain(app.strip()).map(a => a.local_id), ['L2']);
+  going = app.onSendOrStop(); assert.equal(uploads.length, up + 2); reply(last(uploads).id, {ok:false, error:'x'}); await going;
   // a preview: a bad connection is not "gone", the computer saying so is
   const el = {getAttribute: k => ({'data-tool':'claude','data-sid':'pic','data-ref':'r1'})[k]};
   let got = app.fetchPic(el, 360); reply(last(requests).id, {ok:false, code:'hub_offline'}); assert.equal(await got, null);

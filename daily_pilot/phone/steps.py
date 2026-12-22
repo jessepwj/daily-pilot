@@ -12,6 +12,7 @@ from typing import Any
 
 from daily_pilot.phone import control
 from daily_pilot.phone.fastdev import Channel, LostReply
+from daily_pilot.phone.mirror import MirrorRequired
 
 SWIPES = {"up": (0.5, 0.75, 0.5, 0.3), "down": (0.5, 0.3, 0.5, 0.75), "left": (0.85, 0.5, 0.15, 0.5), "right": (0.15, 0.5, 0.85, 0.5)}
 ACTIONS = ("click", "hold", "type", "key", "open", "swipe", "wait", "gone", "sleep")
@@ -187,6 +188,10 @@ def do_steps(steps: Any, serial: str | None = None) -> dict[str, Any]:
                     row["matched"] = note
             except StepError as exc:
                 failed = {"step": n, act: val, "error": str(exc)}
+            except MirrorRequired as exc:
+                if not done:           # nothing has happened yet: refused as a whole, like any other operation
+                    raise
+                failed = {"step": n, act: val, "error": f"投屏断了，这一步没做：{exc}", "mirror": exc.result}
             except (LostReply, subprocess.TimeoutExpired) as exc:
                 failed = {"step": n, act: val, "unknown": True, "error": "已经发给手机，但没等到回音，不知道做没做。先看屏幕再决定，不要直接重做"
                           + ("" if isinstance(exc, LostReply) else "（adb 超时）")}
@@ -198,7 +203,7 @@ def do_steps(steps: Any, serial: str | None = None) -> dict[str, Any]:
                 break
         try:
             view = run.look()
-        except (StepError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        except (StepError, MirrorRequired, OSError, ValueError, subprocess.TimeoutExpired) as exc:
             view = {"ok": False, "error": f"最后没读到屏幕：{exc}"}
     finally:
         run.fast.close()

@@ -689,6 +689,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   try { activeSessionIdByTool = JSON.parse(safeGet('dp_ai_last_sid', '{}')) || {}; } catch (e) { }
   var draftsByKey = {};
   try { draftsByKey = JSON.parse(safeGet('dp_ai_drafts_v1', '{}')) || {}; } catch (e) { draftsByKey = {}; }
+  var attsKey = '', attsByKey = {}; // pictures chosen but not sent belong to one conversation, like its draft
   var pendingAtts = []; // [{local_id, name, bytes, thumb, width, height}]
   var currentDetail = null;
   var msgLimit = 18;
@@ -1129,17 +1130,29 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       };
     });
   }
+  // The computer has cleaned them up: they have to be sent up again.
+  function forgetUploads(localIds) { (localIds || []).forEach(function (id) { delete uploadedAs[id]; }); }
   function dropPictures(localIds) {
     (localIds || []).forEach(function (id) {
       if (id && !uploadedAs[id] && HAS && window.DP_PC.clearPicked) window.DP_PC.clearPicked(id);
       delete uploadedAs[id];
     });
   }
-  // A message that did not go: its pictures come back into the strip under the text box.
+  function showPictures(key) {
+    if (attsKey === key) return;
+    if (pendingAtts.length) attsByKey[attsKey] = pendingAtts;
+    pendingAtts = attsByKey[key] || [];
+    delete attsByKey[key];
+    attsKey = key;
+    renderAttStrip();
+  }
+  // A message that did not go: its pictures come back to the text box of the conversation they were meant for.
   function putBackPictures(tool, sid, localIds, thumbs) {
-    if (!(currentDetail && currentDetail.tool === tool && currentDetail.id === sid)) { dropPictures(localIds); return; }
+    var key = tool + ':' + sid;
+    var strip = attsKey === key ? pendingAtts : (attsByKey[key] = attsByKey[key] || []);
     (localIds || []).forEach(function (id, i) {
-      if (pendingAtts.length < 4 && !pendingAtts.some(function (a) { return a.local_id === id; })) pendingAtts.push({ local_id: id, thumb: (thumbs || [])[i] || '' });
+      if (strip.some(function (a) { return a.local_id === id; })) return;
+      if (strip.length < 4) strip.push({ local_id: id, thumb: (thumbs || [])[i] || '' });
       else dropPictures([id]);
     });
     renderAttStrip();
@@ -1416,6 +1429,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function restoreDraft(tool, id) {
     var inp = document.getElementById('chatInput');
     var key = tool + ':' + id;
+    showPictures(key);
     var pendingKey = tool + ':_pending';
     var val = draftsByKey[key];
     if (!val && draftsByKey[pendingKey]) {
@@ -3252,7 +3266,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       optObj.maybeSent = !!res && (res.code === 'submit_unconfirmed' || res.code === 'write_unconfirmed' || res.code === 'in_progress');
       // After a definite answer a retry is a new message; after a lost answer it must stay the same one.
       if (res && res.code === 'submit_unconfirmed') optObj.cid = newMsgId();
-      if (res && res.code === 'invalid_attachment') (attLocalIds || []).forEach(function (id) { delete uploadedAs[id]; }); // the computer cleaned it up
+      if (res && res.code === 'invalid_attachment') forgetUploads(attLocalIds);
       if (list.indexOf(optObj) < 0) list.push(optObj);
       saveUnsent();
     }
@@ -3277,6 +3291,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     optObj.state = 'sending';
     optObj.errText = '';
+    if (uploadedIds.length) saveUnsent();   // the phone's own copies are gone now: remember where they are on the computer
     var res = await callHub('POST', '/hub/send', {
       tool: tool,
       session_id: sid,
@@ -3487,6 +3502,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         }
         if (!cancelledTmpIds[tmpId]) {
           restoreQueuedText(tool, sid, txt);
+          if (qRes && qRes.code === 'invalid_attachment') forgetUploads(attLocalIds);
           putBackPictures(tool, sid, attLocalIds, previewThumbs);
           toast((qRes && qRes.error) || '入队失败，已放回输入框');
         }
