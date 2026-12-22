@@ -753,7 +753,7 @@ class AntigravityAdapter:
     ) -> tuple[list[dict[str, Any]], str, str]:
         ino = int(getattr(tr_st, "st_ino", 0))
         size = int(tr_st.st_size)
-        skip_tools = {"update_focus", "update_steps"}
+        skip_tools = {"update_focus", "update_steps", "exit_plan_mode"}
 
         def _cap_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if len(steps) <= 24:
@@ -915,6 +915,29 @@ class AntigravityAdapter:
                                 pending_steps.clear()
                                 pending_thinking.clear()
                                 last_preview = content
+                            for tc in row.get("tool_calls") or []:
+                                plan = ""
+                                if isinstance(tc, dict) and tc.get("name") == "exit_plan_mode":
+                                    plan = _unquote_arg((tc.get("args") or {}).get("plan")).strip()
+                                if not plan:
+                                    continue
+                                seq += 1
+                                messages.append(
+                                    make_message(
+                                        seq=seq,
+                                        role="assistant",
+                                        markdown=plan,
+                                        ts_ms=ts_ms,
+                                        steps=_cap_steps(list(pending_steps)),
+                                        thinking="\n\n".join(pending_thinking),
+                                        model=last_model,
+                                        status=STATUS_DONE,
+                                        tag="方案",
+                                    )
+                                )
+                                pending_steps.clear()
+                                pending_thinking.clear()
+                                last_preview = plan
                             # Keep newly issued tool calls queued for subsequent GENERIC outputs
                             for tc in (row.get("tool_calls") or []):
                                 if isinstance(tc, dict):

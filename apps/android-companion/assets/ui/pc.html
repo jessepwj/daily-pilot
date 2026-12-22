@@ -1755,7 +1755,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       + '</button>' + body + '</div>';
   }
 
-  function messageSig(msg, mi, tool, isLastRunning) {
+  // place: '' in the middle, 'R' last while running, 'L' last and finished (its footer differs)
+  function messageSig(msg, mi, tool, place) {
     var md = String(msg.markdown || '');
     var th = String(msg.thinking || '');
     var steps = msg.steps || [];
@@ -1778,15 +1779,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       msg._optState || '',
       msg._optErr || '',
       msg.tag || '',
-      isLastRunning ? 'R' : ''
+      place || ''
     ].join('|');
   }
 
   function detailSummarySig(d) {
     if (!d) return '';
     var msgs = d.messages || [];
-    var last1 = msgs.length ? messageSig(msgs[msgs.length - 1], msgs.length - 1, d.tool, d.status === 'running') : '';
-    var last2 = msgs.length > 1 ? messageSig(msgs[msgs.length - 2], msgs.length - 2, d.tool, false) : '';
+    var last1 = msgs.length ? messageSig(msgs[msgs.length - 1], msgs.length - 1, d.tool, d.status === 'running' ? 'R' : 'L') : '';
+    var last2 = msgs.length > 1 ? messageSig(msgs[msgs.length - 2], msgs.length - 2, d.tool, '') : '';
     var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length + (x.sending ? 's' : '') + (x.held || ''); }).join(',');
     var da = (d.desktop_actions || []).map(function (x) { return x.label || ''; }).join(',');
     var dq = (d.desktop_queued || []).length;
@@ -1796,7 +1797,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function buildMessageHtml(msg, mi, m) {
     var seq = String(msg.seq != null ? msg.seq : mi);
     var role = msg.role === 'user' ? 'user' : (msg.role === 'error' ? 'error' : 'assistant');
-    var sig = messageSig(msg, mi, m.tool, m.status === 'running' && mi === (m.messages || []).length - 1);
+    var sig = messageSig(msg, mi, m.tool, mi === (m.messages || []).length - 1 ? (m.status === 'running' ? 'R' : 'L') : '');
     copyKeyPrefix = 'm' + seq;
     copyLocalIdx = 0;
     var html = '<div class="msg ' + role + '" data-msg-seq="' + esc(seq) + '" data-sig="' + esc(sig) + '">';
@@ -1863,8 +1864,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       else if (msg._optState === 'sending') html += '<div class="msg-foot"><span class="opt-status">发送中…</span></div>';
       else if (msg._optState === 'failed') html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
       else html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span></div>';
-    } else if (role === 'assistant' && !msg.markdown && msg.status !== 'running' && (msg.thinking || msg.thinking_lazy || (msg.steps && msg.steps.length > 0)) && !(m.status === 'running' && mi === (m.messages || []).length - 1)) {
-      html += '<div class="msg-foot"><span class="opt-status">本轮模型未返回正文（仅思考/步骤）</span></div>';
+    } else if (role === 'assistant' && !msg.markdown && msg.status !== 'running' && (msg.thinking || msg.thinking_lazy || (msg.steps && msg.steps.length > 0)) && m.status !== 'running' && mi === (m.messages || []).length - 1) {
+      html += '<div class="msg-foot"><span class="opt-status">这一轮没有文字回复，只有上面的思考和操作</span></div>';
     }
     html += '</div>';
     copyKeyPrefix = '';
@@ -1925,7 +1926,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var msgEl = document.querySelector('#stream .msg[data-msg-seq="' + seq + '"]');
       if (msgEl) {
         var mi = (currentDetail.messages || []).indexOf(msg);
-        msgEl.setAttribute('data-sig', messageSig(msg, mi, currentDetail.tool, currentDetail.status === 'running' && mi === (currentDetail.messages || []).length - 1));
+        msgEl.setAttribute('data-sig', messageSig(msg, mi, currentDetail.tool, mi === (currentDetail.messages || []).length - 1 ? (currentDetail.status === 'running' ? 'R' : 'L') : ''));
       }
     });
   }
@@ -2078,7 +2079,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       for (var mi = 0; mi < msgs.length; mi++) {
         var msg = msgs[mi];
         var seqStr = String(msg.seq != null ? msg.seq : mi);
-        var sig = messageSig(msg, mi, m.tool, m.status === 'running' && mi === msgs.length - 1);
+        var sig = messageSig(msg, mi, m.tool, mi === msgs.length - 1 ? (m.status === 'running' ? 'R' : 'L') : '');
         keepSeqs[seqStr] = true;
         var el = existing[seqStr];
         if (el) {
@@ -2652,14 +2653,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
   }
 
-  function mergeIncomingMessages(existing, incoming, isIncremental) {
+  // after: the computer sent everything that follows message number `after`, so whatever else we hold there is outdated.
+  function mergeIncomingMessages(existing, incoming, isIncremental, after) {
     var base = (existing || []).filter(function (x) { return !x._optId; });
     if (!isIncremental) return incoming || [];
     var bySeq = {};
     var order = [];
     for (var i = 0; i < base.length; i++) {
       var s0 = Number(base[i].seq || 0);
-      if (s0 > 0) { bySeq[s0] = base[i]; order.push(s0); }
+      if (s0 > 0) { bySeq[s0] = base[i]; if (!after || s0 <= after) order.push(s0); }
     }
     for (var j = 0; j < (incoming || []).length; j++) {
       var nm = incoming[j];
@@ -2678,11 +2680,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             }
           }
         }
-        bySeq[s1] = nm;
-      } else {
-        bySeq[s1] = nm;
-        order.push(s1);
       }
+      bySeq[s1] = nm;
+      if (order.indexOf(s1) < 0) order.push(s1);
     }
     order.sort(function (a, b) { return a - b; });
     return order.map(function (sq) { return bySeq[sq]; });
@@ -2694,6 +2694,18 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (m && !m._optId && Number(m.seq || 0) > 0) return Number(m.seq);
     }
     return 0;
+  }
+
+  // The newest message that is surely finished (the one before the last), as "number:key". The computer compares it with
+  // its own list and sends everything again when the two do not match.
+  function knownMark(msgs) {
+    var seen = 0;
+    for (var i = (msgs || []).length - 1; i >= 0; i--) {
+      var m = msgs[i];
+      if (!m || m._optId || !(Number(m.seq || 0) > 0)) continue;
+      if (++seen === 2) return m.key ? (m.seq + ':' + m.key) : '';
+    }
+    return '';
   }
 
   function findLastServerSeq(msgs) {
@@ -2766,7 +2778,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var waitSec = (useIncremental && visible && document.visibilityState !== 'hidden') ? (currentDetail.status === 'running' ? 8 : 10) : 0;
     var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool) + '&id=' + encodeURIComponent(currentDetail.id);
     if (useIncremental) {
-      url += '&from_seq=' + lastSrvSeq + '&compact=1';
+      var mark = knownMark(currentDetail.messages);
+      url += '&from_seq=' + lastSrvSeq + '&compact=1&limit=' + msgLimit + (mark ? '&known=' + encodeURIComponent(mark) : '');
       if (waitSec > 0 && deltaEtagCache[cKey]) url += '&wait=' + waitSec + '&_inm=' + encodeURIComponent(deltaEtagCache[cKey]);
       else if (deltaEtagCache[cKey]) url += '&_inm=' + encodeURIComponent(deltaEtagCache[cKey]);
     } else {
@@ -2796,7 +2809,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         return { usedLongPoll: usedLongPoll, ok: true };
       }
       var s = res.session || {};
-      var nextBaseMsgs = mergeIncomingMessages(currentDetail.messages, res.messages || [], !!res.incremental);
+      var nextBaseMsgs = mergeIncomingMessages(currentDetail.messages, res.messages || [], !!res.incremental, Number(res.after_seq || 0));
       var mergedMsgs = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, nextBaseMsgs);
       var nextQ = filterPendingRemoved(res.queued_items);
       (currentDetail.queued_items || []).forEach(function (qi) {
@@ -2881,12 +2894,24 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     cancelActivePoll();
     sending = true; syncSendBtn();
     var stopEpoch = loadEpoch;
+    var stopTool = currentDetail.tool, stopSid = currentDetail.id;
     var sr = await callHub('POST', '/hub/stop', {
-      tool: currentDetail.tool,
-      session_id: currentDetail.id,
+      tool: stopTool,
+      session_id: stopSid,
       title: currentDetail.title
     });
     sending = false; syncSendBtn();
+    // Stopped before any reply: the app took the message back, so it returns to the input box here.
+    if (sr && sr.withdrawn) {
+      var stopKey = stopTool + ':' + stopSid;
+      optimisticByKey[stopKey] = getOptList(stopTool, stopSid).filter(function (x) { return normMatch(x.markdown) !== normMatch(sr.withdrawn); });
+      saveUnsent();
+      if (currentDetail && currentDetail.tool === stopTool && currentDetail.id === stopSid) {
+        currentDetail.messages = mergeOptimisticMsgs(stopTool, stopSid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
+        renderStream(true, false);
+      }
+      restoreQueuedText(stopTool, stopSid, sr.withdrawn);
+    }
     if (stopEpoch !== loadEpoch || !currentDetail) return;
     if (sr && sr.ok) {
       toast('已停止生成');

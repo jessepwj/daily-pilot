@@ -1281,11 +1281,14 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
         }
     }
     var stop = find(win)
+    let input = manualAX ? findElectronComposer(win) : findGeminiPrompt(win)
+    var boxWasEmpty = input.map { (copyString($0, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
     // With a draft in the box these apps show "send" where the stop button would be.
     if stop == nil && manualAX, let comp = findElectronComposer(win),
        !(copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         refuseIfInUse(app, label: label)
         setDraftAside(comp, restore: electronDraftRestorer(app, win, findElectronComposer))
+        boxWasEmpty = true
         for _ in 0..<8 where stop == nil {
             stop = find(win)
             if stop == nil { usleep(100_000) }
@@ -1299,7 +1302,23 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
         bringUp(app, win)
         clickCenter(find(win) ?? btn)
     }
-    finish(["ok": true, "stopped": true, "transport": transport])
+    var out: [String: Any] = ["ok": true, "stopped": true, "transport": transport]
+    // Stopped before any answer, the app takes the message out of the conversation and back into the text box. Left
+    // there it would pass for somebody's draft and hold up the next message, so it goes back to where it was written.
+    func box() -> (AXUIElement, String)? {
+        guard let c = manualAX ? findElectronComposer(win) : findGeminiPrompt(win) else { return nil }
+        return (c, (copyString(c, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    if boxWasEmpty {
+        for _ in 0..<5 {
+            usleep(120_000)
+            guard let (c, text) = box(), !text.isEmpty else { continue }
+            AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, "" as CFTypeRef)
+            out["withdrawn"] = text
+            break
+        }
+    }
+    finish(out)
 }
 
 func runPresence() {
@@ -1358,160 +1377,118 @@ func findGeminiPrompt(_ root: AXUIElement) -> AXUIElement? {
     return candidates.first?.0
 }
 
+// The conversation is a list with one row per message. Rows scrolled out of view stay in the tree (with an empty frame),
+// so a message keeps its place from the first to the last row: that place is its number.
+func geminiRows(_ win: AXUIElement) -> [AXUIElement] {
+    var rows: [AXUIElement] = []
+    walkBFS(win, maxNodes: 1500, maxDepth: 14) { el, _ in
+        if (copyString(el, kAXRoleAttribute) ?? "") == "AXOutline" { return true }  // the sidebar
+        let kids = (copyAttr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        rows = kids.filter { (copyString($0, kAXRoleAttribute) ?? "") == "AXRow" }
+        if let first = rows.first, (copyString(el, kAXRoleAttribute) ?? "") != "AXOutline", copyFrame(first) != nil { return false }
+        rows = []
+        return true
+    }
+    return rows
+}
+
+func isGeminiApproval(_ s: String) -> Bool {
+    let low = s.lowercased()
+    return s.contains("要授予对") || s.contains("要允许 Gemini") || low.contains("allow gemini") || low.contains("grant access")
+}
+
+func geminiMessage(_ row: AXUIElement, seq: Int) -> [String: Any]? {
+    var heading = "", thinking = "", body: [String] = [], steps: [[String: Any]] = []
+    var embedded = false, finished = false
+    let transient: Set<String> = ["正在等待输入", "Waiting for input", "等待输入"]
+    func visit(_ el: AXUIElement, _ depth: Int) {
+        if depth > 14 { return }
+        let desc = (copyString(el, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = (copyString(el, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch copyString(el, kAXRoleAttribute) ?? "" {
+        case "AXHeading":
+            let t = desc.isEmpty ? (copyString(el, kAXTitleAttribute) ?? value) : desc
+            if !t.isEmpty { heading += heading.isEmpty ? t : "\n" + t }
+            return
+        case "AXStaticText":  // its description is the Markdown source, its value the bare text
+            let t = desc.isEmpty ? value : desc
+            if !t.isEmpty && !transient.contains(t) { body.append(t) }
+            return
+        case "AXTextArea":  // code, tables and lists are embedded views that show up as placeholders
+            if !value.isEmpty { body.append(value); embedded = true }
+            return
+        case "AXButton":
+            let id = copyString(el, kAXIdentifierAttribute) ?? ""
+            if id == "copy-button" {
+                finished = true
+            } else if id == "thinkingBubbleHeader" {
+                if thinking.isEmpty { thinking = desc }
+            } else if !value.isEmpty && !desc.isEmpty {
+                steps.append(["tool": "Gemini", "summary": desc, "kind": "tool"])
+            }
+            return
+        default:
+            for c in (copyAttr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { visit(c, depth + 1) }
+        }
+    }
+    visit(row, 0)
+    if !heading.isEmpty && body.isEmpty && !finished { return ["seq": seq, "role": "user", "markdown": heading] }
+    if !heading.isEmpty { body.insert("### " + heading, at: 0) }
+    if body.isEmpty && steps.isEmpty && thinking.isEmpty { return nil }
+    var out: [String: Any] = ["seq": seq, "role": "assistant", "markdown": body.joined(separator: "\n\n")]
+    if !steps.isEmpty { out["steps"] = steps }
+    if !thinking.isEmpty { out["thinking"] = thinking }
+    if embedded { out["embedded"] = true }
+    if finished { out["finished"] = true }
+    return out
+}
+
 func inspectGeminiState(_ win: AXUIElement) -> (generating: Bool, approval: String, currentModel: String, messages: [[String: Any]]) {
-    let modelBtn = findById(win, "tab_stop_model_selector")
-    let currentModel = modelBtn != nil ? (copyString(modelBtn!, kAXDescriptionAttribute) ?? "") : ""
+    let currentModel = findById(win, "tab_stop_model_selector").flatMap { copyString($0, kAXDescriptionAttribute) } ?? ""
     var generating = false
     var approval = ""
-    let winFrame = copyFrame(win) ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
-    let inputFrame = findGeminiPrompt(win).flatMap { copyFrame($0) }
-    let maxY = (inputFrame?.minY ?? (winFrame.maxY - 90)) - 4
-    let minColX: Double
-    let maxColX: Double
-    if let inf = inputFrame {
-        minColX = Double(inf.minX) - 260.0
-        maxColX = Double(inf.maxX) + 240.0
-    } else if winFrame.width > 1200 {
-        minColX = Double(winFrame.minX) + 240.0
-        maxColX = Double(winFrame.maxX) - 340.0
-    } else {
-        minColX = Double(winFrame.minX) + 220.0
-        maxColX = Double(winFrame.maxX)
-    }
-
-    var rawItems: [(y: Double, x: Double, w: Double, text: String, kind: String)] = []
-    var seenTexts: Set<String> = []
-    let noisePrefixes = ["Gemini 是一款 AI", "Gemini is an AI", "发起新对话", "重新生成", "复制", "赞", "踩"]
-    let overviewHeadings: Set<String> = ["概览", "进度", "文件和文件夹", "来源", "技能和应用", "Overview", "Progress", "Files and folders", "Skills and apps"]
-    let transientStatuses: Set<String> = ["正在等待输入", "Waiting for input", "等待输入"]
-
-    func isApprovalText(_ s: String) -> Bool {
-        let low = s.lowercased()
-        return s.contains("要授予对") || s.contains("要允许 Gemini") || low.contains("allow gemini") || low.contains("grant access")
-    }
-
-    walkBFS(win, maxNodes: 3200, maxDepth: 32) { el, depth in
-        let role = copyString(el, kAXRoleAttribute) ?? ""
-        let ident = copyString(el, kAXIdentifierAttribute) ?? ""
+    walkBFS(win, maxNodes: 3200, maxDepth: 32) { el, _ in
+        guard (copyString(el, kAXRoleAttribute) ?? "") == "AXButton" else { return true }
+        let id = copyString(el, kAXIdentifierAttribute) ?? ""
         let rawDesc = copyString(el, kAXDescriptionAttribute) ?? ""
         let desc = rawDesc.lowercased()
         let help = (copyString(el, kAXHelpAttribute) ?? "").lowercased()
-
-        if role == "AXButton" {
-            if approval.isEmpty && isApprovalText(rawDesc) {
-                approval = rawDesc
-            }
-            if !ident.hasPrefix("tab_stop_") && (
-                ident == "stop_button" || ident == "stop-button" || ident == "stop_generation_button"
-                || desc.contains("停止回答") || desc.contains("停止生成") || desc == "停止" || desc == "stop"
-                || help.contains("停止回答") || help.contains("停止生成") || help == "停止" || help == "stop"
-            ) {
-                generating = true
-            }
-            return true
-        }
-
-        if depth < 6 { return true }
-        let frame = copyFrame(el)
-        let y = Double(frame?.minY ?? 0)
-        let x = Double(frame?.minX ?? 0)
-        let w = Double(frame?.width ?? 0)
-        let h = Double(frame?.height ?? 0)
-        if frame != nil && y >= Double(maxY) { return true }
-        // Exclude both left sidebar and right-side Agent Overview pane
-        if frame != nil && (x < minColX || x > maxColX) {
-            return true
-        }
-        if ident == "agent_work_pane_initial_focus_target" || ident == "overviewFilesAndFoldersSection" {
-            return true
-        }
-
-        if role == "AXHeading" && depth >= 6 {
-            let v = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXValueAttribute) ?? rawDesc).trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !overviewHeadings.contains(v) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
-                seenTexts.insert(v)
-                if isApprovalText(v) {
-                    if approval.isEmpty { approval = v }
-                    rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
-                } else {
-                    rawItems.append((y, x - Double(winFrame.minX), w, v, "user"))
-                }
-            }
-        } else if role == "AXTextArea" && !isSettable(el, kAXValueAttribute) {
-            if let v = copyString(el, kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines), v.count >= 1 {
-                if !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
-                    seenTexts.insert(v)
-                    if approval.isEmpty && isApprovalText(v) { approval = v }
-                    rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
-                }
-            }
-        } else if role == "AXStaticText" && depth >= 8 {
-            let v = (copyString(el, kAXValueAttribute) ?? rawDesc).trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.count >= 1 && !noisePrefixes.contains(where: { v.hasPrefix($0) }) && !overviewHeadings.contains(v) && !transientStatuses.contains(v) && !seenTexts.contains(v) {
-                seenTexts.insert(v)
-                if isApprovalText(v) {
-                    if approval.isEmpty { approval = v }
-                    rawItems.append((y, x - Double(winFrame.minX), w, v, "assistant"))
-                } else {
-                    let isCompactStep = (depth >= 10 && h > 0 && h <= 38 && !v.contains("\n") && v.count <= 140)
-                    if isCompactStep {
-                        rawItems.append((y, x - Double(winFrame.minX), w, v, "step"))
-                    } else {
-                        let relCenter = (x - Double(winFrame.minX)) + w / 2.0
-                        let hint = (w < Double(winFrame.width) * 0.55 && relCenter > Double(winFrame.width) * 0.56) ? "user" : "assistant"
-                        rawItems.append((y, x - Double(winFrame.minX), w, v, hint))
-                    }
-                }
-            }
+        if approval.isEmpty && isGeminiApproval(rawDesc) { approval = rawDesc }
+        if id.hasPrefix("tab_stop_") { return true }
+        if ["stop_button", "stop-button", "stop_generation_button"].contains(id)
+            || [desc, help].contains(where: { $0 == "停止" || $0 == "stop" || $0.contains("停止回答") || $0.contains("停止生成") }) {
+            generating = true
         }
         return true
     }
-
-    rawItems.sort { $0.y < $1.y }
-    var msgs: [[String: Any]] = []
-    var pendingSteps: [[String: Any]] = []
-
-    func flushPendingSteps() {
-        if !pendingSteps.isEmpty {
-            msgs.append([
-                "seq": msgs.count + 1,
-                "role": "assistant",
-                "markdown": "",
-                "steps": pendingSteps,
-            ])
-            pendingSteps = []
-        }
-    }
-
-    for it in rawItems {
-        if it.kind == "step" {
-            pendingSteps.append([
-                "tool": "Gemini",
-                "summary": it.text,
-                "kind": "tool",
-            ])
-        } else if it.kind == "assistant" {
-            var entry: [String: Any] = [
-                "seq": msgs.count + 1,
-                "role": "assistant",
-                "markdown": it.text,
-            ]
-            if !pendingSteps.isEmpty {
-                entry["steps"] = pendingSteps
-                pendingSteps = []
-            }
-            msgs.append(entry)
-        } else {
-            flushPendingSteps()
-            msgs.append([
-                "seq": msgs.count + 1,
-                "role": "user",
-                "markdown": it.text,
-            ])
-        }
-    }
-    flushPendingSteps()
+    let msgs = geminiRows(win).enumerated().compactMap { geminiMessage($0.element, seq: $0.offset + 1) }
+    if approval.isEmpty, let last = msgs.last?["markdown"] as? String, isGeminiApproval(last) { approval = last }
     return (generating, approval, currentModel, msgs)
+}
+
+// The answer's own copy button gives everything, including the code and tables the tree only marks with a placeholder.
+func runGeminiCopy() {
+    let seq = Int(argText("--seq")) ?? 0
+    let (_, _, win) = openWindow(geminiBundleId, label: "Gemini", manualAX: false, exclude: geminiSettingsTitles)
+    if !sameTitle(geminiShownTitle(win), argText("--title")) {
+        finish(["ok": false, "code": "not_displayed", "error": "Gemini 显示的不是这个对话"], 4)
+    }
+    let rows = geminiRows(win)
+    guard seq >= 1, seq <= rows.count, let btn = findById(rows[seq - 1], "copy-button") else {
+        finish(["ok": false, "code": "copy_button_not_found", "error": "这条回答还没有复制按钮"], 4)
+    }
+    let pb = NSPasteboard.general
+    let snap = snapshotPasteboard(pb)
+    let before = pb.changeCount
+    AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    for _ in 0..<50 where pb.changeCount == before { usleep(20_000) }
+    guard pb.changeCount != before else {
+        finish(["ok": false, "code": "copy_failed", "error": "没能复制这条回答"], 5)
+    }
+    let html = pb.string(forType: .html) ?? ""
+    let text = pb.string(forType: .string) ?? ""
+    restorePasteboard(pb, snap)
+    finish(["ok": true, "html": html, "text": text])
 }
 
 func cleanGeminiSidebarTitle(_ raw: String) -> (title: String, status: String) {
@@ -2618,6 +2595,7 @@ case "codex-new": runNew(bundleId: codexBundleId, label: "Codex", tool: "codex",
 case "codex-stop": runStop(bundleId: codexBundleId, label: "Codex", transport: "codex_desktop_ax", manualAX: true, find: findStopButton)
 case "gemini-status": runGeminiStatus()
 case "gemini-read": runGeminiRead()
+case "gemini-copy": runGeminiCopy()
 case "gemini-send": runGeminiSend()
 case "gemini-new": runGeminiNew()
 case "gemini-mode": runGeminiMode()

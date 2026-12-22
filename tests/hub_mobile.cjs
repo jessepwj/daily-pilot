@@ -25,7 +25,7 @@ vm.runInNewContext(source.slice(0,cut) + `
   currentDetail = {tool:'claude', id:'first', messages:[{seq:1,markdown:'abc'}], status:'idle'};
   window.test = {
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
-    writeSnapshotNow, trimDetailForSnap,
+    writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList,
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
     switchTool(t) {activeTool = t; ++loadEpoch;},
@@ -36,7 +36,29 @@ vm.runInNewContext(source.slice(0,cut) + `
 })();`,context);
 const app = context.window.test;
 const reply = (id, data) => context.window.__dpHubCb(id,JSON.stringify(data));
+const plain = v => JSON.parse(JSON.stringify(v));
+function receiving() {
+  const m = (seq, role, markdown, extra) => ({seq, role, markdown, key: 'k' + seq, ...extra});
+  const held = [m(1,'user','a'), m(2,'assistant','b'), m(3,'assistant','正在执行…')];
+  assert.equal(app.knownMark(held), '2:k2');
+  assert.equal(app.knownMark([m(1,'user','a')]), '');
+  const texts = list => plain(list).map(x => x.markdown);
+  // everything after 2 is replaced, also a line that is gone on the computer
+  assert.deepEqual(texts(app.mergeIncomingMessages(held, [m(3,'assistant','c'), m(4,'user','d')], true, 2)), ['a','b','c','d']);
+  assert.deepEqual(texts(app.mergeIncomingMessages(held, [], true, 2)), ['a','b']);
+  // the lists did not match: the computer's tail is the truth
+  assert.deepEqual(texts(app.mergeIncomingMessages(held, [m(7,'user','x')], false, 0)), ['x']);
+  // details the user already opened stay
+  const opened = [m(1,'user','a'), m(2,'assistant','b',{thinking:'整段', thinking_lazy:false}), m(3,'assistant','c')];
+  assert.equal(plain(app.mergeIncomingMessages(opened, [m(2,'assistant','b',{thinking:'整…', thinking_lazy:true})], true, 1))[1].thinking, '整段');
+  // the same words again: the new bubble is not taken for the old message, and goes away when the real one arrives
+  app.getOptList('claude','s').push({_optId:'o1', markdown:'继续', ts_ms:Date.now(), afterSeq:2, state:'sent'});
+  const old = [m(1,'user','继续'), m(2,'assistant','好')];
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old)), ['继续','好','继续']);
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old.concat([m(3,'user','继续')]))), ['继续','好','继续']);
+}
 async function main() {
+  receiving();
   const first = app.refreshCurrent(true);
   const id1 = requests.at(-1).id;
   const second = app.refreshCurrent(true);

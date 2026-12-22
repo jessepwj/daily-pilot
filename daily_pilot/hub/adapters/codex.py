@@ -54,6 +54,21 @@ def _clean_codex_title(name: str, title: str, first_msg: str) -> str:
     return "Codex 对话"
 
 
+def _heartbeat(raw: str) -> tuple[str, str]:
+    """(text, tag) of a scheduled run: Codex wraps its instructions and its result in XML meant for itself."""
+    if not raw.lstrip().startswith("<heartbeat>"):
+        return raw, ""
+
+    def part(tag: str) -> str:
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", raw, re.S)
+        return m.group(1).strip() if m else ""
+
+    if part("instructions"):
+        return part("instructions"), "定时任务"
+    quiet = part("decision") == "DONT_NOTIFY"
+    return part("message") or ("没有需要你处理的" if quiet else raw.strip()), "定时任务 · 不用处理" if quiet else "定时任务"
+
+
 def _clean_codex_user_text(raw: str) -> str:
     s = (raw or "").strip()
     if s.startswith("# Files mentioned by the user:") and "## My request:" in s:
@@ -363,7 +378,7 @@ class CodexAdapter:
         except json.JSONDecodeError:
             return seq
         if itype == "userMessage":
-            txt = _clean_codex_user_text(_extract_item_text(obj))
+            txt, tag = _heartbeat(_clean_codex_user_text(_extract_item_text(obj)))
             if not txt:
                 return seq
             if pending_steps or pending_thinking:
@@ -382,9 +397,9 @@ class CodexAdapter:
                 pending_steps.clear()
                 pending_thinking.clear()
             seq += 1
-            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
+            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag))
         elif itype == "agentMessage":
-            txt = _extract_item_text(obj).strip()
+            txt, tag = _heartbeat(_extract_item_text(obj).strip())
             if txt:
                 seq += 1
                 messages.append(
@@ -396,6 +411,7 @@ class CodexAdapter:
                         steps=_cap_codex_steps(list(pending_steps)),
                         thinking="\n\n".join(pending_thinking),
                         model=model,
+                        tag=tag,
                     )
                 )
                 pending_steps.clear()

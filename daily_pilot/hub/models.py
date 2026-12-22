@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import time
+import hashlib
 from bisect import bisect_left, bisect_right
 from typing import Any
 
@@ -260,6 +261,12 @@ def slice_messages(
     else:
         meta["first_seq"] = 0
     return sliced, meta
+
+
+def message_key(message: dict[str, Any]) -> str:
+    """Short fingerprint of what a message says. The phone sends one back so both sides know they mean the same list."""
+    raw = f"{message.get('role')}\0{message.get('markdown')}".encode("utf-8", "replace")
+    return hashlib.blake2s(raw, digest_size=4).hexdigest()
 
 
 def compact_messages(messages: list[dict[str, Any]], *, keep_full_tail: int = 1) -> list[dict[str, Any]]:

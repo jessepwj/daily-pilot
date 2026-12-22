@@ -262,6 +262,12 @@ def gemini_read() -> dict[str, Any]:
     return run_ax("gemini-read", timeout=10.0)
 
 
+def gemini_copy(title: str, seq: int) -> dict[str, Any]:
+    """The whole text of one finished answer through its own copy button; the clipboard is put back."""
+    with _PASTE_LOCK:
+        return run_ax("gemini-copy", "--title", title, "--seq", str(seq), timeout=8.0)
+
+
 def gemini_send(text: str, title: str = "", force_clear: bool = False, images: list[str] | None = None) -> dict[str, Any]:
     res = _send_with_text_file("gemini-send", text, title=title, force_clear=force_clear, images=images)
     invalidate("gemini_status")

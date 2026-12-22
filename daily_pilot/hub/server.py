@@ -38,6 +38,7 @@ from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
     STATUS_RUNNING,
     compact_messages,
+    message_key,
     slice_messages,
     sort_sessions,
 )
@@ -804,7 +805,21 @@ class HubService:
         from_seq: int = 0,
         before_seq: int = 0,
         compact: bool = False,
+        known: str = "",
     ) -> dict[str, Any]:
+        """known="<seq>:<key>" names the last finished message the phone holds. If it is still that message, everything
+        after it is returned (after_seq=<seq>); if not (the list was rebuilt, the app shows another conversation), the
+        whole tail is, so two different lists are never merged by number."""
+        if known and before_seq <= 0:
+            seq_txt, _, key = known.partition(":")
+            known_seq = int(seq_txt) if seq_txt.isdigit() else 0
+            if known_seq > 0:
+                res = self.read_session(tool, session_id, limit=limit, from_seq=known_seq, compact=compact)
+                msgs = res.get("messages") or []
+                if res.get("ok") and msgs and int(msgs[0].get("seq") or 0) == known_seq and msgs[0].get("key") == key:
+                    rest = msgs[1:]
+                    return {**res, "messages": rest, "after_seq": known_seq, "first_seq": int(rest[0]["seq"]) if rest else 0}
+            return self.read_session(tool, session_id, limit=limit, compact=compact)
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "error": f"未知的 AI 工具：{tool}"}
@@ -837,7 +852,9 @@ class HubService:
             res = dict(res)
             msgs = list(res.get("messages") or [])
             if compact:
-                res["messages"] = compact_messages(msgs, keep_full_tail=0 if eff_before > 0 else 1)
+                keys = [message_key(m) for m in msgs]
+                msgs = compact_messages(msgs, keep_full_tail=0 if eff_before > 0 else 1)
+                res["messages"] = [{**m, "key": k} for m, k in zip(msgs, keys)]
                 res["compact"] = True
             else:
                 res["messages"] = msgs
@@ -1500,8 +1517,12 @@ class HubService:
 
             if is_new_turn and has_md:
                 preview = cur_plain
+            elif is_new_turn and has_thinking_or_steps and now_ms - int(sess.get("updated_ms") or 0) < 20_000:
+                # The turn has only just ended: its text may still be on the way to the record.
+                status = STATUS_RUNNING
+                preview = ""
             elif is_new_turn and has_thinking_or_steps:
-                preview = "本轮已结束（模型仅输出思考/步骤，未返回正文）"
+                preview = "这一轮没有文字回复，点开看它做了什么"
             else:
                 preview = ""
 
@@ -1696,6 +1717,7 @@ def make_handler(service: HubService):
                     compact = qstr("compact").lower() in ("1", "true", "yes")
                     wait_s = max(0.0, min(12.0, float(qint("wait", 0))))
                     inm = (self.headers.get("If-None-Match") or "").strip()
+                    known = qstr("known")
 
                     res = service.read_session(
                         tool=tool,
@@ -1705,6 +1727,7 @@ def make_handler(service: HubService):
                         from_seq=from_seq,
                         before_seq=before_seq,
                         compact=compact,
+                        known=known,
                     )
                     if res.get("ok") and wait_s > 0 and inm and before_seq == 0:
                         try:
@@ -1727,6 +1750,7 @@ def make_handler(service: HubService):
                                 from_seq=from_seq,
                                 before_seq=before_seq,
                                 compact=compact,
+                                known=known,
                             )
                             if not res.get("ok"):
                                 break

@@ -772,7 +772,7 @@ def test_hub_watch_check_and_codex_image_header_cleanup():
         # Regression 3: Empty-body assistant reply after user turn reports explicit notice (never falls back to seq=2)
         fake.msgs.append({"seq": 4, "role": "assistant", "markdown": "", "thinking": "long reasoning"})
         r9 = check([dict(base_item, watch_id="w5", sent_at_ms=now_ms - 5000, baseline_seq=2, baseline_preview="已看过的新回复", saw_running=True)])[0]
-        assert r9["done"] is True and r9["kind"] == "done" and "未返回正文" in r9["preview"]
+        assert r9["done"] is True and r9["kind"] == "done" and "没有文字回复" in r9["preview"]
         assert "已看过的新回复" not in r9["preview"]
 
         # Regression 4: When baseline_seq already includes empty-body seq=4 (P0-1 fix), new send must NOT re-alert seq=4

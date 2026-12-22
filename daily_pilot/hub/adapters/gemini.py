@@ -12,8 +12,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import load_config
+from daily_pilot.config import atomic_write_text, home_dir, load_config
 from daily_pilot.hub import ax_bridge
+from daily_pilot.hub.html_md import html_to_markdown
 from daily_pilot.hub.models import (
     STATUS_IDLE,
     STATUS_RUNNING,
@@ -43,6 +44,30 @@ class GeminiAdapter:
         self._read_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
         self._list_sig: tuple[str, int] = ("", 0)
         self._read_sig: dict[str, tuple[str, int]] = {}
+        self._answers: dict[str, str] | None = None
+
+    def _full_answer(self, title: str, seq: int, shown: str, finished: bool) -> str:
+        """Code, tables and lists are only placeholders on screen. A finished answer is copied once and remembered."""
+        path = home_dir() / "cache" / "hub" / "gemini_answers.json"
+        if self._answers is None:
+            try:
+                self._answers = dict(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                self._answers = {}
+        key = hashlib.blake2s(f"{title}\0{seq}\0{shown}".encode("utf-8", "replace"), digest_size=10).hexdigest()
+        if key not in self._answers and finished:
+            res = ax_bridge.gemini_copy(title, seq)
+            text = html_to_markdown(str(res.get("html") or "")) or str(res.get("text") or "").strip()
+            if res.get("ok") and text:
+                self._answers[key] = text
+                while len(self._answers) > 200:
+                    self._answers.pop(next(iter(self._answers)))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(path, json.dumps(self._answers, ensure_ascii=False))
+        if key in self._answers:
+            return self._answers[key]
+        # Bullets are placeholders too; what is left of code and tables is an empty line.
+        return re.sub(r"\n{3,}", "\n\n", re.sub(r"(?m)^\ufffc(?=\S)", "- ", shown).replace("\ufffc", "")).strip()
 
     def _stable_ts(self, kind: str, payload: Any) -> int:
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -196,16 +221,21 @@ class GeminiAdapter:
             else:
                 status = STATUS_IDLE
 
+            title = _strip_gemini_win_title(str(data.get("windowTitle") or "Gemini"))
             messages = []
             for idx, m in enumerate(data.get("messages") or [], start=1):
                 role = str(m.get("role") or "assistant")
-                txt = str(m.get("markdown") or "").replace("\ufffc", "").strip()
+                seq = int(m.get("seq") or idx)
+                txt = str(m.get("markdown") or "")
+                if m.get("embedded"):
+                    txt = self._full_answer(title, seq, txt, bool(m.get("finished")))
+                txt = txt.replace("\ufffc", "").strip()
                 steps = m.get("steps") if isinstance(m.get("steps"), list) else None
-                if not txt and not steps:
+                thinking = str(m.get("thinking") or "")
+                if not txt and not steps and not thinking:
                     continue
-                messages.append(make_message(seq=idx, role=role, markdown=txt, steps=steps))
+                messages.append(make_message(seq=seq, role=role, markdown=txt, steps=steps, thinking=thinking))
 
-            title = _strip_gemini_win_title(str(data.get("windowTitle") or "Gemini"))
             model = str(data.get("currentModel") or "").replace("，选择模型", "").strip()
             cur_mode = str(data.get("currentMode") or "").strip().lower()
             stable_upd = self._stable_ts(
