@@ -60,7 +60,7 @@ def _local_ping(port: int) -> dict[str, Any] | None:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:  # the first one after a while asks every app
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -162,7 +162,7 @@ def install_service(port: int | None = None) -> dict[str, Any]:
 
 
 def _wait_started(port: int, method: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    deadline = time.time() + 6.0
+    deadline = time.time() + 20.0
     while time.time() < deadline:
         if _port_open(port) and _local_ping(port):
             out = {"ok": True, "running": True, "port": port, "method": method}

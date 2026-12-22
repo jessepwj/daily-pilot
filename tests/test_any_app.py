@@ -1,0 +1,276 @@
+"""Remote control of an app nobody wrote an adapter for: right conversation, nothing lost, nothing sent twice."""
+
+from __future__ import annotations
+
+import pytest
+
+from daily_pilot.hub import apps, uimap
+from daily_pilot.hub.adapters import any_app
+from daily_pilot.hub.adapters.any_app import AnyAppAdapter, _same_chat, merge_history
+from daily_pilot.hub.uimap import Message
+from fake_app import IMAGE, FakeApp
+
+
+def use(monkeypatch, tmp_path, app: FakeApp) -> AnyAppAdapter:
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(any_app, "home_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(apps, "home_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(any_app, "ui_bridge", app)
+    monkeypatch.setattr(any_app, "time", app)
+    return AnyAppAdapter(apps.App("chatter", app.name, app.bundle))
+
+
+@pytest.fixture
+def start(monkeypatch, tmp_path):
+    def go(**how) -> tuple[FakeApp, AnyAppAdapter]:
+        app = FakeApp(**how)
+        return app, use(monkeypatch, tmp_path, app)
+
+    return go
+
+
+def ids(ad: AnyAppAdapter) -> dict[str, str]:
+    return {r["title"]: r["id"] for r in ad.list_sessions()}
+
+
+def said(ad: AnyAppAdapter, sid: str) -> list[tuple[str, str]]:
+    return [(m["role"], m["markdown"]) for m in ad.read_session(sid)["messages"]]
+
+
+# ---- looking
+
+def test_lists_reads_and_names_nothing_wrong(start):
+    app, ad = start()
+    rows = ad.list_sessions()
+    assert [(r["title"], r["is_active"]) for r in rows] == [("写一个排序函数", True), ("周报怎么写", False), ("旅行计划", False)]
+    got = ad.read_session(rows[0]["id"])
+    assert got["ok"] and got["status"] == "idle" and not got["problems"]
+    assert [(m["role"], m["markdown"]) for m in got["messages"]] == app.chats[0]["said"]
+    assert app.did == []
+
+
+def test_background_checks_never_switch_what_the_computer_shows(start):
+    app, ad = start()
+    assert ad.read_shown(ids(ad)["旅行计划"])["code"] == "not_displayed"
+    assert app.did == [] and app.open is app.chats[0]
+
+
+# ---- the right conversation
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_sends_into_the_conversation_that_was_asked_for(start, marks):
+    app, ad = start(marks=marks)
+    sid = ids(ad)["旅行计划"]
+    res = ad.send_message(sid, "再加一天", client_id="c1")
+    assert res["ok"], res
+    assert app.sent == [("旅行计划", "再加一天", 0)]
+    assert ad.was_delivered(sid, "再加一天", "c1", 0)
+    assert ad.is_busy(sid)
+    did = len(app.did)
+    assert ad.stop_session(sid)["ok"]
+    assert not app.running
+    assert app.did[did:] == [("press", "stop")]  # it knew where it was, nothing in the list was pressed again
+
+
+def test_two_conversations_with_the_same_answer_are_told_apart(start):
+    app, ad = start(marks=False)
+    for c in app.chats:
+        c["said"][-1] = ("assistant", "收到，这是一条自动回复")
+    res = ad.send_message(ids(ad)["周报怎么写"], "短一点")
+    assert res["ok"], res
+    assert app.sent == [("周报怎么写", "短一点", 0)]
+
+
+def test_nothing_is_sent_when_the_list_does_not_react(start):
+    app, ad = start(marks=False, deaf={"chat": 99})
+    res = ad.send_message(ids(ad)["旅行计划"], "不该发出")
+    assert res["code"] == "not_displayed"
+    assert app.sent == [] and app.box == ""
+
+
+def test_an_answer_that_goes_on_is_no_proof_of_having_switched(start):
+    app, ad = start(marks=False, deaf={"chat": 99})
+    app.open["said"].append(("user", "解释一下"))
+    app.running = True
+    for k in range(60):
+        app.after(0.3 * k, lambda k=k: app.answer(f"第{k}句。", more=True))
+    res = ad.send_message(ids(ad)["旅行计划"], "不该发出")
+    assert res["code"] == "not_displayed" and app.sent == []
+
+
+def test_a_conversation_named_after_its_first_answer_stays_the_same_one(start):
+    app, ad = start()
+    res = ad.create_session("帮我写一份年终总结的提纲")
+    assert res["ok"], res
+    sid = res["session_id"]
+    assert ("user", "帮我写一份年终总结的提纲") in said(ad, sid)
+    app.names_after_answer = "年终总结提纲"
+    app.answer("第一部分写成绩")
+    app.sleep(5)
+    assert said(ad, sid) == [("user", "帮我写一份年终总结的提纲"), ("assistant", "第一部分写成绩")]
+    assert ad.read_session(sid)["session"]["title"] == "年终总结提纲"
+    assert app.open["title"] == "年终总结提纲" and len(app.chats) == 4
+    assert ad.send_message(sid, "再细一点")["ok"]
+    assert app.sent[-1][:2] == ("年终总结提纲", "再细一点")
+
+
+def test_conversations_with_one_name_are_not_mixed_up(start):
+    app, ad = start()
+    app.chats[1]["title"] = app.chats[2]["title"] = "新对话"
+    rows = ad.list_sessions()
+    second = rows[2]["id"]
+    assert rows[1]["id"] != second
+    assert ("user", "去杭州两天") in said(ad, second)
+    app.chats.insert(1, {"title": "新对话", "said": [("user", "完全不相干的一件别的事情"), ("assistant", "嗯")]})  # now everything stands one lower
+    app.open = app.chats[0]
+    res = ad.send_message(second, "发错就糟了", title="新对话")
+    assert res["code"] == "wrong_conversation" and app.sent == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "same"),
+    [
+        ("u:你好 a:好的", "u:你好 a:好的，马上", True),
+        ("u:你好 a:思考中", "u:你好 a:这里有三点", None),  # so little said: could be either
+        ("u:请帮我把这份周报改得更清楚 a:思考中", "u:请帮我把这份周报改得更清楚 a:这里有三点", True),
+        ("u:甲甲甲 a:好的 u:乙乙乙 a:好的", "u:丙丙丙 a:好的 u:丁丁丁 a:好的", False),
+        ("u:甲甲甲 a:一 u:乙乙乙 a:二", "u:乙乙乙 a:二 u:再来 a:三", True),
+        ("", "u:你好", False),
+        ("u:你好", "", None),
+        ("u:你好 a:你好呀", "a:你好呀，有什么", None),
+    ],
+)
+def test_same_conversation_or_not(old, new, same):
+    def chat(s):
+        return [({"u": "user", "a": "assistant"}[p[0]], p[2:]) for p in s.split()]
+
+    assert _same_chat(chat(old), chat(new)) is same
+
+
+# ---- what somebody else left in the text box
+
+def test_a_draft_steps_aside_and_comes_back(start):
+    app, ad = start()
+    app.box = "写了一半"
+    res = ad.send_message(ids(ad)["写一个排序函数"], "插一句")
+    assert res["ok"] and not res.get("warning")
+    assert app.sent == [("写一个排序函数", "插一句", 0)] and app.box == "写了一半"
+
+
+def test_somebody_writing_right_now_is_left_alone(start):
+    app, ad = start(front="com.example.chatter")
+    app.front, app.idle, app.box = app.bundle, 5.0, "正在打的字"
+    assert ad.send_message(ids(ad)["写一个排序函数"], "不该发出")["code"] == "draft_protected"
+    assert app.box == "正在打的字" and app.sent == []
+
+
+def test_a_file_in_the_box_is_not_sent_along(start):
+    app, ad = start()
+    app.files = ["a.png"]
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "不该发出")["code"] == "draft_files"
+    assert app.files == ["a.png"] and app.sent == []
+
+
+def test_the_hint_of_an_empty_box_is_no_draft(start):
+    app, ad = start(hint_as_value=True)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "第一条")["ok"]
+    assert app.sent == [("写一个排序函数", "第一条", 0)] and app.box == ""
+    app.answer()
+    app.front, app.idle = app.bundle, 5.0  # with a draft this would be held back
+    assert ad.send_message(sid, "第二条")["ok"]
+
+
+# ---- buttons that say little
+
+def test_nameless_buttons_are_found_and_the_stop_button_is_learned(start):
+    app, ad = start(names=False)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "你好")["ok"]
+    assert app.sent == [("写一个排序函数", "你好", 0)]
+    assert ad.driver.learned.get("stop")["empty"]
+    assert ad.is_busy(sid)
+    assert ad.stop_session(sid)["ok"] and not app.running
+    app.sleep(6)
+    assert not ad.is_busy(sid)
+
+
+def test_a_box_that_could_be_anything_is_not_typed_into(start):
+    app, ad = start(names=False, attach=False, hint="")
+    assert ad.send_message(ids(ad)["写一个排序函数"], "不该发出")["code"] == "unsure_composer"
+    assert app.box == "" and app.sent == []
+
+
+def test_a_send_button_that_ignores_a_press_is_followed_by_return_and_remembered(start):
+    app, ad = start(presses_send=False)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "一")["how"] == "return"
+    app.answer()
+    did = len(app.did)
+    assert ad.send_message(sid, "二")["how"] == "return"
+    assert ("press", "send") not in app.did[did:]
+    assert [t for _, t, _ in app.sent] == ["一", "二"]
+
+
+def test_nothing_works_so_nothing_is_left_behind(start):
+    app, ad = start(presses_send=False, return_sends=False, deaf={"send": 99})
+    res = ad.send_message(ids(ad)["写一个排序函数"], "不该发出")
+    assert res["code"] == "submit_failed" and app.box == "" and app.sent == []
+    assert any(p["part"] == "send" for p in ad.detect()["problems"])
+
+
+def test_a_press_that_got_lost_is_repeated(start):
+    app, ad = start(deaf={"stop": 1})
+    sid = ids(ad)["写一个排序函数"]
+    ad.send_message(sid, "你好")
+    assert ad.stop_session(sid)["ok"] and not app.running
+    assert [d for d in app.did if d[1] == "stop"] == [("press", "stop")] * 2
+    assert ad.stop_session(sid)["code"] == "not_generating"
+
+
+def test_pictures_go_with_the_text(start):
+    app, ad = start()
+    assert ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])["ok"]
+    assert app.sent == [("写一个排序函数", "看图", 1)]
+    assert IMAGE not in [n.label for n in ad.driver.look().attached]
+
+
+# ---- closed, and what was read before
+
+def test_a_closed_app_still_shows_what_was_read(start):
+    app, ad = start()
+    sid = ids(ad)["写一个排序函数"]
+    before = said(ad, sid)
+    app.running_app = False
+    app.sleep(5)
+    got = ad.read_session(sid)
+    assert got["ok"] and "没有打开" in got["note"]
+    assert [(m["role"], m["markdown"]) for m in got["messages"]] == before
+    assert ad.send_message(sid, "x")["code"] == "app_not_running"
+
+
+def test_history_keeps_its_numbers_when_the_window_drops_the_beginning():
+    old = [Message("user" if i % 2 == 0 else "assistant", f"第{i}条说的话") for i in range(8)]
+    new = [*old[5:], Message("user", "新的一条")]
+    assert merge_history(old, new) == [*old, new[-1]]
+    grown = [*old[:-1], Message("assistant", old[-1].markdown + "，还有")]
+    assert len(merge_history(old, grown)) == 8
+    other = [Message("user", "完全不同"), Message("assistant", "的对话")]
+    assert merge_history(old, other) == other
+
+
+def test_a_correction_for_one_app_is_used_at_once(start, tmp_path):
+    app, ad = start(names=False, attach=False, hint="")
+    assert ad.driver.look().send is None
+    apps.save_profile("chatter", {"pick": {"send": {"kind": "button", "under": "bottom"}, "composer": {"kind": "input", "under": "bottom"}}})
+    m = ad.driver.look()
+    assert m.how["send"] == m.how["composer"] == "profile" and m.send.x == 1100
+    assert ad.send_message(ids(ad)["写一个排序函数"], "现在可以")["ok"]
+    apps.save_profile("chatter", {"pick": {"send": None}})
+    assert "send" not in apps.load_profile("chatter")["pick"]
+
+
+def test_words_with_a_shortcut_are_still_the_word():
+    w = uimap.Words()
+    assert w("new", "新建对话 (⌘N)") == 2 and w("stop", "停止生成 (Esc)") >= 1 and w("send", "发送报价单给客户张三，请他确认") == 0

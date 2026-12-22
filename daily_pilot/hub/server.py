@@ -34,6 +34,7 @@ from typing import Any
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
 from daily_pilot.hub import apps, ax_bridge, focus, images
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
+from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
@@ -570,6 +571,19 @@ class HubService:
         apps.choose(bundle, action == "show")
         self._agents_at = -1e9
         return self.agents(others=True)
+
+    def fix_agent(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Let one of the AI apps here put right how another one is recognised (docs/ANY_AGENT.md)."""
+        from daily_pilot.hub import agent_tool
+
+        ad, via = self._adapter(str(body.get("tool") or "")), str(body.get("via") or "")
+        if not _generic(ad) or via not in ("claude", "codex", "antigravity") or via not in self.adapters:
+            return {"ok": False, "code": "bad_action", "error": "要写清修哪个软件、让谁来修"}
+        try:
+            problems = ad.problems(ad.driver.look(10.0))
+        except Trouble as t:
+            problems = [{"why": t.text}]
+        return self.create_session({"tool": via, "text": agent_tool.request_for(ad.app, problems), "client_msg_id": body.get("client_msg_id")})
 
     def _by_window(self, tool: str, code: str) -> Any:
         """One of the four through its window, by the rules that work for any app: when its own way did not find its way
@@ -2105,6 +2119,7 @@ def make_handler(service: HubService):
                 "/hub/stop": service.stop_session,
                 "/hub/queue/action": service.queue_action,
                 "/hub/agents": service.choose_agent,
+                "/hub/agents/fix": service.fix_agent,
                 "/hub/desktop/action": service.desktop_action,
                 "/hub/watch_check": (lambda b: service.watch_wait(b, wait_s, self.client_address[0])) if wait_s else service.watch_check,
                 "/hub/rotate_token": lambda _body: service.rotate_token(),

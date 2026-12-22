@@ -59,12 +59,19 @@ final class AiReplyBanner {
 
     private AiReplyBanner() { }
 
-    static String toolLabel(String tool) {
+    /** The four by heart; what the others are called is told by the page when it starts waiting for one of them. */
+    static String toolLabel(Context ctx, String tool) {
         if ("claude".equals(tool)) return "Claude";
         if ("antigravity".equals(tool)) return "Antigravity";
         if ("codex".equals(tool)) return "Codex";
         if ("gemini".equals(tool)) return "Gemini";
-        return "电脑 AI";
+        return ctx.getSharedPreferences("ai_names", Context.MODE_PRIVATE).getString(tool, "电脑 AI");
+    }
+
+    static void nameTool(Context ctx, String tool, String label) {
+        String t = tool == null ? "" : tool.trim().toLowerCase(), l = label == null ? "" : label.trim();
+        if (t.isEmpty() || l.isEmpty() || l.equals(toolLabel(ctx, t))) return;
+        ctx.getSharedPreferences("ai_names", Context.MODE_PRIVATE).edit().putString(t, l.length() > 24 ? l.substring(0, 24) : l).apply();
     }
 
     static int toolColor(String tool) {
@@ -75,12 +82,13 @@ final class AiReplyBanner {
         return 0xFF2563EB;
     }
 
-    private static String toolGlyph(String tool) {
+    private static String toolGlyph(Context ctx, String tool) {
         if ("claude".equals(tool)) return "C";
         if ("antigravity".equals(tool)) return "反";
         if ("codex".equals(tool)) return "X";
         if ("gemini".equals(tool)) return "✦";
-        return "AI";
+        String l = toolLabel(ctx, tool);
+        return "电脑 AI".equals(l) ? "AI" : l.substring(0, l.offsetByCodePoints(0, 1)).toUpperCase();
     }
 
     private static int dp(Context ctx, float v) {
@@ -149,7 +157,7 @@ final class AiReplyBanner {
 
         // Brand badge
         TextView badge = new TextView(ctx);
-        badge.setText(toolGlyph(p.tool));
+        badge.setText(toolGlyph(ctx, p.tool));
         badge.setTextColor(Color.WHITE);
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -173,7 +181,7 @@ final class AiReplyBanner {
         head.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView titleTv = new TextView(ctx);
-        String header = toolLabel(p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
+        String header = toolLabel(ctx, p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
         titleTv.setText(header);
         titleTv.setTextColor(ink);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);

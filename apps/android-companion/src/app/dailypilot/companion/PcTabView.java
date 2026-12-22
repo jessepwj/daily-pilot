@@ -515,6 +515,7 @@ final class PcTabView {
         @JavascriptInterface public void watchSession(final String json) {
             try {
                 JSONObject o = new JSONObject(json);
+                AiReplyBanner.nameTool(act.getApplicationContext(), o.optString("tool", ""), o.optString("tool_label", ""));
                 AiReplyWatch.track(
                         act.getApplicationContext(),
                         o.optString("host_id", ""),

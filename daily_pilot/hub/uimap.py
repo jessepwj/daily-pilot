@@ -219,6 +219,7 @@ class UIMap:
     model: Node | None = None
     transcript: Node | None = None
     rows: list[Row] = field(default_factory=list)
+    listed: list[Node] = field(default_factory=list)  # every entry of the list, also the second ones of the same conversation
     messages: list[Message] = field(default_factory=list)
     approvals: list[Node] = field(default_factory=list)
     dialog: str = ""  # what a window in front of the conversation says; its buttons are in approvals
@@ -226,7 +227,7 @@ class UIMap:
     attached: list[Node] = field(default_factory=list)  # those that take a picture or file out of the text box again
     scrolled_up: bool = False  # the end of the conversation is out of sight
     working: bool = False  # the last line says it is still at it ("Thinking…"); a stop button is the better sign
-    how: dict[str, str] = field(default_factory=dict)  # part -> profile | word | class | shape
+    how: dict[str, str] = field(default_factory=dict)  # part -> profile | word | class | near | shape
     problems: list[dict[str, str]] = field(default_factory=list)
 
     @property
@@ -267,6 +268,8 @@ def parse(tree: dict[str, Any]) -> Node | None:
         return None
     if windows:
         for n in nodes:
+            if n.kind == "group" and not n.kids and n.name and not n.name.strip("\r\n"):
+                n.kind, n.value = "text", "\n"  # older Chromium: a line break is a control of its own
             # A heading, or a labelled wrapper, answers as text with the real text inside.
             if n.kind == "text" and n.kids:
                 n.kind = "heading" if re.search(r"heading|标题", n.sub, re.I) else "group"
@@ -503,8 +506,22 @@ def _starts_new(label: str, words: Words) -> bool:
     return words("new", label) == 2 or bool(words("new", label) and re.match(r"新.?[聊对会话]|new (?:chat|conv|sess|thread)", norm(label)))
 
 
+def _new_ones(root: Node, words: Words) -> list[Node]:
+    """Everything called "New chat": the button, but also each conversation that has no other name yet."""
+    out: list[Node] = []
+    for n in root.below(*_PRESSABLE):
+        if words("new", n.label) == 2 and not any(n.within(k) for k in out):
+            out.append(n)
+    return out
+
+
 def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[Node]:
     edge = composer.x if composer is not None else root.x + W * 0.4
+    new = _new_ones(root, words)
+
+    def elsewhere(ns: list[Node]) -> list[Node]:
+        return [k for k in new if not any(k.within(n) or n.within(k) for n in ns)]
+
     good: list[tuple[float, list[Node]]] = []
     spare: list[list[Node]] = []
     for plain in (False, True):
@@ -512,7 +529,8 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
             labels = [n.label for n in ns]
             if len(ns) == 1 and words("login", labels[0]):
                 continue  # "sign in to see your history" where the history would be
-            nav = sum(1 for t in labels if words("nav", t) == 2 or _starts_new(t, words)) / len(ns)
+            starts = any(_starts_new(t, words) for t in labels) and not elsewhere(ns)
+            nav = (sum(1 for t in labels if words("nav", t) == 2) + starts) / len(ns)
             s = 3.0 * sum(1 for n in ns if _row_actions(n, words)) / len(ns) - (4.0 * nav if nav >= 0.3 else 0.0)
             s += 2.0 if _ROW_MARK.search(f"{cls} {ident}") else 0.0
             s += 2.0 if any(_AGE.match(norm(t.text)) for n in ns for t in n.below("text")) else 0.0
@@ -531,7 +549,9 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
         if spare:
             good.append((1.0, max(spare, key=len)))
             break
-    rows = [n for s, ns in good for n in ns if words("nav", n.label) != 2 and words("new", n.label) != 2 and not (n.flags & EXPANDED and _is_folder(n))]
+    rows = [n for s, ns in good for n in ns if words("nav", n.label) != 2 and not (n.flags & EXPANDED and _is_folder(n))]
+    button = next(iter(elsewhere(rows) or new), None)
+    rows = [n for n in rows if words("new", n.label) != 2 or not (button is None or n.within(button) or button.within(n))]
     return sorted(rows, key=lambda n: n.order)
 
 
@@ -980,7 +1000,9 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
         text = b.text
         if b.kind == "text":
             if after_tools is not None and len(text) <= 40 and "\n" not in text:
-                foot = after_tools.parent
+                foot = after_tools.parent  # the row of buttons; on a flat page it holds the messages as well
+                if foot is None or foot is top or (last_text is not None and last_text.within(foot)):
+                    foot = None
                 if _beside(after_tools, n) or (foot is not None and foot.weight <= 80 and any(p is foot for p in list(n.up())[:3])):
                     after_tools = n
                     continue  # time, cost and model name printed beside the buttons
@@ -1144,12 +1166,14 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         row_nodes = _find_rows(root, words, m.composer, W)
         if row_nodes:
             m.how["conversations"] = "shape"
+    m.listed = row_nodes
 
     m.new = chosen("new")
     if m.new is None:
         there = [n for n in root.below("button", "link", "tab", "menubutton", "menuitem") if words("new", n.label) and not words("nav", n.label)]
         # "New chat history…" will do as well, "New Bot" will not.
-        left = [n for n in there if words("new", n.label) == 2] or [n for n in there if n not in row_nodes and _starts_new(n.label, words)]
+        there = [n for n in there if not any(n.within(r) for r in row_nodes)]
+        left = [n for n in there if words("new", n.label) == 2] or [n for n in there if _starts_new(n.label, words)]
         if not left:
             left = [n for n in root.below("group", "text") if words("new", n.label) == 2 and 0 < n.weight <= 24 and n.x < (m.composer.x if m.composer is not None else W)][:1]
         if left:
@@ -1168,6 +1192,8 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         if model is not None:
             m.how["model"] = "word"
     m.model = model
+    if m.how.get("composer") == "shape" and (m.send or m.stop or m.model or any(words(k, n.label) for n in near for k in ("attach", "voice"))):
+        m.how["composer"] = "near"  # nameless, but it sits with the buttons of a chat
 
     heads: list[tuple[bool, str]] = []
     if m.composer is not None:

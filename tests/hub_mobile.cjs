@@ -12,7 +12,7 @@ const get = id => fields[id] ||= {
   setAttribute(){}, querySelectorAll(){return [];}, addEventListener(){}, focus(){}
 };
 const context = {
-  document: {visibilityState:'visible', getElementById:get, addEventListener(){}, querySelectorAll(){return [];}},
+  document: {visibilityState:'visible', getElementById:get, addEventListener(){}, querySelector(){return null;}, querySelectorAll(){return [];}},
   window: {addEventListener(){}, localStorage: {getItem:k=>store.get(k), setItem:(k,v)=>store.set(k,v)},
     DP_PC: {hubRequest:(id,host,verb,path,body)=>requests.push({id,host,verb,path,body}), hubCancel:id=>cancelled.push(id),
       hubUpload:(id,host,localId)=>uploads.push({id,localId}), clearPicked:id=>dropped.push(id)}},
@@ -29,6 +29,7 @@ vm.runInNewContext(source.slice(0,cut) + `
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
     writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList, rowsOf, workFacts,
     saveUnsent, loadUnsent, dispatchOptimisticSend, retryOptimisticMsg, dropPictures, putBackPictures, fetchPic, restoreDraft, onSendOrStop,
+    takeAgents, hydrateAgents, toolNames, labelOf, iconOf, moveSession, names: () => agents.map(a => a.tool), goTo(t) {activeTool = t;},
     forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
@@ -144,9 +145,39 @@ function folding() {
     [['w1','','做了 2 步'], ['m1'], ['m2'], ['m3','已停止'], ['m4'], ['oo1']]);
   assert.deepEqual(see('idle', m('user','（上下文已压缩延续）',0,{tag:'系统'})), [['w1','','前面的内容太长，已自动压缩']]);
 }
+function whateverIsOpen() {
+  const four = ['claude','antigravity','codex','gemini'];
+  app.hydrateAgents();
+  assert.deepEqual(plain(app.names()), four); // nothing heard from the computer yet, or an older one: as it always was
+  app.takeAgents(undefined); assert.deepEqual(plain(app.names()), four);
+  app.takeAgents([{tool:'grok-bot', label:'Grok <b>Bot</b>', generic:true, bundle:'x'}, {tool:'gemini', label:'Gemini'}, {tool:'claude', label:'Claude'}]);
+  assert.deepEqual(plain(app.names()), ['claude','gemini','grok-bot']); // the known ones keep their places
+  assert.equal(app.labelOf('grok-bot'), 'Grok <b>Bot</b>');
+  assert.match(app.iconOf('grok-bot'), /class="lt-ic"[^>]*>G</);
+  const bar = get('appTabs').innerHTML;
+  assert.match(bar, /data-ai="grok-bot"/); assert.doesNotMatch(bar, /<b>Bot/);
+  assert.deepEqual(plain(app.view().sessionsByTool['grok-bot']), []);
+  // closed on the computer while the phone is still looking at it: the tab stays until one goes elsewhere
+  app.goTo('grok-bot'); app.takeAgents([{tool:'claude', label:'Claude'}]);
+  assert.deepEqual(plain(app.toolNames()), ['claude','grok-bot']);
+  app.goTo('claude'); assert.deepEqual(plain(app.toolNames()), ['claude']);
+  assert.deepEqual(Object.keys(JSON.parse(store.get('dp_ai_agents_v1'))), ['local']); // remembered per computer
+  // a new conversation gets its name after the first answer: draft, unsent message and place go along
+  const v = app.view();
+  v.draftsByKey['grok-bot:新对话'] = '写了一半';
+  v.detailCache['grok-bot:新对话'] = {tool:'grok-bot', id:'新对话'};
+  app.getOptList('grok-bot','新对话').push({_optId:'o9', markdown:'在路上'});
+  app.moveSession('grok-bot','新对话','周报提纲');
+  assert.deepEqual([v.draftsByKey['grok-bot:周报提纲'], v.draftsByKey['grok-bot:新对话']], ['写了一半', undefined]);
+  assert.equal(app.getOptList('grok-bot','周报提纲')[0].markdown, '在路上');
+  assert.ok(v.detailCache['grok-bot:周报提纲']);
+  app.forget(); delete v.draftsByKey['grok-bot:周报提纲']; app.clear();
+  store.delete('dp_ai_agents_v1'); app.takeAgents(four.map(t => ({tool:t, label:app.labelOf(t)})));
+}
 async function main() {
   receiving();
   folding();
+  whateverIsOpen();
   const first = app.refreshCurrent(true);
   const id1 = requests.at(-1).id;
   const second = app.refreshCurrent(true);

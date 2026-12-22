@@ -27,6 +27,36 @@ def _item(name: str, level: str, summary: str, fix: str = "", extra: dict[str, A
     return d
 
 
+def _remote_control() -> dict[str, Any]:
+    """The phone's "computer" page: is the service up, and which AI apps does it get on with?"""
+    from daily_pilot.hub import agent_tool, apps
+    from daily_pilot.hub.adapters import AnyAppAdapter
+    from daily_pilot.hub.daemon import _local_ping, hub_status
+
+    st = hub_status()
+    if not st["token_configured"] and not st["listening"]:
+        return _item("remote_control", "green", "没开「在手机上用电脑里的 AI」（想要时运行 `daily-pilot pc hub start`）")
+    if not st["listening"]:
+        return _item("remote_control", "red", "手机连不上电脑里的 AI：AI Hub 没在运行", fix="运行 `daily-pilot pc hub start`；起不来看日志 " + st["log_file"])
+    own = [t for t in (_local_ping(st["port"]) or {}).get("tools", []) if t.get("running") and not t.get("generic")]
+    good = [apps.LABELS.get(t["tool"], t["tool"]) for t in own if t.get("can_send")]
+    bad = [f"{apps.LABELS.get(t['tool'], t['tool'])}：{t.get('error') or '发不了消息'}" for t in own if not t.get("can_send")]
+    odd: list[str] = []
+    for a in apps.find_apps():
+        d = AnyAppAdapter(a).detect()
+        why = [str(d["error"])] if d.get("error") else [p["why"] for p in d.get("problems") or []]
+        if why:
+            odd.append(a.slug)
+            bad.append(f"{a.name}：{'；'.join(why)}")
+        else:
+            good.append(a.name)
+    told = "手机上能遥控：" + ("、".join(good) or "没有开着的 AI 软件")
+    if not bad:
+        return _item("remote_control", "green", told)
+    fix = f"让电脑上的 AI 照 {agent_tool.GUIDE} 修，从 `daily-pilot pc hub check {odd[0]}` 开始。" if odd else "软件里没登录或弹着窗口的先处理；提示缺权限的，在系统设置里打开「辅助功能」。"
+    return _item("remote_control", "yellow", f"{told}。有问题的：{'；'.join(bad)}", fix=fix)
+
+
 def run_doctor() -> dict[str, Any]:
     cfg = load_config()
     sec = load_secrets()
@@ -270,6 +300,12 @@ def run_doctor() -> dict[str, Any]:
             checks.append(_item("tier", "green", "简单档：" + ta["advice"], extra={"full_ready": ta["full_ready"]}))
     except Exception as exc:
         checks.append(_item("tier", "yellow", f"档位没查成：{type(exc).__name__}: {exc}"))
+
+    # 9. AI apps of this computer on the phone
+    try:
+        checks.append(_remote_control())
+    except Exception as exc:
+        checks.append(_item("remote_control", "yellow", f"电脑遥控没查成：{type(exc).__name__}: {exc}"))
 
     notice = get_update_notice(allow_bg_refresh=True)
     if notice and notice.get("auto_updated"):

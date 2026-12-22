@@ -245,6 +245,11 @@ def load_config(*, strict: bool = False) -> dict[str, Any]:
     return cfg
 
 
+def config_to_edit() -> dict[str, Any]:
+    """The settings, to be changed and saved. One that cannot be read is an error here: saving would wipe it."""
+    return load_config(strict=config_path().exists())
+
+
 def atomic_write_text(path: Path, body: str) -> None:
     """Keep the previous file until the complete private replacement is on disk."""
     p = path.resolve()

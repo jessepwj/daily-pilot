@@ -357,6 +357,34 @@ static class Program
         return s is int ? (int)s : 0;
     }
 
+    static List<object> MsaaWalk(MsaaNode root, int max, Stopwatch sw, out bool truncated, out int lost)
+    {
+        var rows = new List<object>();
+        var level = new List<object[]> { new object[] { root, -1, 0 } };
+        int gone = 0;
+        truncated = false;
+        while (level.Count > 0)
+        {
+            if (rows.Count + level.Count > max || sw.ElapsedMilliseconds > 9000) { truncated = true; break; }
+            var told = new object[level.Count][];
+            var kids = new List<MsaaNode>[level.Count];
+            var at = level;
+            Parallel.For(0, at.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, delegate(int j)
+            {
+                var n = (MsaaNode)at[j][0];
+                if (Try(() => n.acc.get_accRole(n.child), (object)null) == null) Interlocked.Increment(ref gone);
+                told[j] = MsaaRow(n, (int)at[j][1], (int)at[j][2], out kids[j]);
+            });
+            int first = rows.Count;
+            rows.AddRange(told);
+            level = new List<object[]>();
+            for (int j = 0; j < kids.Length; j++)
+                for (int i = 0; i < kids[j].Count; i++) level.Add(new object[] { kids[j][i], first + j, i });
+        }
+        lost = gone;
+        return rows;
+    }
+
     static object[] MsaaRow(MsaaNode n, int parent, int nth, out List<MsaaNode> kids)
     {
         string kind = MsaaKind(n), name = Try(() => n.acc.get_accName(n.child), "") ?? "";
@@ -380,22 +408,14 @@ static class Program
         {
             var root = MsaaRoot(page);
             if (root == null) return;
-            var level = new List<object[]> { new object[] { root, -1, 0 } };
-            while (level.Count > 0)
+            // A page that is being redrawn takes controls away while they are asked: look again, keep the best of three.
+            int least = int.MaxValue;
+            for (int go = 0; go < 3 && least > 0 && (go == 0 || sw.ElapsedMilliseconds < 1500); go++)
             {
-                if (rows.Count + level.Count > max || sw.ElapsedMilliseconds > 9000) { truncated = true; return; }
-                var told = new object[level.Count][];
-                var kids = new List<MsaaNode>[level.Count];
-                Parallel.For(0, level.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, delegate(int j)
-                {
-                    told[j] = MsaaRow((MsaaNode)level[j][0], (int)level[j][1], (int)level[j][2], out kids[j]);
-                });
-                int first = rows.Count;
-                rows.AddRange(told);
-                var next = new List<object[]>();
-                for (int j = 0; j < kids.Length; j++)
-                    for (int i = 0; i < kids[j].Count; i++) next.Add(new object[] { kids[j][i], first + j, i });
-                level = next;
+                bool cut;
+                int lost;
+                var got = MsaaWalk(root, max, sw, out cut, out lost);
+                if (lost < least) { least = lost; rows = got; truncated = cut; }
             }
         });
         work.SetApartmentState(ApartmentState.MTA);

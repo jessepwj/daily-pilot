@@ -114,7 +114,7 @@ final class AiReplyNotifier {
     static boolean notifyReply(Context ctx, String tool, String sessionId, String title, String preview, String kind) {
         Context app = ctx.getApplicationContext();
         AiReplyBanner.Payload p = new AiReplyBanner.Payload(tool, sessionId, title, preview, kind);
-        String nTitle = AiReplyBanner.toolLabel(p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
+        String nTitle = AiReplyBanner.toolLabel(app, p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
         String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : ("error".equals(p.kind) ? "[出错] " : "");
         String nBody = nPrefix + (p.preview.isEmpty() ? "会话已结束，点击查看回复" : p.preview);
         int nid = notifIdFor(p.tool, p.sessionId);

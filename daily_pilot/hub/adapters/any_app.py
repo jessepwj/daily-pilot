@@ -97,13 +97,30 @@ def _said(messages: list[Message]) -> list[tuple[str, str]]:
     return [(x.role, squash(x.markdown)[:200]) for x in messages if x.markdown]
 
 
-def _goes_on(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> bool:
-    """Whether these are the messages of the same conversation, read a little later: its end is still there, perhaps
-    longer, perhaps with more behind it. What is far up may be gone."""
-    if not old or not new or (old[0] == new[0] and len(new) < len(old) - 1):
+def _same_chat(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> bool | None:
+    """Are these the messages of one conversation, read at two moments? None: cannot tell, so act on neither.
+
+    In between, an answer may have grown or been drawn anew, more may have followed, and what is far up may be gone. What
+    the user said stays as it was, so that is what counts; answers only help where the user said too little to go by, for
+    two conversations may well start with "hi" or end with the same answer."""
+    if not old:
         return False
-    ends = [old[-1], next((x for x in reversed(old) if x[0] == "user"), old[-1])]
-    return any(role == r and t.startswith(text) for role, text in ends for r, t in new)
+    if not new:
+        return None
+    a, b = ([t for role, t in x if role == "user"] for x in (old, new))
+    alone = not a or not b  # an app that does not show who said what
+    if alone:
+        a, b = [t for _, t in old], [t for _, t in new]
+    unsure = False
+    for d in range(len(a) - 1, -len(b), -1):  # b[j] is a[j + d]
+        both = [(a[j + d], b[j]) for j in range(max(0, -d), min(len(b), len(a) - d))]
+        if not all(x == y or (alone and i == len(both) - 1 and y.startswith(x)) for i, (x, y) in enumerate(both)):
+            continue
+        same_end = not alone and any(role == old[-1][0] and t.startswith(old[-1][1]) for role, t in new)
+        if len(b) >= len(a) - d and (same_end or sum(len(x) for x, _ in both) >= 12):
+            return True
+        unsure = True
+    return None if unsure else False
 
 
 class Driver:
@@ -203,7 +220,7 @@ class Driver:
 
     def _known_stop(self, m: UIMap) -> uimap.Node | None:
         want = self.learned.get("stop") or {}
-        if "role" not in want:
+        if "role" not in want or (want.get("empty") and (m.composer is None or squash(m.composer.value))):
             return None
         for b in m.near:
             got = self._looks(m, b)
@@ -216,7 +233,8 @@ class Driver:
         learned wrongly, or before an update, is forgotten when it fails to show up twice."""
         if self._stop_seen:
             return
-        idle = {(b.role, b.cls, b.label) for b in before.near}
+        asleep = {(b.role, b.cls, b.label): bool(b.flags & uimap.DISABLED) for b in before.near}
+        awake = 0
         deadline = time.monotonic() + 1.2
         while time.monotonic() < deadline:
             m = self.look(messages=False)
@@ -224,11 +242,21 @@ class Driver:
                 self._stop_seen = True
                 return
             for b in m.near:
-                here = send is None or (abs(b.x - send.x) < 44 and abs(b.y - send.y) < 60)
-                if here and (b.role, b.cls, b.label) not in idle and not b.flags & uimap.DISABLED and (send is None or (b.cls, b.label) != (send.cls, send.label)):
+                if b.flags & uimap.DISABLED or (send is not None and (abs(b.x - send.x) >= 44 or abs(b.y - send.y) >= 60)):
+                    continue
+                who = (b.role, b.cls, b.label)
+                if who not in asleep and (send is None or who[1:] != (send.cls, send.label)):
                     self.learned.put("stop", self._looks(m, b))
-                    self._stop_seen = True
-                    return
+                elif asleep.get(who) and not before.draft and m.composer is not None and not squash(m.composer.value):
+                    # Nothing tells it from the send button, but that one sleeps while there is nothing to send.
+                    awake += 1
+                    if awake < 2:
+                        continue
+                    self.learned.put("stop", {**self._looks(m, b), "empty": True})
+                else:
+                    continue
+                self._stop_seen = True
+                return
             time.sleep(0.2)
         self._stop_missed += 1
         if self.learned.get("stop") and self._stop_missed >= 2:
@@ -242,7 +270,7 @@ class Driver:
         was, said, before = self._was
         fresh = [r for r in m.rows if r.key not in before]
         new = m.current() or (fresh[0] if len(fresh) == 1 else None)
-        if was and keys and was not in keys and new is not None and new.key not in before and _goes_on(said, now):
+        if was and keys and was not in keys and new is not None and new.key not in before and _same_chat(said, now):
             self.renamed[was] = new.key
             if self._here is not None and self._here[0] == was:
                 self._here = (new.key, now)
@@ -251,7 +279,7 @@ class Driver:
             self._here = None
         elif self._here is not None and not self.learned.get("marks"):
             row = next((r for r in m.rows if r.key == self._here[0]), None)
-            if row is not None and _goes_on(self._here[1], now):
+            if row is not None and _same_chat(self._here[1], now):
                 row.current = True
                 self._here = (row.key, now)
         cur = m.current()
@@ -373,7 +401,7 @@ class Driver:
                     continue
                 # Some apps never say which entry is open: other messages than before are proof enough, and so is a page
                 # that stays empty. More of the same only means that the old one is still being answered.
-                if (m.messages and not _goes_on(before, _said(m.messages))) or (before and not m.messages and time.monotonic() - start > 1.3):
+                if (m.messages and _same_chat(before, _said(m.messages)) is False) or (before and not m.messages and time.monotonic() - start > 1.3):
                     return self.settle(m, row)
         return None
 
@@ -398,12 +426,12 @@ class Driver:
             cur = m.current()
             if key and cur is not None and cur.key.startswith(cur.title) and sum(1 for r in m.rows if norm(r.title) == norm(cur.title)) > 1:
                 # Only told apart by their place in the list, and that changes with every new one.
-                if known and not _goes_on(_said(known), _said(m.messages)):
+                if known and not _same_chat(_said(known), _said(m.messages)):
                     raise Trouble("wrong_conversation", f"{self.app.name} 里有几个都叫「{cur.title}」，分不清是哪个，没有发。先在电脑上给它改个名")
             if m.composer is None:
                 raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
-            if m.how.get("composer") == "shape" and m.send is None and m.stop is None and not self.learned.get("send"):
-                # A text box without a name, a class or a send button could be anything.
+            if m.how.get("composer") == "shape" and not self.learned.get("send"):
+                # A text box without a name, a class or a chat's buttons beside it could be anything.
                 raise Trouble("unsure_composer", f"不确定 {self.app.name} 的哪个框是用来发消息的，为免打错地方没有发。{_LOOK_AGAIN}")
             if m.attached and not force:
                 raise Trouble("draft_files", f"电脑的 {self.app.name} 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发")

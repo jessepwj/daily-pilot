@@ -40,6 +40,10 @@ version = { file = "VERSION" }
 
 [tool.setuptools.package-data]
 daily_pilot = [
+    "hub/*.json",
+    "hub/*.swift",
+    "hub/*.cs",
+    "hub/agents/*.json",
     "phone/*.ps1",
     "phone/*.swift",
     "wechat/inbox_assets/*",

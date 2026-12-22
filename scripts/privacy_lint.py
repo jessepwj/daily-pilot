@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gzip
 import re
 import subprocess
 import sys
@@ -30,7 +31,7 @@ FORBIDDEN_PATTERNS = [
 ]
 
 SKIP_DIRS = {".git", "__pycache__", "dist", "out", ".pytest_cache", ".venv", "venv"}
-TEXT_EXTS = {".py", ".java", ".xml", ".md", ".json", ".yml", ".yaml", ".toml", ".txt", ".ps1", ".sh"}
+TEXT_EXTS = {".py", ".java", ".xml", ".md", ".json", ".yml", ".yaml", ".toml", ".txt", ".ps1", ".sh", ".html", ".js", ".cjs", ".swift", ".cs", ".gz"}
 
 
 def _files() -> list[Path]:
@@ -62,7 +63,8 @@ def main() -> int:
         if p.suffix.lower() not in TEXT_EXTS and p.name not in ("VERSION", "LICENSE"):
             continue
         try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
+            data = p.read_bytes()
+            text = (gzip.decompress(data) if p.suffix.lower() == ".gz" else data).decode("utf-8", errors="ignore")
         except OSError:
             continue
         rel = p.relative_to(REPO_ROOT)

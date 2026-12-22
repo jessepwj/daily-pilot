@@ -9,6 +9,7 @@ import base64
 import gzip
 import json
 import platform
+import random
 import re
 import secrets
 import shutil
@@ -18,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import home_dir, load_config, save_config
+from daily_pilot.config import config_to_edit, home_dir, load_config, save_config
 from daily_pilot.hub import apps, ui_bridge, uimap
 from daily_pilot.hub.adapters.any_app import AnyAppAdapter, Trouble
 from daily_pilot.hub.uimap import Node, UIMap
@@ -75,8 +76,11 @@ def _say(n: Node | None) -> str:
     return f"{' '.join(bits)} @{n.x},{n.y} {n.w}x{n.h}"
 
 
+_HOW = {"profile": "按配置", "word": "靠名字", "class": "靠类名", "near": "靠旁边的按钮", "shape": "靠位置"}
+
+
 def report(app: apps.App, m: UIMap) -> dict[str, Any]:
-    how = {"profile": "按配置", "word": "靠名字", "class": "靠类名", "shape": "靠位置"}
+    how = _HOW
     parts = {}
     for part in ("composer", "send", "stop", "new", "model", "transcript"):
         n = getattr(m, part)
@@ -223,9 +227,10 @@ def fix(name: str, rules: dict[str, dict[str, Any] | None], words: dict[str, lis
     out = {**after, "saved": str(path), "before": {"parts": before.get("parts"), "problems": before.get("problems")}}
     if after.get("ok") and consent():
         out["shared"] = submit(app.slug)
-    lost = [PARTS[p] for p, rule in rules.items() if rule and p in (after.get("parts") or {}) and not after["parts"][p]["found"] and p != "stop"]
+    used = {**{p: v["how"] for p, v in (after.get("parts") or {}).items()}, "conversation": (after.get("conversations") or {}).get("how")}
+    lost = [PARTS[p] for p, rule in rules.items() if rule and p in used and p != "stop" and used[p] != _HOW["profile"]]
     if lost:
-        out["note"] = f"这条规则在现在的界面上没找到东西：{'、'.join(lost)}"
+        out["note"] = f"这条规则在现在的界面上没找到东西，用的还是通用规则：{'、'.join(lost)}"
     return out
 
 
@@ -237,9 +242,19 @@ _ROUTES = {"c", "s", "t", "p", "a", "chat", "chats", "conversation", "conversati
            "index", "html", "agent", "agents", "project", "projects", "local", "main", "window", "http", "https", "file", "localhost", "www", "com", "ai", "net", "org", "cn"}
 
 
+_STATE = re.compile(r"正在|已|思考|处理|生成|运行|完成|停止|取消|回复|输入|工作|中|过程|用时|耗时|总|秒|分钟|分|小时|了|…|\b(?:is|are|thinking|working|generating|running|typing|writing|thought|worked|finished|ran|took|for|s|sec|seconds?|m|min|minutes?|h|hours?)\b", re.I)
+
+
 @lru_cache(maxsize=1)
 def _public_words() -> frozenset[str]:
     return frozenset(w for ws in uimap._word_table().values() for w in ws)
+
+
+def _only_public(w: str) -> bool:
+    for p in sorted(_public_words(), key=len, reverse=True):
+        if len(p) > 1 and p in w:
+            w = w.replace(p, " ")
+    return len(w.replace(" ", "")) < 2
 
 
 class Scrub:
@@ -250,52 +265,62 @@ class Scrub:
         self.app = app
         self.salt = secrets.token_hex(8)
         self.told: dict[str, str] = {}
+        self.private: set[str] = set()  # words out of the user's own texts: not in an id either
+        self.kept: set[str] = set()
 
     def _other(self, s: str) -> str:
-        import random
+        return re.sub(r"[^\W_]+", lambda k: self._word(k.group()), s)  # word by word: a title also stands in longer texts
 
+    def _word(self, s: str) -> str:
         if s not in self.told:
             rnd = random.Random(self.salt + s)
-            self.told[s] = "".join(
-                str(rnd.randrange(10)) if c.isdigit()
-                else rnd.choice("abcdefghijklmnopqrstuvwxyz").upper() if c.isascii() and c.isupper()
-                else rnd.choice("abcdefghijklmnopqrstuvwxyz") if c.isascii() and c.isalpha()
-                else rnd.choice(_POOL) if c.isalpha()
-                else c for c in s)
+            kinds = ("0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+            pools = [next((k for k in kinds if c in k), _POOL if c.isalpha() else c) for c in s]
+            self.told[s] = "".join(rnd.choice(pool.replace(c, "") or c) for c, pool in zip(s, pools))
         return self.told[s]
 
     def text(self, s: str, label: bool) -> str:
         """label: of a button or the like, where a word such as "delete" in "delete report.pdf" may stay."""
-        t = uimap.norm(s)
-        if not t or t in _public_words() or t == uimap.norm(self.app) or uimap._AGE.match(t):
+        t = uimap.norm(s)  # leaves out what follows a shortcut, so it cannot say that nothing private is in there
+        whole = re.sub(r"\s+", " ", s).strip(" \t\n…。.:：，,!！").lower()
+        if not whole or whole in _public_words() or whole == uimap.norm(self.app) or (uimap._AGE.match(whole) and not re.fullmatch(r"[\d.]+", whole)):
             return s
-        if not label:
-            return "\n".join(self._other(x) for x in s.split("\n"))
         keep = [False] * len(s)
-        low = s.lower()
-        for w in _public_words() | {uimap.norm(self.app)}:
-            if len(w) < 2 or (w.isascii() and len(w) < 4):
-                continue
-            for hit in re.finditer(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])" if w.isascii() else re.escape(w), low):
-                keep[hit.start() : hit.end()] = [True] * (hit.end() - hit.start())
-        for hit in uimap._MODEL.finditer(s):
-            keep[hit.start() : hit.end()] = [True] * (hit.end() - hit.start())
+        spans: list[tuple[int, int]] = []
+        if label:
+            low = s.lower() if len(s) <= 80 else s[:24].lower()  # a long one names a message: only how it starts is a label
+            for w in _public_words() | {uimap.norm(self.app)}:
+                if len(w) >= 2 and not (w.isascii() and len(w) < 4):
+                    spans += [k.span() for k in re.finditer(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])" if w.isascii() else re.escape(w), low)]
+            spans += [k.span() for k in uimap._MODEL.finditer(low)]
+        else:
+            # What tells who is speaking, and lines that only say what it is doing.
+            for mark in (uimap._USER_MARK.match(s), uimap._AI_MARK.match(s), uimap._HOWTO.match(s)):
+                if mark:
+                    name = mark.span(1) if mark.re is uimap._AI_MARK and mark.group(1) and uimap.norm(mark.group(1)) != uimap.norm(self.app) else (0, 0)
+                    spans += [(mark.start(), name[0]), (name[1], mark.end())] if name[1] else [mark.span()]
+            spans += [k.span() for k in uimap._FOOTNOTE.finditer(s)] if len(s) < 90 else []
+            if uimap._STATUS_LINE.match(t) or uimap._WORKING.search(t):
+                spans += [k.span() for k in _STATE.finditer(s)]
+        for a, b in spans:
+            keep[a:b] = [True] * (b - a)
         out, i = "", 0
         while i < len(s):
             j = i
             while j < len(s) and keep[j] == keep[i]:
                 j += 1
             out += s[i:j] if keep[i] else self._other(s[i:j])
+            if keep[i]:
+                self.kept.add(s[i:j].lower())
             i = j
         return out
 
     def ident(self, s: str) -> str:
         s = "".join(c if c.isascii() else self._other(c) for c in s)
+        s = re.sub(r"[A-Za-z][A-Za-z0-9]{3,}", lambda k: self._other(k.group()) if k.group().lower() in self.private else k.group(), s)
         return _PLAIN.sub(lambda k: self._hex(k.group()), s)
 
     def _hex(self, s: str) -> str:
-        import random
-
         rnd = random.Random(self.salt + s)
         return "".join(str(rnd.randrange(10)) if c.isdigit() else rnd.choice("abcdef") if c.isalpha() else c for c in s)
 
@@ -303,28 +328,33 @@ class Scrub:
         return re.sub(r"[^\W_]+", lambda k: k.group() if k.group().lower() in _ROUTES else self._hex(k.group()) if _PLAIN.fullmatch(k.group()) else self._other(k.group()), s)
 
 
-def scrubbed(raw: dict[str, Any], app: str) -> dict[str, Any]:
+def scrubbed(raw: dict[str, Any], app: str, m: UIMap) -> tuple[dict[str, Any], list[str]]:
+    """The window without the user's words, and what is left of them all the same (nothing, that is)."""
     s = Scrub(app)
+    every = raw.get("rows") or []
+    style = {w for r in every for w in re.findall(r"[a-z][a-z0-9]{3,}", str(r[10] or "").lower())}  # the program's own words
+    s.private = {w for r in every for c in (4, 5, 6, 7) for w in re.findall(r"[a-z][a-z0-9]{3,}", str(r[c] or "").lower())} - style - _ROUTES - _public_words()
+    titles = {n.i for row in m.listed for n in [row, *row.below()]}
+    kinds = [uimap._KINDS.get(str(r[2]), "group") for r in every]
+    pressed: list[bool] = []
+    for i, r in enumerate(every):
+        pressed.append(i not in titles and (kinds[i] in uimap._PRESSABLE or (int(r[0]) >= 0 and pressed[int(r[0])])))
+    buttons = "\0".join(uimap.squash(str(r[4] or r[5] or "")) for i, r in enumerate(every) if pressed[i])
     rows = []
-    for r in raw.get("rows") or []:
-        kind = uimap._KINDS.get(str(r[2]), "group")
-        label = kind not in ("text", "input", "field", "marker", "heading") and len(str(r[4] or r[5] or "")) <= 80
-        rows.append([r[0], r[1], r[2], r[3], s.text(str(r[4] or ""), label), s.text(str(r[5] or ""), label), s.text(str(r[6] or ""), False), s.text(str(r[7] or ""), True),
-                     s.ident(str(r[8] or "")), s.ident(str(r[9] or "")), r[10], s.text(str(r[11] or ""), True), s.url(str(r[12] or "")), *r[13:18]])
-    return {"ok": True, "os": raw.get("os"), "via": raw.get("via"), "window": s.text(str(raw.get("window") or ""), False), "rows": rows}
+    for i, r in enumerate(every):
+        kind, caption = kinds[i], uimap.squash(str(r[6] or r[4] or ""))
+        label = pressed[i] or (kind == "text" and 1 < len(caption) <= 40 and i not in titles and caption in buttons)
+        rows.append([r[0], r[1], r[2], r[3], s.text(str(r[4] or ""), label), s.text(str(r[5] or ""), label), s.text(str(r[6] or ""), label and kind == "text"),
+                     s.text(str(r[7] or ""), True), s.ident(str(r[8] or "")), s.ident(str(r[9] or "")), r[10], s.text(str(r[11] or ""), True), s.url(str(r[12] or "")), *r[13:18]])
+    clean = {"ok": True, "os": raw.get("os"), "via": raw.get("via"), "window": s.text(str(raw.get("window") or ""), False), "rows": rows}
 
+    def words(tree: dict[str, Any], *cells: int) -> set[str]:
+        return {w for r in tree.get("rows") or [] for c in cells for w in re.findall(r"[a-z][a-z0-9'-]{4,}|[\u4e00-\u9fff]{4,}", str(r[c] or "").lower())}
 
-def left_over(raw: dict[str, Any], clean: dict[str, Any], app: str) -> list[str]:
-    """Words of the original that are still in the cleaned sample: must be none."""
-    after = json.dumps(clean, ensure_ascii=False).lower()
-    public = " ".join(_public_words()) + " " + uimap.norm(app) + " " + " ".join(str(r[10]) + " " + str(r[3]) for r in raw.get("rows") or []).lower()
-    out = set()
-    for r in raw.get("rows") or []:
-        for cell in (r[4], r[5], r[6], r[7], r[11]):
-            for w in re.findall(r"[a-z][a-z0-9'-]{4,}|[\u4e00-\u9fff]{4,}", str(cell or "").lower()):
-                if w in after and w not in public and not uimap._MODEL.search(w) and not uimap._AGE.match(w):
-                    out.add(w)
-    return sorted(out)
+    known = " ".join([*_public_words(), *s.kept, uimap.norm(app)])
+    still = words(raw, 4, 5, 6, 7, 11) & words(clean, 4, 5, 6, 7, 8, 9, 11, 12)
+    look = words(raw, 10, 3) | _ROUTES
+    return clean, sorted(w for w in still if w not in known and w not in look and not _only_public(w))
 
 
 def outcome(m: UIMap) -> dict[str, Any]:
@@ -342,20 +372,21 @@ def outcome(m: UIMap) -> dict[str, Any]:
     }
 
 
-def make_sample(app: apps.App, raw: dict[str, Any], profile: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def make_sample(app: apps.App, raw: dict[str, Any], profile: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
     """A cleaned window plus what is to be recognised in it. Second: what cleaning changed in the result (nothing, one
-    hopes: then the sample tells as much as the original)."""
-    clean = scrubbed(raw, app.name)
-    was, now = (uimap.analyse(t, app=app.name, profile=profile) for t in (raw, clean))
+    hopes: then the sample tells as much as the original). Third: the user's words that are still in it."""
+    was = uimap.analyse(raw, app=app.name, profile=profile)
+    clean, left = scrubbed(raw, app.name, was)
+    now = uimap.analyse(clean, app=app.name, profile=profile)
     a, b = outcome(was), outcome(now)
     differs = [k for k in ("composer", "send", "stop", "new") if a[k] != b[k]]
     differs += ["rows"] if len(a["rows"]) != len(b["rows"]) else []
     differs += ["messages"] if [x[0] for x in a["messages"]] != [x[0] for x in b["messages"]] else []
-    return {"app": app.name, "slug": app.slug, "version": apps.version_of(app.path), "expect": b, "tree": clean}, differs
+    return {"app": app.name, "slug": app.slug, "version": apps.version_of(app.path), "expect": b, "tree": clean}, differs, left
 
 
-def read_sample(path: Path) -> dict[str, Any]:
-    return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+def read_sample(data: Path | bytes) -> dict[str, Any]:
+    return json.loads(gzip.decompress(data if isinstance(data, bytes) else data.read_bytes()).decode("utf-8"))
 
 
 def pack_sample(sample: dict[str, Any]) -> bytes:
@@ -383,7 +414,7 @@ def _gh(*args: str, body: Any = None, timeout: float = 40.0) -> Any:
 def consent(value: bool | None = None) -> bool | None:
     """Whether corrections may be handed in. None: nobody was asked yet."""
     if value is not None:
-        cfg = load_config(strict=True)
+        cfg = config_to_edit()
         cfg.setdefault("pc_remote", {})["share_fixes"] = value
         save_config(cfg)
     got = (load_config().get("pc_remote") or {}).get("share_fixes")
@@ -401,10 +432,9 @@ def submit(name: str, dry: bool = False) -> dict[str, Any]:
     system = "windows" if platform.system() == "Windows" else "macos"
     profile = {**apps.load_profile(app.slug), "app": app.name}
     profile["bundles"] = {**(profile.get("bundles") or {}), system: app.bundle}
-    sample, differs = make_sample(app, raw, profile)
+    sample, differs, left = make_sample(app, raw, profile)
     if differs:
         return {"ok": False, "error": f"去掉隐私以后认出来的不一样了（{'、'.join(differs)}），没有提交。换到一个短一点的对话再试"}
-    left = left_over(raw, sample["tree"], app.name)
     if left:
         return {"ok": False, "error": f"样本里还留着可能是你的内容的字（{len(left)} 处），没有提交"}
     files = {
@@ -480,8 +510,8 @@ def write_text_report(r: dict[str, Any]) -> str:
     for part, p in r["parts"].items():
         if part == "transcript":
             continue
-        normal = {"stop": "现在没在回复，看不到是正常的", "model": "没认出，不影响收发"}.get(part, "没认出")
-        out.append(f"  {'✓' if p['found'] else '–' if part in ('stop', 'model') else '✗'} {PARTS[part]}：{p['how'] + ' ' + p['what'] if p['found'] else normal}")
+        normal = {"stop": "现在没在回复，看不到是正常的", "send": "没看到。多半要框里有字才出现；一直没有就改用回车发", "model": "没认出，不影响收发"}.get(part, "没认出")
+        out.append(f"  {'✓' if p['found'] else '–' if part in ('stop', 'send', 'model') else '✗'} {PARTS[part]}：{p['how'] + ' ' + p['what'] if p['found'] else normal}")
     c, m = r["conversations"], r["messages"]
     out.append(f"  {'✓' if c['count'] else '✗'} 对话列表：{c['count']} 个" + (f"（{'、'.join(t[:16] for t in c['titles'][:5])}…）" if c["count"] else "") + (f"；正开着「{c['open']}」" if c["marked"] else "；看不出正开着哪个"))
     out.append(f"  {'✓' if m['count'] else '–'} 消息：我 {m['user']} 条，它 {m['assistant']} 条")

@@ -106,6 +106,57 @@ def _emit(result: dict[str, Any], as_json: bool, skip_update_notice: bool = Fals
     return 0 if result.get("ok", True) else 1
 
 
+def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
+    """`pc hub apps|check|tree|fix|submit`: how well an AI app is recognised, and putting it right."""
+    from daily_pilot.hub import agent_tool, apps
+
+    def say(res: dict[str, Any], text: str) -> int:
+        if as_json:
+            return _emit(res, True)
+        print(text)
+        return 0 if res.get("ok") else 1
+
+    if cmd == "apps":
+        for name, show in ((args.show, True), (args.hide, False)):
+            if name:
+                known = agent_tool.find(name)
+                back = next((h["bundle"] for h in apps.hidden_apps() if name.lower() in (h["bundle"], h["name"].lower(), h["tool"])), "")
+                if not (known or back):
+                    return _emit({"ok": False, "error": f"没找到「{name}」，它要开着"}, as_json)
+                apps.choose(back or known.bundle, show)
+        r = agent_tool.list_apps()
+        rows = [f"{a['name']}（{a['slug']}）" for a in [*r["own"], *r["apps"]]]
+        text = "手机上能遥控：" + ("、".join(rows) or "没有") + "\n还开着：" + ("、".join(a["name"] for a in r["others"]) or "没有")
+        return say(r, text + ("\n已隐藏：" + "、".join(a["name"] for a in r["hidden"]) if r["hidden"] else ""))
+    if cmd == "check":
+        r = agent_tool.check(args.app, send=args.send)
+        return say(r, agent_tool.write_text_report(r))
+    if cmd == "tree":
+        r = agent_tool.tree(args.app, find_text=args.find, part=args.part, lines=args.lines)
+        return say(r, "\n".join(r.get("lines") or []) + (f"\n……还有 {r['more']} 行（--lines 加大，或用 --find、--part 缩小）" if r.get("more") else "") if r.get("ok") else f"✗ {r.get('error')}")
+    if cmd == "fix":
+        rule = {k: v for k in ("name", "class", "id", "hint", "under", "kind") if (v := getattr(args, f"rule_{k}"))}
+        if args.nth is not None:
+            rule["nth"] = args.nth
+        if args.part and not rule and not args.clear:
+            return _emit({"ok": False, "error": "要写清怎么找到它：--name、--class、--id、--hint、--under 至少一个（或 --clear 去掉修正）"}, as_json)
+        words: dict[str, list[str]] = {}
+        for w in args.word:
+            kind, _, word = w.partition("=")
+            words.setdefault(kind.strip(), []).append(word.strip())
+        r = agent_tool.fix(args.app, {args.part: None if args.clear else rule} if args.part else {}, words, args.send_by)
+        if r.get("saved") and agent_tool.consent() is None:
+            r["ask_user"] = "修好以后问用户一次：愿不愿意把这条修正交给项目，让别人也能用。同意就运行 submit --yes，不同意运行 submit --never"
+        return say(r, agent_tool.write_text_report(r) + "".join(f"\n{r[k]}" for k in ("note", "ask_user") if r.get(k)) + (f"\n已提交：{r['shared']['url']}" if (r.get("shared") or {}).get("url") else ""))
+    if args.yes or args.never:
+        agent_tool.consent(bool(args.yes))
+        if args.never or not args.app:
+            return _emit({"ok": True, "share_fixes": bool(args.yes)}, as_json)
+    if not args.app:
+        return _emit({"ok": False, "error": "要写清是哪个软件"}, as_json)
+    return _emit(agent_tool.submit(args.app, dry=args.dry), as_json)
+
+
 def _emit_phone(result: dict[str, Any], as_json: bool) -> int:
     """`_emit` for a command that looked at or moved the phone's screen: says what the screen mirror on the computer did."""
     m = phone_mirror.last_result()
@@ -530,6 +581,31 @@ def build_parser() -> argparse.ArgumentParser:
     hub_inst = hub_sub.add_parser("install-service", help="安装并加载 macOS LaunchAgent 常驻服务")
     hub_inst.add_argument("--port", type=int, default=None)
     hub_sub.add_parser("rotate-token", help="立即轮换 AI Hub 访问令牌（旧令牌即刻失效）")
+    hub_apps = hub_sub.add_parser("apps", help="电脑上开着哪些 AI 软件；加上或隐藏一个")
+    hub_apps.add_argument("--show", default="", metavar="软件", help="让手机上出现这个软件（自动没认出来的，或之前隐藏的）")
+    hub_apps.add_argument("--hide", default="", metavar="软件", help="手机上不要这个软件")
+    hub_check = hub_sub.add_parser("check", help="看一个 AI 软件认得对不对（说明见 docs/ANY_AGENT.md）")
+    hub_check.add_argument("app", help="短名、软件名或程序标识")
+    hub_check.add_argument("--send", action="store_true", help="再新建一个对话，发一句测试并读回复（会用掉一次额度）")
+    hub_tree = hub_sub.add_parser("tree", help="把软件窗口里的控件列成文字，找没认出来的那个")
+    hub_tree.add_argument("app")
+    hub_tree.add_argument("--part", default="", choices=["", "box", "list", "messages"], help="只看输入框一带、对话列表或消息区")
+    hub_tree.add_argument("--find", default="", metavar="正则", help="只列名字、类名、id 里有这些字的")
+    hub_tree.add_argument("--lines", type=int, default=160)
+    hub_fix = hub_sub.add_parser("fix", help="写一条修正，马上再看一遍；运行中的 AI Hub 立即生效")
+    hub_fix.add_argument("app")
+    hub_fix.add_argument("--part", default="", help="composer、send、stop、new、conversation、transcript、user、assistant、ignore、model")
+    for key, told in (("name", "控件的名字"), ("class", "类名"), ("id", "id"), ("hint", "空框里的提示语"), ("under", "它外面某一层的类名、id 或名字"), ("kind", "button、link、input、group……")):
+        hub_fix.add_argument(f"--{key}", dest=f"rule_{key}", default="", metavar="正则" if key != "kind" else "种类", help=told)
+    hub_fix.add_argument("--nth", type=int, default=None, help="有好几个时取第几个，-1 是最后一个")
+    hub_fix.add_argument("--clear", action="store_true", help="去掉这一项的修正，回到通用规则")
+    hub_fix.add_argument("--word", action="append", default=[], metavar="类=词", help="给词表加一个词，例如 send=发射")
+    hub_fix.add_argument("--send-by", default="", choices=["", "button", "return", "mod+return", "click"], help="这个软件用什么发送")
+    hub_submit = hub_sub.add_parser("submit", help="把修正和一份去掉全部内容的界面样本提交给项目")
+    hub_submit.add_argument("app", nargs="?", default="")
+    hub_submit.add_argument("--yes", action="store_true", help="用户同意提交（以后修好自动提交）")
+    hub_submit.add_argument("--never", action="store_true", help="用户不同意提交")
+    hub_submit.add_argument("--dry", action="store_true", help="只存在本机，不提交")
     hub_serve = hub_sub.add_parser("serve", help="前台运行 AI Hub（供 LaunchAgent 或调试使用）")
     hub_serve.add_argument("--host", default="0.0.0.0")
     hub_serve.add_argument("--port", type=int, default=None)
@@ -963,6 +1039,8 @@ def _main(argv: list[str] | None = None) -> int:
                 from daily_pilot.hub.server import rotate_hub_token
                 tok = rotate_hub_token()
                 return _emit({"ok": True, "rotated": True, "token_len": len(tok)}, as_json)
+            if hcmd in ("apps", "check", "tree", "fix", "submit"):
+                return _hub_agent_cmd(args, hcmd, as_json)
             if hcmd == "serve":
                 run_server_forever(host=args.host, port=int(args.port or hub_port()))
                 return 0

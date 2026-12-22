@@ -1,0 +1,169 @@
+"""A small AI chat app that exists only as a control tree. It stands in for hub/ui_bridge.py, so that everything above the
+window can be tested without one: what is pressed and typed, and what the app makes of it."""
+
+from __future__ import annotations
+
+from typing import Any
+
+SELECTED, FOCUSABLE, DISABLED = 2, 64, 1
+IMAGE = "移除图片 a.png"
+
+
+class FakeApp:
+    def __init__(self, name: str = "Chatter", bundle: str = "com.example.chatter", **how: Any) -> None:
+        self.name, self.bundle = name, bundle
+        self.marks = True  # does its list show which conversation is open?
+        self.names = True  # do its buttons have names?
+        self.hint = "输入消息，回车发送"
+        self.hint_as_value = False  # the hint of the empty box reads like its text
+        self.attach = True  # a button to attach something, by the text box
+        self.deaf: dict[str, int] = {}  # control -> how many presses it ignores
+        self.presses_send = True  # does the send button answer a press?
+        self.return_sends = True
+        self.names_after_answer = ""  # what the open conversation is called once it was answered
+        self.__dict__.update(how)
+        self.chats: list[dict[str, Any]] = [
+            {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
+            {"title": "周报怎么写", "said": [("user", "周报怎么写"), ("assistant", "先写结论，再写进展")]},
+            {"title": "旅行计划", "said": [("user", "去杭州两天"), ("assistant", "第一天西湖，第二天灵隐")]},
+        ]
+        self.open: dict[str, Any] | None = self.chats[0]
+        self.box = ""
+        self.files: list[str] = []
+        self.running = False
+        self.running_app, self.idle, self.front = True, 999.0, "com.apple.finder"
+        self.now = 1000.0
+        self.did: list[tuple[str, str]] = []
+        self.sent: list[tuple[str, str, int]] = []  # conversation, text, pictures
+        self.reads = 0
+        self.asked = 0
+        self.later: list[tuple[float, Any]] = []
+
+    # ---- the clock everything here runs by
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, s: float) -> None:
+        self.now += s
+        for at, do in [x for x in self.later if x[0] <= self.now]:
+            self.later.remove((at, do))
+            do()
+
+    def after(self, s: float, do: Any) -> None:
+        self.later.append((self.now + s, do))
+
+    # ---- what the app does
+
+    def answer(self, text: str = "好的", more: bool = False) -> None:
+        chat = self.open or self.chats[0]
+        if chat["said"] and chat["said"][-1][0] == "assistant":
+            chat["said"][-1] = ("assistant", chat["said"][-1][1] + text)
+        else:
+            chat["said"].append(("assistant", text))
+        self.running = more
+        if not more and self.names_after_answer:
+            chat["title"], self.names_after_answer = self.names_after_answer, ""
+
+    def _send(self) -> None:
+        if not self.box and not self.files:
+            return
+        if self.open is None:
+            self.open = {"title": "新对话", "said": []}
+            self.chats.insert(0, self.open)
+        self.sent.append((self.open["title"], self.box, len(self.files)))
+        self.open["said"].append(("user", self.box))
+        self.box, self.files, self.running = "", [], True
+
+    # ---- hub/ui_bridge.py, as far as it is used
+
+    def apps(self) -> list[dict[str, Any]]:
+        self.asked += 1
+        return [{"bundle": self.bundle, "name": self.name, "path": f"/Applications/{self.name}.app", "pid": 7}] if self.running_app else []
+
+    def presence(self) -> dict[str, Any]:
+        return {"ok": True, "idleSeconds": self.idle, "locked": False, "frontmost": {"bundleId": self.front}}
+
+    def live(self, bundle: str, on: bool = True) -> bool:
+        return False
+
+    def tree(self, bundle: str, max_nodes: int = 9000, via: str = "") -> dict[str, Any]:
+        self.reads += 1
+        if not self.running_app or bundle != self.bundle:
+            return {"ok": False, "code": "app_not_running"}
+        rows: list[list[Any]] = []
+        self._at: dict[str, tuple[str, str, Any]] = {}
+        count: dict[int, int] = {}
+        path: dict[int, str] = {}
+
+        def add(up: int, role: str, name: str = "", box: tuple[int, int, int, int] = (0, 0, 0, 0), *, value: str = "", cls: str = "", hint: str = "", flags: int = 0, do: Any = None) -> int:
+            i, nth = len(rows), count.get(up, 0)
+            count[up] = nth + 1
+            path[i] = "" if up < 0 else f"{path[up]}.{nth}".strip(".")
+            rows.append([up, nth, role, "", name, "", value, "", "", "", cls, hint, "", *box, flags])
+            self._at[path[i]] = (role, name, do)
+            return i
+
+        win = add(-1, "AXWindow", self.name, (0, 0, 1200, 800))
+        side = add(win, "AXGroup", box=(0, 0, 260, 800), cls="sidebar")
+        add(side, "AXButton", "新建对话", (10, 40, 240, 32), flags=FOCUSABLE, do=("new", None))
+        listed = add(side, "AXList", box=(0, 90, 260, 600), cls="history")
+        for k, c in enumerate(self.chats):
+            on = self.marks and c is self.open
+            add(listed, "AXLink", c["title"], (10, 90 + 36 * k, 240, 34), cls="chat-item", flags=FOCUSABLE | (SELECTED if on else 0), do=("chat", c))
+        main = add(win, "AXGroup", box=(260, 0, 940, 800), cls="main")
+        log = add(main, "AXGroup", box=(260, 60, 940, 560), cls="messages")
+        y = 70
+        for role, text in (self.open or {"said": []})["said"]:
+            m = add(log, "AXGroup", box=(280, y, 900, 40), cls=f"message message-{role}")
+            add(m, "AXStaticText", value=text, box=(300, y + 8, 600, 20))
+            if role == "assistant":
+                add(m, "AXButton", "复制", (300, y + 30, 24, 10))
+            y += 50
+        form = add(main, "AXGroup", box=(260, 640, 940, 140), cls="bottom")
+        shown = self.box or (self.hint if self.hint_as_value else "")
+        add(form, "AXTextArea", box=(280, 650, 860, 60), value=shown, hint="" if self.hint_as_value else self.hint, flags=FOCUSABLE, do=("box", None))
+        for f in self.files:
+            add(form, "AXButton", IMAGE, (280, 720, 40, 40), flags=FOCUSABLE, do=("drop", f))
+        if self.attach:
+            add(form, "AXButton", "添加附件", (330, 720, 36, 36), flags=FOCUSABLE)
+        if self.running:
+            add(form, "AXButton", "停止生成" if self.names else "", (1100, 720, 36, 36), flags=FOCUSABLE, do=("stop", None))
+        else:
+            full = bool(self.box or self.files)
+            add(form, "AXButton", "发送" if self.names else "", (1100, 720, 36, 36), flags=FOCUSABLE if full else DISABLED, do=("send", None))
+        return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": False, "rows": rows}
+
+    def act(self, bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, key: str = "", images: list[str] | None = None, front: bool = True, timeout: float = 12.0) -> dict[str, Any]:
+        role, name, do = self._at.get(ref["path"], ("", "", None))
+        if (role, name[:60]) != (ref["role"], ref["name"]):
+            return {"ok": False, "code": "stale", "error": "界面刚变过"}
+        what, arg = do or ("", None)
+        self.did.append((op, what or name))
+        self.sleep(0.1)
+        if op in ("press", "click") and self.deaf.get(what, 0):
+            self.deaf[what] -= 1
+            return {"ok": True, "how": op}
+        if op == "fill":
+            self.box = str(text)
+        elif op == "images":
+            self.files += list(images or [])
+        elif op == "key":
+            if key == "return" and self.return_sends:
+                self._send()
+        elif what == "chat":
+            self.open, self.box, self.running = arg, "", False
+        elif what == "new":
+            self.open, self.box = None, ""
+        elif what == "send":
+            if op == "press" and not self.presses_send:
+                return {"ok": True, "how": op}
+            self._send()
+        elif what == "stop":
+            self.running = False
+        elif what == "drop":
+            self.files.remove(arg)
+        return {"ok": True, "how": op}

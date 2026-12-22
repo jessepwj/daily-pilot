@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import atomic_write_text, home_dir, load_config, save_config
+from daily_pilot.config import atomic_write_text, config_to_edit, home_dir, load_config, save_config
 from daily_pilot.hub import ui_bridge
 
 _HERE = Path(__file__).parent
@@ -107,7 +107,7 @@ def choose(bundle: str, show: bool) -> None:
         now["add"].discard(low)
     elif low not in own_ids():
         now["add"].add(low)
-    cfg = load_config(strict=True)
+    cfg = config_to_edit()
     cfg.setdefault("pc_remote", {})["agents"] = {k: sorted(v) for k, v in now.items()}
     save_config(cfg)
 
