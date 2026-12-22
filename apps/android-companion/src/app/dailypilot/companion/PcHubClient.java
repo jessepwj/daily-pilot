@@ -347,7 +347,7 @@ final class PcHubClient {
             }
         }
 
-        boolean isSafeRetryPost = isWrite && rawPath.startsWith("/hub/watch_check");
+        boolean isSafeRetryPost = isWrite && "/hub/watch_check".equals(rawPath);
         String pinHex = normalizePin(host.hubCertSha256);
         String lastErr = "无法连接电脑 AI Hub";
         String resolvedId = host.id;
@@ -357,6 +357,7 @@ final class PcHubClient {
                 boolean forceFresh = (attempt > 0);
                 HttpURLConnection conn = null;
                 boolean keepAliveOk = false;
+                boolean writeStarted = false;
                 long t0 = SystemClock.elapsedRealtime();
                 try {
                     conn = openPinned(c, rawPath, pinHex);
@@ -379,9 +380,11 @@ final class PcHubClient {
                         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                         conn.setFixedLengthStreamingMode(bodyBytes.length);
                         try (OutputStream os = conn.getOutputStream()) {
+                            writeStarted = true;
                             os.write(bodyBytes);
                         }
                     }
+                    if (isWrite) writeStarted = true;
                     int code = conn.getResponseCode();
                     int rtt = (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);
                     String respEtag = conn.getHeaderField("ETag");
@@ -435,6 +438,11 @@ final class PcHubClient {
                         try { cancelled.put("cancelled", true); } catch (Throwable ignored) { }
                         return cancelled;
                     }
+                    // A lost acknowledgement is not proof the desktop failed to act.
+                    // Changing routes here would send, create or interrupt twice.
+                    if (writeStarted && !isSafeRetryPost) {
+                        return errObj("write_unconfirmed", "未收到电脑确认，请先查看会话状态再决定是否重试");
+                    }
                     long elapsed = SystemClock.elapsedRealtime() - t0;
                     String ename = t.getClass().getSimpleName();
                     lastErr = ename + ": " + (t.getMessage() == null ? "连接失败" : t.getMessage());
@@ -453,7 +461,9 @@ final class PcHubClient {
                 }
             }
         }
-        logOfflineThrottled(ctx, rawPath + " -> " + lastErr);
+        // Query parameters can include conversation identifiers or titles.
+        int queryAt = rawPath.indexOf('?');
+        logOfflineThrottled(ctx, (queryAt < 0 ? rawPath : rawPath.substring(0, queryAt)) + " -> offline");
         return errObj("hub_offline", "暂时连不上电脑 AI Hub（" + lastErr + "）");
     }
 

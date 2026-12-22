@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import load_config, load_state, update_state
+from daily_pilot.config import atomic_write_text, load_config, load_state, update_state
 
 
 
@@ -248,8 +248,10 @@ def followup_lines(data_dir: Path, items: list[dict[str, Any]], today: str,
     except ValueError:
         return {}
     cache: dict[str, dict[str, Any]] = {}
+    transcript_files: list[Path] | None = None
 
     def day_data(d: str) -> dict[str, Any]:
+        nonlocal transcript_files
         if d in cache:
             return cache[d]
         got: dict[str, Any] = {"wx": [], "chats": [], "notifs": [], "talk": []}
@@ -264,15 +266,18 @@ def followup_lines(data_dir: Path, items: list[dict[str, Any]], today: str,
         except Exception:
             pass
         tdir = data_dir / "phone" / "transcripts"
-        if tdir.is_dir():
-            for fp in sorted(tdir.glob("*.json")):
-                if d.replace("-", "") not in fp.name and d not in fp.name:
+        if transcript_files is None:
+            transcript_files = sorted(tdir.glob("*.json"))
+        if transcript_files:
+            compact = d.replace("-", "")
+            for fp in transcript_files:
+                if compact not in fp.name and d not in fp.name:
                     continue
                 try:
                     t = json.loads(fp.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if t.get("text"):
+                if isinstance(t, dict) and t.get("text"):
                     got["talk"].append((str(t.get("file_mtime") or "")[11:16], str(t["text"])))
         cache[d] = got
         return got
@@ -344,21 +349,24 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     pc_apps: Counter[str] = Counter()
     pc_samples: list[dict[str, Any]] = []
     if pc_file.is_file():
-        for line in pc_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            try:
-                obj = json.loads(line)
-                pc_samples.append(obj)
-                pc_apps[obj.get("app", "unknown")] += 1
-            except Exception:
-                pass
+        with pc_file.open(encoding="utf-8", errors="ignore") as source:
+            for line in source:
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        pc_apps[obj.get("app", "unknown")] += 1
+                        pc_samples.append(obj)
+                except (ValueError, TypeError):
+                    continue
 
     # 2. Phone transcripts & notifications
     transcripts: list[dict[str, Any]] = []
     raw_transcripts: list[dict[str, Any]] = []
     trans_dir = data_dir / "phone" / "transcripts"
     if trans_dir.is_dir():
+        compact_day = day.replace("-", "")
         for fp in sorted(trans_dir.glob("*.json")):
-            if day.replace("-", "") in fp.name or day in fp.name:
+            if compact_day in fp.name or day in fp.name:
                 try:
                     t = json.loads(fp.read_text(encoding="utf-8"))
                     if t.get("text"):
@@ -488,7 +496,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     }
 
     json_path = bundle_dir / f"{day}.json"
-    json_path.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(json_path, json.dumps(bundle, ensure_ascii=False, indent=2))
 
     # Render concise Markdown bundle so any AI (Codex / Claude / Antigravity) can read it directly
     md_lines = [f"# {day} 个人记录素材包", ""]
@@ -527,7 +535,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
     ]
     if pc_apps:
         md_lines.append("## 电脑上的一天（隔一阵记一次最前面的窗口，是个大概）")
-        md_lines.extend(f"- {n}" for n in pc_day_lines(pc_samples))
+        md_lines.extend(f"- {n}" for n in bundle["pc_day"])
         md_lines.append("- 出现最多的：" + "、".join(f"{app}（{cnt} 次）" for app, cnt in pc_apps.most_common(6) if app != "unknown"))
         md_lines.append("")
     if transcripts:
@@ -569,7 +577,7 @@ def pack_day_bundle(date_str: str | None = None) -> dict[str, Any]:
         md_lines.append("")
 
     md_path = bundle_dir / f"{day}.md"
-    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    atomic_write_text(md_path, "\n".join(md_lines))
 
     return {
         "ok": True,

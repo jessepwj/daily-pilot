@@ -85,25 +85,25 @@ def _read(folder: Path, day: str) -> tuple[list[dict[str, Any]], list[str]]:
         return rows, plain
     compact = day.replace("-", "")
     for fp in sorted(folder.glob("*")):
-        if not fp.is_file() or (day not in fp.name and compact not in fp.name):
+        if (day not in fp.name and compact not in fp.name) or not fp.is_file():
             continue
         try:
-            text = fp.read_text(encoding="utf-8", errors="ignore")
+            with fp.open(encoding="utf-8", errors="ignore") as stream:
+                for line in stream:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    if s[0] == "{":
+                        try:
+                            obj = json.loads(s)
+                        except ValueError:
+                            obj = None
+                        if isinstance(obj, dict):
+                            rows.append(obj)
+                            continue
+                    plain.append(s[:200])
         except OSError:
             continue
-        for line in text.splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            if s[0] == "{":
-                try:
-                    obj = json.loads(s)
-                except ValueError:
-                    obj = None
-                if isinstance(obj, dict):
-                    rows.append(obj)
-                    continue
-            plain.append(s[:200])
     return rows, plain
 
 

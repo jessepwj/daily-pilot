@@ -245,13 +245,29 @@ def load_config(*, strict: bool = False) -> dict[str, Any]:
     return cfg
 
 
+def atomic_write_text(path: Path, body: str) -> None:
+    """Keep the previous file until the complete private replacement is on disk."""
+    p = path.resolve()
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=p.parent, prefix=f".{p.stem}-", delete=False) as f:
+            tmp = Path(f.name)
+            f.write(body.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
 def save_config(cfg: dict[str, Any], backup: bool = True) -> Path:
     p = config_path()
     if backup and p.exists():
         shutil.copy2(p, p.with_suffix(".json.bak"))
     merged = _deep_merge(default_config(), cfg)
     merged["schema_version"] = CONFIG_SCHEMA_VERSION
-    p.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(p, json.dumps(merged, ensure_ascii=False, indent=2) + "\n")
     return p
 
 
@@ -332,7 +348,7 @@ def save_secrets(updates: dict[str, str]) -> Path:
     lines = ["# Daily Pilot secrets (keep private, never commit)"]
     for k in sorted(existing):
         lines.append(f"{k}={existing[k]}")
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(p, "\n".join(lines) + "\n")
     if platform.system() != "Windows":
         try:
             os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
@@ -428,7 +444,7 @@ def load_devices() -> dict[str, Any]:
 
 def save_devices(data: dict[str, Any]) -> Path:
     p = devices_path()
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(p, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return p
 
 
@@ -481,17 +497,7 @@ def _state_lock():
 def save_state(state: dict[str, Any]) -> Path:
     p = state_path().resolve()
     body = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=p.parent, prefix=".state-", delete=False) as f:
-            tmp = Path(f.name)
-            f.write(body.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+    atomic_write_text(p, body)
     return p
 
 

@@ -149,3 +149,16 @@ def test_probe_records_the_serial_number(world: dict[str, Any], monkeypatch: pyt
     info = adb.probe_device_info("192.168.1.8:5555")
     e = registered(info["alias"])
     assert e["hw_serial"] == "PHONE1" and e["lan_ip"] == "192.168.1.8" and e["serial"] == ""
+
+
+@pytest.mark.parametrize("ids,expected", [
+    (["PHONE1", "PHONE1"], "usb"),
+    (["PHONE1", "PHONE2"], ""),
+    (["PHONE1", "PHONE1", ""], ""),
+    (["unknown", "unknown"], ""),
+    (["0123456789abcdef", "0123456789abcdef"], ""),
+])
+def test_multiple_routes_only_count_as_one_phone_with_matching_hardware(world, ids, expected):
+    world["online"] = ["usb", "wifi", "other"][:len(ids)]
+    world["serialno"] = dict(zip(world["online"], ids))
+    assert world["adb"].connected_registered_serial() == expected

@@ -106,10 +106,11 @@ final class AiReplyWatch {
         synchronized (LOCK) {
             appCtx = app;
             ensureLoadedLocked(app);
-            // Replace existing watch for same tool+sessionId
+            // Different desktops may use the same session id (e.g. Gemini active).
             for (int i = WATCHES.size() - 1; i >= 0; i--) {
                 JSONObject o = WATCHES.get(i);
-                if (t.equals(o.optString("tool")) && sid.equals(o.optString("session_id"))) {
+                if ((hostId == null ? "" : hostId).equals(o.optString("host_id", ""))
+                        && t.equals(o.optString("tool")) && sid.equals(o.optString("session_id"))) {
                     WATCHES.remove(i);
                 }
             }
@@ -148,7 +149,10 @@ final class AiReplyWatch {
                     changed = true;
                 }
             }
-            if (changed) persistLocked(app);
+            if (changed) {
+                persistLocked(app);
+                if (WATCHES.isEmpty()) LOCK.notifyAll();
+            }
         }
     }
 
@@ -164,6 +168,7 @@ final class AiReplyWatch {
 
     private static void ensureWorkerLocked() {
         if (worker != null && worker.isAlive()) return;
+        failStreak = 0;
         worker = new Thread(AiReplyWatch::loop, "dp-ai-watch");
         worker.setDaemon(true);
         worker.start();
@@ -198,15 +203,22 @@ final class AiReplyWatch {
                     worker = null;
                     return;
                 }
+                long baseSleepMs = (now - oldestMs) > 180_000L ? 5000L : 3000L;
+                long sleepMs = failStreak <= 0 ? baseSleepMs : Math.min(60_000L, 5000L * (1L << Math.min(4, failStreak - 1)));
+                try { LOCK.wait(sleepMs); } catch (InterruptedException interrupted) {
+                    worker = null;
+                    return;
+                }
+                // Build the batch after waiting. Cancelled and replaced watches should
+                // not wake the CPU or issue one last network request.
                 snap = new ArrayList<>();
+                long checkTime = System.currentTimeMillis();
                 for (JSONObject o : WATCHES) {
+                    if (checkTime - o.optLong("sent_at_ms", 0L) >= EXPIRE_MS) continue;
                     try { snap.add(new JSONObject(o.toString())); } catch (Throwable ignored) { }
                 }
+                if (snap.isEmpty()) continue;
             }
-
-            long baseSleepMs = (now - oldestMs) > 180_000L ? 5000L : 3000L;
-            long sleepMs = failStreak <= 0 ? baseSleepMs : Math.min(60_000L, 5000L * (1L << Math.min(4, failStreak - 1)));
-            try { Thread.sleep(sleepMs); } catch (InterruptedException ignored) { break; }
 
             // Even when the user is viewing the chat, still check silently so finished watches
             // are removed immediately and never pop later as zombie alerts on tab switch/lock.
@@ -268,10 +280,19 @@ final class AiReplyWatch {
                     JSONObject w = WATCHES.get(idx);
                     try {
                         String rSid = r.optString("session_id", "");
-                        if (!rSid.isEmpty()) w.put("session_id", rSid);
+                        if (!rSid.isEmpty() && !rSid.equals(w.optString("session_id"))) {
+                            w.put("session_id", rSid);
+                            changed = true;
+                        }
                         String rTitle = r.optString("title", "");
-                        if (!rTitle.isEmpty()) w.put("title", rTitle);
-                        if (r.optBoolean("saw_running", false)) w.put("saw_running", true);
+                        if (!rTitle.isEmpty() && !rTitle.equals(w.optString("title"))) {
+                            w.put("title", rTitle);
+                            changed = true;
+                        }
+                        if (r.optBoolean("saw_running", false) && !w.optBoolean("saw_running", false)) {
+                            w.put("saw_running", true);
+                            changed = true;
+                        }
                     } catch (Throwable ignored) { }
                     if (r.optBoolean("done", false)) {
                         WATCHES.remove(idx);

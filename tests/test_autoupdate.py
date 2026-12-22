@@ -529,3 +529,38 @@ def test_a_failed_push_that_was_not_a_refused_silent_install_is_not_sent_again(h
     rep = _bridge_only_update(monkeypatch, tmp_path, waiting, {"ok": True, "installed_name": "1.9.0", "state": "failed", "to_name": "2.0.0", "silent_allowed": True})
     assert rep["_push_kwargs"] == [{"expected_version": "2.0.0"}]                            # sent once: the phone is still willing to install without a tap, so it was the person who said no
     assert rep["steps"]["phone_apk"]["pending"] is True and config.load_state()["pending_phone_apk_update"] == "2.0.0"
+
+
+def test_newer_phone_keeps_its_version_across_bridge_updates(home, tmp_path, monkeypatch):
+    config.update_state(pending_phone_apk_update="2.0.0")
+    for _ in range(2):
+        result = _bridge_only_update(monkeypatch, tmp_path, {}, {"ok": True, "installed_name": "2.1.0"})
+        assert not result["_push_kwargs"]
+        assert result["steps"]["phone_apk"]["skipped"]
+        assert config.load_state()["installed_apk_version"] == "2.1.0"
+        assert not config.load_state()["pending_phone_apk_update"]
+
+
+@pytest.mark.parametrize("paired", ["", "second"])
+def test_update_does_not_guess_device_or_downgrade(home, tmp_path, monkeypatch, paired):
+    from daily_pilot.phone import adb, companion
+    monkeypatch.setattr(updater, "fetch_remote_manifest", lambda **kw: {})
+    monkeypatch.setattr(updater, "_sync_python_deps", lambda **kw: {"ok": True})
+    monkeypatch.setattr(updater, "refresh_cache", lambda **kw: {})
+    monkeypatch.setattr(updater, "_download_android_artifacts", lambda _: {
+        "companion_apk": {"version": "2.0.0", "path": str(tmp_path / "app.apk")}
+    })
+    monkeypatch.setattr(adb, "list_connected_devices", lambda: [
+        {"state": "device", "serial": s} for s in ("first", "second")
+    ])
+    monkeypatch.setattr(adb, "connected_registered_serial", lambda: paired)
+    monkeypatch.setattr(companion, "installed_app_version", lambda s: "2.1.0" if s == "second" else "1.9.0")
+    monkeypatch.setattr(companion, "install_apk", lambda *a, **kw: pytest.fail("unexpected installation"))
+    report = updater.run_full_update(skip_code=True)["steps"]["phone_apk"]
+    state = config.load_state()
+    if paired:
+        assert report["skipped"] and state["installed_apk_version"] == "2.1.0"
+        assert not state["pending_phone_apk_update"]
+    else:
+        assert report["pending"] and state["pending_phone_apk_update"] == "2.0.0"
+        assert not state.get("installed_apk_version")

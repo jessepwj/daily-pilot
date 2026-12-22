@@ -387,8 +387,10 @@ class HubService:
             "codex": CodexAdapter(),
             "gemini": GeminiAdapter(),
         }
-        self._sessions_cache: tuple[float, dict[str, Any]] = (0.0, {})
-        self._tool_cache: dict[str, tuple[float, list[dict[str, Any]], dict[str, Any]]] = {}
+        # Entries include the adapter limit: a short warmup must not truncate a larger request.
+        self._tool_cache: dict[str, tuple[float, list[dict[str, Any]], int]] = {}
+        self._tool_locks = {name: threading.Lock() for name in self.adapters}
+        self._tool_epoch = {name: 0 for name in self.adapters}
         self._last_client_ts: float = 0.0
         self._cache_lock = threading.Lock()
         self._queue_lock = threading.Lock()
@@ -416,30 +418,58 @@ class HubService:
     def stop_worker(self) -> None:
         self._stop_evt.set()
 
-    def _warm_once(self) -> None:
-        collected: list[dict[str, Any]] = []
-        tools_status: dict[str, Any] = {}
-        now = time.monotonic()
-        with ThreadPoolExecutor(max_workers=max(1, len(self.adapters))) as ex:
-            futs = {
-                ex.submit(ad.list_sessions, 35 if name != "gemini" else 15): name
-                for name, ad in self.adapters.items()
-            }
-            for fut in as_completed(futs):
-                name = futs[fut]
-                try:
-                    rows = sort_sessions(fut.result() or [])
-                    st = {"ok": True, "count": len(rows)}
-                    collected.extend(rows)
-                    tools_status[name] = st
-                    with self._cache_lock:
-                        self._tool_cache[name] = (now, rows, st)
-                except Exception as exc:
-                    st = {"ok": False, "count": 0, "error": str(exc)[:120]}
-                    tools_status[name] = st
-        all_sessions = sort_sessions(collected)
+    def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
         with self._cache_lock:
-            self._sessions_cache = (now, {"all_sessions": all_sessions, "tools_status": tools_status})
+            entry = self._tool_cache.get(tool)
+            if entry and entry[2] >= limit and time.monotonic() - entry[0] < 4.0:
+                return entry[1][:limit]
+        return None
+
+    def _tool_rows(self, tool: str, limit: int, fresh: bool = False) -> list[dict[str, Any]]:
+        if not fresh:
+            hit = self._cached_rows(tool, limit)
+            if hit is not None:
+                return hit
+        # Do not hold the shared cache lock over disk or desktop I/O. Waiters for
+        # this tool can reuse the result without blocking any other tool.
+        with self._tool_locks[tool]:
+            if not fresh:
+                hit = self._cached_rows(tool, limit)
+                if hit is not None:
+                    return hit
+            with self._cache_lock:
+                epoch = self._tool_epoch[tool]
+            rows = sort_sessions(self.adapters[tool].list_sessions(limit) or [])
+            with self._cache_lock:
+                if self._tool_epoch[tool] == epoch:
+                    self._tool_cache[tool] = (time.monotonic(), rows, limit)
+            return rows[:limit]
+
+    def _all_rows(self, fresh: bool = False) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+        rows_by_tool: dict[str, list[dict[str, Any]]] = {}
+        status: dict[str, Any] = {}
+        missing = {}
+        for name in self.adapters:
+            limit = 15 if name == "gemini" else 35
+            hit = None if fresh else self._cached_rows(name, limit)
+            if hit is None:
+                missing[name] = limit
+            else:
+                rows_by_tool[name] = hit
+        if missing:
+            with ThreadPoolExecutor(max_workers=len(missing)) as ex:
+                futures = {name: ex.submit(self._tool_rows, name, limit, fresh) for name, limit in missing.items()}
+                for name, future in futures.items():
+                    try:
+                        rows_by_tool[name] = future.result()
+                    except Exception as exc:
+                        status[name] = {"ok": False, "count": 0, "error": str(exc)[:120]}
+        for name, rows in rows_by_tool.items():
+            status[name] = {"ok": True, "count": len(rows)}
+        return rows_by_tool, status
+
+    def _warm_once(self) -> None:
+        self._all_rows()
 
     def _warmer_loop(self) -> None:
         # Initial warm pass so the phone's first open hits RAM immediately
@@ -480,7 +510,8 @@ class HubService:
                 try:
                     busy = bool(busy_fn(sid)) if busy_fn else False
                 except Exception:
-                    busy = False
+                    # A failed probe gives no permission to interrupt a running turn.
+                    continue
                 if not busy:
                     idle_keys.add((tool, sid))
             if not idle_keys:
@@ -555,11 +586,10 @@ class HubService:
 
     def invalidate_sessions(self, tool: str | None = None) -> None:
         with self._cache_lock:
-            self._sessions_cache = (0.0, {})
-            if tool:
-                self._tool_cache.pop(tool, None)
-            else:
-                self._tool_cache.clear()
+            for name in ([tool] if tool else self.adapters):
+                if name in self._tool_epoch:
+                    self._tool_epoch[name] += 1
+                self._tool_cache.pop(name, None)
 
     def _peek_available(self) -> bool:
         now = time.monotonic()
@@ -598,28 +628,14 @@ class HubService:
         return {"ok": True, "new_token": new_tok, "cert_sha256": self.cert_sha256}
 
     def list_sessions(self, tool: str = "", query: str = "", only_attention: bool = False, limit: int = 50, fresh: bool = False) -> dict[str, Any]:
-        now = time.monotonic()
-        # Fast single-tool path (served from RAM hot-cache when warm, <3ms)
+        limit = max(1, min(100, limit))
         if tool and tool in self.adapters and not only_attention:
-            cached_hit = None
-            if not fresh:
-                with self._cache_lock:
-                    tc = self._tool_cache.get(tool)
-                    if tc and (now - tc[0]) < 4.0:
-                        cached_hit = tc
-            if cached_hit is not None:
-                rows = list(cached_hit[1])
-                tools_status = {tool: cached_hit[2]}
-            else:
-                try:
-                    rows = sort_sessions(self.adapters[tool].list_sessions(max(limit, 35)) or [])
-                    st = {"ok": True, "count": len(rows)}
-                    tools_status = {tool: st}
-                    with self._cache_lock:
-                        self._tool_cache[tool] = (now, rows, st)
-                except Exception as exc:
-                    rows = []
-                    tools_status = {tool: {"ok": False, "count": 0, "error": str(exc)[:120]}}
+            try:
+                rows = self._tool_rows(tool, max(limit, 35), fresh)
+                tools_status = {tool: {"ok": True, "count": len(rows)}}
+            except Exception as exc:
+                rows = []
+                tools_status = {tool: {"ok": False, "count": 0, "error": str(exc)[:120]}}
             if query:
                 q = query.strip().lower()
                 rows = [
@@ -631,40 +647,15 @@ class HubService:
             return {
                 "ok": True,
                 "host_name": self.host_name,
-                "sessions": rows[: max(1, min(100, limit))],
+                "sessions": rows[:limit],
                 "counts": {tool: len(rows)},
                 "tools_status": tools_status,
             }
 
-        with self._cache_lock:
-            cached_at, cached_payload = self._sessions_cache
-        if not fresh and cached_payload and now - cached_at < 3.5:
-            all_sessions = list(cached_payload["all_sessions"])
-            tools_status = cached_payload["tools_status"]
-        else:
-            collected: list[dict[str, Any]] = []
-            tools_status: dict[str, Any] = {}
-            per_tool_limit = 25
-            with ThreadPoolExecutor(max_workers=max(1, len(self.adapters))) as ex:
-                futs = {
-                    ex.submit(ad.list_sessions, per_tool_limit if name != "gemini" else 12): name
-                    for name, ad in self.adapters.items()
-                }
-                for fut in as_completed(futs):
-                    name = futs[fut]
-                    try:
-                        rows = sort_sessions(fut.result() or [])
-                        collected.extend(rows)
-                        st = {"ok": True, "count": len(rows)}
-                        tools_status[name] = st
-                        with self._cache_lock:
-                            self._tool_cache[name] = (now, rows, st)
-                    except Exception as exc:
-                        tools_status[name] = {"ok": False, "count": 0, "error": str(exc)[:120]}
-            all_sessions = sort_sessions(collected)
-            with self._cache_lock:
-                self._sessions_cache = (now, {"all_sessions": all_sessions, "tools_status": tools_status})
-
+        rows_by_tool, tools_status = self._all_rows(fresh)
+        # Keep tie order and response serialization stable across cache hits/misses.
+        all_sessions = sort_sessions([row for name in self.adapters for row in rows_by_tool.get(name, [])])
+        tools_status = {name: tools_status[name] for name in self.adapters}
         counts = {
             "all": len(all_sessions),
             "attention": sum(1 for s in all_sessions if s.get("attention") or s.get("status") in ATTENTION_STATUSES or s.get("unread")),
@@ -691,7 +682,7 @@ class HubService:
         return {
             "ok": True,
             "host_name": self.host_name,
-            "sessions": filtered[: max(1, min(100, limit))],
+            "sessions": filtered[:limit],
             "counts": counts,
             "tools_status": tools_status,
             "peek_available": self._peek_probe_cache[1] if self._peek_probe_cache[0] else None,
@@ -909,21 +900,8 @@ class HubService:
 
     def tools_status_summary(self) -> dict[str, Any]:
         """Lightweight status-dot summary (<200B) for the 4 desktop AI apps."""
-        res = self.list_sessions(limit=80)
-        states: dict[str, str] = {k: "idle" for k in self.adapters}
-        for s in res.get("sessions") or []:
-            t = str(s.get("tool") or "")
-            if t not in states:
-                continue
-            st = str(s.get("status") or "idle")
-            prev = states[t]
-            if st == STATUS_RUNNING:
-                states[t] = "running"
-            elif st == "error" and prev != "running":
-                states[t] = "error"
-            elif st == "waiting_user" and prev not in ("running", "error"):
-                states[t] = "waiting_user"
-        return {"ok": True, "tools": states}
+        rows_by_tool, _ = self._all_rows()
+        return {"ok": True, "tools": self._summarize_tool_states(rows_by_tool)}
 
     def save_upload(self, raw: bytes) -> dict[str, Any]:
         if not raw:
@@ -1603,8 +1581,7 @@ def make_handler(service: HubService):
                             etag_chk = '"' + hashlib.blake2s(raw_chk, digest_size=8).hexdigest() + '"'
                             if inm != etag_chk and inm != f"W/{etag_chk}":
                                 break
-                            time.sleep(0.3)
-                            if service._stop_evt.is_set():
+                            if service._stop_evt.wait(min(0.3, max(0.0, deadline - time.monotonic()))):
                                 break
                             res = service.read_session(
                                 tool=tool,

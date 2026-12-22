@@ -12,6 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,14 +39,30 @@ def _multipart_post(
         f'Content-Disposition: form-data; name="{file_field}"; filename="{file_path.name}"\r\n'
         f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8")
     )
-    body.extend(file_path.read_bytes())
-    body.extend(f"\r\n--{boundary}--\r\n".encode())
-
+    prefix = bytes(body)
+    suffix = f"\r\n--{boundary}--\r\n".encode()
     req_headers = dict(headers)
     req_headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-    req = urllib.request.Request(url, data=bytes(body), headers=req_headers, method="POST")
-    with urllib.request.urlopen(req, timeout=180) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # Keep a fixed Content-Length for providers that do not accept chunked requests.
+    # Bound the read to this snapshot even if recording continues during the upload.
+    with file_path.open("rb") as source:
+        size = os.fstat(source.fileno()).st_size
+        req_headers["Content-Length"] = str(len(prefix) + size + len(suffix))
+
+        def chunks() -> Iterator[bytes]:
+            yield prefix
+            remaining = size
+            while remaining:
+                chunk = source.read(min(128 * 1024, remaining))
+                if not chunk:
+                    raise OSError("音频文件在上传期间被截短")
+                remaining -= len(chunk)
+                yield chunk
+            yield suffix
+
+        req = urllib.request.Request(url, data=chunks(), headers=req_headers, method="POST")
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
 
 def parse_minimax_segments(res: dict[str, Any], offset_sec: float = 0.0) -> list[dict[str, Any]]:

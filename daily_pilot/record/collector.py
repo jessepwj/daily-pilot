@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from daily_pilot.audio.transcribe import transcribe_audio
-from daily_pilot.config import load_config, update_state
+from daily_pilot.config import atomic_write_text, load_config, update_state
 from daily_pilot.phone.companion import pull_companion_data
 from daily_pilot.record.packer import pack_day_bundle
 from daily_pilot.record.presence import record_presence_tick
@@ -140,11 +141,16 @@ def run_collect_tick() -> dict[str, Any]:
             out_json = trans_dir / f"{stem_key}.json"
             if out_json.exists():
                 continue
-            tr = transcribe_audio(audio_file, source_kind=src_kind)
+            try:
+                tr = transcribe_audio(audio_file, source_kind=src_kind)
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                errors.append(str(exc))
+                break
             if tr.get("ok"):
                 tr["file_mtime"] = datetime.fromtimestamp(audio_file.stat().st_mtime).isoformat()
-                out_json.write_text(json.dumps(tr, ensure_ascii=False, indent=2), encoding="utf-8")
-                transcribed += 1
+                atomic_write_text(out_json, json.dumps(tr, ensure_ascii=False, indent=2))
+                if tr.get("provider") != "none":
+                    transcribed += 1
             else:
                 errors.append(tr.get("title") or tr.get("error") or "unknown")
                 if tr.get("code") in ("ERR_NO_MINIMAX_KEY", "ERR_MINIMAX_RATE_LIMIT", "ERR_NO_ASR_KEY"):
@@ -158,10 +164,7 @@ def run_collect_tick() -> dict[str, Any]:
             if wx_res.get("ok"):
                 wx_dir = data_dir / "wechat"
                 wx_dir.mkdir(parents=True, exist_ok=True)
-                (wx_dir / f"{day}.json").write_text(
-                    json.dumps(wx_res, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+                atomic_write_text(wx_dir / f"{day}.json", json.dumps(wx_res, ensure_ascii=False, indent=2))
             results["sources"]["wechat"] = {
                 "ok": wx_res.get("ok", False),
                 "chat_count": wx_res.get("chat_count", 0),

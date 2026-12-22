@@ -472,11 +472,11 @@ def run_full_update(
         update_state(downloaded_apk_version=apk_ver)
         pushed = False
         push_info: dict[str, Any] = {"pushed": False}
+        confirmed_version = apk_ver
         already = str(load_state().get("installed_apk_version") or "")
-        if apk_ver and already == apk_ver:
-            # The app did not change in this release: reinstalling the same one only costs a prompt on some
-            # phones and the permissions they take back after an install
-            push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，这次没变，不重装"}
+        if apk_ver and already and (already == apk_ver or is_newer(already, apk_ver)):
+            confirmed_version = already
+            push_info = {"pushed": False, "skipped": True, "reason": f"已记录手机 App 版本 {already}，无需安装 {apk_ver}"}
             push_phone = False
             pushed = True
         if push_phone:
@@ -485,26 +485,30 @@ def run_full_update(
                 from daily_pilot.phone.bridge import bridge_push_apk
                 from daily_pilot.phone.companion import install_apk
 
-                devs = [d for d in list_connected_devices() if d.get("state") == "device"]
-                if devs:
-                    mine = connected_registered_serial()      # several devices connected: the app goes to the phone this computer was set up with
-                    pick = next((d for d in devs if d["serial"] == mine), devs[0])
+                devs = [d["serial"] for d in list_connected_devices() if d.get("state") == "device"]
+                mine = connected_registered_serial() if devs else ""
+                if devs and mine not in devs:
+                    push_info = {"pushed": False, "hint": "暂时无法确认哪部手机已配对，等确认设备后再更新。"}
+                elif mine:
                     from daily_pilot.phone.companion import installed_app_version
 
-                    on_phone = installed_app_version(pick["serial"])
-                    if on_phone and on_phone == apk_ver:
-                        push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
+                    on_phone = installed_app_version(mine)
+                    if on_phone and (on_phone == apk_ver or is_newer(on_phone, apk_ver)):
+                        confirmed_version = on_phone
+                        push_info = {"pushed": False, "skipped": True, "reason": f"手机 App 已是 {on_phone}，无需安装 {apk_ver}"}
                         pushed = True
                     else:
-                        push_info = install_apk(apk_path, serial=pick["serial"])
+                        push_info = install_apk(apk_path, serial=mine)
                         pushed = bool(push_info.get("ok"))
                 else:
                     # Zero-USB wireless OTA fallback over Companion Bridge (LAN or Tailscale!)
                     from daily_pilot.phone.bridge import bridge_update_status
 
                     cur = bridge_update_status()
-                    if cur.get("ok") and cur.get("installed_name") == apk_ver:     # e.g. it was installed after a tap on the phone
-                        push_info = {"pushed": False, "skipped": True, "reason": f"手机上已是 {apk_ver} 版的 App，不重装"}
+                    on_phone = str(cur.get("installed_name") or "") if cur.get("ok") else ""
+                    if on_phone and (on_phone == apk_ver or is_newer(on_phone, apk_ver)):
+                        confirmed_version = on_phone
+                        push_info = {"pushed": False, "skipped": True, "reason": f"手机 App 已是 {on_phone}，无需安装 {apk_ver}"}
                         pushed = True
                     else:
                         br = bridge_push_apk(apk_path, expected_version=apk_ver)
@@ -524,7 +528,7 @@ def run_full_update(
             except Exception as exc:
                 push_info = {"pushed": False, "error": str(exc)}
         if pushed:
-            update_state(installed_apk_version=apk_ver, pending_phone_apk_update="")
+            update_state(installed_apk_version=confirmed_version, pending_phone_apk_update="")
         else:
             update_state(pending_phone_apk_update=apk_ver)
             push_info["pending"] = True

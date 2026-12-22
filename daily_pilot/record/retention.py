@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -90,30 +91,28 @@ def _published_days(vault_dir: Path) -> set[str]:
     return out
 
 
-def _transcript_stems(data_dir: Path) -> set[str]:
-    tdir = data_dir / "phone" / "transcripts"
-    if not tdir.is_dir():
-        return set()
-    return {p.stem for p in tdir.glob("*.json") if p.is_file() and p.stat().st_size > 0}
-
-
-def _has_transcript_for_audio(audio_file: Path, is_call_rec: bool, stems: set[str]) -> bool:
-    if not stems:
-        return False
-    stem = audio_file.stem
-    if not is_call_rec:
-        return stem in stems
-    # Call recording transcripts are saved as `{src_kind}_{mtime_day}_{stem}.json`
-    src_sub = audio_file.parent.name
-    src_kind = "app_call" if "app" in src_sub.lower() else "call"
+def _has_transcript_for_audio(audio_file: Path, is_call_rec: bool, directory: Path) -> bool:
+    """Only the collector's exact, completed transcript can release this recording."""
+    kind = "rec"
+    key = audio_file.stem
     try:
-        mtime_day = datetime.fromtimestamp(audio_file.stat().st_mtime).strftime("%Y%m%d")
-        if f"{src_kind}_{mtime_day}_{stem}" in stems:
-            return True
-    except OSError:
-        pass
-    suffix = f"_{stem}"
-    return any(s == stem or s.endswith(suffix) for s in stems)
+        if is_call_rec:
+            kind = "app_call" if "app" in audio_file.parent.name.lower() else "call"
+            day = datetime.fromtimestamp(audio_file.stat().st_mtime).strftime("%Y%m%d")
+            key = f"{kind}_{day}_{key}"
+        with (directory / f"{key}.json").open(encoding="utf-8-sig") as f:
+            result = json.load(f)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            return False
+        if result.get("source_kind", kind) != kind or result.get("provider") == "none":
+            return False
+        if result.get("file") and Path(result["file"]).resolve() != audio_file.resolve():
+            return False
+        if result.get("file_mtime") and result["file_mtime"] != datetime.fromtimestamp(audio_file.stat().st_mtime).isoformat():
+            return False
+        return isinstance(result.get("text"), str) and bool(result["text"].strip())
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
+        return False
 
 
 def _prune_empty_subdirs(root: Path) -> int:
@@ -303,22 +302,30 @@ def run_pc_retention(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Safely prune expired raw/intermediate files on PC while strictly protecting organized assets."""
-    cfg = load_config()
-    ret = cfg.get("retention", {})
+    try:
+        cfg = load_config(strict=True)
+        ret = cfg["retention"]
+        if not isinstance(ret, dict) or any(type(ret.get(k)) is not bool for k in (
+            "require_published_before_delete", "require_transcribed_audio"
+        )):
+            raise ValueError("invalid retention policy")
+        audio_days = int(ret.get("audio_keep_days", 15))
+        raw_phone_days = int(ret.get("raw_phone_keep_days", 15))
+        wechat_days = int(ret.get("wechat_raw_keep_days", 15))
+        pc_days = int(ret.get("pc_raw_keep_days", 30))
+        bundle_days = int(ret.get("bundle_keep_days", 15))
+    except (OSError, KeyError, ValueError, TypeError, RecursionError, OverflowError):
+        return {"ok": False, "dry_run": dry_run, "deleted_files": 0, "freed_bytes": 0,
+                "error": "无法确认清理配置，已保留原始文件"}
     root_data = data_dir or Path(cfg["paths"]["data_dir"]).expanduser()
     root_vault = vault_dir or get_vault_dir()
     cur_day = today or date.today()
 
-    audio_days = int(ret.get("audio_keep_days", 15))
-    raw_phone_days = int(ret.get("raw_phone_keep_days", 15))
-    wechat_days = int(ret.get("wechat_raw_keep_days", 15))
-    pc_days = int(ret.get("pc_raw_keep_days", 30))
-    bundle_days = int(ret.get("bundle_keep_days", 15))
     req_published = bool(ret.get("require_published_before_delete", True))
     req_transcribed = bool(ret.get("require_transcribed_audio", True))
 
     published = _published_days(root_vault)
-    transcripts = _transcript_stems(root_data)
+    transcripts = root_data / "phone" / "transcripts"
 
     deleted_files = 0
     freed_bytes = 0
@@ -466,18 +473,22 @@ def run_pc_retention(
 
     # 6. Stale temporary files (`*.part`, `*.tmp` older than 24h)
     now_ts = time.time()
-    if root_data.is_dir():
-        for ext in ("*.part", "*.tmp"):
-            for f in sorted(root_data.rglob(ext)):
-                if not f.is_file():
-                    continue
-                try:
-                    st = f.stat()
-                except OSError:
-                    continue
-                if (now_ts - st.st_mtime) < 86400:
-                    continue
-                _record_del("stale_temp", f, st.st_size)
+    # Walk once and skip permanent stores, including when the vault lives under data/.
+    protected = {root_data / "wiki", root_data / "timeline", root_data / "phone" / "transcripts",
+                 root_data / "voiceprint", root_data / "xwechat_files", root_vault / "wiki"}
+    for base, dirs, files in os.walk(root_data):
+        directory = Path(base)
+        dirs[:] = [name for name in dirs if directory / name not in protected]
+        for name in files:
+            if not name.endswith((".part", ".tmp")):
+                continue
+            f = directory / name
+            try:
+                st = f.stat()
+                if f.is_file() and now_ts - st.st_mtime >= 86400:
+                    _record_del("stale_temp", f, st.st_size)
+            except OSError:
+                continue
 
     kept_back["unpublished_days"] = sorted(unpublished_set)[:30]
     freed_mb = round(freed_bytes / (1024 * 1024), 2)
@@ -535,8 +546,8 @@ def run_full_retention(
 ) -> dict[str, Any]:
     """Run phone confirm + PC retention together."""
     pc_res = run_pc_retention(dry_run=dry_run)
-    phone_res: dict[str, Any] = {"skipped": not include_phone}
-    if include_phone:
+    phone_res: dict[str, Any] = {"skipped": not include_phone or not pc_res.get("ok")}
+    if include_phone and pc_res.get("ok"):
         if dry_run:
             phone_res = {"dry_run": True, "note": "预览模式未向手机发送 confirm 回执"}
         else:
@@ -557,13 +568,14 @@ def retention_status(include_phone: bool = True, serial: str | None = None) -> d
     vault_dir = get_vault_dir()
     st = load_state()
 
+    logs = [_dir_usage(data_dir / "phone" / name) for name in ("notif", "events", "timeline", "health")]
     disk_usage = {
         "phone_rec_audio": _dir_usage(data_dir / "phone" / "rec"),
         "phone_call_audio": _dir_usage(data_dir / "phone" / "call_rec"),
         "phone_transcripts_protected": _dir_usage(data_dir / "phone" / "transcripts"),
         "phone_raw_logs": {
-            "files": sum(_dir_usage(data_dir / "phone" / s)["files"] for s in ("notif", "events", "timeline", "health")),
-            "mb": round(sum(_dir_usage(data_dir / "phone" / s)["mb"] for s in ("notif", "events", "timeline", "health")), 2),
+            "files": sum(entry["files"] for entry in logs),
+            "mb": round(sum(entry["bytes"] for entry in logs) / (1024 * 1024), 2),
         },
         "wechat_raw_snapshots": _dir_usage(data_dir / "wechat"),
         "pc_raw_presence": _dir_usage(data_dir / "pc"),

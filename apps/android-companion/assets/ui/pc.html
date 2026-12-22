@@ -652,7 +652,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     try { if (window.localStorage) window.localStorage.setItem(k, v); } catch (e) { }
   }
 
-  var reqSeq = 1;
+  // A replaced WebView can still have outstanding callbacks in the native worker.
+  var reqSeq = 1 + Math.floor(Math.random() * 1000000000);
   var pending = {};
   var localState = null;
   var activeHostId = '';
@@ -813,7 +814,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!raw) return;
     try {
       var snap = JSON.parse(raw);
-      if (!snap || typeof snap !== 'object') return;
+      if (!snap || !activeHostId || snap.hostId !== activeHostId) return;
       if (snap.sessions && typeof snap.sessions === 'object') {
         ['claude', 'antigravity', 'codex', 'gemini'].forEach(function (t) {
           if (Array.isArray(snap.sessions[t]) && snap.sessions[t].length) {
@@ -824,14 +825,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (snap.details && typeof snap.details === 'object') {
         Object.keys(snap.details).forEach(function (k) {
           var d = snap.details[k];
-          if (d && d.tool && d.id && Array.isArray(d.messages)) detailCache[k] = d;
+          if (d && d.tool && d.id && Array.isArray(d.messages)) {
+            // The disk snapshot is truncated. Always request the full page before using deltas.
+            d._snapshot = true;
+            detailCache[k] = d;
+          }
         });
-      }
-      if (snap.etags && typeof snap.etags === 'object') {
-        Object.keys(snap.etags).forEach(function (k) { etagCache[k] = snap.etags[k]; });
-      }
-      if (snap.bootstrapEtag && typeof snap.bootstrapEtag === 'object') {
-        Object.keys(snap.bootstrapEtag).forEach(function (k) { bootstrapEtag[k] = snap.bootstrapEtag[k]; });
       }
     } catch (e) { }
   }
@@ -846,7 +845,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   function trimDetailForSnap(d) {
     if (!d || !d.messages) return null;
-    var msgs = d.messages.slice(-12).map(function (m) {
+    var msgs = d.messages.filter(function (m) { return !m._optId; }).slice(-12).map(function (m) {
       var copy = { seq: m.seq, role: m.role, markdown: safeSliceMd(m.markdown || '', 8000), ts_ms: m.ts_ms || 0 };
       if (m.tag) copy.tag = m.tag;
       if (m.thinking) copy.thinking = String(m.thinking).slice(0, 800);
@@ -892,9 +891,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       safeSet('dp_ai_snap_v1', JSON.stringify({
         ts: Date.now(),
         sessions: sMap,
-        details: dMap,
-        etags: etagCache,
-        bootstrapEtag: bootstrapEtag
+        hostId: activeHostId,
+        details: dMap
       }));
     } catch (e) { }
   }
@@ -910,6 +908,22 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     hit = rows.find(function (r) { return r.status === 'running'; });
     if (hit) return hit;
     return rows.slice().sort(function (a, b) { return (b.updated_ms || 0) - (a.updated_ms || 0); })[0];
+  }
+  function rememberDetail(key, value) {
+    // Bound full conversations, especially expanded tool output and image thumbnails.
+    // Preserve drafts separately and never evict the visible conversation.
+    delete detailCache[key];
+    detailCache[key] = value;
+    var keys = Object.keys(detailCache);
+    if (keys.length <= 24) return;
+    var activeKey = currentDetail && (currentDetail.tool + ':' + currentDetail.id);
+    var oldest = keys.find(function (k) { return k !== activeKey && k !== key; });
+    if (!oldest) return;
+    delete detailCache[oldest];
+    delete etagCache[oldest];
+    delete deltaEtagCache[oldest];
+    delete hasMoreByKey[oldest];
+    delete bootstrapEtag[oldest.split(':')[0]];
   }
   function cacheDetailPayload(tool, sid, res) {
     if (!res || !res.ok) return null;
@@ -932,11 +946,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       desktop_queued: Array.isArray(res.desktop_queued) ? res.desktop_queued : []
     };
     hasMoreByKey[key] = d.has_more;
-    detailCache[key] = d;
+    rememberDetail(key, d);
     if (res._etag) etagCache[key] = res._etag;
     return d;
   }
-  hydrateSnapshot();
 
   window.__dpHubCb = function (id, jsonStr) {
     var fn = pending[id];
@@ -950,7 +963,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (activePollReqId > 0) {
       var rid = activePollReqId;
       activePollReqId = 0;
+      var finish = pending[rid];
       delete pending[rid];
+      if (finish) finish({ ok: false, cancelled: true });
       if (HAS && window.DP_PC && window.DP_PC.hubCancel) {
         try { window.DP_PC.hubCancel(rid); } catch (e) { }
       }
@@ -962,7 +977,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var id = reqSeq++;
       pending[id] = resolve;
       if (typeof onReqId === 'function') onReqId(id);
-      window.DP_PC.hubRequest(id, activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');
+      try {
+        window.DP_PC.hubRequest(id, activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');
+      } catch (e) {
+        delete pending[id];
+        resolve({ ok: false, error: '电脑连接已中断' });
+      }
     });
   }
   function callPeek() {
@@ -1197,11 +1217,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   window.dpPcVisible = function (on) {
     visible = !!on;
     if (!visible) { saveDraft(); writeSnapshotNow(); clearTimeout(pollTimer); cancelActivePoll(); }
-    else { loadLocalState(); applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); if (currentDetail) refreshCurrent(true); schedulePoll(450); }
+    else { loadLocalState(); applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); schedulePoll(150); }
   };
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') {
-      saveDraft();
       writeSnapshotNow();
       clearTimeout(pollTimer);
       cancelActivePoll();
@@ -1274,6 +1293,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var key = (currentDetail && currentDetail.tool && currentDetail.id)
       ? (currentDetail.tool + ':' + currentDetail.id)
       : (activeTool + ':_pending');
+    if ((draftsByKey[key] || '') === val) return;
     if (val) draftsByKey[key] = val;
     else delete draftsByKey[key];
     persistDrafts();
@@ -1517,16 +1537,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   async function handleDesktopAction(label) {
     if (!currentDetail || !label) return;
     toast('正在点击「' + label + '」…');
+    var actionEpoch = loadEpoch;
     var res = await callHub('POST', '/hub/desktop/action', {
       tool: currentDetail.tool,
       session_id: currentDetail.id,
       title: currentDetail.title,
       label: label
     });
-    if (res && res.ok) {
+    if (res && res.ok && currentDetail && actionEpoch === loadEpoch) {
       toast('已执行「' + label + '」');
       clearSessionEtags(currentDetail.tool, currentDetail.id);
-      setTimeout(function () { refreshCurrent(true); }, 650);
+      setTimeout(function () { if (actionEpoch === loadEpoch) refreshCurrent(true); }, 650);
     } else {
       toast((res && res.error) || '执行桌面按钮失败');
     }
@@ -2322,23 +2343,24 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   function runPrefetchOnce() {
-    if (prefetchedOnce || !HAS || !activeHostId) return;
+    if (prefetchedOnce || !HAS || !activeHostId || !visible || document.visibilityState === 'hidden') return;
+    var requestedHost = activeHostId;
     prefetchedOnce = true;
     var pUrl = '/hub/prefetch?limit=10&exclude=' + encodeURIComponent(activeTool || '');
     if (lastLinkLabel === 'Tailscale') pUrl += '&headers_only=1';
     callHub('GET', pUrl, null).then(function (r) {
-      if (!r || !r.ok || !r.tools) return;
+      if (requestedHost !== activeHostId || !r || !r.ok || !r.tools) return;
       if (r.tools_status) updateTabDotsFromStatus(r.tools_status);
       Object.keys(r.tools).forEach(function (t) {
         var pack = r.tools[t];
-        if (!pack) return;
+        if (!pack || t === activeTool) return;
         if (Array.isArray(pack.sessions) && pack.sessions.length) {
           sessionsByTool[t] = pack.sessions;
         }
         if (pack.detail && pack.detail.ok && pack.active_id) {
           var key = t + ':' + pack.active_id;
           // Do not overwrite an active richer detail view with a shorter 12-msg prefetch
-          if (!detailCache[key] || (currentDetail && currentDetail.tool === t && currentDetail.id === pack.active_id) === false) {
+          if (!detailCache[key] || detailCache[key]._snapshot) {
             cacheDetailPayload(t, pack.active_id, pack.detail);
           }
         }
@@ -2388,11 +2410,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var now = Date.now();
     if (now - lastSessionsPollAt < 9500) return;
     lastSessionsPollAt = now;
-    var t = activeTool;
+    var t = activeTool, requestedEpoch = loadEpoch;
     var url = '/hub/sessions?tool=' + encodeURIComponent(t) + '&limit=35';
     if (sessionsEtagByTool[t]) url += '&_inm=' + encodeURIComponent(sessionsEtagByTool[t]);
     callHub('GET', url, null).then(function (r) {
-      if (!r || !r.ok) return;
+      if (requestedEpoch !== loadEpoch || !r || !r.ok) return;
       if (r._etag) sessionsEtagByTool[t] = r._etag;
       if (!r.not_modified && Array.isArray(r.sessions)) {
         trackSessionsAndNotify(t, r.sessions);
@@ -2463,10 +2485,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
 
     // Single round-trip bootstrap replaces sequential /hub/sessions -> /hub/session
+    var requestedSid = activeSessionIdByTool[tool] || (cachedTarget && cachedTarget.id);
     var bUrl = '/hub/bootstrap?tool=' + encodeURIComponent(tool)
-      + (cachedTarget ? ('&id=' + encodeURIComponent(cachedTarget.id)) : '')
+      + (requestedSid ? ('&id=' + encodeURIComponent(requestedSid)) : '')
       + '&limit=' + msgLimit + '&compact=1';
-    if (hadCache && bootstrapEtag[tool]) bUrl += '&_inm=' + encodeURIComponent(bootstrapEtag[tool]);
+    if (hadCache && requestedSid === cachedDetail.id && !cachedDetail._snapshot && bootstrapEtag[tool]) bUrl += '&_inm=' + encodeURIComponent(bootstrapEtag[tool]);
 
     var bRes = await callHub('GET', bUrl, null);
     if ((!bRes || !bRes.ok) && myEpoch === loadEpoch) {
@@ -2474,6 +2497,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       await new Promise(function (r) { setTimeout(r, 900); });
       if (myEpoch === loadEpoch) bRes = await callHub('GET', bUrl, null);
     }
+    if (myEpoch !== loadEpoch) return;
     if (bRes && bRes.ok) {
       markNetOk();
       if (bRes._etag) bootstrapEtag[tool] = bRes._etag;
@@ -2496,14 +2520,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           renderSidebar();
           if (updatedDetail) {
             updatedDetail.messages = mergeOptimisticMsgs(tool, updatedDetail.id, updatedDetail.messages);
-            var changed = !hadCache || !currentDetail || detailSummarySig(updatedDetail) !== detailSummarySig(currentDetail);
+            var changed = !hadCache || !currentDetail || currentDetail._snapshot || detailSummarySig(updatedDetail) !== detailSummarySig(currentDetail);
             currentDetail = updatedDetail;
             activeSessionIdByTool[tool] = updatedDetail.id;
             safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
             markSessionSeen(tool, updatedDetail.id, Date.now());
             syncSidebarBadge();
             lastEtag = etagCache[tool + ':' + updatedDetail.id] || '';
-            if (!hadCache) restoreDraft(tool, updatedDetail.id);
+            if (!hadCache || cachedDetail.id !== updatedDetail.id) restoreDraft(tool, updatedDetail.id);
             if (changed) renderStream(hadCache, false);
             else {
               document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
@@ -2570,6 +2594,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       showSkeleton();
       await refreshCurrent(false, myEpoch);
     }
+    if (myEpoch !== loadEpoch) return;
     schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
   }
 
@@ -2668,10 +2693,21 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   async function refreshCurrent(silent, epochOverride) {
-    if (!currentDetail || !HAS) return { usedLongPoll: false, ok: false };
+    // Explicit refreshes can replace a scheduled poll. They also inherit its restart.
+    var epoch = loadEpoch;
+    if (epochOverride == null) clearTimeout(pollTimer);
+    var meta = await fetchCurrent(silent, epochOverride);
+    if (epochOverride == null && epoch === loadEpoch && !meta.cancelled && currentDetail) {
+      schedulePoll(currentDetail.status === 'running' ? 1200 : 3000);
+    }
+    return meta;
+  }
+
+  async function fetchCurrent(silent, epochOverride) {
+    if (!currentDetail || !HAS || !visible || document.visibilityState === 'hidden') return { usedLongPoll: false, ok: false };
     var myEpoch = epochOverride != null ? epochOverride : loadEpoch;
     var cKey = currentDetail.tool + ':' + currentDetail.id;
-    var lastSrvSeq = silent ? findLastServerSeq(currentDetail.messages) : 0;
+    var lastSrvSeq = silent && !currentDetail._snapshot ? findLastServerSeq(currentDetail.messages) : 0;
     var useIncremental = silent && lastSrvSeq > 0;
     var waitSec = (useIncremental && visible && document.visibilityState !== 'hidden') ? (currentDetail.status === 'running' ? 8 : 10) : 0;
     var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool) + '&id=' + encodeURIComponent(currentDetail.id);
@@ -2681,13 +2717,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       else if (deltaEtagCache[cKey]) url += '&_inm=' + encodeURIComponent(deltaEtagCache[cKey]);
     } else {
       url += '&limit=' + msgLimit + '&compact=1';
-      if (silent && lastEtag) url += '&_inm=' + encodeURIComponent(lastEtag);
+      if (silent && !currentDetail._snapshot && lastEtag) url += '&_inm=' + encodeURIComponent(lastEtag);
     }
     var usedLongPoll = waitSec > 0 && !!deltaEtagCache[cKey];
+    cancelActivePoll();
+    var requestId;
     var res = await callHub('GET', url, null, function (rid) {
-      if (usedLongPoll) { cancelActivePoll(); activePollReqId = rid; }
+      requestId = activePollReqId = rid;
     });
-    if (usedLongPoll && activePollReqId) activePollReqId = 0;
+    if (activePollReqId !== requestId) return { cancelled: true };
+    activePollReqId = 0;
     if (myEpoch !== loadEpoch || !currentDetail) return { usedLongPoll: usedLongPoll, ok: false };
     if (res && res.cancelled) return { usedLongPoll: usedLongPoll, ok: true, cancelled: true };
     if (res && res.ok) {
@@ -2734,8 +2773,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       currentDetail.queued_items = nextQ;
       currentDetail.desktop_actions = nextDa;
       currentDetail.desktop_queued = nextDq;
-      var changed = !silent || detailSummarySig(currentDetail) !== prevSig;
-      detailCache[cKey] = currentDetail;
+      var changed = !silent || currentDetail._snapshot || detailSummarySig(currentDetail) !== prevSig;
+      delete currentDetail._snapshot;
+      rememberDetail(cKey, currentDetail);
       if (!useIncremental && res._etag) etagCache[cKey] = res._etag;
       markSessionSeen(currentDetail.tool, currentDetail.id, Math.max(Number(s.updated_ms || 0), Date.now()));
       syncSidebarBadge();
@@ -2755,13 +2795,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function schedulePoll(ms) {
     clearTimeout(pollTimer);
-    if (!visible || !currentDetail) return;
+    if (!visible || document.visibilityState === 'hidden' || !currentDetail) return;
     var myEpoch = loadEpoch;
     pollTimer = setTimeout(function () {
-      if (!visible || !currentDetail || myEpoch !== loadEpoch) return;
+      if (!visible || document.visibilityState === 'hidden' || !currentDetail || myEpoch !== loadEpoch) return;
       pollOtherSessionsIfDue();
       refreshCurrent(true, myEpoch).then(function (meta) {
-        if (!visible || !currentDetail || myEpoch !== loadEpoch) return;
+        if (!visible || document.visibilityState === 'hidden' || !currentDetail || myEpoch !== loadEpoch) return;
         if (meta && meta.cancelled) return;
         if (failStreak > 0) {
           var backoff = Math.min(15000, 2200 * Math.pow(2, Math.min(3, failStreak - 1)));
@@ -2785,17 +2825,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!currentDetail || sending) return;
     cancelActivePoll();
     sending = true; syncSendBtn();
+    var stopEpoch = loadEpoch;
     var sr = await callHub('POST', '/hub/stop', {
       tool: currentDetail.tool,
       session_id: currentDetail.id,
       title: currentDetail.title
     });
     sending = false; syncSendBtn();
+    if (stopEpoch !== loadEpoch || !currentDetail) return;
     if (sr && sr.ok) {
       toast('已停止生成');
       clearSessionEtags(currentDetail.tool, currentDetail.id);
       refreshCurrent(true);
     } else {
+      schedulePoll(1200);
       toast((sr && sr.error) || '未检测到可停止按钮');
     }
   }
@@ -2866,6 +2909,21 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
   }
 
+  function restoreQueuedText(tool, sid, text) {
+    if (!text) return;
+    var key = tool + ':' + sid;
+    var here = currentDetail && currentDetail.tool === tool && currentDetail.id === sid;
+    var inp = document.getElementById('chatInput');
+    var rest = here ? inp.value : draftsByKey[key];
+    draftsByKey[key] = rest ? text + '\n' + rest : text;
+    if (here) {
+      inp.value = draftsByKey[key];
+      autoGrow(inp);
+      syncSendBtn();
+    }
+    persistDrafts();
+  }
+
   async function onSendOrStop() {
     if (!currentDetail) return;
     var inp = document.getElementById('chatInput');
@@ -2886,6 +2944,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var replyBase = getBaselineAssistant(currentDetail);
     // Cancel any in-flight wait=10 long-poll so its stale idle response cannot overwrite 'running'
     cancelActivePoll();
+
+    schedulePoll(3000); // Resume even after a failed upload or cancelled queue action.
 
     // 0ms instant clear input & drafts so user can immediately type next message
     inp.value = '';
@@ -2914,6 +2974,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
             renderBusyAndQueueBars();
           }
+          if (!cancelledTmpIds[tmpId]) restoreQueuedText(tool, sid, txt);
+          delete cancelledTmpIds[tmpId];
+          delete sendNowTmpIds[tmpId];
           toast((up && up.error) || '图片上传失败');
           return;
         }
@@ -3000,8 +3063,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           renderBusyAndQueueBars();
         }
         if (!cancelledTmpIds[tmpId]) {
-          inp.value = inp.value ? (txt + '\n' + inp.value) : txt;
-          saveDraft(); autoGrow(inp);
+          restoreQueuedText(tool, sid, txt);
           toast((qRes && qRes.error) || '入队失败，已放回输入框');
         }
         delete cancelledTmpIds[tmpId];
@@ -3038,9 +3100,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     renderSidebar();
     if (HAS && activeHostId && (Date.now() - lastSessionsPollAt >= 3000 || !(sessionsByTool[activeTool] || []).length)) {
       lastSessionsPollAt = Date.now();
-      var sUrl = '/hub/sessions?tool=' + encodeURIComponent(activeTool) + '&limit=35';
-      if (sessionsEtagByTool[activeTool]) sUrl += '&_inm=' + encodeURIComponent(sessionsEtagByTool[activeTool]);
+      var requestedTool = activeTool, requestedEpoch = loadEpoch;
+      var sUrl = '/hub/sessions?tool=' + encodeURIComponent(requestedTool) + '&limit=35';
+      if (sessionsEtagByTool[requestedTool]) sUrl += '&_inm=' + encodeURIComponent(sessionsEtagByTool[requestedTool]);
       callHub('GET', sUrl, null).then(function (r) {
+        if (requestedEpoch !== loadEpoch || requestedTool !== activeTool) return;
         if (r && r.ok) {
           if (r._etag) sessionsEtagByTool[activeTool] = r._etag;
           if (!r.not_modified && Array.isArray(r.sessions)) {
@@ -3198,8 +3262,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var curMode = String(currentDetail.mode || 'task').toLowerCase();
     var nextMode = curMode === 'task' ? 'chat' : 'task';
     btn.disabled = true;
+    var modeEpoch = loadEpoch;
     var res = await callHub('POST', '/hub/mode', { tool: 'gemini', mode: nextMode });
     btn.disabled = false;
+    if (modeEpoch !== loadEpoch || !currentDetail) return;
     if (res && res.ok) {
       var resolved = String(res.mode || nextMode).toLowerCase();
       currentDetail.mode = resolved;
@@ -3432,6 +3498,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   syncSendBtn();
   loadLocalState();
+  hydrateSnapshot();
   if (HAS && window.DP_PC.consumePendingOpen) {
     try {
       var poRaw = window.DP_PC.consumePendingOpen();

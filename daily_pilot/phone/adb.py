@@ -361,7 +361,12 @@ def connected_registered_serial() -> str:
     mine = _registered_serials()
     hw_ids = _registered_hw_ids()
     if not mine and not hw_ids:
-        return ready[0] if len(ready) == 1 else ""
+        if len(ready) < 2:
+            return ready[0] if ready else ""
+        # A cable and wireless debugging may expose the same physical phone.
+        # All routes must report the same usable hardware id, including the last.
+        first = _hw_serial(ready[0])
+        return ready[0] if first and all(_hw_serial(s) == first for s in ready[1:]) else ""
     # Wireless debugging (Android 11+) connects as `ip:<random port>`: the phone's address is what identifies it.
     hosts = {m.rsplit(":", 1)[0] for m in mine if ":" in m}
     hit = next((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), "")

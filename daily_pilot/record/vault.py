@@ -351,18 +351,24 @@ def query_vault(query: str, vault_dir: str | None = None, limit: int = 20) -> di
     hits: list[dict[str, Any]] = []
     for md in sorted(wiki_dir.rglob("*.md")):
         try:
-            lines = md.read_text(encoding="utf-8", errors="ignore").splitlines()
+            with md.open(encoding="utf-8", errors="ignore") as stream:
+                lineno = 0
+                for physical_line in stream:
+                    # Match str.splitlines() including Unicode line separators.
+                    for line in physical_line.splitlines():
+                        lineno += 1
+                        if q in line.lower():
+                            hits.append({
+                                "file": str(md.relative_to(root)),
+                                "line": lineno,
+                                "snippet": line.strip()[:240],
+                            })
+                            if len(hits) >= limit:
+                                break
+                    if len(hits) >= limit:
+                        break
         except OSError:
             continue
-        for lineno, line in enumerate(lines, start=1):
-            if q in line.lower():
-                hits.append({
-                    "file": str(md.relative_to(root)),
-                    "line": lineno,
-                    "snippet": line.strip()[:240],
-                })
-                if len(hits) >= limit:
-                    break
         if len(hits) >= limit:
             break
     return {"ok": True, "vault_dir": str(root), "query": query, "hits": hits}

@@ -516,7 +516,7 @@ class CodexAdapter:
                         ORDER BY rollout_ordinal ASC
                         """,
                         (session_id,),
-                    ).fetchall()
+                    )
                     c_msgs: list[dict[str, Any]] = []
                     c_steps: list[dict[str, Any]] = []
                     c_think: list[str] = []
@@ -524,7 +524,7 @@ class CodexAdapter:
                     for row in items:
                         c_seq = self._apply_codex_row(row, c_msgs, c_steps, c_think, c_seq, model)
                     with self._cache_lock:
-                        if len(self._read_cache) >= 12:
+                        if session_id not in self._read_cache and len(self._read_cache) >= 12:
                             self._read_cache.pop(next(iter(self._read_cache)))
                         self._read_cache[session_id] = {
                             "hdb": hdb_key,
@@ -573,7 +573,7 @@ class CodexAdapter:
                             ORDER BY rollout_ordinal ASC
                             """,
                             (session_id,),
-                        ).fetchall()
+                        )
                         c_msgs = []
                         c_steps = []
                         c_think = []
@@ -605,7 +605,11 @@ class CodexAdapter:
         except Exception as exc:
             return {"ok": False, "error": f"读取 Codex 会话失败：{exc}"}
 
-        messages = list(base_messages or [])
+        # Cached lists are replaced on updates. The common read-only poll only
+        # needs a small slice, so copy the history only for synthetic tail rows.
+        messages = base_messages or []
+        if pending_steps or pending_thinking or (status == STATUS_ERROR and t_err):
+            messages = list(messages)
         if pending_steps or pending_thinking:
             seq += 1
             messages.append(

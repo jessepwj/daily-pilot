@@ -57,6 +57,8 @@ def detect_speech_segments(
     max_chunk_sec: float = 240.0,
 ) -> list[tuple[float, float]]:
     """Use ffmpeg silencedetect to split long recordings into speech segments without PyTorch."""
+    if max_chunk_sec <= 0:
+        raise ValueError("max_chunk_sec 必须大于 0")
     ffmpeg = find_ffmpeg()
     duration = probe_duration_sec(audio_path)
     if not ffmpeg or duration <= 0:

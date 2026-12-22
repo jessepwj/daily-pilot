@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import time
+from bisect import bisect_left, bisect_right
 from typing import Any
 
 # Normalized session statuses (kept clean for both live UI indicators and future event detection)
@@ -228,19 +229,24 @@ def slice_messages(
         "first_seq": int(messages[0]["seq"]) if messages else 0,
         "last_seq": int(messages[-1]["seq"]) if messages else 0,
     }
+    # Adapters emit ascending sequence numbers. Gaps are valid, so search by
+    # sequence rather than treating a sequence number as a list offset.
+    def seq_of(message: dict[str, Any]) -> int:
+        return int(message.get("seq") or 0)
+
     if before_seq > 0:
-        earlier = [m for m in messages if int(m.get("seq") or 0) < before_seq]
+        end = bisect_left(messages, before_seq, key=seq_of)
         lim = limit if limit > 0 else 30
-        sliced = earlier[-lim:]
-        meta["has_more"] = len(earlier) > len(sliced)
+        sliced = messages[max(0, end - lim):end]
+        meta["has_more"] = end > lim
         meta["before_seq"] = int(before_seq)
     elif from_seq > 0:
-        sliced = [m for m in messages if int(m.get("seq") or 0) >= from_seq]
+        sliced = messages[bisect_left(messages, from_seq, key=seq_of):]
         meta["incremental"] = True
         meta["from_seq"] = int(from_seq)
         meta["has_more"] = bool(sliced and messages and int(sliced[0].get("seq") or 0) > int(messages[0].get("seq") or 0))
     elif after_seq > 0:
-        sliced = [m for m in messages if int(m.get("seq") or 0) > after_seq]
+        sliced = messages[bisect_right(messages, after_seq, key=seq_of):]
         meta["incremental"] = True
         meta["after_seq"] = int(after_seq)
         meta["has_more"] = bool(sliced and messages and int(sliced[0].get("seq") or 0) > int(messages[0].get("seq") or 0))
