@@ -6,8 +6,10 @@ import os
 import platform
 import re
 import shutil
+import socket
 import stat
 import subprocess
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -335,7 +337,7 @@ def _learn_address(serial: str, hw: str = "") -> None:
     if ":" in serial:
         host, port = serial.rsplit(":", 1)
         if port == "5555" and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
-            key = "tailscale_ip" if re.match(r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", host) else "lan_ip"
+            key = "tailscale_ip" if is_tailnet(host) else "lan_ip"
             if entry.get(key) != host:
                 upd[key] = host
     elif not entry.get("usb_serial"):
@@ -345,6 +347,55 @@ def _learn_address(serial: str, hw: str = "") -> None:
             upsert_device(alias, upd)
         except Exception:
             pass
+
+
+def is_tailnet(host: str) -> bool:
+    return bool(re.match(r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", host))
+
+
+def route_rank(serial: str) -> int:
+    """0 a cable, 1 the local network, 2 the tailnet: often relayed through a far server, where a screenshot takes 3 to 9
+    seconds instead of one."""
+    return 0 if ":" not in serial else 2 if is_tailnet(serial) else 1
+
+
+def _port_open(serial: str, timeout: float = 0.5) -> bool:
+    host, port = serial.rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+LAN_RETRY_SECONDS = 180
+
+
+def prefer_lan(serial: str) -> str:
+    """The same phone over the local network when it is in reach, else `serial`. Asks the phone for its Wi-Fi address,
+    since that changes from place to place; after a miss it does not try again for some minutes."""
+    if route_rank(serial) != 2:
+        return serial
+    from daily_pilot.config import load_state, update_state
+
+    try:
+        if time.time() - float(load_state().get("lan_route_missed_at") or 0) < LAN_RETRY_SECONDS:
+            return serial
+        shown = run_adb(["shell", "ip", "-f", "inet", "addr", "show", "wlan0"], serial=serial, timeout=5).stdout
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", shown)
+        host = m.group(1) if m else ""
+        near = f"{host}:5555"
+        if host and is_private_lan_ip(host) and _port_open(near):
+            run_adb(["connect", near], timeout=5)
+            # Another network may have a different phone at that address: it has to be this very one.
+            if _hw_serial(near) and _hw_serial(near) == _hw_serial(serial):
+                _learn_address(near)
+                return near
+            run_adb(["disconnect", near], timeout=4)
+        update_state(lan_route_missed_at=time.time())
+    except Exception:
+        pass
+    return serial
 
 
 def connected_registered_serial() -> str:
@@ -369,7 +420,13 @@ def connected_registered_serial() -> str:
         return ready[0] if first and all(_hw_serial(s) == first for s in ready[1:]) else ""
     # Wireless debugging (Android 11+) connects as `ip:<random port>`: the phone's address is what identifies it.
     hosts = {m.rsplit(":", 1)[0] for m in mine if ":" in m}
-    hit = next((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), "")
+    # The same phone is often there twice, over the local network and over the tailnet: take the direct way, unless the
+    # phone has just left that network (adb goes on listing it for a while, and every command would hang).
+    hits = sorted((s for s in ready if s in mine or (":" in s and s.rsplit(":", 1)[0] in hosts)), key=route_rank)
+    if hits and hw_ids and route_rank(hits[0]) == 2:
+        hits = [s for s in ready if route_rank(s) < 2 and _hw_serial(s) in hw_ids] + hits
+        _learn_address(hits[0])
+    hit = next((s for s in hits if len(hits) == 1 or route_rank(s) != 1 or _port_open(s)), hits[-1] if hits else "")
     if hit:
         _alias, entry = _registered_entry()
         if not entry.get("hw_serial"):

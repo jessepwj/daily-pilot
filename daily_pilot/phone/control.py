@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import home_dir, load_config, load_devices, upsert_device
-from daily_pilot.phone.adb import list_connected_devices, probe_device_info, resolve_target_serial, run_adb
+from daily_pilot.phone.adb import list_connected_devices, prefer_lan, probe_device_info, resolve_target_serial, run_adb
 from daily_pilot.phone.brands import translate_adb_error
 from daily_pilot.phone.fastdev import fast_screenshot
 from daily_pilot.phone.ocr import run_ocr
@@ -37,6 +37,10 @@ def resolve_for_screen(serial: str | None = None) -> dict[str, Any]:
             raise mirror.MirrorRequired(mirror._blocked(
                 "ERR_MIRROR_WRONG_TARGET", f"没找到你指定的手机，而电脑上有别的 ADB 手机在线（{', '.join(on_adb)}）；不走无线桥接，因为桥接的操作看不到画面",
                 "去掉 --serial，或换成在线手机的序列号，再重试"))
+    if target.get("ok") and not serial:
+        near = prefer_lan(target["serial"])
+        if near != target["serial"]:
+            target = {**target, "serial": near, "transport": "wireless"}
     mirror.require(target["serial"] if target.get("ok") else None)
     return target
 
@@ -47,12 +51,17 @@ def _shot_dir() -> Path:
     return d
 
 
+def screen_size(serial: str) -> tuple[int, int]:
+    """(width, height) of the screen as it is held now; taps use the same pixels."""
+    out = run_adb(["shell", "wm size; dumpsys input | grep -m1 -o 'orientation=[0-3]'"], serial=serial, timeout=8).stdout
+    sizes = re.findall(r"(\d+)x(\d+)", out)
+    w, h = map(int, sizes[-1]) if sizes else (1080, 2400)
+    return (h, w) if re.search(r"orientation=[13]", out) else (w, h)
+
+
 def is_screen_interactive(serial: str) -> bool:
-    p = run_adb(["shell", "dumpsys", "power"], serial=serial, timeout=8)
-    text = p.stdout
-    if "mWakefulness=Awake" in text or "Display Power: state=ON" in text:
-        return True
-    return False
+    p = run_adb(["shell", "dumpsys power | grep -E 'mWakefulness=|Display Power: state='"], serial=serial, timeout=8)
+    return "mWakefulness=Awake" in p.stdout or "Display Power: state=ON" in p.stdout
 
 
 def take_screenshot(serial: str | None = None, out_path: str | None = None, use_fastdev: bool = True) -> dict[str, Any]:
@@ -82,6 +91,7 @@ def take_screenshot(serial: str | None = None, out_path: str | None = None, use_
 
 
 def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
+    """The accessibility tree through `uiautomator`: about 4 seconds, with every text and description the app gives."""
     res = run_adb(
         ["shell", "rm -f /sdcard/dp_ui.xml && uiautomator dump /sdcard/dp_ui.xml >/dev/null 2>&1 && cat /sdcard/dp_ui.xml"],
         serial=serial,
@@ -122,8 +132,21 @@ def dump_ui_tree(serial: str) -> list[dict[str, Any]]:
     return elements
 
 
-def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, Any]:
-    """Capture UI tree + screenshot + optional cross-platform OCR in one call (ADB first, seamless Bridge fallback)."""
+def _shoot_and_read(serial: str, with_ocr: bool) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    """(screenshot, OCR rows, engine). The rows are in the phone's own pixels, which taps use."""
+    shot = take_screenshot(serial=serial, use_fastdev=True)
+    if not with_ocr or not shot.get("ok"):
+        return shot, [], "skipped"
+    res = run_ocr(shot["path"])
+    return shot, res.get("rows", []), res.get("engine", "none")
+
+
+def look_screen(serial: str | None = None, with_ocr: bool = True, full: bool = False) -> dict[str, Any]:
+    """Controls + screenshot + OCR of the current screen (ADB first, seamless Bridge fallback).
+
+    Normally the controls come from the view tree and take their names from the OCR text (`fastlook`), about a second in
+    all. `full`, no OCR on this computer, or a screen where neither gives anything: the accessibility tree instead, which
+    takes some 4 seconds more and also knows descriptions that are not on the screen ("返回", "更多")."""
     target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_look
@@ -134,25 +157,53 @@ def look_screen(serial: str | None = None, with_ocr: bool = True) -> dict[str, A
         return target
     dev_serial = target["serial"]
 
-    tree = dump_ui_tree(dev_serial)
-    shot = take_screenshot(serial=dev_serial, use_fastdev=True)
-    ocr_rows: list[dict[str, Any]] = []
-    ocr_engine = "skipped"
-    if with_ocr and shot.get("ok"):
-        ocr_res = run_ocr(shot["path"])
-        ocr_rows = ocr_res.get("rows", [])
-        ocr_engine = ocr_res.get("engine", "none")
+    from daily_pilot.phone import fastlook
 
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f_view = ex.submit(fastlook.read_view, dev_serial)
+        shot, ocr_rows, ocr_engine = _shoot_and_read(dev_serial, with_ocr)
+        view = f_view.result()
+
+    note = view["why"]
+    if full or not ocr_rows:
+        tree, source = dump_ui_tree(dev_serial), "uiautomator"
+        note = "" if tree else note
+    else:
+        tree, source = (fastlook.elements(view, ocr_rows), "view") if view["ok"] else ([], "none")
+    screen_on = view["screen_on"]
     return {
         "ok": True,
         "serial": dev_serial,
-        "screen_on": is_screen_interactive(dev_serial),
+        "screen_on": is_screen_interactive(dev_serial) if screen_on is None else screen_on,
+        "package": view["package"],
+        "activity": view["activity"],
         "screenshot": shot.get("path", ""),
+        "tree_source": source,
+        **({"note": note} if note else {}),
         "tree_count": len(tree),
         "elements": tree[:80],
         "ocr_engine": ocr_engine,
         "ocr_rows": ocr_rows[:80],
     }
+
+
+def find_on_screen(view: dict[str, Any], query: str) -> dict[str, Any] | None:
+    """Where `query` is on a screen that was read: {cx, cy, matched, source}. The exact words win over a longer text that
+    contains them, a control over plain text."""
+    q = query.strip().lower()
+    if not q:
+        return None
+    best: tuple[tuple[int, int, int], dict[str, Any]] | None = None
+    for kind, items in enumerate((view.get("elements", []), view.get("ocr_rows", []))):
+        for it in items:
+            label = str((it.get("label") if kind == 0 else it.get("text")) or "").strip()
+            low = label.lower()
+            if q not in low:
+                continue
+            rank = (0 if low == q else 1, kind, len(low) if low != q else 0)
+            if best is None or rank < best[0]:
+                best = (rank, {"cx": int(it["cx"]), "cy": int(it["cy"]), "matched": label, "source": "ui_tree" if kind == 0 else "ocr"})
+    return best[1] if best else None
 
 
 def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
@@ -172,7 +223,7 @@ def tap_xy(x: int, y: int, serial: str | None = None) -> dict[str, Any]:
 
 
 def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
-    """Find text on screen via UI tree first, then cross-platform OCR, and tap its center."""
+    """Find text on screen and tap its centre; what the quick reading does not show is looked up in the accessibility tree."""
     target = resolve_for_screen(serial)
     if not target.get("ok"):
         from daily_pilot.phone.bridge import bridge_tap
@@ -184,22 +235,15 @@ def tap_text(query: str, serial: str | None = None) -> dict[str, Any]:
     if not view.get("ok"):
         return view
     dev_serial = view["serial"]
-    q = query.strip().lower()
-
-    for el in view.get("elements", []):
-        if q in (el.get("label") or "").lower():
-            res = tap_xy(el["cx"], el["cy"], serial=None if view.get("transport") == "companion_bridge" else dev_serial)
-            res["matched"] = el["label"]
-            res["source"] = "ui_tree"
-            return res
-
-    for row in view.get("ocr_rows", []):
-        if q in str(row.get("text", "")).lower():
-            res = tap_xy(int(row["cx"]), int(row["cy"]), serial=None if view.get("transport") == "companion_bridge" else dev_serial)
-            res["matched"] = row["text"]
-            res["source"] = "ocr"
-            return res
-
+    over_bridge = view.get("transport") == "companion_bridge"
+    hit = find_on_screen(view, query)
+    if hit is None and not over_bridge and view.get("tree_source") != "uiautomator":
+        hit = find_on_screen({"elements": dump_ui_tree(dev_serial)}, query)
+    if hit is not None:
+        res = tap_xy(hit["cx"], hit["cy"], serial=None if over_bridge else dev_serial)
+        res["matched"] = hit["matched"]
+        res["source"] = hit["source"]
+        return res
     return {
         "ok": False,
         "error": f"当前屏幕上未找到包含「{query}」的文字",

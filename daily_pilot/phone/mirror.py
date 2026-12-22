@@ -688,6 +688,10 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
             pass
         return _res("running", serial=serial, pid=pid, message="手机画面已在电脑上显示。")
 
+    twin = _same_phone_window(serial, home)
+    if twin:
+        return _res("running", serial=twin[0], pid=twin[1], message="手机画面已在电脑上显示。")
+
     was_closed = bool(pid)  # a window we opened earlier is gone (the person closed it, or the phone dropped)
     log = path.with_suffix(".log")
     if pid and now - float(st.get("started_at") or 0) < FAIL_WINDOW_SECONDS:
@@ -736,6 +740,26 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
             pass
     msg = "投屏窗口之前被关掉了，已重新打开。" if was_closed else ("「从电脑操作手机」的开关变了，已按新设置重开投屏窗口。" if reconfigured else "已把手机画面投到电脑上（窗口马上出现）。")
     return _res("started", serial=serial, pid=proc.pid, reopened=was_closed, message=msg)
+
+
+def _same_phone_window(serial: str, home: Path | str | None) -> tuple[str, int] | None:
+    """(adb address, pid) of a window that already shows this phone under another address (Wi-Fi at home, the tailnet
+    outside): one phone needs one window."""
+    try:
+        from daily_pilot.phone.adb import _registered_serials
+
+        same = _registered_serials()
+    except Exception:
+        return None
+    if serial not in same:
+        return None
+    d = _state_dir(home)
+    for f in d.glob("*.json") if d.is_dir() else []:
+        st = _read_json(f)
+        other, pid = str(st.get("serial") or ""), _int_or(st.get("pid"), 0) or 0
+        if other != serial and other in same and pid and _pid_is_scrcpy(pid):
+            return other, pid
+    return None
 
 
 def _find_adb() -> str | None:

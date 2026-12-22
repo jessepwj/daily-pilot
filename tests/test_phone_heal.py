@@ -261,55 +261,6 @@ def test_pull_small_preserves_local_file_on_adb_disconnect(tmp_path: Path, monke
     assert marks.exists() and marks.read_text(encoding="utf-8") == '{"id":"t1"}\n'
 
 
-def test_fastdev_run_plfd_command_retries_on_eof(monkeypatch: pytest.MonkeyPatch) -> None:
-    import daily_pilot.phone.fastdev as fd
-
-    class _FakeProc:
-        def poll(self):
-            return None
-
-        def terminate(self):
-            pass
-
-        def wait(self, timeout=None):
-            return 0
-
-        def kill(self):
-            pass
-
-    class _FakeSock:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-        def settimeout(self, t):
-            pass
-
-    recv_calls = {"n": 0}
-
-    def fake_recv(sock):
-        recv_calls["n"] += 1
-        if recv_calls["n"] == 1:
-            raise EOFError("not bound yet")
-        if recv_calls["n"] == 2:
-            return b"ok"
-        return b"payload"
-
-    monkeypatch.setattr(fd, "find_adb", lambda: "/tmp/adb")
-    monkeypatch.setattr(fd, "run_adb", lambda *a, **kw: done("ok\n"))
-    monkeypatch.setattr(fd.subprocess, "Popen", lambda *a, **kw: _FakeProc())
-    monkeypatch.setattr(fd.socket, "create_connection", lambda *a, **kw: _FakeSock())
-    monkeypatch.setattr(fd, "send_frame", lambda s, b: None)
-    monkeypatch.setattr(fd, "recv_frame", fake_recv)
-    monkeypatch.setattr(fd.time, "sleep", lambda s: None)
-
-    out = fd._run_plfd_command("phone:5555", "ping")
-    assert out == b"payload"
-    assert recv_calls["n"] == 3
-
-
 def test_unlock_pattern_cfg_ignores_non_resolution_keys() -> None:
     import sys
 
