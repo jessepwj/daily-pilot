@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge
+from daily_pilot.hub import ax_bridge, images
 
 from daily_pilot.hub.models import (
     STATUS_DONE,
@@ -93,6 +93,16 @@ def _strip_user_text(raw: str) -> str:
     if m:
         return m.group(1).strip()
     return _CTX_BLOCK_RE.sub("", raw).strip()
+
+
+def _media_blocks(row: dict[str, Any]) -> list[dict[str, str]]:
+    """The pictures of a user message: Antigravity copies them into its own folder and notes where."""
+    media = row.get("media")
+    out = []
+    for m in media if isinstance(media, list) else []:
+        if isinstance(m, dict) and str(m.get("mime_type") or "").startswith("image/"):
+            out.append({"type": "localImage", "path": urllib.parse.unquote(str(m.get("uri") or "").removeprefix("file://"))})
+    return out
 
 
 def _project_from_uris(raw_uris: Any) -> str:
@@ -559,6 +569,11 @@ class AntigravityAdapter:
         items = sorted(merged.values(), key=lambda x: (0 if x["pinned"] else 1, -x["updated_ms"]))
         return items[:limit]
 
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        if not message_id.isdigit() or not re.fullmatch(r"[0-9A-Za-z-]+", session_id):
+            return None
+        return images.nth(_media_blocks(self._read_full_step(session_id, int(message_id)) or {}), n)
+
     def _read_full_step(self, conv_id: str, step_idx: int) -> dict[str, Any] | None:
         full_path = self.brain_dir / conv_id / ".system_generated" / "logs" / "transcript_full.jsonl"
         if not full_path.is_file():
@@ -866,6 +881,9 @@ class AntigravityAdapter:
                                 txt = _strip_user_text(str(row.get("content") or ""))
                             else:
                                 txt = _extract_agentapi_user_text(str(row.get("content") or ""))
+                            media = _media_blocks(row)
+                            pics = images.refs(row.get("step_index"), media)
+                            txt = images.marked(txt, media)
                             if not txt:
                                 continue
                             _flush_unpaired()
@@ -886,7 +904,7 @@ class AntigravityAdapter:
                                 pending_steps.clear()
                                 pending_thinking.clear()
                             seq += 1
-                            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms))
+                            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, image_refs=pics))
                             last_preview = txt
                         elif typ == "PLANNER_RESPONSE":
                             _flush_unpaired()

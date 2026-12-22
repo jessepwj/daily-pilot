@@ -45,14 +45,13 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
 .hello b{display:block;font-size:26px;line-height:1.18;font-weight:900;letter-spacing:-.02em}
 .status-line{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:12.5px;color:var(--sub);flex-wrap:wrap}
 .dot{position:relative;width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
-.dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;color:var(--ok);animation:pulse 2.2s ease-out infinite}
+.dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;color:var(--ok);opacity:0;animation:pulse 2.2s ease-out 2}
 .dot.is-warn{background:var(--warn);color:var(--warn)}
 .dot.is-bad{background:var(--bad);color:var(--bad)}
 .dot.is-paused{background:var(--dim)}.dot.is-paused::after{animation:none;opacity:0}
 @keyframes pulse{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.1);opacity:0}}
 .gear{flex:none;width:40px;height:40px;border-radius:999px;background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--ink)}
 .gear svg{width:19px;height:19px}
-[data-skin="aurora"] .gear,[data-skin="aurora"] .card,[data-skin="aurora"] .tile,[data-skin="aurora"] .rows{backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
 .gear:active,.btn:active,.tile:active,.row:active{transform:scale(.97)}
 
 /* 问题提醒 / 已暂停恢复条（平时不占空间） */
