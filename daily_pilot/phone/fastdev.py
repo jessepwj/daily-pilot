@@ -1,28 +1,35 @@
-"""On-demand 14KB fastdev (`plfd.jar`) screenshot & input acceleration over 127.0.0.1.
+"""On-demand fastdev (`plfd.jar`): screenshots, taps and "has the screen settled" over 127.0.0.1, in milliseconds.
 
 Protocol matches `apps/android-plfd/src/pl/fastdev/{Main,Server}.java`:
-- Launch: `CLASSPATH=/data/local/tmp/plfd.jar app_process / pl.fastdev.Main --port=N --token=<16+ chars> --idle=SEC`
+- Launch: `CLASSPATH=<jar> app_process / pl.fastdev.Main --port=N --token=<16+ chars> --idle=SEC`
 - Framing: 4-byte big-endian unsigned length prefix + raw bytes.
 - Auth: client sends token frame -> server replies `ok` frame.
-- Commands: `ping`, `info`, `screenshot q=75 fmt=jpeg`, `tap x=X y=Y`, `swipe x1=.. y1=.. x2=.. y2=.. dur=..`, `key <name>`.
+- Commands: `ping`, `info`, `screenshot max=1 q=75 fmt=jpeg` (without `max=1` the picture is scaled down to 768 pixels),
+  `tap x=X y=Y`, `swipe x1=.. y1=.. x2=.. y2=.. dur=..`, `key <name>` (these three answer `ok <frame number>`),
+  `idle seq=N first=MS idle=MS timeout=MS` (waits on the phone until the picture stops changing).
+
+Starting it costs about a second, so one that was started serves the commands that follow, also from other `daily-pilot`
+runs: the address and token are kept in a file only this user can read, and it leaves the phone after 60 idle seconds.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import secrets
 import socket
 import struct
-import subprocess
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
-from daily_pilot import REPO_ROOT, __version__
-from daily_pilot.config import bin_dir, load_config
+from daily_pilot.config import bin_dir, home_dir, load_config
 from daily_pilot.phone.adb import find_adb, run_adb
 
-REMOTE_JAR = "/data/local/tmp/plfd.jar"
+REMOTE_DIR = "/data/local/tmp"
+IDLE_SECONDS = 60
+BLANK_BYTES = 16000        # a full-size JPEG below this is a black picture (screen off, protected window): let screencap decide
 
 
 def send_frame(sock: socket.socket, payload: bytes) -> None:
@@ -66,72 +73,143 @@ def find_or_download_plfd() -> Path | None:
         return None
 
 
-def push_plfd(serial: str) -> bool:
+def _state_file(serial: str) -> Path:
+    return home_dir() / "cache" / "plfd" / (hashlib.sha256(serial.encode()).hexdigest()[:12] + ".json")
+
+
+def _load(serial: str) -> dict[str, Any]:
+    try:
+        st = json.loads(_state_file(serial).read_text(encoding="utf-8"))
+        return st if isinstance(st, dict) and st.get("local") and st.get("token") else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _forget(serial: str, st: dict[str, Any]) -> None:
+    try:
+        run_adb(["forward", "--remove", f"tcp:{st['local']}"], serial=serial, timeout=4)
+    except Exception:
+        pass
+    _state_file(serial).unlink(missing_ok=True)
+
+
+def _open(st: dict[str, Any], timeout: float) -> socket.socket:
+    sock = socket.create_connection(("127.0.0.1", int(st["local"])), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_frame(sock, str(st["token"]).encode("utf-8"))
+        if recv_frame(sock) != b"ok":
+            raise ValueError("plfd refused the token")
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+def _start(serial: str) -> tuple[socket.socket, dict[str, Any]] | None:
+    """Put the jar on the phone (once per version), start it detached, and connect."""
     jar = find_or_download_plfd()
     if not jar:
-        return False
-    p = run_adb(["push", str(jar), REMOTE_JAR], serial=serial, timeout=20)
-    return p.returncode == 0
-
-
-def _run_plfd_command(serial: str, command: str, port: int = 27841, idle_sec: int = 20) -> bytes | None:
-    adb = find_adb()
-    if not adb:
         return None
-    chk = run_adb(["shell", "test", "-f", REMOTE_JAR, "&&", "echo", "ok"], serial=serial, timeout=5)
-    if "ok" not in chk.stdout:
-        if not push_plfd(serial):
+    remote = f"{REMOTE_DIR}/plfd-{hashlib.sha256(jar.read_bytes()).hexdigest()[:8]}.jar"
+    if "ok" not in run_adb(["shell", f"test -f {remote} && echo ok"], serial=serial, timeout=6).stdout:
+        if run_adb(["push", str(jar), remote], serial=serial, timeout=20).returncode != 0:
             return None
+    token, port = secrets.token_hex(12), 30000 + secrets.randbelow(30000)
+    run_adb(["shell", f"CLASSPATH={remote} nohup app_process / pl.fastdev.Main --port={port} --token={token} "
+                      f"--idle={IDLE_SECONDS} >/dev/null 2>&1 &"], serial=serial, timeout=8)
+    made = run_adb(["forward", "tcp:0", f"tcp:{port}"], serial=serial, timeout=5)
+    if made.returncode != 0 or not made.stdout.strip().isdigit():
+        return None
+    st = {"local": int(made.stdout.strip()), "token": token, "at": time.time()}
+    for _ in range(30):        # adb accepts the connection before the server listens, so a refused token frame means "not yet"
+        time.sleep(0.1)
+        try:
+            sock = _open(st, 4.0)
+        except (OSError, EOFError, ValueError):
+            continue
+        f = _state_file(serial)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(st, fh)
+        return sock, st
+    _forget(serial, st)
+    return None
 
-    token = secrets.token_hex(12)  # 24 chars (>= 16 required by Main.java)
-    proc = subprocess.Popen(
-        [
-            adb, "-s", serial, "shell",
-            f"CLASSPATH={REMOTE_JAR} app_process / pl.fastdev.Main --port={port} --token={token} --idle={idle_sec}",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-    )
-    try:
-        run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial, timeout=5)
-        # Wait briefly for plfd server socket to bind (adb forward accepts TCP before ART binds -> EOFError!)
-        for _ in range(18):
-            if proc.poll() is not None:
-                return None
-            time.sleep(0.12)
+
+class Channel:
+    """One connection to plfd on the phone. `start=False` only uses one that is already running."""
+
+    def __init__(self, serial: str, start: bool = True) -> None:
+        self.serial, self.sock = serial, None
+        if not find_adb():
+            return
+        st = _load(serial)
+        if st:
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=4.0) as sock:
-                    sock.settimeout(6.0)
-                    send_frame(sock, token.encode("utf-8"))
-                    auth_reply = recv_frame(sock)
-                    if auth_reply != b"ok":
-                        return None
-                    send_frame(sock, command.encode("utf-8"))
-                    return recv_frame(sock)
+                self.sock = _open(st, 4.0)
+                return
             except (OSError, EOFError, ValueError):
-                continue
-        return None
-    except Exception:
-        return None
-    finally:
+                _forget(serial, st)
+        if start:
+            got = _start(serial)
+            self.sock = got[0] if got else None
+
+    def __enter__(self) -> "Channel":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+
+    def call(self, command: str, timeout: float = 8.0) -> bytes | None:
+        """The answer, or None when the channel is gone or refused the command (the caller then uses plain adb)."""
+        if self.sock is None:
+            return None
         try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            proc.kill()
-        try:
-            run_adb(["forward", "--remove", f"tcp:{port}"], serial=serial, timeout=4)
-        except Exception:
-            pass
+            self.sock.settimeout(timeout)
+            send_frame(self.sock, command.encode("utf-8"))
+            out = recv_frame(self.sock)
+        except (OSError, EOFError, ValueError):
+            self.close()
+            return None
+        return None if out.startswith(b"ERR:") else out
+
+    def act(self, command: str) -> int | None:
+        """tap / swipe / key. The number of the last frame before it (-1: unknown), or None when it was not done."""
+        out = self.call(command)
+        if out is None or not out.startswith(b"ok"):
+            return None
+        parts = out.split()
+        return int(parts[1]) if len(parts) > 1 else -1
+
+    def settle(self, seq: int, first_ms: int = 700, idle_ms: int = 200, timeout_ms: int = 3000) -> str:
+        """Wait until the picture changed after frame `seq` and then stood still. "" when the phone cannot tell."""
+        out = self.call(f"idle seq={seq} first={first_ms} idle={idle_ms} timeout={timeout_ms}", timeout=timeout_ms / 1000 + 3) if seq >= 0 else None
+        word = out.split()[0].decode() if out else ""
+        return word if word != "nomirror" else ""
+
+    def screenshot(self, out_path: Path, quality: int = 80) -> bool:
+        data = self.call(f"screenshot max=1 q={quality} fmt=jpeg", timeout=15)
+        if not data or len(data) < BLANK_BYTES:
+            return False
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_path.with_name(out_path.name + ".part")
+        tmp.write_bytes(data)
+        tmp.replace(out_path)
+        return True
 
 
 def fast_screenshot(serial: str, out_path: Path, quality: int = 80) -> bool:
-    """Take a fast JPEG screenshot via plfd; returns False so callers can cleanly fall back to screencap."""
-    data = _run_plfd_command(serial, f"screenshot q={quality} fmt=jpeg")
-    if not data or data.startswith(b"ERR:") or len(data) < 1000:
+    """A full-size JPEG screenshot via plfd; returns False so callers can cleanly fall back to screencap."""
+    try:
+        with Channel(serial) as ch:
+            return ch.screenshot(out_path, quality)
+    except Exception:
         return False
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(data)
-    return True

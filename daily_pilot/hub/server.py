@@ -32,8 +32,9 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import ax_bridge, focus
+from daily_pilot.hub import ax_bridge, focus, images
 from daily_pilot.hub.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
+from daily_pilot.hub.images import detect_image_type
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
     STATUS_RUNNING,
@@ -87,19 +88,6 @@ def _cleanup_old_uploads(max_age_s: float = 7 * 86400.0, max_files: int = 100, m
                 old_p.unlink(missing_ok=True)
             except OSError:
                 pass
-
-
-def detect_image_type(raw: bytes) -> tuple[str, str] | None:
-    """Return (ext, mime) if bytes start with a valid image magic header."""
-    if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
-        return "jpg", "image/jpeg"
-    if len(raw) >= 8 and raw[:8] == b"\x89PNG\r\n\x1a\n":
-        return "png", "image/png"
-    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "webp", "image/webp"
-    if len(raw) >= 6 and raw[:6] in (b"GIF87a", b"GIF89a"):
-        return "gif", "image/gif"
-    return None
 
 
 _MD_FENCE_RE = re.compile(r"```[\s\S]*?```")
@@ -920,6 +908,13 @@ class HubService:
             res.setdefault("desktop_queued", [w["text"] or f"电脑上排着的一条（{w['chars']} 字）" for w in res.get("waiting") or []])
             res["can_stop"] = callable(getattr(adapter, "stop_session", None))
         return res
+
+    def read_image(self, tool: str, session_id: str, ref: str, side: int) -> dict[str, Any]:
+        load = getattr(self.adapters.get(tool), "load_image", None)
+        at = images.split_ref(ref)
+        if not callable(load) or not at:
+            return {"ok": False, "code": "image_gone", "error": "没有这张图"}
+        return images.preview(f"{tool}|{session_id}|{ref}", side, lambda: load(session_id, *at))
 
     def read_step(
         self,
@@ -1859,6 +1854,10 @@ def make_handler(service: HubService):
                         kind=qstr("kind", "step").lower(),
                     )
                     self._send_json(200 if res.get("ok") else 404, res, allow_etag=bool(res.get("ok")))
+                    return
+                if path == "/hub/image":
+                    res = service.read_image(qstr("tool").lower(), qstr("id"), qstr("ref"), qint("side", images.SMALL))
+                    self._send_json(200 if res.get("ok") else 404, res)
                     return
                 if path == "/hub/models":
                     live = qstr("live").lower() in ("1", "true", "yes")

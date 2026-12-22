@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge
+from daily_pilot.hub import ax_bridge, images
 from daily_pilot.hub.claude_log import ClaudeLog, default_logs, size_of
 from daily_pilot.hub.models import (
     STATUS_DONE,
@@ -301,6 +301,12 @@ class ClaudeAdapter:
                     self._file_index[session_id] = p
                 return p
         return None
+
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        path = self._find_session_file(session_id)
+        row = images.jsonl_row(path, message_id) if path else {}
+        body = row.get("attachment") or {}
+        return images.nth(body.get("prompt") if body else (row.get("message") or {}).get("content"), n)
 
     def _recent_jsonl_files(self, limit: int = 90) -> list[Path]:
         if not self.projects_dir.is_dir():
@@ -741,9 +747,11 @@ class ClaudeAdapter:
                     raw_q = att.get("prompt") or ""
                     txt_q, _, _, _ = _extract_claude_blocks(raw_q)
                     clean_q, tag_q = _format_user_content(txt_q)
+                    pics_q = images.refs(obj.get("uuid"), raw_q)
+                    clean_q = images.marked(clean_q, raw_q)
                     if clean_q:
                         seq += 1
-                        messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送"))
+                        messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送", image_refs=pics_q))
             elif typ == "user":
                 msg = obj.get("message") or {}
                 content = msg.get("content")
@@ -767,8 +775,8 @@ class ClaudeAdapter:
                         continue
                 raw_u, _, _, _ = _extract_claude_blocks(content)
                 clean_u, tag_u = _format_user_content(raw_u)
-                if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content):
-                    clean_u = f"[已附图片] {clean_u}".strip()
+                pics_u = images.refs(obj.get("uuid"), content)
+                clean_u = images.marked(clean_u, content)
                 if not clean_u:
                     if _NOTICE_RE.match(raw_u or ""):      # not shown, but it does start a turn
                         pending_turn, ended = True, False
@@ -794,7 +802,7 @@ class ClaudeAdapter:
                     pending_steps.clear()
                     pending_thinking.clear()
                 seq += 1
-                messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u))
+                messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u, image_refs=pics_u))
             elif typ == "assistant":
                 msg = obj.get("message") or {}
                 m_name = _valid_model(msg.get("model"))

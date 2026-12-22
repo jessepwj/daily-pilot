@@ -74,6 +74,7 @@ def test_update_asks_the_full_tier_to_realign_only_when_code_changed(monkeypatch
     monkeypatch.setattr(updater, "_is_git_repo", lambda p: True)
     monkeypatch.setattr(updater, "_update_code_git", lambda tag: {"ok": True, "changed": True, "head_before": "abc"})
     monkeypatch.setattr(updater, "_sync_python_deps", lambda include_wechat=False: {"ok": True})
+    monkeypatch.setattr(updater, "_post_code_in_fresh_interpreter", lambda: {"ok": True})     # the real one installs the skills for this user
     monkeypatch.setattr(updater, "migrate_config", lambda: {"ok": True})
     monkeypatch.setattr(updater, "install_skills", lambda: {"ok": True})
     monkeypatch.setattr(updater, "_download_android_artifacts", lambda m: {})

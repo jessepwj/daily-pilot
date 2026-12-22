@@ -47,7 +47,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 | 一键打开任意 App 或链接（免翻桌面） | `daily-pilot phone open 微信 --json`（支持 微信/支付宝/飞书/小红书/抖音/美团/设置/任意包名/URL） |
 | 查手机已装应用及包名 | `daily-pilot phone list-apps --query 微信 --json` |
 | 查当前前台正在运行的 App | `daily-pilot phone current-app --json` |
-| 看当前屏幕（UI树 + 截图 + OCR） | `daily-pilot phone look --json` |
+| 看当前屏幕（控件文字 + 截图 + OCR，通常 1–2 秒；`source` 写着读到的办法） | `daily-pilot phone look --json`（要完整无障碍树、连不可见层级一起看时加 `--full`，慢几秒） |
+| **一次做完几步**（点、输入、等、再看一眼，只来回一次，比一步一步快得多） | `daily-pilot phone do '[{"click":"搜索"},{"type":"天气"},{"key":"enter"},{"wait":"今天"}]' --json` |
 | 手机画面投到电脑：状态 / 重新弹出 / 装投屏工具（强制开着，不能关） | `daily-pilot phone mirror status --json`（`on` / `install` 同理） |
 | 快速截屏（优先 14KB `plfd` 快通道） | `daily-pilot phone shot --json` |
 | 按文字自动查找并点击（支持直接传文字或 `--text`） | `daily-pilot phone tap "发送" --json` 或 `daily-pilot phone tap --text "发送" --json` |
@@ -89,6 +90,8 @@ description: 控制已接入的安卓手机：读屏（无障碍树+截屏+跨�
 
 ## 实用经验
 
+- **能预见的几步一次发完（`phone do`）**：时间大多花在一条条命令之间的来回上。打开、搜索、输入、等结果这类看得出后几步的，用 `phone do` 一次发完，等待在里面做，中途哪一步没成就停在那里，返回那一刻的屏幕和 `done`（做完了几步）。下一步要看结果才能决定的（选哪个人、是不是要的那条）就先停下来看，**发送、付款、删除这类收不回的一步不要和前面的步骤连在一起发**，先 `look` 核对对象再单独点。步骤写法：`open` / `click` / `hold` / `type` / `key` / `swipe` / `wait` / `gone` / `sleep`，写错会列出全部写法。
+- **读屏慢时先看是不是绕了远路**：手机和电脑在同一个 Wi-Fi 时会自动改走局域网；人在外面走 Tailscale 时，截图要几秒是网络决定的，少看几次、多用 `do`。
 - **通话 / 微信语音自动录音（必须由 AI 亲自操控手机去开启，除非机型不支持）**：Android 限制第三方 App 在通话/微信语音期间获取对方声音（伴侣 App 会自动暂停并在挂断后续录）。需要开启时，先跑 `daily-pilot phone call-rec --json` 查看该品牌的 `ai_auto_configure_plan`，然后**直接用 `daily-pilot phone open 电话` / `daily-pilot phone open 录音机` + `look` + `tap` 替用户进系统设置把「普通电话自动录音」和「应用通话录音（勾选微信）」两个开关都打开**（绝不甩菜单给用户自己找；只有亲自进界面核实机型系统确无该功能时才如实告知）。开启后，`daily-pilot phone pull`（无论 ADB 还是免 ADB 无线桥接）都会自动拉取系统通话录音，并按双声道自动区分「对方 / 本方」。
 - **读验证码（按需开启）**：短信权限默认关闭保护隐私；若用户同意开启，先执行 `daily-pilot setup apply --json-data '{"phone.allow_sms_read":true}'` 和 `daily-pilot phone grant --with-sms`，之后即可用 `sms-codes` 后台秒读而不切走当前页面。
 - **AI 锁屏自动解锁（按需开启，严格防锁机）**：

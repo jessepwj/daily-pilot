@@ -56,6 +56,7 @@ from daily_pilot.phone.control import (
 )
 from daily_pilot.phone import mirror as phone_mirror
 from daily_pilot.phone.remote import setup_phone_remote_tailscale
+from daily_pilot.phone.steps import do_steps
 from daily_pilot.phone.unlock import configure_unlock, ensure_unlocked, sleep_screen, unlock_status
 from daily_pilot.record.collector import backfill_recent_days, run_collect_tick
 from daily_pilot.record.packer import dismiss_optimization_hint, pack_day_bundle
@@ -356,6 +357,10 @@ def build_parser() -> argparse.ArgumentParser:
     ph_look = ph_sub.add_parser("look", help="读取当前屏幕（无障碍树 + 截图 + 跨平台 OCR）")
     ph_look.add_argument("--serial", default=None)
     ph_look.add_argument("--no-ocr", action="store_true")
+    ph_look.add_argument("--full", action="store_true", help="改读完整的无障碍树（多花约 4 秒，能看到图标的说明文字）")
+    ph_do = ph_sub.add_parser("do", help="一次连做多步（点、输入、滑、按键、等字出现），最后返回一次屏幕")
+    ph_do.add_argument("steps", help="JSON 数组，如 '[{\"open\":\"设置\"},{\"click\":\"WLAN\"},{\"wait\":\"已连接\"}]'；写 - 从标准输入读")
+    ph_do.add_argument("--serial", default=None)
     ph_shot = ph_sub.add_parser("shot", help="截屏（优先 plfd 快通道）")
     ph_shot.add_argument("--out", default=None)
     ph_shot.add_argument("--serial", default=None)
@@ -778,7 +783,13 @@ def _main(argv: list[str] | None = None) -> int:
             if args.unlock_cmd == "sleep":
                 return _emit_phone(sleep_screen(serial=args.serial), as_json)
         if args.phone_cmd == "look":
-            return _emit_phone(look_screen(serial=args.serial, with_ocr=not args.no_ocr), as_json)
+            return _emit_phone(look_screen(serial=args.serial, with_ocr=not args.no_ocr, full=args.full), as_json)
+        if args.phone_cmd == "do":
+            try:
+                steps = json.loads(sys.stdin.read() if args.steps == "-" else args.steps)
+            except ValueError as exc:
+                return _emit({"ok": False, "code": "ERR_BAD_STEPS", "error": f"步骤不是合法 JSON：{exc}"}, as_json)
+            return _emit_phone(do_steps(steps, serial=args.serial), as_json)
         if args.phone_cmd == "shot":
             return _emit_phone(take_screenshot(serial=args.serial, out_path=args.out), as_json)
         if args.phone_cmd == "tap":

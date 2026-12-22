@@ -43,7 +43,17 @@ public class PilotA11y extends AccessibilityService {
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         inst = this;
+        cache(this, false);
         Store.log(this, "PilotA11y 无障碍服务已连接");
+    }
+
+    /**
+     * 系统给读屏结果留的缓存只在读的那一下打开。开着它，系统就要手机上所有 App 把每次滚动、每次内容变化都报过来
+     * （哪怕配置里没订阅），别的 App 滑起来会变卡，而我们只在电脑要看屏幕时才读。
+     */
+    private static void cache(PilotA11y svc, boolean on) {
+        if (Build.VERSION.SDK_INT < 33 || svc == null) return;
+        try { svc.setCacheEnabled(on); } catch (Throwable ignored) { }
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
@@ -70,6 +80,7 @@ public class PilotA11y extends AccessibilityService {
                     .put("error", "Daily Pilot 无障碍服务未开启（可在手机设置 → 无障碍 → 已安装服务 → 开启 Daily Pilot，或插线运行一次 daily-pilot phone setup 自动开启）");
         }
         JSONArray nodes = new JSONArray();
+        cache(svc, true);
         try {
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root != null) {
@@ -78,6 +89,8 @@ public class PilotA11y extends AccessibilityService {
             }
         } catch (Throwable t) {
             Store.log(ctx, "PilotA11y look 异常 " + t);
+        } finally {
+            cache(svc, false);
         }
 
         boolean screenOn = true;
@@ -165,7 +178,7 @@ public class PilotA11y extends AccessibilityService {
         if (svc == null) return errA11y();
         if (target == null || target.trim().isEmpty()) return new JSONObject().put("ok", false).put("error", "target text is empty");
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
-        if (root == null) return new JSONObject().put("ok", false).put("error", "无法获取当前界面窗口（可能已锁屏）");
+        if (root == null) { cache(svc, false); return new JSONObject().put("ok", false).put("error", "无法获取当前界面窗口（可能已锁屏）"); }
         try {
             List<AccessibilityNodeInfo> matches = new ArrayList<>();
             findTextNodes(root, target.trim().toLowerCase(java.util.Locale.ROOT), matches, 0);
@@ -181,6 +194,7 @@ public class PilotA11y extends AccessibilityService {
             return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("matched_text", target).put("x", cx).put("y", cy);
         } finally {
             try { root.recycle(); } catch (Throwable ignored) { }
+            cache(svc, false);
         }
     }
 
@@ -219,7 +233,7 @@ public class PilotA11y extends AccessibilityService {
         PilotA11y svc = inst;
         if (svc == null) return errA11y();
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
-        if (root == null) return new JSONObject().put("ok", false).put("error", "无法获取当前界面窗口");
+        if (root == null) { cache(svc, false); return new JSONObject().put("ok", false).put("error", "无法获取当前界面窗口"); }
         try {
             AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (target == null) target = findFirstEditable(root, 0);
@@ -245,6 +259,7 @@ public class PilotA11y extends AccessibilityService {
             return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("text", text);
         } finally {
             try { root.recycle(); } catch (Throwable ignored) { }
+            cache(svc, false);
         }
     }
 

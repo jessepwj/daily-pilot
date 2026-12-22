@@ -149,6 +149,22 @@ final class StoryView {
         return new File(d, day + ".html");
     }
 
+    /** 界面收掉前读到哪了（MainActivity.rest）：同一篇再打开时回到那一页、那一屏。 */
+    private static String keptKey = "", keptUrl = "";
+    private static int keptY;
+
+    void keepPlace() {
+        if (web == null || immersive || curUrl.isEmpty()) { keptKey = ""; return; }
+        keptKey = shown;
+        keptUrl = curUrl;
+        keptY = web.getScrollY();
+    }
+
+    /** 标签切走、离开 App 时调用：看不见的网页不许再放动画、再出声。 */
+    void onHide() {
+        try { if (web != null) web.onPause(); } catch (Throwable ignored) { }
+    }
+
     /** 标签可见时调用：有新的一篇（或切了模式）就打开它，否则保持用户正在看的那一页。 */
     void onShow() {
         try {
@@ -161,11 +177,15 @@ final class StoryView {
             JSONObject info = latestInfo(act);
             String key = day + "|" + (info == null ? 0 : info.optLong("updated", 0)) + "|" + pro;
             ensureWeb();
+            web.onResume();
             empty.setVisibility(View.GONE);
             web.setVisibility(View.VISIBLE);
             if (!key.equals(shown)) {
                 shown = key;
-                web.loadUrl(Uri.fromFile(pageFor(day)).toString());
+                boolean back = key.equals(keptKey);
+                if (!back) keptY = 0;
+                web.loadUrl(back ? keptUrl : Uri.fromFile(pageFor(day)).toString());
+                keptKey = "";
             }
             demo = info != null && info.optBoolean("demo", false);
             if (demo) showDemoPill();
@@ -186,6 +206,11 @@ final class StoryView {
             if (url != null) curUrl = url;
         } catch (Throwable ignored) { }
         if (finished && v != null && url != null) {
+            if (keptY > 0 && url.equals(keptUrl)) {
+                final int y = keptY;
+                keptY = 0;
+                v.postDelayed(new Runnable() { @Override public void run() { v.scrollTo(0, y); } }, 250);
+            }
             addSay(v);
             try {
                 boolean multiSkin = url.contains("/story/week/") || url.contains("/story/month/")

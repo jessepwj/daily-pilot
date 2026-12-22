@@ -149,6 +149,7 @@ def make_message(
     tag: str = "",
     thinking: str = "",
     model: str = "",
+    image_refs: list[str] | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "seq": int(seq),
@@ -163,6 +164,8 @@ def make_message(
         out["thinking"] = _cap_text(thinking.strip(), 8000)
     if model:
         out["model"] = str(model)
+    if image_refs:
+        out["image_refs"] = image_refs
     return out
 
 

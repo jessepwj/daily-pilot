@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.hub import ax_bridge, codex_queue
+from daily_pilot.hub import ax_bridge, codex_queue, images
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -378,7 +378,8 @@ class CodexAdapter:
         except json.JSONDecodeError:
             return seq
         if itype == "userMessage":
-            txt, tag = _heartbeat(_clean_codex_user_text(_extract_item_text(obj)))
+            pics = images.refs(obj.get("id"), obj.get("content"))
+            txt, tag = _heartbeat(images.marked(_clean_codex_user_text(_extract_item_text(obj)), obj.get("content")))
             if not txt:
                 return seq
             if pending_steps or pending_thinking:
@@ -397,7 +398,7 @@ class CodexAdapter:
                 pending_steps.clear()
                 pending_thinking.clear()
             seq += 1
-            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag))
+            messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag, image_refs=pics))
         elif itype == "agentMessage":
             txt, tag = _heartbeat(_extract_item_text(obj).strip())
             if txt:
@@ -423,6 +424,14 @@ class CodexAdapter:
         elif itype in ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall", "imageView", "imageGeneration"):
             pending_steps.extend(_codex_steps_from_item(itype, obj))
         return seq
+
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        hdb = self.history_db
+        if not hdb:
+            return None
+        with contextlib.closing(_open_ro(hdb)) as con:
+            row = con.execute("SELECT item_json FROM thread_items WHERE thread_id=? AND item_id=?", (session_id, message_id)).fetchone()
+        return images.nth(json.loads(row["item_json"] or "{}").get("content"), n) if row else None
 
     def read_session(
         self,

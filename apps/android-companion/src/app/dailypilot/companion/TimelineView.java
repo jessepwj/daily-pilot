@@ -142,7 +142,21 @@ final class TimelineView {
         msg.addView(msgBody, ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 18));
         msg.addView(msgButtons, ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         stage.addView(msg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        newWebView();
+        cur = keptCur;
+        keptCur = null;
+    }
+
+    /** 界面收掉前看的是哪一页、哪一屏（MainActivity.rest）；最新一天就不记，下次打开给最新的。 */
+    private static String keptCur, keptPath;
+    private static int keptY;
+
+    void keepPlace() {
+        if (wv == null || shownPath == null) return;
+        JSONObject l = Tl.cacheGet(act, "latest");
+        String latest = l == null ? "" : "/" + l.optString("day", "") + ".html";
+        keptCur = shownPath.equals(latest) ? null : shownPath;
+        keptPath = shownPath;
+        keptY = wv.getScrollY();
     }
 
     View view() { return root; }
@@ -265,6 +279,7 @@ final class TimelineView {
     void onShow() {
         visible = true;
         h.removeCallbacks(poll);
+        if (wv == null) newWebView();       // 第一次看到才建：每个网页都占几十 MB
         try { wv.onResume(); } catch (Throwable ignored) { }
         if (!firstDone) { firstDone = true; fetch(true, false); }
         else if (System.currentTimeMillis() - lastFetch > 20_000L && inflight == 0) fetch(false, true);
@@ -274,14 +289,14 @@ final class TimelineView {
     void onHide() {
         visible = false;
         h.removeCallbacks(poll);
-        try { wv.onPause(); } catch (Throwable ignored) { }
+        try { if (wv != null) wv.onPause(); } catch (Throwable ignored) { }
     }
 
     void destroy() {
         visible = false;
         h.removeCallbacks(poll);
         ex.shutdownNow();
-        try { wv.destroy(); } catch (Throwable ignored) { }
+        try { if (wv != null) wv.destroy(); } catch (Throwable ignored) { }
     }
 
     /** 返回键：先关页面里的全屏阅读抽屉，再退回上一个看过的页面；没有可退的返回 false，让 App 照常处理。 */
@@ -475,7 +490,8 @@ final class TimelineView {
         if (!same) {
             pageOverlayOpen = false;
             shownBase = b;
-            pendingY = path.equals(shownPath) ? wv.getScrollY() : 0;
+            pendingY = path.equals(shownPath) ? wv.getScrollY() : path.equals(keptPath) ? keptY : 0;
+            keptPath = null;
             shownPath = path;
             shownHtml = html;
             clearPending = true;

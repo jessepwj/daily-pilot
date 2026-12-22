@@ -114,6 +114,31 @@ public class MainActivity extends Activity {
     private final Runnable loop = new Runnable() {
         @Override public void run() { fetch(); }
     };
+    private static final long REST_MS = 5 * 60_000L;
+    /**
+     * 离开 App 满 5 分钟就把界面收掉：网页进程和画面约占 100 MB，录音、通知这些后台的事一样都不用它。
+     * 再打开时回到原来的标签、对话和看到的那一屏。上面还开着别的页（远控、选图、设置）或有图没发出去就先不收。
+     */
+    private final Runnable rest = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (!onTop() || (pcTab != null && pcTab.hasPicked())) { h.postDelayed(this, REST_MS); return; }
+            if (story != null) story.keepPlace();
+            if (tl != null) tl.keepPlace();
+            finish();
+        }
+    };
+
+    /** 本任务最上面的一页是不是这一页。 */
+    private boolean onTop() {
+        try {
+            for (android.app.ActivityManager.AppTask t : ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getAppTasks()) {
+                android.app.ActivityManager.RecentTaskInfo i = t.getTaskInfo();
+                if (i.topActivity != null && i.numActivities > 0 && !getComponentName().equals(i.topActivity)) return false;
+            }
+            return true;
+        } catch (Throwable e) { return false; }
+    }
 
     @Override protected void onCreate(Bundle b) {
         shellSkin = MeView.skinOf(getApplicationContext());
@@ -212,6 +237,8 @@ public class MainActivity extends Activity {
         ui.bars(ui.bg, ui.tabBg);
         try {
             Intent in = getIntent();
+            // 从「最近任务」回来带的还是当初那条通知：那次已经去过了，这里回到离开时的那一页
+            if (tabInit && in != null && (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) in = null;
             String want = in == null ? null : in.getStringExtra("tab");
             if ("status".equals(want)) lastTab = T_STATUS;
             else if ("pc".equals(want)) {
@@ -274,6 +301,19 @@ public class MainActivity extends Activity {
         h.removeCallbacks(loop);
         if (tl != null) tl.onHide();
         if (pcTab != null) pcTab.onHide();
+        if (story != null) story.onHide();
+        if (me != null) me.onHide();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        h.removeCallbacks(rest);
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        h.removeCallbacks(rest);
+        h.postDelayed(rest, REST_MS);
     }
 
     @Override protected void onDestroy() {
@@ -281,6 +321,7 @@ public class MainActivity extends Activity {
         if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }
         resumed = false;
         h.removeCallbacks(loop);
+        h.removeCallbacks(rest);
         if (tl != null) tl.destroy();
         if (pcTab != null) pcTab.destroy();
         if (story != null) story.destroy();
@@ -395,7 +436,7 @@ public class MainActivity extends Activity {
         pcTab.view().setVisibility(t == T_PC ? View.VISIBLE : View.GONE);
         statusPane.setVisibility(t == T_STATUS && !simple ? View.VISIBLE : View.GONE);   // 专业模式：原生的详细状态页
         me.view().setVisibility(t == T_STATUS && simple ? View.VISIBLE : View.GONE);     // 简洁模式：「我的」页
-        if (t == T_STATUS && simple) me.onShow();
+        if (t == T_STATUS && simple) me.onShow(); else me.onHide();
         for (int i = 0; i < TABS; i++) {
             boolean on = i == t;
             tabLabel[i].setTextColor(on ? ui.tabActive : ui.tabInactive);
@@ -410,7 +451,7 @@ public class MainActivity extends Activity {
             pcTab.onHide();
             ui.bars(ui.bg, ui.tabBg);
         }
-        if (t == T_STORY) story.onShow();
+        if (t == T_STORY) story.onShow(); else story.onHide();
         if (t == T_STATUS && fromUser) refreshNow();
         syncTabBar();
     }
@@ -585,7 +626,7 @@ public class MainActivity extends Activity {
                     && !MeView.skinOf(getApplicationContext()).equals(shellSkin)) { recreate(); return; }
         } catch (Throwable ignored) { }
         try { updateBadge(rep, err); } catch (Throwable ignored) { }
-        if (tab == T_STATUS) {
+        if (tab == T_STATUS && !simple) {       // 简洁模式的「我的」是网页，自己取数自己画
             try {
                 render(rep, cfg, rec, err);
             } catch (Throwable t) {
@@ -594,7 +635,7 @@ public class MainActivity extends Activity {
         }
         if (!resumed) return;
         if (again) { again = false; fetch(); }
-        else h.postDelayed(loop, tab == T_STATUS ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
+        else h.postDelayed(loop, tab == T_STATUS && !simple ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
     }
 
     /** 做完一个操作后马上刷新一次（正在取数就等它完了再取一次）。 */
