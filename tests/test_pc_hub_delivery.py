@@ -242,14 +242,111 @@ def test_interrupt_while_the_screen_is_taken_waits_in_the_queue(hub):
     assert "再点一次" in svc.stop_session({"tool": "codex", "session_id": "s1"})["error"]
 
 
+def test_send_now_tapped_twice_stops_and_sends_once(hub):
+    fake = Fake(busy=True)
+    held = threading.Event()
+
+    def stop(session_id, title=""):
+        fake.stopped.append(session_id)
+        held.wait(5)
+        fake.busy = False
+        return {"ok": True}
+
+    fake.stop_session = stop
+    svc = hub(fake)
+    qid = svc.send_message(msg("就一次", mode="queue"))["queue_id"]
+    out = []
+    first = threading.Thread(target=lambda: out.append(svc.queue_action({"queue_id": qid, "action": "send_now"})))
+    first.start()
+    assert until(lambda: fake.stopped)
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["code"] == "sending"
+    held.set()
+    first.join(5)
+    assert out[0]["ok"] and out[0]["interrupted"] and fake.stopped == ["s1"] and fake.sent == ["就一次"]
+
+
+def test_an_app_that_reads_along_is_not_stopped_unless_asked(hub):
+    fake = Fake(busy=True)
+    fake.joins_running_turn = True
+    svc = hub(fake)
+    qid = svc.send_message(msg("插一句", mode="queue"))["queue_id"]
+    res = svc.queue_action({"queue_id": qid, "action": "send_now"})
+    assert res["ok"] and not res["interrupted"] and fake.stopped == [] and fake.sent == ["插一句"]
+
+    fake.stop_session = lambda sid, title="": fake.stopped.append(sid) or setattr(fake, "busy", False) or {"ok": True}
+    qid = svc.send_message(msg("别做了", mode="queue"))["queue_id"]
+    assert svc.queue_action({"queue_id": qid, "action": "send_now", "interrupt": True})["interrupted"]
+    assert fake.stopped == ["s1"] and fake.sent == ["插一句", "别做了"]
+
+
+def test_second_stop_right_after_the_first_is_not_pressed(hub):
+    fake = Fake(busy=True, stop={"ok": True, "withdrawn": "还没答的话"})
+    svc = hub(fake)
+    assert svc.stop_session({"tool": "codex", "session_id": "s1"})["withdrawn"] == "还没答的话"
+    # The app has started its own queued message by now; only the first answer gives the text back.
+    assert svc.stop_session({"tool": "codex", "session_id": "s1"}) == {"ok": True}
+    svc.stop_session({"tool": "codex", "session_id": "s2"})
+    assert fake.stopped == ["s1", "s2"]
+
+
+def test_message_the_app_took_back_goes_along_with_the_next(hub):
+    fake = Fake(busy=True)
+    fake.stop_session = lambda sid, title="": setattr(fake, "busy", False) or {"ok": True, "withdrawn": "先查一下"}
+    svc = hub(fake)
+    qid = svc.send_message(msg("再改一下", mode="queue"))["queue_id"]
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
+    assert fake.sent == ["先查一下\n\n再改一下"]
+
+
+def test_send_now_that_cannot_stop_goes_back_to_waiting(hub):
+    fake = Fake(busy=True, stop={"ok": False, "code": "user_active", "error": "有人在用"})
+    svc = hub(fake)
+    qid = svc.send_message(msg("等会儿", mode="queue"))["queue_id"]
+    res = svc.queue_action({"queue_id": qid, "action": "send_now"})
+    assert not res["ok"] and res["queued_count"] == 1 and not res["queued_items"][0]["sending"]
+    fake.busy = False
+    svc.start_worker()
+    assert until(lambda: fake.sent == ["等会儿"])
+
+
+def test_actions_are_recorded_without_their_content(hub, tmp_path):
+    svc = hub(Fake())
+    body = msg("私密的话", sid="0123456789abcdef", mode="queue")
+    svc.note("send", body, svc.send_message(body), time.monotonic())
+    raw = (tmp_path / "hub_actions.jsonl").read_text(encoding="utf-8")
+    row = json.loads(raw)
+    assert row["do"] == "send" and row["session"] == "0123456789abc" and row["chars"] == 4 and row["queued"] and "私密" not in raw
+
+
 # ---- right conversation
+
+
+def test_message_that_ended_up_elsewhere_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: {"ok": True})
+    log = tmp_path / "main.log"
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[tmp_path / "none.log", log])
+    ad._load_registry = lambda: {
+        "cli-1": {"app_session": "local_one", "title": "甲"}, "cli-2": {"app_session": "local_two", "title": "乙"},
+    }
+
+    def says(where, chars, ago=0):
+        at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago))
+        return f"{at} [info] LocalSessions.sendMessage: sessionId={where}, messageLength={chars}, imageCount=0, priority=next\n"
+
+    log.write_text(says("local_two", 2), encoding="utf-8")
+    res = ad.send_message("cli-1", "你好")
+    assert res["code"] == "wrong_conversation" and "乙" in res["error"]
+    # Somebody else's message, an old one, or no record at all says nothing about ours.
+    for text in (says("local_two", 99), says("local_two", 2, ago=60), "", says("local_two", 2) + says("local_one", 2)):
+        log.write_text(text, encoding="utf-8")
+        assert ad.send_message("cli-1", "你好")["ok"]
 
 
 def test_claude_addresses_the_conversation_by_id(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: seen.update(kw) or {"ok": True})
     monkeypatch.setattr(ax_bridge, "claude_stop", lambda **kw: seen.update(stop=kw) or {"ok": True})
-    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[])
     ad._load_registry = lambda: {"cli-1": {"app_session": "local_abc", "title": "Claude 相关"}}
     assert ad.send_message("cli-1", "hi")["ok"]
     assert seen["session_id"] == "local_abc"

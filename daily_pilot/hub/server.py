@@ -389,6 +389,7 @@ def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
 _NEEDS_LOOK = {
     "submit_unconfirmed", "session_not_in_app", "session_not_in_sidebar", "session_not_found", "not_displayed",
     "invalid_session_id", "invalid_attachment", "missing_session", "unknown_tool", "empty_text", "image_failed",
+    "wrong_conversation",
 }
 # The bridge broke off somewhere in the middle: the message may or may not be there.
 _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
@@ -423,6 +424,10 @@ class HubService:
         self._queue: list[dict[str, Any]] = []
         self._queue_path = queue_path
         self._inflight_sends: set[tuple[str, str]] = set()
+        self._stop_lock = threading.Lock()
+        self._last_stop: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+        self._actions_path = queue_path.with_name("hub_actions.jsonl") if queue_path else None
+        self._actions_lock = threading.Lock()
         # Message id from the phone -> (finished, result), so a repeated request never sends twice.
         self._done_lock = threading.Lock()
         self._done: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
@@ -432,6 +437,31 @@ class HubService:
         self._peek_probe_cache: tuple[float, bool] = (0.0, False)
         self.auth_limiter = _AuthRateLimiter()
         self.cert_sha256: str = ""
+
+    def note(self, do: str, body: dict[str, Any], res: dict[str, Any], started: float) -> None:
+        """One line per action and nothing of its content: enough to see later what was pressed where and how it went."""
+        if not self._actions_path:
+            return
+        row = {
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "ms": int((time.monotonic() - started) * 1000),
+            "do": do,
+            "tool": str(body.get("tool") or ""),
+            "session": str(body.get("session_id") or "")[:13],
+            **{k: str(body[k])[:24] for k in ("mode", "action", "queue_id") if body.get(k)},
+            "chars": len(str(body.get("text") or "")),
+            "images": len(body.get("attachment_ids") or body.get("attachments") or []),
+            "ok": bool(res.get("ok")),
+            **{k: res[k] for k in ("code", "queued", "interrupted", "transport") if res.get(k)},
+        }
+        with self._actions_lock:
+            try:
+                if self._actions_path.is_file() and self._actions_path.stat().st_size > 1_000_000:
+                    self._actions_path.replace(self._actions_path.with_suffix(".old.jsonl"))
+                with open(self._actions_path, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
 
     def touch_activity(self) -> None:
         self._last_client_ts = time.monotonic()
@@ -578,6 +608,7 @@ class HubService:
             )
         except Exception as exc:
             res = {"ok": False, "code": "exception", "error": str(exc)[:200]}
+        self._last_stop.pop((id(adapter), item["session_id"]), None)  # what runs now is a new turn
         code = str(res.get("code") or "")
         if res.get("ok") or code in focus.HOLD_REASONS:
             return res
@@ -635,10 +666,20 @@ class HubService:
                     # A failed probe gives no permission to interrupt a running turn.
                     continue
                 # One slow window must not keep the other conversations waiting.
-                threading.Thread(target=self._send_queued, args=(item,), daemon=True, name="dp-hub-send").start()
+                threading.Thread(target=self._send_by_itself, args=(item,), daemon=True, name="dp-hub-send").start()
 
-    def _send_queued(self, item: dict[str, Any], title: str = "") -> dict[str, Any] | None:
-        """Send one queued message. None when it is no longer there or its conversation is already sending."""
+    def _send_by_itself(self, item: dict[str, Any]) -> None:
+        started = time.monotonic()
+        res = self._send_queued(item)
+        if res is not None:
+            self.note("queued_send", item, res, started)
+
+    def _send_queued(self, item: dict[str, Any], title: str = "", first: Any = None) -> dict[str, Any] | None:
+        """Send one queued message. None when it is no longer there or its conversation is already sending.
+
+        `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
+        fails, the message goes back to waiting.
+        """
         k = (item["tool"], item["session_id"])
         with self._queue_lock:
             if k in self._inflight_sends or not any(x is item for x in self._queue):
@@ -648,6 +689,13 @@ class HubService:
             item["title"] = title or item.get("title", "")
             item.pop("reason", None)
             self._save_queue()
+        res = first() if first else {"ok": True}
+        if not res.get("ok"):
+            with self._queue_lock:
+                self._inflight_sends.discard(k)
+                item.update(state="waiting", tries=item["tries"] - 1)
+                self._save_queue()
+            return res
         res = self._deliver(item)
         code = str(res.get("code") or "")
         with self._queue_lock:
@@ -1092,17 +1140,36 @@ class HubService:
 
     def _stop_and_wait(self, adapter: Any, session_id: str, title: str = "") -> dict[str, Any]:
         """ok only when the running turn really ended: sending into a turn that still runs is not what was asked."""
-        stop_fn = getattr(adapter, "stop_session", None)
-        if not callable(stop_fn):
+        if not callable(getattr(adapter, "stop_session", None)):
             return {"ok": False, "code": "unsupported", "error": "该工具暂不支持远程中断"}
-        res = _call(stop_fn, session_id, title=title)
+        res = self._stop(adapter, session_id, title)
         if not res.get("ok"):
             # It may simply have finished by itself. The app's own window knows better than the record of the conversation.
             done = res.get("code") == "not_generating" or not self._is_busy(adapter, session_id)
             return {"ok": True, "stopped": False} if done else res
+        if getattr(adapter, "joins_running_turn", False):
+            return res  # its own queued message may be running already; ours can join that
         if not self._wait_until_idle(adapter, session_id, max_wait_s=4.0):
-            return {"ok": False, "code": "still_running", "error": "已点停止，但它还没停下来"}
+            return {**res, "ok": False, "code": "still_running", "error": "已点停止，但它还没停下来"}
         return res
+
+    def _stop(self, adapter: Any, session_id: str, title: str = "") -> dict[str, Any]:
+        """Press stop once. Apps start their own queued message right after a stop; a second tap would kill that one."""
+        k = (id(adapter), session_id)
+        with self._stop_lock:
+            at, res = self._last_stop.get(k, (0.0, {}))
+            if time.monotonic() - at < 2.0:
+                return {x: v for x, v in res.items() if x != "withdrawn"}
+            res = _call(adapter.stop_session, session_id, title=title)
+            if res.get("ok"):
+                self._last_stop[k] = (time.monotonic(), res)
+        return res
+
+    @staticmethod
+    def _with_withdrawn(stop_res: dict[str, Any], text: str) -> str:
+        """Stopped before any answer, an app takes the last message back out. It goes along with the next one, not away."""
+        back = str(stop_res.get("withdrawn") or "").strip()
+        return f"{back}\n\n{text}".strip() if back else text
 
     def _enqueue_item(
         self,
@@ -1203,10 +1270,12 @@ class HubService:
         if mode == "interrupt":
             if self._is_busy(adapter, session_id):
                 stop_res = self._stop_and_wait(adapter, session_id, title=title)
+                text = self._with_withdrawn(stop_res, text)
                 if str(stop_res.get("code") or "") in focus.HOLD_REASONS:
                     return enqueue()  # cannot be stopped right now: goes out when the turn ends
                 if not stop_res.get("ok"):
                     return {
+                        **stop_res,
                         "ok": False,
                         "code": stop_res.get("code", "interrupt_failed"),
                         "error": stop_res.get("error") or "无法中断当前回合，可改为「排队发送」",
@@ -1270,7 +1339,7 @@ class HubService:
                 None,
             )
             if item and item.get("state") == "sending":
-                return {"ok": False, "code": "sending", "error": "这条正在发出，来不及撤了"}
+                return {"ok": False, "code": "sending", "error": "这条正在发出，来不及撤了" if action == "cancel" else "这条已经在发了"}
             if item and action == "cancel":
                 self._queue = [x for x in self._queue if x is not item]
                 self._save_queue()
@@ -1289,15 +1358,21 @@ class HubService:
                 "queued_count": len(qitems),
             }
 
-        # send_now: interrupt if busy, then deliver immediately; whatever fails, the message stays in the queue
+        # send_now: into the running turn where the app reads it at the next step, otherwise stop first. Whatever fails,
+        # the message stays in the queue.
         adapter = self.adapters[t]
         want_title = title or item.get("title", "")
-        if item.get("code") == "draft_protected":
-            item["force_clear"] = True  # sends past the draft and puts it back
-        was_busy = self._is_busy(adapter, sid)
-        res: dict[str, Any] | None = self._stop_and_wait(adapter, sid, title=want_title) if was_busy else {"ok": True}
-        if res and res.get("ok"):
-            res = self._send_queued(item, title=want_title)
+        # "Now" means now: a draft in the text box is put aside and put back. (Stopping the turn and then refusing to send
+        # because of the draft would be the worst of both.)
+        item["force_clear"] = True
+        stops = self._is_busy(adapter, sid) and (bool(body.get("interrupt")) or not getattr(adapter, "joins_running_turn", False))
+
+        def stop_first() -> dict[str, Any]:
+            stop_res = self._stop_and_wait(adapter, sid, title=want_title)
+            item["text"] = self._with_withdrawn(stop_res, item["text"])
+            return stop_res
+
+        res = self._send_queued(item, title=want_title, first=stop_first if stops else None)
         qitems = self.list_queued(t, sid)
         if res is None:
             res = {"ok": False, "code": "sending", "error": "这个会话正在发上一条，发完就轮到它"}
@@ -1309,7 +1384,7 @@ class HubService:
                 "queued_items": qitems,
                 "queued_count": len(qitems),
             }
-        return {**res, "action": "send_now", "interrupted": was_busy, "queued_items": qitems, "queued_count": len(qitems)}
+        return {**res, "action": "send_now", "interrupted": stops, "queued_items": qitems, "queued_count": len(qitems)}
 
     def desktop_action(self, body: dict[str, Any]) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -1391,10 +1466,9 @@ class HubService:
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
-        stop_fn = getattr(adapter, "stop_session", None)
-        if not stop_fn:
+        if not callable(getattr(adapter, "stop_session", None)):
             return {"ok": False, "code": "unsupported", "error": f"{tool} 暂不支持远程停止"}
-        res = _call(stop_fn, session_id, title=title)
+        res = self._stop(adapter, session_id, title)
         if res.get("ok"):
             self.invalidate_sessions(tool)
         elif res.get("code") in focus.HOLD_REASONS:
@@ -1821,42 +1895,28 @@ def make_handler(service: HubService):
                 self._send_json(400, {"ok": False, "error": "json_object_required"})
                 return
 
-            try:
-                if path == "/hub/send":
-                    res = service.send_message(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/mode":
-                    res = service.set_mode(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/new":
-                    res = service.create_session(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/stop":
-                    res = service.stop_session(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/queue/action":
-                    res = service.queue_action(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/desktop/action":
-                    res = service.desktop_action(body)
-                    self._send_json(200 if res.get("ok") else 409, res)
-                    return
-                if path == "/hub/watch_check":
-                    res = service.watch_check(body)
-                    self._send_json(200 if res.get("ok") else 400, res)
-                    return
-                if path == "/hub/rotate_token":
-                    res = service.rotate_token()
-                    self._send_json(200, res)
-                    return
+            do = {
+                "/hub/send": service.send_message,
+                "/hub/mode": service.set_mode,
+                "/hub/new": service.create_session,
+                "/hub/stop": service.stop_session,
+                "/hub/queue/action": service.queue_action,
+                "/hub/desktop/action": service.desktop_action,
+                "/hub/watch_check": service.watch_check,
+                "/hub/rotate_token": lambda _body: service.rotate_token(),
+            }.get(path)
+            if not do:
                 self._send_json(404, {"ok": False, "error": f"unknown route: {path}"})
+                return
+            started = time.monotonic()
+            try:
+                res = do(body)
+                code = 200 if res.get("ok") or path == "/hub/rotate_token" else 400 if path == "/hub/watch_check" else 409
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc)[:240]})
+                res, code = {"ok": False, "error": str(exc)[:240]}, 500
+            if path != "/hub/watch_check":
+                service.note(path[5:], body, res, started)
+            self._send_json(code, res)
 
     return HubHandler
 

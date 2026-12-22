@@ -224,14 +224,22 @@ func putDraftBack() {
     }
 }
 
-// The sidebar entry of the conversation that was on screen before we showed another one.
-var returnTo: AXUIElement? = nil
+// The sidebar entry of the conversation that was on screen before we showed another one, and the window it is in.
+var returnTo: (entry: AXUIElement, win: AXUIElement)? = nil
 
 func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
     putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
+        let ours = shownSessionId(b.win)
         usleep(250_000)
-        AXUIElementPerformAction(b, kAXPressAction as CFString)
+        // The page changes a moment after the press. Until it has, its address still names the conversation we are
+        // leaving, and the next command would believe that and type into the other one.
+        if AXUIElementPerformAction(b.entry, kAXPressAction as CFString) == .success {
+            for _ in 0..<40 {
+                usleep(50_000)
+                if shownSessionId(b.win) != ours { break }
+            }
+        }
     }
     restoreScreen()
     var out = obj
@@ -818,7 +826,7 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     return (hasImages && prefix.isEmpty && !hadSendBtn, submitMethod)
 }
 
-func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool) -> (submitted: Bool, method: String) {
+func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool, stillThere: () -> Bool) -> (submitted: Bool, method: String) {
     let pb = NSPasteboard.general
     let snap = snapshotPasteboard(pb)
     bringUp(app, win)
@@ -859,6 +867,7 @@ func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, w
         usleep(240_000)
     }
 
+    if !stillThere() { return (false, "strayed") }
     if let sendBtn = findElectronSendButton(win) {
         if AXUIElementPerformAction(sendBtn, kAXPressAction as CFString) != .success {
             if let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
@@ -1067,7 +1076,7 @@ func showSession(_ app: NSRunningApplication, _ win: AXUIElement, label: String,
             usleep(100_000)
             if shownSessionId(win) == id {
                 usleep(150_000)
-                returnTo = back
+                returnTo = back.map { ($0, win) }
                 return
             }
         }
@@ -1084,6 +1093,7 @@ func squash(_ s: String) -> String {
 
 struct Delivery {
     var sent = false
+    var strayed = false  // the window went to another conversation while we were typing; nothing was sent
     var inject = "none"
     var submit = "none"
     var paste = "none"
@@ -1093,9 +1103,11 @@ struct Delivery {
     }
 }
 
-func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String,
+func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String, session id: String = "",
              composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String], forceClear: Bool) -> Delivery {
     var d = Delivery()
+    // Asked again right before sending: a message in the wrong conversation is worse than one that is late.
+    func stillThere() -> Bool { id.isEmpty || shownSessionId(win) == id }
     var box = composer(win)
     if box == nil {  // most likely behind a dialog somebody left open
         postKey(app.processIdentifier, keyCode: 53)
@@ -1129,6 +1141,14 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         // Compare the whole text: a long message cut in half must not go out.
         typed = squash(inj.actual).contains(want)
     }
+    func takeBack() -> Delivery {
+        for c in [comp, composer(win)].compactMap({ $0 }) where !want.isEmpty && squash(copyString(c, kAXValueAttribute) ?? "").contains(want) {
+            AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, "" as CFTypeRef)
+        }
+        d.strayed = true
+        return d
+    }
+    if !stillThere() { return takeBack() }
     if typed {
         let sub = submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: d.pasted > 0)
         d.sent = sub.submitted
@@ -1142,11 +1162,25 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         if !text.isEmpty {
             needScreen("\(label) 没有在后台接收，要弹出一下电脑窗口")
         }
-        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0)
+        if !stillThere() { return takeBack() }
+        let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0, stillThere: stillThere)
+        if fb.method == "strayed" { return takeBack() }
         d.sent = fb.submitted
         d.submit = fb.method
     }
     return d
+}
+
+// Shows the conversation and sends into it; starts over when somebody switches the page in between.
+func deliverInto(_ id: String, _ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String,
+                 composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String]) -> Delivery {
+    for _ in 0..<3 {
+        showSession(app, win, label: label, id: id, title: argText("--title"))
+        let d = deliver(app, appEl, win, label: label, session: id, composer: composer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+        if !d.strayed { return d }
+        usleep(400_000)
+    }
+    finish(["ok": false, "code": "page_changed", "error": "电脑上的 \(label) 正在来回切换会话，这条没有发"], 4)
 }
 
 func finishDelivery(_ d: Delivery, label: String, transport: String, extra: [String: Any] = [:]) -> Never {
@@ -1188,8 +1222,7 @@ func runClaudeSend() {
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
     let (app, appEl, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
     requireLiveWindow(app, win, label: "Claude")
-    showSession(app, win, label: "Claude", id: id, title: argText("--title"))
-    let d = deliver(app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    let d = deliverInto(id, app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images)
     finishDelivery(d, label: "Claude", transport: "claude_desktop_ax", extra: ["switchedSession": returnTo != nil])
 }
 
@@ -1210,7 +1243,7 @@ func runNew(bundleId: String, label: String, tool: String, transport: String, bu
     guard let newBtn = findByDescExact(win, buttons, requirePress: requirePress, maxNodes: 4000) else {
         finish(["ok": false, "code": "new_button_not_found", "error": "未找到 \(label) 新建对话按钮"], 4)
     }
-    returnTo = back
+    returnTo = back.map { ($0, win) }
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
     let wantModel = argText("--model")
@@ -1256,8 +1289,7 @@ func runAntigravitySend() {
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
     let (app, appEl, win) = openWindow(antigravityBundleId, label: "Antigravity", manualAX: true)
     requireLiveWindow(app, win, label: "Antigravity")
-    showSession(app, win, label: "Antigravity", id: id, title: argText("--title"))
-    let d = deliver(app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
+    let d = deliverInto(id, app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images)
     finishDelivery(d, label: "Antigravity", transport: "antigravity_desktop_ax")
 }
 
@@ -1293,6 +1325,9 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
             stop = find(win)
             if stop == nil { usleep(100_000) }
         }
+    }
+    if !id.isEmpty && shownSessionId(win) != id {
+        finish(["ok": false, "code": "page_changed", "error": "电脑上刚好切到了别的会话，没有点停止，请再点一次"], 4)
     }
     guard let btn = stop else {
         finish(["ok": false, "code": "not_generating", "error": "\(label) 这个会话没有在生成", "transport": transport], 4)

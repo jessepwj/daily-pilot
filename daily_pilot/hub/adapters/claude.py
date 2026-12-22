@@ -35,6 +35,8 @@ _CMD_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<comm
 # Text Claude Code writes into the record for the model (reminders, "a background command finished"): nobody typed it.
 _SYS_TAG_RE = re.compile(r"<(system-reminder|local-command-caveat|command-message|task-notification)\b[^>]*>.*?</\1>", re.S)
 _NOTICE_RE = re.compile(r"\s*(?:<task-notification\b|\[SYSTEM NOTIFICATION - NOT USER INPUT\])")
+# The desktop app writes down which conversation it handed every message to.
+_APP_SENT_RE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d).*?LocalSessions\.sendMessage: sessionId=([\w-]+), messageLength=(\d+)", re.M)
 
 
 def _norm_key(s: str) -> str:
@@ -224,8 +226,12 @@ def _format_user_content(raw: str) -> tuple[str, str]:
 
 class ClaudeAdapter:
     tool = "claude"
+    # Sent while it is replying, a message is read at the next step; the work under way goes on.
+    joins_running_turn = True
 
-    def __init__(self, projects_dir: Path | None = None, app_session_dirs: list[Path] | None = None) -> None:
+    def __init__(
+        self, projects_dir: Path | None = None, app_session_dirs: list[Path] | None = None, app_logs: list[Path] | None = None
+    ) -> None:
         home = Path.home()
         if projects_dir:
             self.projects_dir = Path(projects_dir)
@@ -239,6 +245,12 @@ class ClaudeAdapter:
             self.app_session_dirs = [Path(appdata) / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
         else:
             self.app_session_dirs = [home / "Library" / "Application Support" / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
+        if app_logs is not None:
+            self.app_logs = app_logs
+        elif platform.system() == "Windows":
+            self.app_logs = [d.parent / "logs" / "main.log" for d in self.app_session_dirs]
+        else:
+            self.app_logs = [home / "Library" / "Logs" / n / "main.log" for n in ("Claude", "Claude-3p")]
         self._cache_lock = threading.Lock()
         self._reg_cache: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
         self._file_index: dict[str, Path] = {}
@@ -881,6 +893,10 @@ class ClaudeAdapter:
                 res = {**res, "ok": True}
             else:
                 return {**res, "ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
+        astray = self._went_to_another(app_id, text, started_ms)
+        if astray:
+            other = next((i["title"] for i in self._load_registry().values() if i["app_session"] == astray and i["title"]), "") or "另一个会话"
+            return {"ok": False, "code": "wrong_conversation", "error": f"电脑把这条发进了「{other}」，没有发到这里"}
         return {
             "ok": True,
             "transport": res.get("transport", "claude_desktop_ax"),
@@ -890,6 +906,26 @@ class ClaudeAdapter:
             "frontmost_unchanged": res.get("frontmostUnchanged"),
             "pasted_images": int(res.get("pastedImages") or 0),
         }
+
+    def _went_to_another(self, app_id: str, text: str, since_ms: int) -> str:
+        """Id of the conversation the app really gave our message to, when that is not the one asked for."""
+        size = len(text.encode("utf-16-le")) // 2
+        astray = ""
+        for log in self.app_logs:
+            try:
+                with open(log, "rb") as f:
+                    f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+                    tail = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            for at, where, length in _APP_SENT_RE.findall(tail):
+                if time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S")) * 1000 < since_ms - 1000:
+                    continue
+                if where == app_id:
+                    return ""
+                if abs(int(length) - size) <= 1:
+                    astray = where
+        return astray
 
     def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
         del client_id
