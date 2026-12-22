@@ -243,9 +243,27 @@ def app_ready(bundle_id: str) -> bool:
     """Open, and this Mac lets us work its window. Asks the system, not the app: reading a window keeps the app itself
     busy for a tenth of a second, which adds up while a phone looks on."""
     if platform.system() != "Darwin":
-        return False
+        return bool(window_status(_BUNDLES.get(bundle_id, ""), 8.0).get("ok"))
     st = _cached_swr("running", 8.0, 60.0, lambda: run_ax("running", timeout=4.0))
     return bool(st.get("trusted")) and bundle_id in (st.get("apps") or [])
+
+
+_BUNDLES = {"com.anthropic.claudefordesktop": "claude", "com.openai.codex": "codex"}
+
+
+def window_status(tool: str, ttl: float = 4.0) -> dict[str, Any]:
+    """Claude or Codex: is it open, and can one write in it? On Windows open is enough to know; its window is worked by
+    the rules that fit any app (adapters/any_app.py)."""
+    if platform.system() == "Darwin":
+        return claude_status(ttl) if tool == "claude" else codex_status(ttl)
+
+    def look() -> dict[str, Any]:
+        from daily_pilot.hub import apps
+
+        on = apps.own_app(tool) is not None
+        return {"ok": on, "running": on, "hasComposer": on}
+
+    return _cached_swr(f"{tool}_open", ttl, max(20.0, 4 * ttl), look)
 
 
 def claude_status(ttl: float = 4.0) -> dict[str, Any]:

@@ -242,7 +242,11 @@ _ROUTES = {"c", "s", "t", "p", "a", "chat", "chats", "conversation", "conversati
            "index", "html", "agent", "agents", "project", "projects", "local", "main", "window", "http", "https", "file", "localhost", "www", "com", "ai", "net", "org", "cn"}
 
 
-_STATE = re.compile(r"正在|已|思考|处理|生成|运行|完成|停止|取消|回复|输入|工作|中|过程|用时|耗时|总|秒|分钟|分|小时|了|…|\b(?:is|are|thinking|working|generating|running|typing|writing|thought|worked|finished|ran|took|for|s|sec|seconds?|m|min|minutes?|h|hours?)\b", re.I)
+_STATE = re.compile(
+    r"正在|已|深度|思考|处理|生成|运行|完成|停止|取消|回复|输入|工作|准备|等待|加载|连接|搜索|检索|分析|整理|规划|执行|读取|调用|排队|响应|返回|输出|推理|中|过程|用时|耗时|总|秒|分钟|分|小时|了|…"
+    r"|\b(?:is|are|thinking|working|generating|running|loading|connecting|preparing|waiting|response|reply|reasoning|process|thoughts?|typing|writing|worked|finished|ran|took|for|a|s|sec|seconds?|m|min|minutes?|h|hours?)\b",
+    re.I,
+)
 
 
 @lru_cache(maxsize=1)

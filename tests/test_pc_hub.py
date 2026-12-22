@@ -1051,12 +1051,9 @@ def test_gemini_strips_unicode_object_replacement_char(monkeypatch):
 
 
 def test_hub_dual_mode_tls_and_cert_fingerprint(tmp_path: Path, monkeypatch):
-    import shutil
     import ssl
     import urllib.request
 
-    if not shutil.which("openssl"):
-        return
     monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "dp_home"))
     server, svc = create_server(host="127.0.0.1", port=0, token="secret-tls-token-0123456", adapters={}, enable_tls=True)
     port = server.server_address[1]
@@ -1175,26 +1172,25 @@ def test_host_prefers_headless_daily_pilot_remote(tmp_path: Path, monkeypatch):
 def test_hub_tls_cert_uses_named_curve_and_bootstrap_returns_pin(tmp_path: Path, monkeypatch):
     import shutil
     import subprocess
-    from daily_pilot.hub.server import _cert_uses_explicit_ec_params, ensure_hub_tls_cert
+    from daily_pilot.hub.server import ensure_hub_tls_cert
 
-    openssl = shutil.which("openssl")
-    if not openssl:
-        return
     monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "dp_home"))
-
     res = ensure_hub_tls_cert()
     assert res is not None
-    cert_path, _key_path, sha_hex = res
+    cert_path, key_path, sha_hex = res
     assert len(sha_hex) == 64
-    assert not _cert_uses_explicit_ec_params(openssl, cert_path)
-
-    txt = subprocess.run(
-        [openssl, "x509", "-in", str(cert_path), "-text", "-noout"],
-        capture_output=True, text=True, timeout=10,
-    )
-    assert txt.returncode == 0
-    assert "ASN1 OID: prime256v1" in txt.stdout
-    assert "Field Type:" not in txt.stdout
+    assert ensure_hub_tls_cert() == res  # kept: the phone goes by it
+    openssl = shutil.which("openssl")
+    if openssl:
+        txt = subprocess.run([openssl, "x509", "-in", str(cert_path), "-text", "-noout"], capture_output=True, text=True, timeout=10)
+        assert txt.returncode == 0
+        assert "Field Type:" not in txt.stdout and "CN" in txt.stdout and "DailyPilotHub" in txt.stdout
+        assert subprocess.run([openssl, "verify", "-CAfile", str(cert_path), str(cert_path)], capture_output=True, timeout=10).returncode == 0
+    # a key that does not belong to it, or a damaged file: a new pair instead of a Hub that does not start
+    from daily_pilot.hub import selfcert
+    key_path.write_text(selfcert.make("x")[1], encoding="ascii")
+    again = ensure_hub_tls_cert()
+    assert again is not None and again[2] != sha_hex
 
     fake = _FakeAdapter("codex", busy=False)
     server, svc = create_server(host="127.0.0.1", port=0, token="pin-tok-0123456789", adapters={"codex": fake}, enable_tls=True)

@@ -114,6 +114,41 @@ def test_a_conversation_named_after_its_first_answer_stays_the_same_one(start):
     assert app.sent[-1][:2] == ("年终总结提纲", "再细一点")
 
 
+def test_a_new_name_may_be_on_the_page_long_before_it_is_in_the_list(start):
+    app, ad = start(marks=False, heads=True, list_lags=15.0)
+    res = ad.create_session("帮我写一份年终总结的提纲")
+    assert res["ok"], res
+    sid = res["session_id"]
+    app.names_after_answer = "年终总结提纲"
+    app.answer("第一部分写成绩")
+    app.sleep(3)
+    did = len(app.did)
+    assert ad.send_message(sid, "再细一点")["ok"]
+    assert app.sent[-1][1] == "再细一点" and ("press", "chat") not in app.did[did:]
+    app.answer("好，分三级")
+    app.sleep(20)
+    assert ad.read_session(sid)["session"]["title"] == "年终总结提纲"
+    assert ad.stop_session(sid)["code"] == "not_generating"
+    assert ad.send_message(ids(ad)["旅行计划"], "再加一天")["ok"]
+    assert ad.send_message(sid, "最后再短一点")["ok"]
+    assert [x[1] for x in app.sent] == ["帮我写一份年终总结的提纲", "再细一点", "再加一天", "最后再短一点"]
+    assert app.sent[-1][0] == "年终总结提纲"
+
+
+def test_a_name_that_changed_while_nobody_looked_is_found_by_its_messages(start, monkeypatch, tmp_path):
+    app, ad = start()
+    app.chats[0]["said"][0] = ("user", "写一个快速排序，要能处理重复的数字")
+    sid = ids(ad)["写一个排序函数"]
+    said(ad, sid)
+    ad.history.save(force=True)
+    app.chats[0]["title"] = "快速排序"
+    again = use(monkeypatch, tmp_path, app)  # the Hub was started anew
+    assert again.read_session(sid)["session"]["title"] == "快速排序"
+    assert again.send_message(sid, "换成归并")["ok"] and app.sent == [("快速排序", "换成归并", 0)]
+    app.chats[1]["title"] = "别的事"
+    assert again.read_session("周报怎么写")["code"] == "not_listed"
+
+
 def test_conversations_with_one_name_are_not_mixed_up(start):
     app, ad = start()
     app.chats[1]["title"] = app.chats[2]["title"] = "新对话"

@@ -169,6 +169,12 @@ def wake(thread_id: str) -> None:
     """Ask the desktop app to load a thread with something in its queue. Its windows stay as they are."""
     if platform.system() == "Darwin":
         subprocess.run(["open", "-g", f"codex://threads/wake/{thread_id}"], capture_output=True, timeout=8)
+    elif platform.system() == "Windows":
+        import winreg
+
+        with contextlib.suppress(OSError):  # no app for such links: nothing to wake, and nothing to ask the user about
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"codex\shell\open\command"))
+            os.startfile(f"codex://threads/wake/{thread_id}")  # type: ignore[attr-defined]
 
 
 def delete(codex_home: Path, thread_id: str, queue_id: str) -> bool:

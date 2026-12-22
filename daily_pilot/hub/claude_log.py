@@ -153,8 +153,19 @@ def size_of(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def app_dirs(home: Path, windows: bool) -> list[Path]:
+    """Where the desktop app keeps its conversations. The one from the Microsoft Store sees a folder of its own instead
+    of the usual one."""
+    names = ("Claude", "Claude-3p")
+    if not windows:
+        return [home / "Library" / "Application Support" / n for n in names]
+    roaming = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    bases = [roaming, local, *(p / "LocalCache" / kind for p in sorted((local / "Packages").glob("*Claude*")) for kind in ("Roaming", "Local"))]
+    return [b / n for b in bases for n in names]
+
+
 def default_logs(home: Path, windows: bool) -> list[Path]:
     if windows:
-        appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
-        return [appdata / n / "logs" / "main.log" for n in ("Claude", "Claude-3p")]
+        return [d / "logs" / "main.log" for d in app_dirs(home, True)]
     return [home / "Library" / "Logs" / n / "main.log" for n in ("Claude", "Claude-3p")]

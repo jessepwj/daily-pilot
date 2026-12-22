@@ -8,6 +8,7 @@ Security model matches PcBridge.java:
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -31,8 +32,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from daily_pilot import REPO_ROOT, __version__
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import apps, ax_bridge, focus, images
+from daily_pilot.hub import apps, ax_bridge, focus, images, selfcert
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
@@ -153,90 +155,28 @@ def _tls_paths() -> tuple[Path, Path]:
     return d / "hub_tls.pem", d / "hub_tls.key"
 
 
-def _cert_uses_explicit_ec_params(openssl: str, cert_path: Path) -> bool:
-    """Detect legacy explicit EC parameters (rejected by Android BoringSSL)."""
+def _cert_fingerprint(cert: Path, key: Path) -> str:
+    """Empty when the two cannot be used: missing, damaged, not a pair, or of a kind that Android refuses."""
     try:
-        proc = subprocess.run(
-            [openssl, "x509", "-in", str(cert_path), "-text", "-noout"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return proc.returncode == 0 and "Field Type:" in (proc.stdout or "")
-    except Exception:
-        return False
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(certfile=str(cert), keyfile=str(key))
+        der = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return ""
+    return hashlib.sha256(der).hexdigest().upper() if selfcert.names_its_curve(der) else ""
 
 
 def ensure_hub_tls_cert() -> tuple[Path, Path, str] | None:
-    """Ensure a self-signed TLS certificate exists for dual-mode Hub TLS and return (cert, key, sha256_hex)."""
+    """The Hub's certificate, key and fingerprint; made on first use and kept, since the phone goes by the fingerprint."""
     cert_path, key_path = _tls_paths()
-    openssl = shutil.which("openssl")
-    need_gen = not (cert_path.is_file() and key_path.is_file())
-    if not need_gen and openssl and _cert_uses_explicit_ec_params(openssl, cert_path):
-        need_gen = True
-    if need_gen:
-        if not openssl:
-            return None
-        try:
-            proc = subprocess.run(
-                [
-                    openssl, "req", "-x509", "-newkey", "ec",
-                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                    "-pkeyopt", "ec_param_enc:named_curve",
-                    "-nodes", "-days", "3650",
-                    "-subj", "/CN=DailyPilotHub",
-                    "-keyout", str(key_path),
-                    "-out", str(cert_path),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            if proc.returncode != 0 or not cert_path.is_file() or not key_path.is_file():
-                # Fallback for LibreSSL versions that reject ec_param_enc: generate key via ecparam -name prime256v1
-                proc2 = subprocess.run(
-                    [openssl, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if proc2.returncode != 0:
-                    return None
-                proc3 = subprocess.run(
-                    [
-                        openssl, "req", "-x509", "-new",
-                        "-key", str(key_path),
-                        "-sha256", "-days", "3650",
-                        "-subj", "/CN=DailyPilotHub",
-                        "-out", str(cert_path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if proc3.returncode != 0 or not cert_path.is_file():
-                    return None
-            try:
-                os.chmod(key_path, 0o600)
-                os.chmod(cert_path, 0o644)
-            except OSError:
-                pass
-        except Exception:
-            return None
-    if not openssl:
-        return None
-    try:
-        fp = subprocess.run(
-            [openssl, "x509", "-in", str(cert_path), "-outform", "DER"],
-            capture_output=True,
-            timeout=10,
-        )
-        if fp.returncode != 0 or not fp.stdout:
-            return None
-        sha_hex = hashlib.sha256(fp.stdout).hexdigest().upper()
-        return cert_path, key_path, sha_hex
-    except Exception:
-        return None
+    sha = _cert_fingerprint(cert_path, key_path)
+    if not sha:
+        cert, key = selfcert.make("DailyPilotHub")
+        for path, text in ((key_path, key), (cert_path, cert)):
+            atomic_write_text(path, text)
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o600)
+        sha = _cert_fingerprint(cert_path, key_path)
+    return (cert_path, key_path, sha) if sha else None
 
 
 def get_hub_cert_sha256() -> str:
@@ -652,6 +592,17 @@ class HubService:
     def _warm_once(self) -> None:
         self._all_rows()
 
+    @staticmethod
+    def _updated() -> bool:
+        """Daily Pilot was updated under this process. Whoever keeps the Hub running starts the new one when this one ends."""
+        if os.environ.get("DAILY_PILOT_HUB_KEPT") != "1" and not (platform.system() == "Darwin" and os.getppid() == 1):
+            return False
+        try:
+            f = REPO_ROOT / "VERSION"
+            return f.read_text(encoding="utf-8").strip() != __version__ and time.time() - f.stat().st_mtime > 60.0  # the rest of the files are in place by then
+        except OSError:
+            return False
+
     def _warmer_loop(self) -> None:
         # Initial warm pass so the phone's first open hits RAM immediately
         try:
@@ -659,6 +610,8 @@ class HubService:
         except Exception:
             pass
         while not self._stop_evt.wait(8.0):
+            if self._updated() and not self._inflight_sends and time.monotonic() - self._last_client_ts > 60.0:
+                os._exit(0)
             for ad in [*self.adapters.values(), *self._windows.values()]:
                 if _generic(ad):
                     ad.rest()
@@ -1620,6 +1573,7 @@ class HubService:
         adapter = self.adapters.get(tool)
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
+        started_ms = int(time.time() * 1000)
         res = _call(
             adapter.create_session,
             text=text,
@@ -1635,10 +1589,30 @@ class HubService:
         if window is not None:
             again = window.create_session(text, attachments=attachments or None, model=model)
             if again.get("ok") or again.get("code") == "submit_unconfirmed" or code in _NO_OWN_WAY:
-                res = {**again, "session_id": ""}  # its number is found in the app's own records, as after a window of its own
+                res = {**again, "session_id": ""}
         if res.get("ok"):
             self.invalidate_sessions(tool)
+            if not res.get("session_id"):
+                res["session_id"] = self._made(tool, text, started_ms)
         return res
+
+    def _made(self, tool: str, text: str, started_ms: int, wait_s: float = 5.0) -> str:
+        """The number of a conversation just made, out of the app's own records: the new one my text stands in. Without
+        it the phone would go on showing another one."""
+        probe = re.sub(r"\s+", "", text)[:60]
+        deadline = time.monotonic() + wait_s
+        while probe:
+            with contextlib.suppress(Exception):
+                for r in self._tool_rows(tool, 6, fresh=True):
+                    if int(r.get("updated_ms") or 0) < started_ms - 2000:
+                        continue
+                    said = self.adapters[tool].read_session(str(r["id"]), limit=4).get("messages") or []
+                    if any(m.get("role") == "user" and probe in re.sub(r"\s+", "", str(m.get("markdown") or "")) for m in said):
+                        return str(r["id"])
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.4)
+        return ""
 
     def stop_session(self, body: dict[str, Any]) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -2141,7 +2115,7 @@ def make_handler(service: HubService):
 
 
 class HubServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"  # there it would let a second Hub sit on the same port
     daemon_threads = True
     ssl_ctx: ssl.SSLContext | None = None
 

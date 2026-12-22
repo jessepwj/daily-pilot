@@ -209,7 +209,7 @@ class CodexAdapter:
         return self.state_db is not None or self.history_db is not None
 
     def detect(self) -> dict[str, Any]:
-        ax_st = ax_bridge.codex_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
+        ax_st = ax_bridge.window_status("codex", ttl=3.0)
         return {
             "tool": self.tool,
             "installed": self.installed,
@@ -723,8 +723,8 @@ class CodexAdapter:
         except codex_queue.CodexNoAnswer as exc:
             return {"ok": False, "code": "submit_unconfirmed", "error": f"没收到 Codex 的确认，先看一眼对话：{exc}"}
         except codex_queue.CodexQueueError as exc:
-            if platform.system() != "Darwin":
-                return {"ok": False, "code": "send_failed", "error": f"Codex 没有接收：{exc}"}
+            if platform.system() != "Darwin":  # it has not taken it: the Hub goes through the window
+                return {"ok": False, "code": "unsupported_os", "error": f"Codex 没有接收：{exc}"}
             # An older Codex without the queue: type into the window instead.
             res = ax_bridge.codex_send(text=text, title=title or self._title_of(session_id), force_clear=force_clear, images=attachments)
             if not res.get("ok"):
@@ -905,7 +905,7 @@ class CodexAdapter:
     def _create_in_window(self, text: str, attachments: list[str] | None, model: str) -> dict[str, Any]:
         """For a Codex whose local service cannot start threads."""
         if platform.system() != "Darwin":
-            return {"ok": False, "code": "create_failed", "error": "Codex 没能新建会话"}
+            return {"ok": False, "code": "unsupported_os", "error": "Codex 没能新建会话"}
         started_ms = int(time.time() * 1000)
         res = ax_bridge.codex_new(text=text, images=attachments, model=model)
         if not res.get("ok"):

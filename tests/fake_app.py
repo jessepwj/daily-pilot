@@ -24,6 +24,8 @@ class FakeApp:
         self.wipes_late = False  # empties the box a moment after stopping
         self.takes_back = False  # stopped before any answer: the message returns to the box
         self.names_after_answer = ""  # what the open conversation is called once it was answered
+        self.heads = False  # is the name of the open conversation printed above its messages?
+        self.list_lags = 0.0  # seconds until a new name is in the list as well
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
             {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
@@ -69,7 +71,9 @@ class FakeApp:
             chat["said"].append(("assistant", text))
         self.running = more
         if not more and self.names_after_answer:
-            chat["title"], self.names_after_answer = self.names_after_answer, ""
+            chat["head"], self.names_after_answer = self.names_after_answer, ""
+            self.after(self.list_lags, lambda: chat.update(title=chat["head"]))
+            self.sleep(0.0)
 
     def _send(self) -> None:
         if not self.box and not self.files:
@@ -118,6 +122,8 @@ class FakeApp:
             on = self.marks and c is self.open
             add(listed, "AXLink", c["title"], (10, 90 + 36 * k, 240, 34), cls="chat-item", flags=FOCUSABLE | (SELECTED if on else 0), do=("chat", c))
         main = add(win, "AXGroup", box=(260, 0, 940, 800), cls="main")
+        if self.heads and self.open:
+            add(main, "AXStaticText", value=self.open.get("head") or self.open["title"], box=(280, 20, 500, 20))
         log = add(main, "AXGroup", box=(260, 60, 940, 560), cls="messages")
         y = 70
         for role, text in (self.open or {"said": []})["said"]:

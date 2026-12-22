@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.hub import ax_bridge, images
-from daily_pilot.hub.claude_log import ClaudeLog, default_logs, size_of
+from daily_pilot.hub.claude_log import ClaudeLog, app_dirs, default_logs, size_of
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -322,11 +322,8 @@ class ClaudeAdapter:
             self.projects_dir = (Path(cfg_dir).expanduser() / "projects") if cfg_dir else (home / ".claude" / "projects")
         if app_session_dirs is not None:
             self.app_session_dirs = [Path(d) for d in app_session_dirs]
-        elif platform.system() == "Windows":
-            appdata = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
-            self.app_session_dirs = [Path(appdata) / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
         else:
-            self.app_session_dirs = [home / "Library" / "Application Support" / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
+            self.app_session_dirs = [d / "claude-code-sessions" for d in app_dirs(home, platform.system() == "Windows")]
         self.app_log = ClaudeLog(app_logs if app_logs is not None else default_logs(home, platform.system() == "Windows"))
         self._waiting_text: dict[tuple[str, int, int], str] = {}
         self._queue_read_at: dict[str, float] = {}
@@ -493,7 +490,7 @@ class ClaudeAdapter:
         return self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
 
     def detect(self) -> dict[str, Any]:
-        ax_st = ax_bridge.claude_status(ttl=3.0) if platform.system() == "Darwin" else {"ok": False, "running": False}
+        ax_st = ax_bridge.window_status("claude", ttl=3.0)
         return {
             "tool": self.tool,
             "installed": self.installed,
@@ -506,7 +503,7 @@ class ClaudeAdapter:
         reg = self._load_registry()
         files = self._recent_jsonl_files(limit=max(limit * 3, 70))
         # The records and the app's log tell how each conversation goes. The window only adds what is marked unread.
-        ax_st = ax_bridge.claude_status(ttl=20.0) if platform.system() == "Darwin" else {}
+        ax_st = ax_bridge.window_status("claude", ttl=20.0)
         sidebar = ax_st.get("sidebar") or []
         can_send = bool(ax_st.get("ok"))
 

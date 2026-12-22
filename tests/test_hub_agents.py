@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import types
 
 import pytest
@@ -141,6 +142,20 @@ def test_when_the_own_way_finds_nothing_the_window_is_used(world, monkeypatch):
     world.claude.plan["create"] = {"ok": False, "code": "new_button_not_found", "error": "x"}
     res = world.hub.create_session({"tool": "claude", "text": "新的一件事"})
     assert res["ok"] and app.sent[-1][1] == "新的一件事"
+
+
+def test_a_conversation_made_through_the_window_is_found_in_the_apps_own_records(world, monkeypatch):
+    app = claude_window(world, monkeypatch)
+    claude = world.claude
+    claude.plan["create"] = {"ok": False, "code": "unsupported_os"}
+    now = int(time.time() * 1000)
+    rows = [{"id": "old", "title": "昨天", "updated_ms": now - 86_400_000}, {"id": "busy", "title": "别的", "updated_ms": now + 60_000}, {"id": "made", "title": "", "updated_ms": now + 1000}]
+    texts = {"old": "帮我写一份提纲", "busy": "不相干的事", "made": "帮我写\n一份提纲"}
+    monkeypatch.setattr(claude, "list_sessions", lambda limit: rows)
+    monkeypatch.setattr(claude, "read_session", lambda sid, limit=0, **kw: {"ok": True, "messages": [{"role": "user", "markdown": texts[sid]}]}, raising=False)
+    res = world.hub.create_session({"tool": "claude", "text": "帮我写 一份提纲", "client_msg_id": "n1"})
+    assert res["ok"] and res["session_id"] == "made"
+    assert app.sent[-1][1] == "帮我写 一份提纲"
 
 
 @pytest.mark.parametrize("code", ["submit_unconfirmed", "ax_timeout", "draft_protected", "rate_limited"])

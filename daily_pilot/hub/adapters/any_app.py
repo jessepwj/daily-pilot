@@ -142,8 +142,7 @@ class Driver:
         self._via, self._pid = "", None
         self._stop_seen = False  # after a message of mine, so it can be trusted
         self._moved = False  # show() had to change the conversation on screen
-        self._here: tuple[str, list[tuple[str, str]]] | None = None  # what was opened last, for apps that never mark it
-        self._was: tuple[str, list[tuple[str, str]], set[str]] = ("", [], set())  # the conversation at the last look, and the list
+        self._was: tuple[str, list[tuple[str, str]], set[str]] = ("", [], set())  # the conversation on screen when it was last known, and the list
         self.renamed: dict[str, str] = {}  # many apps name a conversation after its first answer
         self._stop_missed = 0
 
@@ -270,26 +269,27 @@ class Driver:
             self.learned.put("stop", None)
 
     def _place(self, m: UIMap) -> None:
-        """Which conversation is on screen. An app that never marks it in its list is still at the one opened last, as long
-        as its messages are there. One that goes on under another name was renamed."""
+        """Which conversation is on screen. An app that does not mark it in its list, or has given it a new name on the page
+        and not yet in the list, is still at the one last known, as long as its messages are there. One that goes on under
+        another name was renamed."""
         now = _said(m.messages)
         keys = {r.key for r in m.rows}
         was, said, before = self._was
-        fresh = [r for r in m.rows if r.key not in before]
-        new = m.current() or (fresh[0] if len(fresh) == 1 else None)
-        if was and keys and was not in keys and new is not None and new.key not in before and _same_chat(said, now):
-            self.renamed[was] = new.key
-            if self._here is not None and self._here[0] == was:
-                self._here = (new.key, now)
-        if m.current() is not None:
-            self.learned.put("marks", True)
-            self._here = None
-        elif self._here is not None and not self.learned.get("marks"):
-            row = next((r for r in m.rows if r.key == self._here[0]), None)
-            if row is not None and _same_chat(self._here[1], now):
-                row.current = True
-                self._here = (row.key, now)
         cur = m.current()
+        if cur is not None:
+            self.learned.put("marks", True)
+        if was and keys:
+            fresh = [r for r in m.rows if r.key not in before]
+            new = cur or (fresh[0] if len(fresh) == 1 else None)
+            if was in keys:
+                if cur is None and _same_chat(said, now):
+                    cur = next(r for r in m.rows if r.key == was)
+                    cur.current = True
+            elif new is not None and new.key not in before and _same_chat(said, now):
+                self.renamed[was] = new.key
+                self.renamed.pop(new.key, None)
+                cur = new
+                cur.current = True
         if cur is not None and now:
             self._was = (cur.key, now, keys)
 
@@ -303,8 +303,7 @@ class Driver:
         """This conversation is on screen, though the app does not say so: keep it in mind."""
         self.learned.put("marks", None)
         next((r for r in m.rows if r.key == row.key), row).current = True
-        self._here = (row.key, _said(m.messages))
-        self._was = (row.key, self._here[1], {r.key for r in m.rows})
+        self._was = (row.key, _said(m.messages), {r.key for r in m.rows})
         return m
 
     def _changed(self) -> None:
@@ -356,18 +355,22 @@ class Driver:
         same = [r for r in m.rows if norm(r.title) == norm(title or key)]
         return bool(title or key) and norm(m.title) == norm(title or key) and len(same) <= 1
 
-    def show(self, key: str, title: str = "") -> UIMap:
-        """Bring a conversation on screen (inside the app; the app itself stays where it is)."""
+    def show(self, key: str, title: str = "", known: list[Message] | None = None) -> UIMap:
+        """Bring a conversation on screen (inside the app; the app itself stays where it is). known: what was read there
+        before, which tells it again when it got another name while nobody looked."""
         m = self.look()
         self._moved = False
         for _ in range(3):
             if not key or self.shows(m, key, title):
                 return m
             row = self._row(m, key, title)
-            if row is not None and (m.messages or self._here is None or self._here[0] != key):
+            if row is not None and (m.messages or self._was[0] != key):
                 break
             time.sleep(0.3)  # caught between two drawings, perhaps
             m = self.look()
+        if row is None and known and m.current() is not None and _same_chat(_said(known), _said(m.messages)):
+            self.renamed[key] = m.current().key
+            return m
         if row is None:
             raise Trouble("not_listed", f"{self.app.name} 的列表里找不到这个对话，先在电脑上点开它一次")
         self._moved = True
@@ -429,7 +432,7 @@ class Driver:
     def deliver(self, text: str, *, key: str = "", title: str = "", images: list[str] | None = None, force: bool = False, known: list[Message] | None = None) -> dict[str, Any]:
         """Type a message into a conversation and send it. known: what the phone last read there."""
         with self.lock:
-            m = self._alive(self.show(key, title))
+            m = self._alive(self.show(key, title, known))
             cur = m.current()
             if key and cur is not None and cur.key.startswith(cur.title) and sum(1 for r in m.rows if norm(r.title) == norm(cur.title)) > 1:
                 # Only told apart by their place in the list, and that changes with every new one.
@@ -631,7 +634,7 @@ class Driver:
             if m.composer is not None and not m.messages and m.current() is None:
                 return m  # already on an empty page
             was = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new)).key)
-            self._here = None
+            self._was = ("", [], set())
             for op in ("press", "click"):
                 if m.new is None or not self._act(op, m.new).get("ok"):
                     continue
@@ -891,7 +894,7 @@ class AnyAppAdapter:
                 if want and not Driver.shows(m, want, title):
                     if not navigate:
                         return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
-                    m = self.driver.show(want, title)
+                    m = self.driver.show(want, title, (self.history.chats.get(want) or {}).get("messages"))
                 if want and self._key(session_id) != want:
                     self.history.rename(want, self._key(session_id))
                     want = self._key(session_id)

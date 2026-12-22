@@ -1,7 +1,9 @@
-"""Background daemon / LaunchAgent lifecycle for Daily Pilot AI Hub."""
+"""Keeping the AI Hub running: a LaunchAgent on macOS, an entry in the user's own startup list on Windows (no
+administrator needed; it has to run on the desktop of whoever is logged in, that is where the AI apps are)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -15,10 +17,14 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from daily_pilot import winproc
 from daily_pilot.config import home_dir, load_config, load_secrets
 from daily_pilot.hub.server import HUB_DEFAULT_PORT, HUB_TOKEN_SECRET_KEY, get_or_create_hub_token
 
 LAUNCH_AGENT_LABEL = "app.dailypilot.hub"
+_WINDOWS = platform.system() == "Windows"
+_RUN_KEY, _RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "DailyPilotHub"
+_FIREWALL_RULE = "Daily Pilot Hub"
 
 
 def _pid_file() -> Path:
@@ -69,6 +75,8 @@ def _local_ping(port: int) -> dict[str, Any] | None:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if _WINDOWS:
+        return "python" in winproc.program_of(pid).lower()
     try:
         os.kill(pid, 0)
         return True
@@ -95,6 +103,8 @@ def hub_status() -> dict[str, Any]:
     la_installed = platform.system() == "Darwin" and _plist_path().is_file()
     return {
         "ok": True,
+        "autostart": bool(_run_entry()) if _WINDOWS else la_installed,
+        **({"firewall_open": firewall_open()} if _WINDOWS else {}),
         "running": bool(ping and ping.get("ok")) or listening,
         "port": port,
         "listening": listening,
@@ -117,11 +127,13 @@ def _resolve_python() -> str:
 
 
 def install_service(port: int | None = None) -> dict[str, Any]:
-    """Install a macOS LaunchAgent so AI Hub stays running across terminal restarts."""
-    if platform.system() != "Darwin":
-        return {"ok": False, "error": "LaunchAgent 仅支持 macOS"}
+    """Start the Hub, now and at every login, and again whenever it ends."""
     get_or_create_hub_token()
     p = int(port or hub_port())
+    if _WINDOWS:
+        return _install_on_windows(p)
+    if platform.system() != "Darwin":
+        return {"ok": False, "error": "这个系统上没有做开机自启，用 `daily-pilot pc hub start`"}
     plist_file = _plist_path()
     plist_file.parent.mkdir(parents=True, exist_ok=True)
     log_path_obj = _log_file()
@@ -161,6 +173,97 @@ def install_service(port: int | None = None) -> dict[str, Any]:
     return _wait_started(p, method="launch_agent", extra={"plist": str(plist_file)})
 
 
+# ---- Windows
+
+def _run_entry(command: str | None = None) -> str:
+    """The Hub's line in the user's startup list; sets it when given one ("" removes it)."""
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+        if command:
+            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, command)
+        elif command == "":
+            with contextlib.suppress(FileNotFoundError):
+                winreg.DeleteValue(key, _RUN_NAME)
+        try:
+            return str(winreg.QueryValueEx(key, _RUN_NAME)[0])
+        except FileNotFoundError:
+            return ""
+
+
+def _install_on_windows(port: int) -> dict[str, Any]:
+    keeper = home_dir() / "run" / "hub.pyw"
+    keeper.parent.mkdir(parents=True, exist_ok=True)
+    keeper.write_text(
+        "# Daily Pilot wrote this. It runs at login and keeps the AI Hub going; `daily-pilot pc hub stop` ends it.\n"
+        f"import sys\nsys.path.insert(0, {str(_repo_root())!r})\n"
+        f"from daily_pilot.hub.daemon import keep_running\nkeep_running({port})\n", encoding="utf-8")
+    exe = Path(sys.executable)
+    quiet = exe.with_name("pythonw.exe")
+    cmd = [str(quiet if quiet.is_file() else exe), str(keeper)]
+    _run_entry(subprocess.list2cmdline(cmd))
+    if not (_port_open(port) and _local_ping(port)):
+        subprocess.Popen(cmd, cwd=str(home_dir()), close_fds=True, creationflags=winproc.DETACHED | winproc.NEW_GROUP,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    out = _wait_started(port, method="startup", extra={"autostart": True, "firewall_open": firewall_open()})
+    if out["ok"] and not out["firewall_open"]:
+        out["next"] = "Windows 防火墙还没放行，手机多半连不上：运行 `daily-pilot pc hub open-firewall`，弹出的窗口点「是」"
+    return out
+
+
+def keep_running(port: int) -> None:
+    """What launchd does on a Mac: start the Hub, and start it again when it ends."""
+    if _port_open(port):
+        return
+    _pid_file().write_text(str(os.getpid()), encoding="utf-8")
+    exe = Path(sys.executable)
+    exe = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").is_file() else exe
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "DAILY_PILOT_HUB_KEPT": "1",
+           "PYTHONPATH": os.pathsep.join(x for x in (str(_repo_root()), os.environ.get("PYTHONPATH", "")) if x)}
+    wait = 2.0
+    while True:
+        began = time.monotonic()
+        with contextlib.suppress(OSError):
+            if _log_file().stat().st_size > 20 * 1024 * 1024:
+                _log_file().write_bytes(b"")
+        with _log_file().open("ab") as lf:
+            subprocess.run([str(exe), "-m", "daily_pilot", "pc", "hub", "serve", "--port", str(port)], cwd=str(_repo_root()), env=env,
+                           stdin=subprocess.DEVNULL, stdout=lf, stderr=lf, creationflags=winproc.NO_WINDOW)
+        wait = 2.0 if time.monotonic() - began > 60 else min(60.0, wait * 2)
+        time.sleep(wait)
+
+
+def firewall_open(port: int | None = None) -> bool:
+    """Whether our own rule is there. (Without one Windows asks at the first start, and a "no" is remembered.)"""
+    try:
+        p = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={_FIREWALL_RULE}"], capture_output=True, timeout=8, creationflags=winproc.NO_WINDOW)
+        return p.returncode == 0 and str(port or hub_port()).encode() in p.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def open_firewall() -> dict[str, Any]:
+    """Let the phone in: from the same network and from Tailscale, to this one port. Windows asks the user first."""
+    if not _WINDOWS:
+        return {"ok": True, "skipped": "只有 Windows 需要"}
+    port = hub_port()
+    exe = Path(sys.executable)
+    rules = [f'netsh advfirewall firewall delete rule name="{_FIREWALL_RULE}"']
+    # A "cancel" in the dialog Windows shows by itself leaves a rule that blocks this Python for good.
+    rules += [f'netsh advfirewall firewall delete rule name=all dir=in program="{exe.with_name(n)}"' for n in ("python.exe", "pythonw.exe")]
+    rules += [f'netsh advfirewall firewall add rule name="{_FIREWALL_RULE}" dir=in action=allow protocol=TCP localport={port} remoteip=localsubnet,100.64.0.0/10 profile=any']
+    script = " & ".join(rules)
+    ps = f"Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c {script}'"
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=180, creationflags=winproc.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+    ok = firewall_open(port)
+    return {"ok": ok, "port": port, **({} if ok else {"error": "没放行：弹出的窗口要点「是」（需要管理员密码的电脑，请管理员来点）"})}
+
+
+# ---- starting and stopping
+
 def _wait_started(port: int, method: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     deadline = time.time() + 20.0
     while time.time() < deadline:
@@ -182,7 +285,7 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
     if _port_open(p) and _local_ping(p):
         return {"ok": True, "running": True, "already_running": True, "port": p}
 
-    if platform.system() == "Darwin" and use_service:
+    if platform.system() in ("Darwin", "Windows") and use_service:
         res = install_service(port=p)
         if res.get("ok"):
             return res
@@ -200,8 +303,8 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
             stdout=lf,
             stderr=lf,
             stdin=subprocess.DEVNULL,
-            start_new_session=True,
             close_fds=True,
+            **({"creationflags": winproc.NO_WINDOW | winproc.NEW_GROUP} if _WINDOWS else {"start_new_session": True}),
         )
     _pid_file().write_text(str(proc.pid), encoding="utf-8")
     return _wait_started(p, method="background_process", extra={"pid": proc.pid})
@@ -213,7 +316,9 @@ def stop_hub() -> dict[str, Any]:
         uid = os.getuid()
         subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(_plist_path())], capture_output=True, timeout=8)
     pid = _read_pid()
-    if _pid_alive(pid):
+    if _pid_alive(pid) and _WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10, creationflags=winproc.NO_WINDOW)
+    elif _pid_alive(pid):
         try:
             os.kill(pid, signal.SIGTERM)
             for _ in range(15):

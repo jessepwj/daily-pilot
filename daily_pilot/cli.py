@@ -19,6 +19,7 @@ from daily_pilot.audio.voiceprint import enroll_voiceprint, setup_voiceprint, vo
 from daily_pilot.config import apply_answers, migrate_config, show_redacted_config
 from daily_pilot.doctor import run_doctor
 from daily_pilot.textio import read_text_any, utf8_stdio
+from daily_pilot.winproc import quiet_children
 from daily_pilot.phone.adb import ensure_adb, list_connected_devices, probe_device_info, resolve_target_serial
 from daily_pilot.phone.brands import PERMISSION_EXPLAINER, get_brand_guide
 from daily_pilot.phone.bridge import bridge_ping, pair_bridge_via_adb
@@ -578,7 +579,8 @@ def build_parser() -> argparse.ArgumentParser:
     hub_start.add_argument("--port", type=int, default=None)
     hub_start.add_argument("--no-service", action="store_true", help="使用普通后台进程而非 LaunchAgent")
     hub_sub.add_parser("stop", help="停止 AI Hub")
-    hub_inst = hub_sub.add_parser("install-service", help="安装并加载 macOS LaunchAgent 常驻服务")
+    hub_sub.add_parser("open-firewall", help="Windows：让手机能连进来（会弹一次系统确认）")
+    hub_inst = hub_sub.add_parser("install-service", help="开机自动运行，掉了自动拉起（Mac、Windows）")
     hub_inst.add_argument("--port", type=int, default=None)
     hub_sub.add_parser("rotate-token", help="立即轮换 AI Hub 访问令牌（旧令牌即刻失效）")
     hub_apps = hub_sub.add_parser("apps", help="电脑上开着哪些 AI 软件；加上或隐藏一个")
@@ -689,6 +691,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     utf8_stdio()
+    quiet_children()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     lead = [a for a in raw_argv if a != "--json"][:1]
     if lead == ["full"]:                               # the full tier has its own command line, --json included
@@ -1033,6 +1036,10 @@ def _main(argv: list[str] | None = None) -> int:
                 return _emit(start_hub(port=args.port, use_service=not bool(args.no_service)), as_json)
             if hcmd == "stop":
                 return _emit(stop_hub(), as_json)
+            if hcmd == "open-firewall":
+                from daily_pilot.hub.daemon import open_firewall
+
+                return _emit(open_firewall(), as_json)
             if hcmd == "install-service":
                 return _emit(install_service(port=args.port), as_json)
             if hcmd == "rotate-token":

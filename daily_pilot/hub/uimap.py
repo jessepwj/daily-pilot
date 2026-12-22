@@ -643,14 +643,18 @@ _AI_CLASS = re.compile(
     r"|(?:message|msg|bubble|turn|chat)[_-]*(?:assistant|bot|ai|agent|model|left|in)\b|(?:is|from|role|type)[_-]?(?:assistant|bot|ai|model)\b"
     r"|assistantMessage|AssistantMessage|markdown-body|model-response",
 )
+_AT_WORK = (
+    r"(?:正在)?(?:深度)?(?:思考|生成|运行|处理|准备|回复|输入|加载|连接|搜索|检索|分析|整理|规划|执行|读取|调用|排队|响应)\S{0,6}中[….]*"
+    r"|等待\S{0,8}(?:响应|回复|返回|输出|生成)[….]*|(?:thinking|working|generating|running|loading|connecting|preparing|waiting(?: for (?:a )?(?:response|reply|model))?)[….]*"
+)
 _STATUS_LINE = re.compile(
     r"^(?:(?:已(?:完成|取消|停止|思考|处理)|总?用时|总耗时|耗时|思考(?:了|用时)?|深度思考|worked|thought|reasoned|finished|ran|took|elapsed).{0,24}?"
     r"\d+\s*(?:秒|分钟?|小时|ms|s|sec\w*|m|min\w*|h|hours?)(?![a-z]).{0,20}"
-    r"|(?:正在)?(?:思考|生成|运行|处理)(?:中|过程)?[….]*|(?:thinking|working|generating|running)[….]*"
+    rf"|(?:正在)?(?:思考|生成|运行|处理|深度思考|推理)(?:过程)?[….]*|(?:thought process|reasoning|thoughts)|{_AT_WORK}"
     r"|\S{0,24}\s?(?:正在\S.{0,16}|is (?:working|thinking|typing|generating|running|writing)\b.{0,24})(?:…|\.{2,3}))$",
     re.I,
 )
-_WORKING = re.compile(r"(?:正在|\b(?:thinking|working|generating|running|typing|writing)\b).{0,24}(?:…|\.{2,3})$|^(?:思考|生成|运行|处理|回复|输入)中[….]*$|^(?:thinking|working|generating)[….]*$", re.I)
+_WORKING = re.compile(rf"(?:正在|\b(?:thinking|working|generating|running|typing|writing)\b).{{0,24}}(?:…|\.{{2,3}})$|^(?:{_AT_WORK})$", re.I)
 _FOOTNOTE = re.compile(
     r"(?:can make mistakes|may (?:display|produce) inaccurate|double-check|AI\s*(?:工具|生成)|由\s*AI\s*生成|仅供参考|未必正确|可能(?:会)?(?:出错|不准确)|请核查|请仔细甄别|注意核实)", re.I
 )
@@ -720,6 +724,14 @@ def _goes_on(a: Node, b: Node, left: int, right: int) -> bool:
         return True  # a ended somewhere inside its last line
     # On the next line only a word or less: a longer text there is a line of its own.
     return len(b.text.strip()) <= 3 and a.right >= right - 2.2 * max(b.h, 16) and b.x <= left + 4 and (flat or -2 <= b.y - (a.y + a.h) <= 10)
+
+
+def _stacked(texts: list[Node], right: int) -> bool:
+    """Lines that end early and go on below without a line break are separate labels (a name, a time, a status), not the
+    pieces of one paragraph."""
+    if any(t.text in ("\n", "\r\n") for t in texts):
+        return False
+    return any(min(a.h, b.h) > 3 and b.y >= a.y + a.h - 2 and a.right < right - max(6 * b.h, 0.3 * (right - b.x)) for a, b in zip(texts, texts[1:]))
 
 
 def _beside(a: Node, b: Node) -> bool:
@@ -800,7 +812,7 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
     styled = any(k.sub in _INLINE_SUB or k.kind == "link" or (k.kind == "group" and _is_inline(k)) for k in kids)
     texts = [k for k in kids if k.kind == "text"]
     para = bool(texts) and all(_is_inline(k) or k.kind == "image" or (k.kind in ("button", "menubutton") and not _action(k, words)) for k in kids)
-    if para and (styled or any(k.text in ("\n", "\r\n") for k in texts) or (len(kids) > len(texts))):
+    if para and (styled or any(k.text in ("\n", "\r\n") for k in texts) or (len(kids) > len(texts) and not _stacked(texts, n.box()[2]))):
         body = "".join(_inline(k) for k in kids).strip()
         if body:
             yield _Block(n, "text", body)
@@ -967,6 +979,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     scopes: list[tuple[Node, str]] = []
     closed = True
     after_tools: Node | None = None  # the last button of a message, or a note beside it
+    after_status: Node | None = None  # a line like "thinking", or a tip printed beside it
     last_text: Node | None = None
 
     def put(who: str) -> Message:
@@ -998,6 +1011,10 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             closed = True
             continue
         text = b.text
+        if after_status is not None and _beside(after_status, n) and len(text) <= 80 and "\n" not in text:
+            after_status = n
+            continue
+        after_status = None
         if b.kind == "text":
             if after_tools is not None and len(text) <= 40 and "\n" not in text:
                 foot = after_tools.parent  # the row of buttons; on a flat page it holds the messages as well
@@ -1034,6 +1051,8 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
         if b.kind == "step" or (b.kind == "text" and _STATUS_LINE.match(text) and len(text) < 70 and who == "assistant"):
             if who == "user":
                 continue  # "show more" and the like inside my own message
+            if b.kind == "text" and n.kind == "text":
+                after_status = n
             m = put("assistant")
             told = squash(text)
             # The caption beside a button repeats what the button is called.
@@ -1057,6 +1076,20 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
         m.markdown = re.sub(r"\n{3,}", "\n\n", body.replace("\ufffc", "").replace("\u200b", "")).strip()
         m.steps = [t for k, t in m.parts if k == "step"]
     return [m for m in out if m.markdown or m.steps]
+
+
+def _still_working(messages: list[Message]) -> bool:
+    """A status line at the very end ("thinking", "generating...") is taken off: it tells that an answer is being written, and
+    goes away with it."""
+    found = False
+    while messages and messages[-1].parts and messages[-1].parts[-1][0] == "step" and _WORKING.search(messages[-1].parts[-1][1]):
+        found = True
+        last = messages[-1]
+        last.parts.pop()
+        last.steps = last.steps[:-1]
+        if not last.parts:
+            messages.pop()
+    return found
 
 
 # ---- everything together
@@ -1271,7 +1304,7 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
             little = sum(len(x.markdown) for x in m.messages) < 600 and not _has_actions(m.transcript, words)
             if little or m.composer.y + m.composer.h < b[1] + 0.78 * H:
                 m.messages = []
-        m.working = bool(m.messages and m.messages[-1].parts and m.messages[-1].parts[-1][0] == "step" and _WORKING.search(m.messages[-1].parts[-1][1]))
+        m.working = _still_working(m.messages)
     login = any(words("login", n.label) == 2 for n in root.below("button", "link") if n.h > 3)
     _judge(m, tree, login)
     return m
