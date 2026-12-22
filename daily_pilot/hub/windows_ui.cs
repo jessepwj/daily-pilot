@@ -198,8 +198,20 @@ static class Program
         if (ws.Count == 0) Finish(Fail("window_not_found", "软件没有打开的窗口"), 3);
         int n;
         if (int.TryParse(Arg("--window"), out n) && n >= 0 && n < ws.Count) return ws[n];
-        foreach (var h in ws) if (!IsIconic(h)) return h;
-        return ws[0];
+        // Notices, floating helpers and call windows are small; the conversation is in the big one. Minimized windows have
+        // no size to speak of and only count when there is nothing else.
+        IntPtr best = IntPtr.Zero;
+        long most = 0;
+        foreach (var h in ws)
+        {
+            RECT r;
+            if (IsIconic(h) || !GetWindowRect(h, out r)) continue;
+            long area = (long)(r.R - r.L) * (r.B - r.T);
+            if (area > most * 13 / 10) { best = h; most = area; }
+        }
+        if (most > 90000) return best;
+        foreach (var h in ws) if (IsIconic(h)) return h;
+        return best != IntPtr.Zero ? best : ws[0];
     }
 
     static CacheRequest Wanted(TreeScope scope)
@@ -245,15 +257,16 @@ static class Program
             if (a > area) { area = a; best = h; }
             return true;
         }, IntPtr.Zero);
-        if (best == IntPtr.Zero) return best;
-        try
+        if (best == IntPtr.Zero || Arg("--via") == "msaa") return best;
+        // Chromium with its own provider names the page "RootWebArea", a moment after it was first asked. The caller
+        // remembers the answer (--via), so this wait happens once per app.
+        var named = new PropertyCondition(AutomationElement.AutomationIdProperty, "RootWebArea");
+        for (int i = 0; i < 6; i++)
         {
-            // Chromium with its own provider names the page "RootWebArea".
-            var doc = AutomationElement.FromHandle(best).FindFirst(TreeScope.Element | TreeScope.Children, new PropertyCondition(AutomationElement.AutomationIdProperty, "RootWebArea"));
-            if (doc != null) return IntPtr.Zero;
+            try { if (AutomationElement.FromHandle(best).FindFirst(TreeScope.Element | TreeScope.Children, named) != null) return IntPtr.Zero; } catch (Exception) { }
+            Thread.Sleep(120);
         }
-        catch (Exception) { }
-        return best;
+        return MsaaRootNow(best) != null ? best : IntPtr.Zero;
     }
 
     static readonly Dictionary<int, string> msaaRole = new Dictionary<int, string> {
@@ -291,18 +304,22 @@ static class Program
         return "Group";
     }
 
-    static MsaaNode MsaaRoot(IntPtr page)
+    static MsaaNode MsaaRootNow(IntPtr page)
     {
         var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
         object o;
+        if (AccessibleObjectFromWindow(page, 0xFFFFFFFC, ref iid, out o) < 0 || !(o is IAccessible)) return null;
+        var root = new MsaaNode { acc = (IAccessible)o };
+        return MsaaKids(root).Count > 0 ? root : null;
+    }
+
+    static MsaaNode MsaaRoot(IntPtr page)
+    {
+        // The first question makes the page build its tree.
         for (int i = 0; i < 30; i++)
         {
-            if (AccessibleObjectFromWindow(page, 0xFFFFFFFC, ref iid, out o) >= 0 && o is IAccessible)
-            {
-                var root = new MsaaNode { acc = (IAccessible)o };
-                // The first question makes the page build its tree.
-                if (MsaaKids(root).Count > 0) return root;
-            }
+            var root = MsaaRootNow(page);
+            if (root != null) return root;
             Thread.Sleep(100);
         }
         return null;
@@ -320,7 +337,7 @@ static class Program
         var rows = new List<object>();
         var queue = new Queue<object[]>();
         var root = MsaaRoot(page);
-        if (root == null) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
+        if (root == null) return;  // silent here: the other interface may answer
         queue.Enqueue(new object[] { root, -1, 0 });
         bool truncated = false;
         while (queue.Count > 0)
@@ -346,19 +363,73 @@ static class Program
 
     static string Kind(AutomationElement e) { return e.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); }
 
-    static AutomationElement Target(AutomationElement root)
+    // ---- One control, whichever of the two interfaces its page answers on.
+    abstract class Ctl
+    {
+        public abstract string Text();
+        public abstract bool Press();
+        // A plain text field takes a value. A rich text box only believes what is typed or pasted into it.
+        public abstract bool Plain();
+        public abstract void Set(string text);
+        public abstract void Focus();
+        public abstract System.Windows.Rect Box();
+    }
+
+    class UiaCtl : Ctl
+    {
+        readonly AutomationElement e;
+        public UiaCtl(AutomationElement el) { e = el; }
+        public override string Text() { return TextOf(e); }
+        public override bool Press() { return Program.Press(e); }
+        public override bool Plain()
+        {
+            object p;
+            return e.TryGetCurrentPattern(ValuePattern.Pattern, out p) && !((ValuePattern)p).Current.IsReadOnly && TreeWalker.RawViewWalker.GetFirstChild(e) == null;
+        }
+        public override void Set(string text) { ((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).SetValue(text); }
+        public override void Focus() { e.SetFocus(); }
+        public override System.Windows.Rect Box() { return e.Current.BoundingRectangle; }
+    }
+
+    class MsaaCtl : Ctl
+    {
+        readonly MsaaNode n;
+        public MsaaCtl(MsaaNode node) { n = node; }
+        public override string Text() { return Try(() => n.acc.get_accValue(n.child), "") ?? ""; }
+        public override bool Press()
+        {
+            if (string.IsNullOrEmpty(Try(() => n.acc.get_accDefaultAction(n.child), ""))) return false;
+            try { n.acc.accDoDefaultAction(n.child); return true; } catch (Exception) { return false; }
+        }
+        public override bool Plain() { return (MsaaState(n) & 0x40) == 0 && MsaaKids(n).Count == 0; }
+        public override void Set(string text) { n.acc.set_accValue(n.child, text); }
+        public override void Focus() { n.acc.accSelect(1, n.child); }
+        public override System.Windows.Rect Box()
+        {
+            int x, y, w, h;
+            n.acc.accLocation(out x, out y, out w, out h, n.child);
+            return new System.Windows.Rect(x, y, Math.Max(w, 0), Math.Max(h, 0));
+        }
+    }
+
+    static int[] PathArg()
+    {
+        var parts = Arg("--path").Split(new char[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+        return Array.ConvertAll(parts, int.Parse);
+    }
+
+    static Ctl Target(AutomationElement root)
     {
         string role = Arg("--role"), name = Arg("--name");
         AutomationElement e = root;
-        foreach (var part in Arg("--path").Split(new char[] { '.' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (int n in PathArg())
         {
-            int n = int.Parse(part);
             AutomationElement k = null;
             try { k = TreeWalker.RawViewWalker.GetFirstChild(e); for (int i = 0; i < n && k != null; i++) k = TreeWalker.RawViewWalker.GetNextSibling(k); } catch (Exception) { }
             e = k;
             if (e == null) break;
         }
-        if (e != null && Kind(e) == role && (name == "" || (e.Current.Name ?? "").StartsWith(name))) return e;
+        if (e != null && Kind(e) == role && (name == "" || (e.Current.Name ?? "").StartsWith(name))) return new UiaCtl(e);
         // The page was redrawn meanwhile: take the only control of the same kind and name, never guess between two.
         AutomationElement hit = null;
         if (name != "" || role == "Edit")
@@ -371,7 +442,38 @@ static class Program
             }
         }
         if (hit == null) Finish(Fail("stale", "界面刚变过，要重新识别"), 5);
-        return hit;
+        return new UiaCtl(hit);
+    }
+
+    static Ctl MsaaTarget(IntPtr page)
+    {
+        string role = Arg("--role"), name = Arg("--name");
+        var root = MsaaRoot(page);
+        if (root == null) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
+        Func<MsaaNode, bool> same = delegate(MsaaNode n) { return MsaaKind(n) == role && (name == "" || (Try(() => n.acc.get_accName(n.child), "") ?? "").StartsWith(name)); };
+        var at = root;
+        foreach (int i in PathArg())
+        {
+            var kids = MsaaKids(at);
+            at = i < kids.Count ? kids[i] : null;
+            if (at == null) break;
+        }
+        if (at != null && same(at)) return new MsaaCtl(at);
+        MsaaNode hit = null;
+        var queue = new Queue<MsaaNode>();
+        queue.Enqueue(root);
+        for (int seen = 0; queue.Count > 0 && seen < 9000 && (name != "" || role == "Edit"); seen++)
+        {
+            var n = queue.Dequeue();
+            if (same(n))
+            {
+                if (hit != null) { hit = null; break; }
+                hit = n;
+            }
+            foreach (var k in MsaaKids(n)) queue.Enqueue(k);
+        }
+        if (hit == null) Finish(Fail("stale", "界面刚变过，要重新识别"), 5);
+        return new MsaaCtl(hit);
     }
 
     static string TextOf(AutomationElement e)
@@ -440,27 +542,32 @@ static class Program
         foreach (var m in mods) Key(m, false, 0);
     }
 
-    // The clipboard is borrowed and put back; clipboard histories are told to ignore what we put there.
-    static void PasteText(string text)
+    // The clipboard is borrowed and given back; clipboard histories are told to ignore what we put there.
+    static void Paste(string text, string[] files)
     {
-        var old = System.Windows.Forms.Clipboard.GetDataObject();
         var keep = new System.Windows.Forms.DataObject();
         bool had = false;
-        if (old != null)
-            foreach (var f in old.GetFormats(false))
-                try { var v = old.GetData(f, false); if (v != null) { keep.SetData(f, v); had = true; } } catch (Exception) { }
+        try
+        {
+            var old = System.Windows.Forms.Clipboard.GetDataObject();
+            // Only the usual formats: asking an office program for all of its own can take minutes.
+            foreach (var f in new string[] { "UnicodeText", "Text", "HTML Format", "Rich Text Format", "FileDrop", "Bitmap", "PNG" })
+                if (old != null && old.GetDataPresent(f, false)) { var v = old.GetData(f, false); if (v != null) { keep.SetData(f, v); had = true; } }
+        }
+        catch (Exception) { }
         var d = new System.Windows.Forms.DataObject();
-        d.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
+        if (files != null) d.SetData("FileDrop", files);
+        else d.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
         d.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
         System.Windows.Forms.Clipboard.SetDataObject(d, true, 8, 60);
         Chord("ctrl+v");
-        Thread.Sleep(350);
+        Thread.Sleep(files != null ? 900 : 350);
         try { if (had) System.Windows.Forms.Clipboard.SetDataObject(keep, true, 8, 60); else System.Windows.Forms.Clipboard.Clear(); } catch (Exception) { }
     }
 
-    static void ClickOn(IntPtr h, AutomationElement e)
+    static void ClickOn(IntPtr h, Ctl c)
     {
-        var r = e.Current.BoundingRectangle;
+        var r = c.Box();
         if (r.IsEmpty || r.Width < 2 || r.Height < 2) Finish(Fail("not_visible", "按钮不在屏幕上"), 5);
         POINT p;
         p.X = (int)(r.X + r.Width / 2);
@@ -479,52 +586,69 @@ static class Program
         string op = Arg("--op");
         IntPtr h = FindWindowOf(Arg("--bundle"));
         MakeLive(h);
-        var root = AutomationElement.FromHandle(h);
-        for (int i = 0; i < 24 && !HasPage(root); i++) Thread.Sleep(100);
-        var e = Target(root);
+        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
+        Ctl c;
+        if (page != IntPtr.Zero) c = MsaaTarget(page);
+        else
+        {
+            var root = AutomationElement.FromHandle(h);
+            for (int i = 0; i < 24 && !HasPage(root); i++) Thread.Sleep(100);
+            c = Target(root);
+        }
         var ok = new Dictionary<string, object> { { "ok", true } };
-        if (op == "value") { ok["value"] = TextOf(e); Finish(ok, 0); }
+        if (op == "value") { ok["value"] = c.Text(); Finish(ok, 0); }
         if (op == "press")
         {
-            if (Press(e)) { Thread.Sleep(120); ok["how"] = "press"; Finish(ok, 0); }
+            if (c.Press()) { Thread.Sleep(120); ok["how"] = "press"; Finish(ok, 0); }
             op = "click";
         }
         if (op == "click")
         {
             NeedScreen("这个按钮只认鼠标");
             BringUp(h);
-            ClickOn(h, e);
+            ClickOn(h, c);
             ok["how"] = "click";
             Finish(ok, 0);
         }
         if (op == "fill")
         {
-            string text = File.ReadAllText(Arg("--text-file"), Encoding.UTF8).Trim();
-            object p;
-            string how = "";
-            if (e.TryGetCurrentPattern(ValuePattern.Pattern, out p) && !((ValuePattern)p).Current.IsReadOnly)
+            string text = File.ReadAllText(Arg("--text-file"), Encoding.UTF8).Trim(), how = "", got = c.Text();
+            if (c.Plain())
             {
-                try { ((ValuePattern)p).SetValue(text); how = "value"; Thread.Sleep(220); } catch (Exception) { }
+                try { c.Set(text); how = "value"; Thread.Sleep(220); got = c.Text(); } catch (Exception) { }
             }
-            if (Squash(TextOf(e)) != Squash(text) || (how == "" && text != ""))
+            if (Squash(got) != Squash(text) || (how == "" && text != ""))
             {
                 NeedScreen("后台填不进输入框");
                 BringUp(h);
-                e.SetFocus();
+                c.Focus();
                 Thread.Sleep(80);
-                if (Squash(TextOf(e)) != "") { Chord("ctrl+a"); Chord("delete"); Thread.Sleep(80); }
-                if (text != "") PasteText(text);
+                if (Squash(c.Text()) != "") { Chord("ctrl+a"); Chord("delete"); Thread.Sleep(80); }
+                if (text != "") Paste(text, null);
                 how = "paste";
+                got = c.Text();
             }
-            string got = TextOf(e);
             bool same = Squash(got) == Squash(text);
             Finish(new Dictionary<string, object> { { "ok", same }, { "code", same ? "" : "fill_failed" }, { "error", same ? "" : "文字没有填进输入框" }, { "how", how }, { "value", got } }, same ? 0 : 5);
+        }
+        if (op == "images")
+        {
+            var files = new List<string>();
+            for (int i = 1; i + 1 < argv.Length; i++) if (argv[i] == "--image-file" && File.Exists(argv[i + 1])) files.Add(Path.GetFullPath(argv[i + 1]));
+            if (files.Count == 0) Finish(Fail("no_image", "没有图片"), 1);
+            NeedScreen("图片只能粘贴进最前面的窗口");
+            BringUp(h);
+            c.Focus();
+            Thread.Sleep(80);
+            Paste(null, files.ToArray());
+            ok["how"] = "paste";
+            Finish(ok, 0);
         }
         if (op == "key")
         {
             NeedScreen("按键只能发给最前面的窗口");
             BringUp(h);
-            e.SetFocus();
+            c.Focus();
             Thread.Sleep(80);
             Chord(Arg("--key"));
             Thread.Sleep(120);
@@ -563,7 +687,7 @@ static class Program
         if (!int.TryParse(Arg("--max"), out max)) max = 9000;
         bool wasMin = IsIconic(h);
         if (!Has("--as-is")) MakeLive(h);
-        IntPtr page = Has("--uia") ? IntPtr.Zero : MsaaPage(h);
+        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
         AutomationElement root = AutomationElement.FromHandle(h);
         // The first question makes a Chromium window start building its tree: wait until the page is there.
@@ -610,7 +734,7 @@ static class Program
         uint pid;
         GetWindowThreadProcessId(h, out pid);
         Finish(new Dictionary<string, object> { { "ok", true }, { "rows", rows }, { "truncated", truncated }, { "ms", (int)sw.ElapsedMilliseconds },
-            { "window", TitleOf(h) }, { "minimized", wasMin }, { "pid", (int)pid }, { "os", "windows" } }, 0);
+            { "window", TitleOf(h) }, { "minimized", wasMin }, { "pid", (int)pid }, { "os", "windows" }, { "via", "uia" } }, 0);
     }
 
     [STAThread]

@@ -108,6 +108,9 @@ class Driver:
         self._read_at = 0.0
         self._tail = ("", 0.0)  # the end of the conversation, and when it last changed
         self._stop_at = -1e9  # when a stop button was last seen
+        self._via, self._pid = "", None
+        self._stop_seen = False  # after a message of mine, so it can be trusted
+        self._stop_missed = 0
 
     @property
     def profile(self) -> dict[str, Any]:
@@ -119,7 +122,9 @@ class Driver:
     # ---- looking
 
     def raw(self) -> dict[str, Any]:
-        t = ui_bridge.tree(self.app.bundle)
+        t = ui_bridge.tree(self.app.bundle, via=self._via)
+        if self._via and (not t.get("ok") or t.get("pid") != self._pid):
+            t = ui_bridge.tree(self.app.bundle)  # started anew, perhaps updated
         if not t.get("ok"):
             code = str(t.get("code") or "ax_failed")
             text = {
@@ -131,6 +136,7 @@ class Driver:
             }.get(code) or str(t.get("error") or "读不到窗口")
             raise Trouble(code, text)
         self.minimized = bool(t.get("minimized"))
+        self._via, self._pid = str(t.get("via") or ""), t.get("pid")
         return t
 
     def look(self, max_age: float = 0.0, *, messages: bool = True) -> UIMap:
@@ -154,11 +160,14 @@ class Driver:
 
     def busy(self, m: UIMap) -> bool:
         """Is it answering? The stop button says so. An app in which none was ever seen is answering while its text grows."""
-        if m.stop is None and 0.0 < time.monotonic() - self._stop_at < 1.5:
-            time.sleep(0.35)  # caught between two drawings? "Finished" is only said when it is still gone
-            m = self.look(messages=False)
-            if m.stop is None:
-                self._stop_at = -1e9
+        if m.stop is None and time.monotonic() - self._stop_at < 2.0:
+            # Caught between two drawings? "Finished" is only said when the button stays away.
+            for _ in range(3):
+                time.sleep(0.25)
+                m = self.look(messages=False)
+                if m.stop is not None:
+                    return True
+            self._stop_at = -1e9
         if m.stop is not None:
             return True
         if self.learned.get("stop"):
@@ -182,21 +191,27 @@ class Driver:
         return None
 
     def _learn_stop(self, before: UIMap, send: uimap.Node | None) -> None:
-        """Right after sending, a button that was not there before, where the send button was, stops the answer."""
-        if self.learned.get("stop"):
+        """Right after sending, a button that was not there before, where the send button was, stops the answer. What was
+        learned wrongly, or before an update, is forgotten when it fails to show up twice."""
+        if self._stop_seen:
             return
         idle = {(b.role, b.cls, b.label) for b in before.near}
         deadline = time.monotonic() + 1.2
         while time.monotonic() < deadline:
             m = self.look(messages=False)
             if m.stop is not None:
+                self._stop_seen = True
                 return
             for b in m.near:
                 here = send is None or (abs(b.x - send.x) < 44 and abs(b.y - send.y) < 60)
                 if here and (b.role, b.cls, b.label) not in idle and not b.flags & uimap.DISABLED and (send is None or (b.cls, b.label) != (send.cls, send.label)):
                     self.learned.put("stop", self._looks(m, b))
+                    self._stop_seen = True
                     return
             time.sleep(0.2)
+        self._stop_missed += 1
+        if self.learned.get("stop") and self._stop_missed >= 2:
+            self.learned.put("stop", None)
 
     def _changed(self) -> None:
         self._last = None
@@ -231,7 +246,7 @@ class Driver:
 
     def _act(self, op: str, node: uimap.Node, **kw: Any) -> dict[str, Any]:
         self._changed()
-        res = ui_bridge.act(self.app.bundle, op, node.ref(), **kw)
+        res = ui_bridge.act(self.app.bundle, op, {**node.ref(), "via": self._via}, **kw)
         if res.get("code") in focus.HOLD_REASONS:
             raise Trouble(str(res["code"]), focus.HOLD_REASONS[str(res["code"])])
         return res

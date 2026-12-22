@@ -41,6 +41,11 @@ _KINDS = {
     "CheckBox": "check", "Menu": "menu", "MenuBar": "menu", "MenuItem": "menuitem", "ToolBar": "toolbar",
     "TitleBar": "skip", "ScrollBar": "skip", "Thumb": "skip", "Separator": "skip",
 }
+# Chromium puts these names in the language of the app; nothing else tells bold text on Windows.
+_WINDOWS_STYLE = {
+    "code": "AXCodeStyleGroup", "代码": "AXCodeStyleGroup", "strong": "AXStrongStyleGroup", "紧急": "AXStrongStyleGroup", "加强": "AXStrongStyleGroup",
+    "emphasis": "AXEmphasisStyleGroup", "强调": "AXEmphasisStyleGroup", "dialog": "AXApplicationDialog", "对话框": "AXApplicationDialog",
+}
 _EDITOR = re.compile(r"(?:^|\s)(?:ql-editor|ProseMirror|public-DraftEditor-content)(?:\s|$)")  # say nothing about being a text box
 _PRESSABLE = {"button", "menubutton", "link", "row", "item", "tab", "cell", "menuitem", "check"}
 _WORDS_FILE = Path(__file__).with_name("ui_words.json")
@@ -261,6 +266,8 @@ def parse(tree: dict[str, Any]) -> Node | None:
             # A heading, or a labelled wrapper, answers as text with the real text inside.
             if n.kind == "text" and n.kids:
                 n.kind = "heading" if re.search(r"heading|标题", n.sub, re.I) else "group"
+            if n.kind == "group":
+                n.sub = _WINDOWS_STYLE.get(n.sub.lower(), n.sub)
     for n in nodes:
         if n.kind == "input" and not n.value and n.kids:
             n.value = "".join(t.value or t.name for t in n.below("text")).strip()

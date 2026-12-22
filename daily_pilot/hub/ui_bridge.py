@@ -97,8 +97,9 @@ def apps() -> list[dict[str, Any]]:
     return [a for a in res.get("apps") or [] if a.get("bundle")]
 
 
-def tree(bundle: str, max_nodes: int = 9000) -> dict[str, Any]:
-    return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes))
+def tree(bundle: str, max_nodes: int = 9000, via: str = "") -> dict[str, Any]:
+    """via: which of two Windows interfaces answered last time ("via" in the answer); saves finding out again."""
+    return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []))
 
 
 def presence() -> dict[str, Any]:
@@ -127,6 +128,8 @@ def act(bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, k
     """Do one thing to one control. Behind other windows first; the front of the screen only when there is no other way
     and front=True, and then everything is put back."""
     args = ["--bundle", bundle, "--op", op, "--path", ref.get("path", ""), "--role", ref.get("role", "")]
+    if ref.get("via"):
+        args += ["--via", ref["via"]]  # two interfaces, two trees: the path only fits the one it was read from
     if ref.get("name"):
         args += ["--name", ref["name"]]
     if key:
