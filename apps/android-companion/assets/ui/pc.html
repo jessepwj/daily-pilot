@@ -756,9 +756,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   // Messages not confirmed yet are kept on disk: closing the app must not make a failed one vanish.
   function saveUnsent() {
     var out = {};
+    function small(src) { return src && src.length < 80000 ? src : ''; }
     Object.keys(optimisticByKey).forEach(function (k) {
-      var rows = (optimisticByKey[k] || []).filter(function (o) { return o.markdown && !o.isInterrupt && o.state !== 'sent'; });
-      if (rows.length) out[k] = rows.map(function (o) { return { cid: o.cid, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '' }; });
+      var rows = (optimisticByKey[k] || []).filter(function (o) { return (o.markdown || (o.attLocalIds || []).length) && !o.isInterrupt && o.state !== 'sent'; });
+      if (rows.length) out[k] = rows.map(function (o) {
+        var pics = (o.attLocalIds || []).map(function (id, i) { return { id: id, up: uploadedAs[id] || '', thumb: small((o.images || [])[i]) }; });
+        return { cid: o.cid, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '', pics: pics };
+      });
     });
     safeSet('dp_ai_unsent_v1', JSON.stringify(out));
   }
@@ -767,10 +771,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     try { saved = JSON.parse(safeGet('dp_ai_unsent_v1', '{}')) || {}; } catch (e) { return; }
     Object.keys(saved).forEach(function (k) {
       optimisticByKey[k] = (saved[k] || []).filter(function (o) {
-        return o && o.markdown && Date.now() - (o.ts_ms || 0) < 86400000;
+        return o && (o.markdown || (o.pics || []).length) && Date.now() - (o.ts_ms || 0) < 86400000;
       }).map(function (o) {
-        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), markdown: o.markdown, images: [], ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
-          state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认', attLocalIds: [] };
+        var pics = o.pics || [];
+        pics.forEach(function (p) { if (p.up) uploadedAs[p.id] = p.up; });
+        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), markdown: o.markdown || '', ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
+          images: pics.map(function (p) { return p.thumb; }).filter(Boolean), attLocalIds: pics.map(function (p) { return p.id; }),
+          state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认' };
       });
     });
   }
@@ -841,7 +848,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       base.push({
         seq: 900000 + (op.ts_ms % 90000),
         role: 'user',
-        markdown: op.markdown,
+        markdown: op.markdown || ((op.attLocalIds || []).length && !(op.images || []).length ? '[图片]' : ''),
         images: op.images || [],
         ts_ms: op.ts_ms,
         _optId: op._optId,
@@ -1053,11 +1060,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       window.DP_PC.quickPeek(id, activeHostId);
     });
   }
+  var uploadedAs = {}; // local_id -> attachment_id: a picture that is on the computer already is not sent up twice
   function callUpload(localId) {
+    if (uploadedAs[localId]) return Promise.resolve({ ok: true, attachment_id: uploadedAs[localId] });
     return new Promise(function (resolve) {
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
       var id = reqSeq++;
-      pending[id] = resolve;
+      pending[id] = function (r) {
+        if (r && r.ok && r.attachment_id) uploadedAs[localId] = r.attachment_id;
+        resolve(r);
+      };
       window.DP_PC.hubUpload(id, activeHostId, localId);
     });
   }
@@ -1116,6 +1128,22 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (item && item.thumb) openAnyImg(item.thumb);
       };
     });
+  }
+  function dropPictures(localIds) {
+    (localIds || []).forEach(function (id) {
+      if (id && !uploadedAs[id] && HAS && window.DP_PC.clearPicked) window.DP_PC.clearPicked(id);
+      delete uploadedAs[id];
+    });
+  }
+  // A message that did not go: its pictures come back into the strip under the text box.
+  function putBackPictures(tool, sid, localIds, thumbs) {
+    if (!(currentDetail && currentDetail.tool === tool && currentDetail.id === sid)) { dropPictures(localIds); return; }
+    (localIds || []).forEach(function (id, i) {
+      if (pendingAtts.length < 4 && !pendingAtts.some(function (a) { return a.local_id === id; })) pendingAtts.push({ local_id: id, thumb: (thumbs || [])[i] || '' });
+      else dropPictures([id]);
+    });
+    renderAttStrip();
+    syncSendBtn();
   }
   function clearAllPendingAtts() {
     pendingAtts.forEach(function (a) {
@@ -2086,7 +2114,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       + '&ref=' + encodeURIComponent(el.getAttribute('data-ref')) + '&side=' + side;
     return callHub('GET', q, null).then(function (r) {
       var ok = r && r.ok && /^data:image\/(jpeg|png|webp|gif);base64,/.test(String(r.data_url));
-      if (!ok && !(r && r.code)) return null;       // no answer at all: try again the next time it is seen
+      // Only the computer saying "it is gone" is final; a bad connection is tried again.
+      if (!ok && !(r && (r.code === 'image_gone' || r.code === 'image_unsupported'))) return null;
       picCache[key] = ok ? r.data_url : '';
       var ks = Object.keys(picCache);
       if (ks.length > 80) ks.slice(0, 20).forEach(function (k) { delete picCache[k]; });
@@ -2104,7 +2133,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           el.setAttribute('data-busy', '1');
           fetchPic(el, 360).then(function (src) {
             el.removeAttribute('data-busy');
-            if (src == null) return;
+            if (src == null) {
+              // Still in view, so the observer stays silent: look again a little later.
+              setTimeout(function () { if (el.isConnected) { picWatch.unobserve(el); picWatch.observe(el); } }, 8000);
+              return;
+            }
             picWatch.unobserve(el);
             if (el.parentNode) el.parentNode.replaceChild(makeElFromHtml(picHtml(el.getAttribute('data-tool'), el.getAttribute('data-sid'), el.getAttribute('data-ref'))), el);
           });
@@ -2202,7 +2235,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             var inp = document.getElementById('chatInput');
             inp.value = inp.value ? (hit.markdown + '\n' + inp.value) : (hit.markdown || '');
             saveDraft(); autoGrow(inp); inp.focus();
-          }
+            putBackPictures(currentDetail.tool, currentDetail.id, hit.attLocalIds, hit.images);
+          } else dropPictures(hit.attLocalIds);
           optimisticByKey[currentDetail.tool + ':' + currentDetail.id] = list.filter(function (x) { return x._optId !== oid; });
           saveUnsent();
           currentDetail.messages = currentDetail.messages.filter(function (x) { return x._optId !== oid; });
@@ -3218,6 +3252,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       optObj.maybeSent = !!res && (res.code === 'submit_unconfirmed' || res.code === 'write_unconfirmed' || res.code === 'in_progress');
       // After a definite answer a retry is a new message; after a lost answer it must stay the same one.
       if (res && res.code === 'submit_unconfirmed') optObj.cid = newMsgId();
+      if (res && res.code === 'invalid_attachment') (attLocalIds || []).forEach(function (id) { delete uploadedAs[id]; }); // the computer cleaned it up
       if (list.indexOf(optObj) < 0) list.push(optObj);
       saveUnsent();
     }
@@ -3361,7 +3396,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
             renderBusyAndQueueBars();
           }
-          if (!cancelledTmpIds[tmpId]) restoreQueuedText(tool, sid, txt);
+          if (!cancelledTmpIds[tmpId]) { restoreQueuedText(tool, sid, txt); putBackPictures(tool, sid, attLocalIds, previewThumbs); }
+          else dropPictures(attLocalIds);
           delete cancelledTmpIds[tmpId];
           delete sendNowTmpIds[tmpId];
           toast((up && up.error) || '图片上传失败');
@@ -3451,6 +3487,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         }
         if (!cancelledTmpIds[tmpId]) {
           restoreQueuedText(tool, sid, txt);
+          putBackPictures(tool, sid, attLocalIds, previewThumbs);
           toast((qRes && qRes.error) || '入队失败，已放回输入框');
         }
         delete cancelledTmpIds[tmpId];

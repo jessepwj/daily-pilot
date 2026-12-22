@@ -288,19 +288,22 @@ def input_text(text: str, serial: str | None = None) -> dict[str, Any]:
         if p.returncode != 0:
             return {"ok": False, **translate_adb_error(p.stderr or p.stdout)}
         return {"ok": True, "action": "type", "method": "adb_input_text", "serial": dev_serial}
+    from daily_pilot.phone.adb import is_registered_phone
     from daily_pilot.phone.bridge import bridge_type
 
-    br = bridge_type(text)
-    if br.get("ok"):
-        return br
+    why = "这台不是和电脑配对的那部手机，伴侣 App 的输入通道用不上"
+    if is_registered_phone(dev_serial):      # the companion's channel always reaches the paired phone, whatever --serial says
+        br = bridge_type(text)
+        if br.get("ok"):
+            return br
+        why = str(br.get("error") or "伴侣 App 的输入通道没做成")
+    ime = run_adb(["shell", "settings", "get", "secure", "default_input_method"], serial=dev_serial, timeout=5).stdout or ""
+    if "adbkeyboard" not in ime.lower():     # nobody listens to the broadcast then: nothing would be typed
+        return {"ok": False, "action": "type", "serial": dev_serial, "code": "ERR_TYPE_UNICODE",
+                "error": f"中文没有打进去：{why}",
+                "user_action": "先点一下输入框再试；还不行就检查伴侣 App 的无障碍权限（daily-pilot phone bridge status）。"}
     run_adb(["shell", f"am broadcast -a ADB_INPUT_TEXT --es msg {shlex.quote(text)}"], serial=dev_serial, timeout=8)
-    return {
-        "ok": True,
-        "action": "type",
-        "method": "adb_broadcast",
-        "note": "已尝试发送中文广播；若输入框未上字，可在手机安装 ADBKeyBoard 或由伴侣无障碍通道直接输入。",
-        "serial": dev_serial,
-    }
+    return {"ok": True, "action": "type", "method": "adb_broadcast", "serial": dev_serial}
 
 
 def press_key(keycode: str, serial: str | None = None) -> dict[str, Any]:

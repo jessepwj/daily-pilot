@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8').split('<script>')[1].split('</script>')[0];
+const uploads = [], dropped = [];
 const requests = [], cancelled = [], timers = new Map(), store = new Map();
 let nextTimer = 1;
 const fields = {};
@@ -13,7 +14,8 @@ const get = id => fields[id] ||= {
 const context = {
   document: {visibilityState:'visible', getElementById:get, addEventListener(){}, querySelectorAll(){return [];}},
   window: {addEventListener(){}, localStorage: {getItem:k=>store.get(k), setItem:(k,v)=>store.set(k,v)},
-    DP_PC: {hubRequest:(id,host,verb,path)=>requests.push({id,host,verb,path}), hubCancel:id=>cancelled.push(id)}},
+    DP_PC: {hubRequest:(id,host,verb,path,body)=>requests.push({id,host,verb,path,body}), hubCancel:id=>cancelled.push(id),
+      hubUpload:(id,host,localId)=>uploads.push({id,localId}), clearPicked:id=>dropped.push(id)}},
   setTimeout(fn,ms) {timers.set(++nextTimer,fn); return nextTimer;},
   clearTimeout(id) {timers.delete(id);}
 };
@@ -26,6 +28,8 @@ vm.runInNewContext(source.slice(0,cut) + `
   window.test = {
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
     writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList, rowsOf, workFacts,
+    saveUnsent, loadUnsent, dispatchOptimisticSend, retryOptimisticMsg, dropPictures, putBackPictures, fetchPic,
+    forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
     switchTool(t) {activeTool = t; ++loadEpoch;},
@@ -56,6 +60,41 @@ function receiving() {
   const old = [m(1,'user','继续'), m(2,'assistant','好')];
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old)), ['继续','好','继续']);
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old.concat([m(3,'user','继续')]))), ['继续','好','继续']);
+}
+async function pictures() {
+  const tick = () => new Promise(r => setImmediate(r)), last = a => a[a.length - 1];
+  const here = {tool:'claude', id:'pic', title:'t', messages:[], status:'idle'};
+  const send = (o, ids) => { app.at(here); app.getOptList('claude','pic').push(o); return app.dispatchOptimisticSend('claude','pic','t',o,ids,''); };
+  // the picture is on the computer, the message did not go: sending again uses that picture, it is not sent up twice
+  const op = {_optId:'p1', cid:'c1', markdown:'', images:['data:x'], ts_ms:Date.now(), state:'uploading', attLocalIds:['L1']};
+  let going = send(op, ['L1']);
+  reply(last(uploads).id, {ok:true, attachment_id:'A1.jpg'}); await tick();
+  assert.deepEqual(JSON.parse(last(requests).body).attachment_ids, ['A1.jpg']);
+  reply(last(requests).id, {ok:false, code:'hub_offline', error:'连不上'}); await going;
+  assert.equal(op.state, 'failed');
+  // the app closes and opens again: message, picture and thumbnail are still there, and go out
+  app.forget(); app.loadUnsent();
+  const back = app.getOptList('claude','pic')[0];
+  assert.deepEqual([back.state, plain(back.images), plain(back.attLocalIds)], ['failed', ['data:x'], ['L1']]);
+  const n = uploads.length;
+  app.retryOptimisticMsg(back._optId); await tick();
+  assert.equal(uploads.length, n);
+  assert.deepEqual(JSON.parse(last(requests).body).attachment_ids, ['A1.jpg']);
+  // the computer has cleaned that picture up: the next try says so instead of leaving it out
+  reply(last(requests).id, {ok:false, code:'invalid_attachment', error:'附件不存在或已过期'}); await tick();
+  app.retryOptimisticMsg(back._optId); await tick();
+  assert.equal(last(uploads).localId, 'L1');
+  reply(last(uploads).id, {ok:false, error:'本地图片已失效，请重新选择'}); await tick();
+  assert.equal(back.errText, '本地图片已失效，请重新选择');
+  // dropped: the file kept on the phone goes too; taken back to edit: the picture is in the strip again
+  app.dropPictures(['L1']); assert.deepEqual(dropped, ['L1']);
+  app.putBackPictures('claude','pic',['L2'],['data:y']);
+  assert.deepEqual(plain(app.strip()), [{local_id:'L2', thumb:'data:y'}]);
+  app.putBackPictures('claude','somewhere else',['L3'],[]); assert.equal(last(dropped), 'L3');
+  // a preview: a bad connection is not "gone", the computer saying so is
+  const el = {getAttribute: k => ({'data-tool':'claude','data-sid':'pic','data-ref':'r1'})[k]};
+  let got = app.fetchPic(el, 360); reply(last(requests).id, {ok:false, code:'hub_offline'}); assert.equal(await got, null);
+  got = app.fetchPic(el, 360); reply(last(requests).id, {ok:false, code:'image_gone'}); assert.equal(await got, '');
 }
 function folding() {
   let n = 0;
@@ -148,6 +187,7 @@ async function main() {
   app.nextHost();
   app.hydrateSnapshot();
   assert.equal(app.view().detailCache[key],undefined);
+  await pictures();
   console.log('mobile callbacks OK');
 }
 const watchdog = setTimeout(()=>{console.error('unsettled request');process.exit(1);},3000);

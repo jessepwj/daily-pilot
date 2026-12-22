@@ -6,11 +6,12 @@ stops at the first step that did not work, with the screen as it is then."""
 
 from __future__ import annotations
 
+import subprocess
 import time
 from typing import Any
 
 from daily_pilot.phone import control
-from daily_pilot.phone.fastdev import Channel
+from daily_pilot.phone.fastdev import Channel, LostReply
 
 SWIPES = {"up": (0.5, 0.75, 0.5, 0.3), "down": (0.5, 0.3, 0.5, 0.75), "left": (0.85, 0.5, 0.15, 0.5), "right": (0.15, 0.5, 0.85, 0.5)}
 ACTIONS = ("click", "hold", "type", "key", "open", "swipe", "wait", "gone", "sleep")
@@ -22,6 +23,13 @@ HELP = ('步骤写成 JSON 数组，按顺序做：{"open":"微信"}、{"click":
 
 class StepError(Exception):
     pass
+
+
+def _number(st: dict[str, Any], key: str, default: float, most: float) -> float:
+    v = st.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= most:
+        raise StepError(f"{key} 要写成 0 到 {most:g} 的数字，不带单位：{v!r}")
+    return float(v)
 
 
 def parse_steps(steps: Any) -> list[tuple[str, Any, dict[str, Any]]]:
@@ -49,6 +57,10 @@ def parse_steps(steps: Any) -> list[tuple[str, Any, dict[str, Any]]]:
         }.get(act, isinstance(val, str) and val != "")
         if not good:
             raise StepError(f"第 {n} 步的 {act} 写得不对：{val!r}。{HELP}")
+        try:
+            _number(st, "timeout", 0, 120), _number(st, "ms", 0, 30000)
+        except StepError as exc:
+            raise StepError(f"第 {n} 步的 {exc}") from None
         out.append((act, val, st))
     return out
 
@@ -111,9 +123,13 @@ class _Run:
             return self.find(val, timeout)["matched"]
         if act == "gone":
             end = time.monotonic() + timeout
-            while control.find_on_screen(self.look(), val):
+            while True:
+                view = self.look()
+                blind = not (view.get("elements") or view.get("ocr_rows"))      # nothing could be read: that is not "gone"
+                if not blind and not control.find_on_screen(view, val):
+                    break
                 if time.monotonic() >= end:
-                    raise StepError(f"「{val}」一直还在屏幕上")
+                    raise StepError(f"屏幕上的字读不出来，没法确认「{val}」消失了" if blind else f"「{val}」一直还在屏幕上")
                 self.view = None
                 time.sleep(0.2)
             return ""
@@ -133,7 +149,7 @@ class _Run:
                 x1, y1, x2, y2 = (int(f * s) for f, s in zip(SWIPES[val], (w, h, w, h)))
             else:
                 x1, y1, x2, y2 = (int(v) for v in val)
-            seq = self.fast.act(f"swipe x1={x1} y1={y1} x2={x2} y2={y2} dur={ms}")
+            seq = self.fast.act(f"swipe x1={x1} y1={y1} x2={x2} y2={y2} dur={ms}", ms)
             if seq is None:
                 self.plain(control.swipe(x1, y1, x2, y2, ms, serial=self.serial))
         elif act == "key":
@@ -171,14 +187,19 @@ def do_steps(steps: Any, serial: str | None = None) -> dict[str, Any]:
                     row["matched"] = note
             except StepError as exc:
                 failed = {"step": n, act: val, "error": str(exc)}
+            except (LostReply, subprocess.TimeoutExpired) as exc:
+                failed = {"step": n, act: val, "unknown": True, "error": "已经发给手机，但没等到回音，不知道做没做。先看屏幕再决定，不要直接重做"
+                          + ("" if isinstance(exc, LostReply) else "（adb 超时）")}
+            except (OSError, ValueError) as exc:
+                failed = {"step": n, act: val, "error": f"{type(exc).__name__}: {exc}"}
             row["seconds"] = round(time.monotonic() - t0, 2)
             done.append(row)
             if failed:
                 break
         try:
             view = run.look()
-        except StepError as exc:
-            view = {"ok": False, "error": str(exc)}
+        except (StepError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            view = {"ok": False, "error": f"最后没读到屏幕：{exc}"}
     finally:
         run.fast.close()
     return {"ok": failed is None, "serial": dev, "done": len(done) - (1 if failed else 0), "of": len(plan), "steps": done,

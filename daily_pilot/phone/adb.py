@@ -325,6 +325,14 @@ def _hw_serial(serial: str) -> str:
     return _HW_SERIALS[serial]
 
 
+def is_registered_phone(serial: str) -> bool:
+    """Whether this adb serial is the phone this computer was set up with. Before any phone was set up, any one is."""
+    if not _registered_entry()[1] or serial in _registered_serials():
+        return True
+    hw = _hw_serial(serial)
+    return bool(hw) and hw in {_real_hw(v) for v in _registered_hw_ids()}
+
+
 def _learn_address(serial: str, hw: str = "") -> None:
     """The registered phone just turned up as `serial`: remember its serial number and this address, so next time it
     is recognised by address alone without asking the phone."""
@@ -389,7 +397,8 @@ def prefer_lan(serial: str) -> str:
             run_adb(["connect", near], timeout=5)
             # Another network may have a different phone at that address: it has to be this very one.
             if _hw_serial(near) and _hw_serial(near) == _hw_serial(serial):
-                _learn_address(near)
+                if is_registered_phone(serial):       # another phone that came in over the tailnet keeps its address to itself
+                    _learn_address(near)
                 return near
             run_adb(["disconnect", near], timeout=4)
         update_state(lan_route_missed_at=time.time())

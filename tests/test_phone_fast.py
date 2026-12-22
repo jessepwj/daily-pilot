@@ -59,6 +59,8 @@ class Plfd:
                 while True:
                     cmd = recv_frame(c).decode()
                     self.seen.append(cmd)
+                    if self.answers[cmd.split()[0]] is None:      # it did what it was told, then the line went dead
+                        return
                     send_frame(c, self.answers[cmd.split()[0]])
             except (EOFError, OSError):
                 return
@@ -111,6 +113,17 @@ def test_a_channel_that_went_away_is_started_again(plfd: Plfd) -> None:
     with Channel("p:1") as ch:
         assert ch.call("ping") == b"pong"
     assert plfd.starts == 2
+
+
+def test_a_tap_whose_answer_got_lost_is_not_called_undone(plfd: Plfd) -> None:
+    from daily_pilot.phone.fastdev import Channel, LostReply
+
+    plfd.answers["tap"] = None
+    with Channel("p:1") as ch, pytest.raises(LostReply):
+        ch.act("tap x=1 y=2")
+    with Channel("p:1") as ch:                                    # reading may simply be asked again
+        plfd.answers["screenshot"] = None
+        assert ch.call("screenshot max=1") is None and plfd.seen.count("tap x=1 y=2") == 1
 
 
 def test_a_black_picture_is_left_to_screencap(plfd: Plfd, tmp_path: Path) -> None:
@@ -189,7 +202,7 @@ def phone(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     class NoChannel:
         def __init__(self, serial: str) -> None: ...
-        def act(self, cmd: str) -> None: return None
+        def act(self, cmd: str, takes_ms: int = 0) -> None: return w["channel"](cmd) if "channel" in w else None
         def settle(self, seq: int) -> str: return ""
         def close(self) -> None: ...
 
@@ -243,11 +256,60 @@ def test_waiting_for_words_to_come_and_go(phone: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("bad", [[], "x", [{"click": ""}], [{"click": [1]}], [{"swipe": "sideways"}], [{"fly": 1}], [{"click": "a", "type": "b"}],
-                                 [{"sleep": 99}], [{"open": "设置"}, {"key": 3}], [{"sleep": 0}] * 31])
+                                 [{"sleep": 99}], [{"open": "设置"}, {"key": 3}], [{"open": "x"}, {"hold": [1, 2], "ms": "1s"}], [{"wait": "a", "timeout": "8s"}], [{"sleep": 0}] * 31])
 def test_a_list_with_a_mistake_does_nothing_at_all(phone: dict[str, Any], bad: Any) -> None:
     from daily_pilot.phone.steps import do_steps
 
     assert do_steps(bad)["code"] == "ERR_BAD_STEPS" and phone["did"] == []
+
+
+def test_a_step_that_may_have_happened_is_never_done_a_second_way(phone: dict[str, Any]) -> None:
+    from daily_pilot.phone.fastdev import LostReply
+    from daily_pilot.phone.steps import do_steps
+
+    def lost(cmd: str) -> None:
+        raise LostReply("timed out")
+
+    phone["channel"] = lost
+    res = do_steps([{"open": "微信"}, {"click": "登录"}, {"key": "enter"}])
+    assert phone["did"] == [("open_app", "微信")] and (res["done"], res["failed"]["unknown"]) == (1, True) and "不要直接重做" in res["error"]
+
+
+def test_an_adb_that_hangs_still_says_how_far_it_got(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot.phone import control
+    from daily_pilot.phone.steps import do_steps
+
+    def hang(*a: Any, **k: Any) -> None:
+        raise subprocess.TimeoutExpired("adb", 10)
+
+    monkeypatch.setattr(control, "tap_xy", hang)
+    res = do_steps([{"open": "微信"}, {"click": "登录"}, {"key": "enter"}])
+    assert (res["ok"], res["done"], res["failed"]["step"], res["failed"]["unknown"]) == (False, 1, 2, True)
+
+
+def test_a_screen_that_cannot_be_read_is_not_an_empty_one(phone: dict[str, Any]) -> None:
+    from daily_pilot.phone.steps import do_steps
+
+    phone.update(rows=[], tree="")
+    res = do_steps([{"gone": "登录", "timeout": 0}, {"click": [1, 2]}])
+    assert res["done"] == 0 and "没法确认" in res["error"] and phone["did"] == []
+
+
+@pytest.mark.parametrize("ime, paired, how", [
+    ("com.xiaomi.inputmethod/.Ime", True, "error"), ("com.android.adbkeyboard/.AdbIME", True, "adb_broadcast"),
+    ("com.android.adbkeyboard/.AdbIME", False, "adb_broadcast"), ("com.xiaomi.inputmethod/.Ime", False, "error")])
+def test_chinese_is_typed_or_said_not_to_be(monkeypatch: pytest.MonkeyPatch, ime: str, paired: bool, how: str) -> None:
+    from daily_pilot.phone import adb, bridge, control
+
+    ran: list[str] = []
+    asked: list[str] = []
+    monkeypatch.setattr(control, "resolve_for_screen", lambda serial=None: {"ok": True, "serial": "p:1"})
+    monkeypatch.setattr(control, "run_adb", lambda a, **k: ran.append(a[1]) or done(ime))
+    monkeypatch.setattr(adb, "is_registered_phone", lambda s: paired)
+    monkeypatch.setattr(bridge, "bridge_type", lambda t: asked.append(t) or {"ok": False, "error": "没有输入框"})
+    res = control.input_text("你好")
+    assert (res["ok"], res.get("method")) == ((True, how) if how == "adb_broadcast" else (False, None))
+    assert asked == (["你好"] if paired else []) and any("broadcast" in r for r in ran) == res["ok"]
 
 
 def test_steps_do_not_start_on_a_dark_screen(phone: dict[str, Any]) -> None:
@@ -314,3 +376,12 @@ def test_another_phone_at_that_address_is_not_taken_for_this_one(ways: dict[str,
     assert adb.prefer_lan(FAR) == FAR and "disconnect" in ways["ran"]
     ways["ran"].clear()
     assert adb.prefer_lan(FAR) == FAR and ways["ran"] == []       # and it does not ask again for a while
+
+
+def test_another_phones_address_is_not_written_down_as_ours(ways: dict[str, Any]) -> None:
+    from daily_pilot.config import load_devices
+
+    other, near = "100.90.9.9:5555", "192.168.1.8:5555"
+    ways["hw"].update({other: "OTHER", near: "OTHER"})
+    assert ways["adb"].prefer_lan(other) == near and load_devices()["devices"]["main"]["lan_ip"] == ""
+    assert not ways["adb"].is_registered_phone(other) and ways["adb"].is_registered_phone(FAR)
