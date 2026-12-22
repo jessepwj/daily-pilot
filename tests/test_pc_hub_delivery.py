@@ -463,3 +463,41 @@ def test_send_now_past_a_draft_asks_the_app_to_put_it_back(hub):
     svc = hub(fake)
     qid = svc.send_message(msg("先发"))["queue_id"]
     assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"] and seen == [False, True]
+
+
+NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<output-file>/tmp/x/tasks/b1.output</output-file>\n"
+          "<status>completed</status>\n<summary>Background command \"build\" completed (exit code 0)</summary>\n</task-notification>")
+
+
+def _claude_record(tmp_path, rows):
+    proj = tmp_path / "-Users-x"
+    proj.mkdir()
+    (proj / "s-1.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    return ad.read_session("s-1")["messages"]
+
+
+def test_the_apps_own_notices_are_not_shown_as_the_persons_messages(tmp_path):
+    def queued(prompt, mode, n):
+        return {"type": "attachment", "timestamp": f"2026-12-22T14:0{n}:00Z", "attachment": {"type": "queued_command", "commandMode": mode, "prompt": prompt}}
+
+    msgs = _claude_record(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-22T14:00:00Z", "message": {"content": "开始吧"}},
+        queued(NOTICE, "task-notification", 1),
+        queued("做完再测一遍", "prompt", 2),
+        {"type": "user", "timestamp": "2026-12-22T14:03:00Z", "message": {"content": NOTICE}},
+        {"type": "user", "timestamp": "2026-12-22T14:04:00Z", "message": {"content": "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated event.\n\n" + NOTICE}},
+        {"type": "user", "timestamp": "2026-12-22T14:05:00Z", "message": {"content": "<system-reminder>a <b>bold</b> note</system-reminder>\n真正的话"}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:06:00Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "好了"}]}},
+    ])
+    assert [(m["role"], m["markdown"], m.get("tag") or "") for m in msgs] == [
+        ("user", "开始吧", ""), ("user", "做完再测一遍", "排队发送"), ("user", "真正的话", ""), ("assistant", "好了", "")]
+
+
+def test_a_person_may_still_quote_a_notice(tmp_path):
+    msgs = _claude_record(tmp_path, [
+        {"type": "attachment", "timestamp": "2026-12-22T14:00:00Z",
+         "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "手机上显示了这个：\n" + NOTICE}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:06:00Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "看到了"}]}},
+    ])
+    assert msgs[0]["markdown"] == "手机上显示了这个：" and msgs[0]["tag"] == "排队发送"

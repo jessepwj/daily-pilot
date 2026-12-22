@@ -32,7 +32,9 @@ _CROSS_MSG_RE = re.compile(r'<cross-session-message[^>]*from-name="([^"]+)"[^>]*
 _CROSS_MSG_SIMPLE_RE = re.compile(r"<cross-session-message[^>]*>(.*?)</cross-session-message>", re.S)
 _SCHEDULED_TASK_RE = re.compile(r'<scheduled-task[^>]*name="([^"]+)"[^>]*>(.*?)</scheduled-task>', re.S)
 _CMD_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
-_SYS_TAG_RE = re.compile(r"<(?:system-reminder|local-command-caveat|command-message)[^>]*>.*?</[^>]+>", re.S)
+# Text Claude Code writes into the record for the model (reminders, "a background command finished"): nobody typed it.
+_SYS_TAG_RE = re.compile(r"<(system-reminder|local-command-caveat|command-message|task-notification)\b[^>]*>.*?</\1>", re.S)
+_NOTICE_RE = re.compile(r"\s*(?:<task-notification\b|\[SYSTEM NOTIFICATION - NOT USER INPUT\])")
 
 
 def _norm_key(s: str) -> str:
@@ -188,6 +190,8 @@ def _still_running(pending_tool: bool, pending_turn: bool, ended: bool, age_s: f
 
 
 def _format_user_content(raw: str) -> tuple[str, str]:
+    if _NOTICE_RE.match(raw or ""):
+        return "", ""
     s = _SYS_TAG_RE.sub("", raw or "").strip()
     if not s:
         return "", ""
@@ -406,6 +410,8 @@ class ClaudeAdapter:
                         ended = tag == _INTERRUPTED
                         pending_turn = not ended
                         pending_tool = pending_tool and not ended
+                    elif _NOTICE_RE.match(txt or ""):
+                        pending_turn, ended = True, False
 
         age_s = max(0.0, time.time() - st.st_mtime)
         if last_err:
@@ -715,7 +721,8 @@ class ClaudeAdapter:
                 ended = False
             elif typ == "attachment":
                 att = obj.get("attachment") or {}
-                if att.get("type") == "queued_command":
+                # A queued entry is what the person sent while a turn was running, or a notice of the app itself
+                if att.get("type") == "queued_command" and att.get("commandMode") != "task-notification":
                     raw_q = att.get("prompt") or ""
                     txt_q, _, _, _ = _extract_claude_blocks(raw_q)
                     clean_q, tag_q = _format_user_content(txt_q)
@@ -748,6 +755,8 @@ class ClaudeAdapter:
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content):
                     clean_u = f"[已附图片] {clean_u}".strip()
                 if not clean_u:
+                    if _NOTICE_RE.match(raw_u or ""):      # not shown, but it does start a turn
+                        pending_turn, ended = True, False
                     continue
                 last_err = ""
                 ended = tag_u == _INTERRUPTED
