@@ -92,10 +92,12 @@ public class SettingsActivity extends Activity {
     private TextView modeHint, subtitle;
     private View bottomBar;
     private boolean resumedOnce;
+    private OrientationGuard orientationGuard;
 
     @Override protected void onCreate(Bundle b) {
         setTheme(Ui.isDark(this) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(b);
+        orientationGuard = OrientationGuard.attach(this);
         ui = new Ui(this);
         ex = Executors.newSingleThreadExecutor();
         try {
@@ -175,12 +177,14 @@ public class SettingsActivity extends Activity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }
         if (ex != null) ex.shutdown();
     }
 
     /** 简要页回到前台时重读一次（比如「设为家」按钮要看最近有没有新的定位）；第一次进来 onCreate 已经读过。详细页不动，免得丢掉没保存的修改。 */
     @Override protected void onResume() {
         super.onResume();
+        if (orientationGuard != null) orientationGuard.onResume();
         if (resumedOnce && simpleMode && simple != null) simple.load(null);
         resumedOnce = true;
     }

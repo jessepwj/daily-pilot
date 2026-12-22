@@ -166,9 +166,11 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     private Runnable scrollMomentumTask;
 
     private float density = 3f;
+    private OrientationGuard orientationGuard;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        orientationGuard = OrientationGuard.attach(this);
         isActive = true;
         density = getResources().getDisplayMetrics().density;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -230,12 +232,14 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
     @Override protected void onResume() {
         super.onResume();
+        if (orientationGuard != null) orientationGuard.onResume();
         isActive = true;
         applyImmersive();
     }
 
     @Override protected void onDestroy() {
         isActive = false;
+        if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }
         main.removeCallbacksAndMessages(null);
         if (velocityTracker != null) {
             velocityTracker.recycle();
@@ -885,9 +889,11 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         });
         boolean isLand = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         addMoreAction(isLand ? "切换为竖屏" : "切换为横屏", () -> {
-            setRequestedOrientation(isLand
+            int want = isLand
                     ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            if (orientationGuard != null) orientationGuard.setManual(want);
+            else setRequestedOrientation(want);
             setMoreOpen(false);
         });
         addMoreAction(chromeVisible ? "隐藏工具栏（三指横滑恢复）" : "显示工具栏", () -> {

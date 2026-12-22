@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
     private View tabBarView;                            // 整条底部标签栏；连环画页在放映时收起来，让小片占满整屏
     private boolean pcImeOpen = false;                  // 电脑页软键盘弹出时临时隐藏底部标签栏释放阅读空间
     private String shellSkin = "";                      // 外壳（标签栏、状态栏）现在穿的是哪套皮肤；口味换了要整页重建才跟得上
+    private OrientationGuard orientationGuard;
     private int badgeColor;                              // 状态标签上的点：0 = 没有，黄 / 红 = 有要留意的
     // 下面这几个只在主线程读写
     private boolean resumed, fetching, again, force, recBusy;
@@ -118,6 +119,7 @@ public class MainActivity extends Activity {
         shellSkin = MeView.skinOf(getApplicationContext());
         setTheme("aurora".equals(shellSkin) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(b);
+        orientationGuard = OrientationGuard.attach(this);
         Migrate.run(this);   // 升级后只做一次的调整：设置页要显示调整后的真实状态
         // 时间线页里有反馈输入框：键盘出来时让页面缩小，输入框不被挡住
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -256,6 +258,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (orientationGuard != null) orientationGuard.onResume();
         resumed = true;
         h.removeCallbacks(loop);
         h.post(loop);
@@ -275,6 +278,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }
         resumed = false;
         h.removeCallbacks(loop);
         if (tl != null) tl.destroy();

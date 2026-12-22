@@ -1385,7 +1385,7 @@ def test_grant_permissions_autodetects_xiaomi_and_sets_uid_overlay(monkeypatch: 
     assert ["shell", "appops", "set", "--uid", "app.dailypilot.companion", "10021", "allow"] in calls
 
 
-def test_android_manifest_locks_portrait_and_skips_translucent_activities() -> None:
+def test_android_orientation_follows_system_and_guards_direction_lock() -> None:
     import xml.etree.ElementTree as ET
 
     android_ns = "{http://schemas.android.com/apk/res/android}"
@@ -1397,14 +1397,21 @@ def test_android_manifest_locks_portrait_and_skips_translucent_activities() -> N
         el.attrib[f"{android_ns}name"]: el
         for el in app.findall("activity")
     }
-    for name in (".MainActivity", ".SettingsActivity", ".LogActivity", ".PcRemoteActivity"):
-        assert name in activities, f"missing activity {name}"
-        assert activities[name].attrib.get(f"{android_ns}screenOrientation") == "portrait"
+    # No activity hard-locks screenOrientation statically (keeps auto-rotate working and translucent API 26 safe)
+    for name, el in activities.items():
+        assert f"{android_ns}screenOrientation" not in el.attrib, f"{name} must not hardcode screenOrientation"
 
-    for name in (".RecWakeActivity", ".AiLockPopupActivity"):
-        assert name in activities, f"missing activity {name}"
-        assert "Theme.Translucent" in activities[name].attrib.get(f"{android_ns}theme", "")
-        assert f"{android_ns}screenOrientation" not in activities[name].attrib
+    for name in (".MainActivity", ".PcRemoteActivity"):
+        cc = activities[name].attrib.get(f"{android_ns}configChanges", "")
+        assert "orientation" in cc and "screenSize" in cc, f"{name} must handle orientation|screenSize"
+
+    src_dir = REPO_ROOT / "apps" / "android-companion" / "src" / "app" / "dailypilot" / "companion"
+    guard = (src_dir / "OrientationGuard.java").read_text(encoding="utf-8")
+    assert "ACCELEROMETER_ROTATION" in guard
+    assert "SCREEN_ORIENTATION_USER" in guard
+    assert "SCREEN_ORIENTATION_PORTRAIT" in guard
+    for fname in ("MainActivity.java", "PcRemoteActivity.java", "SettingsActivity.java", "LogActivity.java"):
+        assert "OrientationGuard.attach" in (src_dir / fname).read_text(encoding="utf-8"), fname
 
 
 def test_timeline_view_handles_ai_reader_overlay_back() -> None:

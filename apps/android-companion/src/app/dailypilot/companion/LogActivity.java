@@ -73,6 +73,7 @@ public class LogActivity extends Activity {
         setTheme(Ui.isDark(this) ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(b);
         ui = new Ui(this);
+        orientationGuard = OrientationGuard.attach(this);
         ex = Executors.newSingleThreadExecutor();
 
         LinearLayout root = ui.vbox();
@@ -154,13 +155,17 @@ public class LogActivity extends Activity {
         paintChips();
     }
 
+    private OrientationGuard orientationGuard;
+
     @Override protected void onResume() {
         super.onResume();
+        if (orientationGuard != null) orientationGuard.onResume();
         reload();
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }
         if (ex != null) ex.shutdown();
     }
 
