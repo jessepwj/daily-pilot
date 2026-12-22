@@ -296,7 +296,8 @@ def push_md(base, day, md, questions, mode="", extra=None):
 
 # ---------- 清理 ----------
 def cleanup(base, dry=False):
-    """筛后人声 speech/<日期>/ 和已处理完的原始录音，超过 KEEP_DAYS 天删掉。返回说明。"""
+    """超过 KEEP_DAYS 天后清理筛后人声。原始录音还须有落盘文字或全段数字静音证据。"""
+    from audio_retention import release_original
     cut = time.time() - KEEP_DAYS * 86400
     cut_day = (dt.date.today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
     freed, n_speech, n_raw = 0, 0, 0
@@ -309,17 +310,22 @@ def cleanup(base, dry=False):
             n_speech += 1
             if not dry:
                 shutil.rmtree(p)
-    state = load_json(os.path.join(base, "audio", ".proc_state.json"), {})
+    state_path = os.path.join(base, "audio", ".proc_state.json")
+    state = load_json(state_path, {})
+    words_by_day, released = {}, []
     for key, st in state.items():
-        path = os.path.join(base, "audio", key)
-        if st.get("finished") and os.path.exists(path) and os.path.getmtime(path) < cut:
-            freed += os.path.getsize(path)
+        size = release_original(base, key, st, words_by_day, dry=dry, cutoff=cut)
+        if size:
+            freed += size
             n_raw += 1
-            if not dry:
-                os.remove(path)
-                st["raw_deleted"] = True
-    if n_raw and not dry:
-        save_json(os.path.join(base, "audio", ".proc_state.json"), state)
+            released.append(key)
+    if released and not dry:
+        # Decoding may take time. Preserve progress recorded by the transcriber.
+        latest = load_json(state_path, {})
+        for key in released:
+            if isinstance(latest.get(key), dict) and not os.path.exists(os.path.join(base, "audio", key)):
+                latest[key]["raw_deleted"] = True
+        save_json(state_path, latest)
     if not (n_speech or n_raw):
         return ""
     return f"清理了 {KEEP_DAYS} 天前的人声音频 {n_speech} 天、原始录音 {n_raw} 个，腾出 {freed / 1e9:.1f}GB" + ("（试运行）" if dry else "")

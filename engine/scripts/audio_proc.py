@@ -852,13 +852,14 @@ def main():
                 continue
             if not name.endswith(".partial") and "error" not in st:
                 st["finished"] = True
-                if "--purge-raw" in sys.argv and not DRY:
-                    os.remove(path)
-                    st["raw_deleted"] = True
             save_state(base, state)
             if rows and not DRY:  # 每个文件处理完就落盘，中途断了也不丢
                 write_transcripts(base, rows)
                 rows = []
+            if "--purge-raw" in sys.argv and not DRY and st.get("finished"):
+                from audio_retention import release_original
+                if release_original(base, key, st, {}, dry=False):
+                    save_state(base, state)
         if limited:
             if rows and not DRY:
                 write_transcripts(base, rows)

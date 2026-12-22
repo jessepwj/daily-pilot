@@ -11,7 +11,7 @@ Safety invariants (NEVER violated):
 3. PC-side deletion of raw audio/logs/snapshots/bundles ONLY deletes items older
    than their configured retention days AND (by default) ONLY when that day's
    daily note (`wiki/daily/YYYY-MM-DD.md`) has already been published and audio
-   files already have transcripts (`phone/transcripts/*.json`).
+   files have saved transcripts or were verified as entirely silent by a full decode.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daily_pilot.audio.silence import is_digital_silence, recording_identity
 from daily_pilot.config import load_config, load_state, update_state
 from daily_pilot.record.vault import get_vault_dir
 
@@ -370,18 +371,21 @@ def run_pc_retention(
                 if fday is None or fday >= cut_audio:
                     continue
                 day_iso = fday.isoformat()
-                if req_transcribed and not _has_transcript_for_audio(f, is_call, transcripts):
-                    if len(kept_back["untranscribed_audio"]) < 20:
-                        kept_back["untranscribed_audio"].append(f.name)
-                    continue
                 if req_published and day_iso not in published:
                     unpublished_set.add(day_iso)
                     continue
-                try:
-                    sz = f.stat().st_size
-                except OSError:
+                before = recording_identity(f)
+                if not before:
                     continue
-                _record_del(cat, f, sz)
+                # A missing/empty transcript never proves silence. Only the original
+                # waveform can qualify for this exception to the transcript guard.
+                if req_transcribed and not _has_transcript_for_audio(f, is_call, transcripts):
+                    if not is_digital_silence(f):
+                        if len(kept_back["untranscribed_audio"]) < 20:
+                            kept_back["untranscribed_audio"].append(f.name)
+                        continue
+                if recording_identity(f) == before:
+                    _record_del(cat, f, before.size)
             if not dry_run:
                 _prune_empty_subdirs(sub)
 
