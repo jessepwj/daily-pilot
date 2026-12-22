@@ -261,7 +261,7 @@ def test_send_now_tapped_twice_stops_and_sends_once(hub):
     first = threading.Thread(target=lambda: out.append(svc.queue_action({"queue_id": qid, "action": "send_now"})))
     first.start()
     assert until(lambda: fake.stopped)
-    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["code"] == "sending"
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["on_its_way"]
     held.set()
     first.join(5)
     assert out[0]["ok"] and out[0]["interrupted"] and fake.stopped == ["s1"] and fake.sent == ["就一次"]

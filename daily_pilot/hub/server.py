@@ -1356,8 +1356,8 @@ class HubService:
                 ),
                 None,
             )
-            if item and item.get("state") == "sending":
-                return {"ok": False, "code": "sending", "error": "这条正在发出，来不及撤了" if action == "cancel" else "这条已经在发了"}
+            if item and item.get("state") == "sending" and action == "cancel":
+                return {"ok": False, "code": "sending", "error": "这条正在发出，来不及撤了"}
             if item and action == "cancel":
                 self._queue = [x for x in self._queue if x is not item]
                 self._save_queue()
@@ -1366,6 +1366,8 @@ class HubService:
 
         t = item["tool"]
         sid = item["session_id"]
+        if item.get("state") == "sending":  # asked for now, and on its way already; if it fails it is back in the list
+            return {"ok": True, "action": "send_now", "on_its_way": True, "queued_items": self.list_queued(t, sid)}
         if action == "cancel":
             qitems = self.list_queued(t, sid)
             return {
