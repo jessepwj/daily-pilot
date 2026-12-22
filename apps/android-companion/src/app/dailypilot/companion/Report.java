@@ -347,7 +347,7 @@ final class Report {
             case "bt_off": return "蓝牙没开";
             case "gatt_timeout": return "连接超时";
             case "no_service": return "连上后没找到眼镜服务";
-            default: return "没连上（原因不明）";
+            default: return d.glassesLowPriority ? "没连着（戴上或开机后，它会自己来找手机）" : "没连上（原因不明）";
         }
     }
 

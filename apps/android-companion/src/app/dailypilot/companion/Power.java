@@ -1,6 +1,5 @@
 package app.dailypilot.companion;
 
-import android.app.ActivityManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -34,7 +33,7 @@ import java.util.Set;
  *  - App 自己（估算，误差可能一倍）：系统给普通应用看不到自己的分项电量，所以这里记「用了多久」——录音、GPS、蓝牙扫描、眼镜连接、
  *    热点传输、唤醒、各线程 CPU 秒、流量——再乘 mod_power_cfg 里的典型电流（ma_*）。系统自己的 batterystats 估算在有的小米机型上
  *    被 Wi-Fi 项污染成了天文数字（wifi: 2.27e9），所以不用。拆成 录音 / 定位 / 眼镜 / 其他 四块。
- * 用量来自 Pw（各处打点）、/proc/self/task（线程 CPU）、:notif 进程的 /proc/pid/stat。读不到的项留 0 并在 q 里标出。
+ * 用量来自 Pw（各处打点）、/proc/self/task（线程 CPU）、:notif 进程自己写的 health/notif.json。读不到的项留 0 并在 q 里标出。
  */
 final class Power implements Mod {
     static volatile Power inst;
@@ -66,9 +65,7 @@ final class Power implements Mod {
 
     // ---- CPU 采样（内存）----
     private final Map<Integer, Long> tidLast = new HashMap<>();
-    private final Map<Integer, Long> notifLast = new HashMap<>();
-    private int notifPid;
-    private long notifPidAt;
+    private long notifCpu = -1;
     private long msPerJiffy = 10;
 
     Power() { inst = this; }
@@ -255,7 +252,7 @@ final class Power implements Mod {
         if (comm.startsWith("gc-loc")) return "loc";
         if (comm.startsWith("gc-events")) return "events";
         if (comm.equals("glasscam")) return "glasses";
-        if (comm.startsWith("Binder")) return "binder";
+        if (comm.startsWith("Binder") || comm.startsWith("binder")) return "binder";
         if (comm.startsWith("pool-")) return "pool";
         if (comm.startsWith("Thread-")) return "worker";
         if (comm.startsWith("RenderThread") || comm.startsWith("hwuiTask")) return "ui";
@@ -296,27 +293,12 @@ final class Power implements Mod {
             procLast = pj[0];
             if (d > 0) Pw.addMs("cpu.proc", d * msPerJiffy);
         }
-        // :notif 进程
-        long now = System.currentTimeMillis();
-        if (notifPid == 0 || now - notifPidAt > 5 * 60_000L) {
-            notifPidAt = now;
-            notifPid = 0;
-            try {
-                ActivityManager am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-                List<ActivityManager.RunningAppProcessInfo> l = am.getRunningAppProcesses();
-                if (l != null) for (ActivityManager.RunningAppProcessInfo p : l) if (p.processName != null && p.processName.endsWith(":notif")) notifPid = p.pid;
-            } catch (Throwable ignored) { }
-        }
-        if (notifPid > 0) {
-            String ns = readAll("/proc/" + notifPid + "/stat");
-            long[] nj = ns == null ? null : parseStat(ns);
-            if (nj == null) notifPid = 0;
-            else {
-                Long nl = notifLast.get(notifPid);
-                long d = nj[0] - (nl == null ? 0 : nl);
-                notifLast.put(notifPid, nj[0]);
-                if (d > 0) Pw.addMs("cpu.notif", d * msPerJiffy);
-            }
+        // :notif 进程由它自己报（系统不让读别的进程的 /proc，以前这一项一直是 0）
+        JSONObject n = ModHost.readJson(new File(new File(Store.root(app), "health"), "notif.json"));
+        long cpu = n == null ? -1 : n.optLong("cpu_ms", -1);
+        if (cpu >= 0) {
+            if (notifCpu >= 0) Pw.addMs("cpu.notif", cpu >= notifCpu ? cpu - notifCpu : cpu);   // 变小 = 它重启过
+            notifCpu = cpu;
         }
     }
 

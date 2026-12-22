@@ -34,8 +34,8 @@ final class Speech {
         } catch (Throwable ignored) { }
     }
 
-    /** 读到一块 PCM（RecService 的读线程里调）。n 个样本、采样率 rate。全零（被占麦）、手机在外放时不记。 */
-    static synchronized void feed(android.content.Context ctx, short[] buf, int n, int rate, long nowMs) {
+    /** 读到一块 PCM（RecService 的读线程里调）。buf 里从 from 起 n 个样本、采样率 rate。全零（被占麦）、手机在外放时不记。 */
+    static synchronized void feed(android.content.Context ctx, short[] buf, int from, int n, int rate, long nowMs) {
         if (n <= 0 || rate <= 0) return;
         checkPlayback(ctx, nowMs);
         muted = nowMs < mutedUntilMs;
@@ -47,7 +47,7 @@ final class Speech {
         short prev = 0;
         boolean any = false;
         for (int i = 0; i < n; i++) {
-            short s = buf[i];
+            short s = buf[from + i];
             if (s != 0) any = true;
             sum += (long) s * s;
             if (i > 0 && ((s >= 0) != (prev >= 0))) zc++;

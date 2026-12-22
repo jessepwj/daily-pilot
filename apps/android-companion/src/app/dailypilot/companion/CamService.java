@@ -61,6 +61,8 @@ public class CamService extends Service {
     private volatile String glassMac = "";
     private volatile long aclLastMs = 0;                 // 眼镜上一次自己来找手机（手机没连着它时）的时刻
     private volatile boolean wantLink = false;           // 现在是否希望连着眼镜（允许拍照，或停拍但很快就开拍/眼镜刚醒）
+    private long nextFindAt = 0;                         // 上次没扫到的话，到这个时刻才再扫（只在 h 线程上用）
+    private boolean askedFind = false;                   // 这一轮就是专门来找眼镜的（它刚醒、刚断开，或蓝牙刚打开）
     private long holdLogMs = 0;
     private static final long HOLD_NIGHT_MS = 90 * 60_000L;   // 夜间停拍：离开拍不到 90 分钟就不断开
     private static final long HOLD_PAUSE_MS = 60 * 60_000L;   // 暂停：剩余不到 60 分钟就不断开
@@ -78,7 +80,7 @@ public class CamService extends Service {
                     // 蓝牙被关了又打开：马上去找眼镜，不等下一轮闹钟
                     if (i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, 0) == android.bluetooth.BluetoothAdapter.STATE_ON) {
                         Store.log(CamService.this, "蓝牙打开了，去找眼镜");
-                        h.postDelayed(new Runnable() { @Override public void run() { connectFails = 0; aclAttempt(0); } }, 2_000);
+                        h.postDelayed(new Runnable() { @Override public void run() { connectFails = 0; seekGlasses(0); } }, 2_000);
                     }
                     return;
                 }
@@ -91,11 +93,10 @@ public class CamService extends Service {
                 long now = System.currentTimeMillis();
                 if (now - aclLastMs < 5_000) return;
                 aclLastMs = now;
+                sawGlasses(now);
                 Store.log(CamService.this, "眼镜主动来找手机（经典蓝牙），马上去连");
                 Timeline.add(CamService.this, "glasses", "acl_wake", null);
-                h.post(new Runnable() {
-                    @Override public void run() { connectFails = 0; aclAttempt(0); }
-                });
+                h.post(new Runnable() { @Override public void run() { connectFails = 0; seekGlasses(5); } });
             } catch (Throwable t) { Store.log(CamService.this, "aclRx 异常 " + t); }
         }
     };
@@ -175,12 +176,35 @@ public class CamService extends Service {
         return carAcl || audio;
     }
 
-    private void aclAttempt(final int n) {
+    /** 马上去连眼镜；没连上隔 3 秒再试，最多再试 more 次（它醒来后要几秒才开始广播）。 */
+    private void seekGlasses(final int more) {
         if (link.isReady()) return;
-        work();
-        if (!link.isReady() && wantLink && n < 5) {
-            h.postDelayed(new Runnable() { @Override public void run() { aclAttempt(n + 1); } }, 3_000);
+        askedFind = true;
+        try { work(); } finally { askedFind = false; }
+        if (more > 0 && !link.isReady() && wantLink) {
+            h.postDelayed(new Runnable() { @Override public void run() { seekGlasses(more - 1); } }, 3_000);
         }
+    }
+
+    /** 记下见到眼镜的时刻（连着、刚断开、自己来找手机都算）；存盘，程序重启后还认得它刚才在。 */
+    private void sawGlasses(long now) { sp.edit().putLong("glassSeen", now).apply(); }
+
+    /** 眼镜按低权重处理（偶尔才用）又一小时没见过它：不去扫，等它醒来自己找手机（见 aclRx）。 */
+    private boolean waitForGlasses(Cfg c, long now) {
+        return c.glassesLowPriority && now - sp.getLong("glassSeen", 0) > HOLD_WAKE_MS;
+    }
+
+    /**
+     * 这一轮要不要去扫眼镜。定位、看护这些模块每 2–5 分钟就把服务叫醒一次，不能每次都顺手扫一遍：
+     * 2026-12 的账是 18 天扫了 5104 次、每天 72 分钟，一次都没扫到。
+     */
+    private boolean mayFind(Cfg c, long now) {
+        return askedFind || (now >= nextFindAt && !waitForGlasses(c, now));
+    }
+
+    /** 没连着时，为了找它最早几点该醒；不打算找就不为它醒。 */
+    private long nextFind(Cfg c, long now) {
+        return waitForGlasses(c, now) ? FAR : Math.max(nextFindAt, now + 10_000);
     }
 
     @Override public void onCreate() {
@@ -204,7 +228,8 @@ public class CamService extends Service {
             @Override public void run() {
                 // 眼镜断开后会广播一小段时间再休眠：马上去重连，不等下一个闹钟
                 Store.log(CamService.this, "眼镜突然断开，马上去重连");
-                h.post(new Runnable() { @Override public void run() { connectFails = 0; aclAttempt(0); } });
+                sawGlasses(System.currentTimeMillis());
+                h.post(new Runnable() { @Override public void run() { connectFails = 0; seekGlasses(5); } });
             }
         };
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -226,6 +251,7 @@ public class CamService extends Service {
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(aclRx, af, Context.RECEIVER_EXPORTED);
         else registerReceiver(aclRx, af);
         PcBridge.sync(this);
+        AiReplyWatch.resumePending(this);   // 装完新版或重启后，还在等的 AI 回复接着等（夜里不录音时，录音服务不会起来）
         Store.log(this, "服务启动 v1.1.0");
     }
 
@@ -246,6 +272,16 @@ public class CamService extends Service {
     }
 
     private Notification lastNotif;
+    private String shownStatus = "";
+
+    /** 常驻通知：说的话和上次一样就不重发（每发一次，系统和所有听通知的软件都要醒一次）。 */
+    private void showStatus(String title, String l1, String l2) {
+        String said = title + "\n" + l1 + "\n" + l2;
+        if (said.equals(shownStatus)) return;
+        shownStatus = said;
+        lastNotif = buildNotif(title, l1, l2);
+        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, lastNotif);
+    }
 
     private void goForeground() {
         if (lastNotif == null) lastNotif = buildNotif("Daily Pilot 正在帮你记着今天", "通知和去过的地方都在记", "");
@@ -307,8 +343,7 @@ public class CamService extends Service {
                     + " 张 · 待传 " + sp.getInt("pending", 0) + " 张 · 下次检查 " + hm(next);
             long lt = sp.getLong("lastTransfer", 0);
             if (lt != 0) l2 += " · 上次传输 " + hm(lt);
-            lastNotif = buildNotif(title, l1, l2);
-            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, lastNotif);
+            showStatus(title, l1, l2);
             try (java.io.FileOutputStream w = new java.io.FileOutputStream(new java.io.File(Store.root(this), "summary.txt"))) {
                 w.write((hm(now) + " 更新\n" + title + "\n" + l1 + "\n" + l2 + "\n程序在后台正常运行，不是停了\n").getBytes("UTF-8"));
             }
@@ -332,8 +367,7 @@ public class CamService extends Service {
                 else if (!"off".equals(st)) l1 = "录音暂停中 · 通知和去过的地方照常在记";
             } catch (Throwable ignored) { }
             String l2 = StoryView.latestLine(this);
-            lastNotif = buildNotif("Daily Pilot 正在帮你记着今天", l1, l2);
-            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(1, lastNotif);
+            showStatus("Daily Pilot 正在帮你记着今天", l1, l2);
             try (java.io.FileOutputStream w = new java.io.FileOutputStream(new java.io.File(Store.root(this), "summary.txt"))) {
                 w.write((hm(now) + " 更新\n" + l1 + "\n" + l2 + "\n程序在后台正常运行，不是停了\n").getBytes("UTF-8"));
             }
@@ -502,27 +536,27 @@ public class CamService extends Service {
             uiBlock = block; uiMoving = moving; uiWindowStartMin = c.windowStartMin; uiPauseUntil = c.pauseUntilMs;
             st.put("ssid", ssid == null ? JSONObject.NULL : ssid).put("home", home).put("home_basis", homeBasis).put("moving", moving);
             if (block != null) {
-                // 到家或夜间前眼镜里可能还有没传的：收工前最后传一次（热点约 15 秒，传完立刻断开）
                 boolean hold = holdWhileBlocked(c, block, now);
-                // 只在连着、或需要挂着时才补传/去连；眼镜休眠时不整夜每 5 分钟去扫（10-15 夜里一晚扫了约 100 次），等它醒来自己来找手机
-                if ((block.equals("home") || block.equals("night")) && flushDue(now) && (link.isReady() || hold)) {
-                    if (!link.isReady()) connect(c);
-                    if (link.isReady()) { Store.log(this, "收工前补传：" + block); transfer(c, now); }
-                }
                 wantLink = hold;
-                if (hold && !link.isReady()) connect(c);   // 眼镜醒着或快到开拍时间：连上并空闲挂着，到点直接拍
+                // 眼镜醒着或快到开拍时间：连上并空闲挂着，到点直接拍。眼镜休眠时不整夜每 5 分钟去扫（10-15 夜里一晚扫了约 100 次），等它醒来自己来找手机
+                if (hold && !link.isReady() && mayFind(c, now)) connect(c);
+                // 到家或夜间前眼镜里可能还有没传的：收工前最后传一次（热点约 15 秒，传完立刻断开）
+                if ((block.equals("home") || block.equals("night")) && link.isReady() && flushDue(now)) {
+                    Store.log(this, "收工前补传：" + block);
+                    transfer(c, now);
+                }
                 if (link.isReady()) {
                     if (!hold) { Store.log(this, "停拍：" + block + "，断开眼镜"); link.close(); }
                     else if (now - holdLogMs > 10 * 60_000L) { holdLogMs = now; Store.log(this, "停拍：" + block + "，眼镜保持连着（很快开拍或刚醒来）"); }
                 }
                 lastReason = block;
                 if (block.equals("night")) next = now + Math.min(1_800_000L, untilWindowOpen(c, now));
-                if (hold && !link.isReady()) next = Math.min(next, now + findBackoffMs(connectFails));
+                if (hold && !link.isReady()) next = Math.min(next, nextFind(c, now));
             } else {
-                if (!"ok".equals(lastReason)) connectFails = 0;   // 刚从停拍/夜间/在家恢复：重新从「密集找」开始
+                if (!"ok".equals(lastReason)) { connectFails = 0; nextFindAt = 0; }   // 刚从停拍/夜间/在家恢复：重新从「密集找」开始
                 lastReason = "ok";
                 wantLink = true;
-                if (!link.isReady()) connect(c);
+                if (!link.isReady() && (c.shootNow || c.transferNow || mayFind(c, now))) connect(c);
                 if (link.isReady()) {
                     if (now - lastSync > 3 * 3600_000L) syncTime(now);
                     boolean xnow = c.transferNow;
@@ -537,9 +571,14 @@ public class CamService extends Service {
                     next = computeNext(c, dec, System.currentTimeMillis());
                 } else {
                     // 眼镜断开后只广播几分钟、之后休眠不广播：前 12 次每 10 秒找一次（约 3 分钟），再放慢，最长 15 分钟（见 findBackoffMs）
-                    next = now + findBackoffMs(connectFails);
+                    next = Math.min(now + 900_000, nextFind(c, now));
+                    // 「拍一张」「传一次」只管点的这一下：没连上就作罢，免得几小时后眼镜连上了突然拍一张
+                    if (c.shootNow) Cfg.clearOneShot(this, "shoot_now");
+                    if (c.transferNow) Cfg.clearOneShot(this, "transfer_now");
+                    if (c.shootNow || c.transferNow) Store.log(this, "没连上眼镜，这次的" + (c.shootNow ? "拍照" : "传图") + "作罢");
                 }
             }
+            if (link.isReady()) sawGlasses(System.currentTimeMillis());
             if (!lastReason.equals(sp.getString("stateReason", ""))) {
                 // 状态变化记一笔，Mac 侧据此生成覆盖说明（几点到几点为什么没拍）
                 sp.edit().putString("stateReason", lastReason).apply();
@@ -750,11 +789,12 @@ public class CamService extends Service {
         } catch (Exception ignored) { }
         if (ok) {
             connectFails = 0;
+            nextFindAt = 0;
             noAck = 0;
             syncTime(System.currentTimeMillis());
             readBattery();
             readFirmware();
-        } else connectFails++;
+        } else nextFindAt = System.currentTimeMillis() + findBackoffMs(++connectFails);
     }
 
     private void syncTime(long now) {

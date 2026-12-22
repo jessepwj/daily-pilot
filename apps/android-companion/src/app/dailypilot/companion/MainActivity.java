@@ -646,7 +646,7 @@ public class MainActivity extends Activity {
         }
         if (!resumed) return;
         if (again) { again = false; fetch(); }
-        else h.postDelayed(loop, tab == T_STATUS && !simple ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
+        else h.postDelayed(loop, tab == T_STATUS && !simple ? REFRESH_MS : 60_000L);   // 不在状态页时只为标签上的提醒点，一分钟看一次
     }
 
     /** 做完一个操作后马上刷新一次（正在取数就等它完了再取一次）。 */
