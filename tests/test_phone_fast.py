@@ -126,6 +126,15 @@ def test_a_tap_whose_answer_got_lost_is_not_called_undone(plfd: Plfd) -> None:
         assert ch.call("screenshot max=1") is None and plfd.seen.count("tap x=1 y=2") == 1
 
 
+def test_a_channel_the_phone_closed_while_nobody_asked_is_opened_again(plfd: Plfd) -> None:
+    from daily_pilot.phone.fastdev import Channel
+
+    with Channel("p:1") as ch:
+        ch.used -= 100
+        ch.sock.close()
+        assert ch.act("tap x=1 y=2") == 41 and plfd.seen.count("tap x=1 y=2") == 1
+
+
 def test_a_black_picture_is_left_to_screencap(plfd: Plfd, tmp_path: Path) -> None:
     from daily_pilot.phone.fastdev import fast_screenshot
 
@@ -285,6 +294,20 @@ def test_an_adb_that_hangs_still_says_how_far_it_got(phone: dict[str, Any], monk
     monkeypatch.setattr(control, "tap_xy", hang)
     res = do_steps([{"open": "微信"}, {"click": "登录"}, {"key": "enter"}])
     assert (res["ok"], res["done"], res["failed"]["step"], res["failed"]["unknown"]) == (False, 1, 2, True)
+
+
+def test_a_mirror_that_breaks_midway_still_says_how_far_it_got(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot.phone import control, mirror
+    from daily_pilot.phone.steps import do_steps
+
+    def refuse(*a: Any, **k: Any) -> None:
+        raise mirror.MirrorRequired({"status": "blocked", "reason": "窗口被关了"})
+
+    monkeypatch.setattr(control, "tap_xy", refuse)
+    res = do_steps([{"open": "微信"}, {"click": "登录"}])
+    assert (res["ok"], res["done"], res["failed"]["mirror"]["status"]) == (False, 1, "blocked") and "没做" in res["error"]
+    with pytest.raises(mirror.MirrorRequired):
+        do_steps([{"click": "登录"}])
 
 
 def test_a_screen_that_cannot_be_read_is_not_an_empty_one(phone: dict[str, Any]) -> None:
