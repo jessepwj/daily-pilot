@@ -2817,7 +2817,8 @@ func runUiApps() {
     finish(["ok": true, "apps": out])
 }
 
-// One row per control: parent row, place among its siblings, then the texts and the frame.
+// One row per control: parent row, place among its siblings, then the texts and the frame. What is below the control at
+// --leave <path> is left out: a long conversation, when only the text box and its buttons matter.
 func runUiTree() {
     let (app, _) = uiApp()
     let started = Date()
@@ -2831,12 +2832,13 @@ func runUiTree() {
     snapshotOn = true
     let maxNodes = Int(argText("--max")) ?? 9000
     var rows: [[Any]] = []
-    var queue: [(AXUIElement, Int, Int)] = [(win, -1, 0)]
+    let leave = argText("--leave").split(separator: ".").compactMap { Int($0) }
+    var queue: [(AXUIElement, Int, Int, Int)] = [(win, -1, 0, 0)]  // the last one: how far along that path, -1 off it
     var head = 0
     var truncated = false
     while head < queue.count {
         if rows.count >= maxNodes || Date().timeIntervalSince(started) > 6.0 { truncated = true; break }
-        let (el, parent, nth) = queue[head]
+        let (el, parent, nth, along) = queue[head]
         head += 1
         let role = copyString(el, kAXRoleAttribute) ?? ""
         let f = copyFrame(el) ?? .zero
@@ -2856,8 +2858,9 @@ func runUiTree() {
             Int(f.minX), Int(f.minY), Int(f.width), Int(f.height), flags,
         ])
         let me = rows.count - 1
+        if !leave.isEmpty && along == leave.count { continue }
         if let ch = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
-            for (i, c) in ch.enumerated() { queue.append((c, me, i)) }
+            for (i, c) in ch.enumerated() { queue.append((c, me, i, along >= 0 && along < leave.count && leave[along] == i ? along + 1 : -1)) }
         }
     }
     finish(["ok": true, "rows": rows, "truncated": truncated, "ms": Int(Date().timeIntervalSince(started) * 1000),

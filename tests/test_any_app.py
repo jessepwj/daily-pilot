@@ -149,6 +149,83 @@ def test_a_name_that_changed_while_nobody_looked_is_found_by_its_messages(start,
     assert again.read_session("周报怎么写")["code"] == "not_listed"
 
 
+@pytest.mark.parametrize("marks", [True, False])
+def test_every_new_conversation_is_called_the_same_at_first(start, marks):
+    app, ad = start(marks=marks, heads=not marks)
+    app.chats.insert(0, {"title": "新对话", "said": [("user", "上周没说完的一件事情，先放着"), ("assistant", "好的")]})
+    old = ids(ad)["新对话"]
+    assert ("user", "上周没说完的一件事情，先放着") in said(ad, old)
+    new = ad.create_session("帮我写一份年终总结的提纲")
+    assert new["ok"], new
+    assert said(ad, new["session_id"])[0] == ("user", "帮我写一份年终总结的提纲")
+    app.names_after_answer = "年终总结提纲"
+    app.answer("第一部分写成绩")
+    app.sleep(5)
+    rows = ids(ad)
+    assert rows["新对话"] != new["session_id"]  # what the phone calls the new one no longer means the old one
+    assert said(ad, new["session_id"])[-1] == ("assistant", "第一部分写成绩")
+    assert ad.send_message(new["session_id"], "再细一点")["ok"]
+    assert app.sent[-1][:2] == ("年终总结提纲", "再细一点")
+    app.sleep(5)
+    assert said(ad, rows["新对话"])[0] == ("user", "上周没说完的一件事情，先放着")
+    assert ad.send_message(rows["新对话"], "接着说")["ok"]
+    assert app.sent[-1][:2] == ("新对话", "接着说")
+
+
+def test_whatever_is_open_must_still_be_what_the_phone_shows(start):
+    app, ad = start(marks=False)
+    assert ad.read_session("active")["ok"]
+    app.open = app.chats[2]  # somebody opened another one at the computer
+    assert ad.send_message("active", "发错就糟了")["code"] == "wrong_conversation" and app.sent == []
+    app.sleep(5)
+    ad.read_session("active")
+    assert ad.send_message("active", "现在对了")["ok"] and app.sent == [("旅行计划", "现在对了", 0)]
+
+
+# ---- a long conversation in an app that is slow to answer
+
+def long_one(start, **how):
+    app, ad = start(**how)
+    app.open["said"] = [(role, f"第{k}条，说了些什么") for k in range(80) for role in ("user", "assistant")]
+    app.slow = 0.004  # an old Electron app on Windows: about 2 s for this window
+    return app, ad
+
+
+def test_a_long_conversation_is_not_read_again_for_a_look_at_the_buttons(start):
+    app, ad = long_one(start)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "再说一点")["ok"]
+    app.answer("好", more=True)
+    app.sleep(5)
+    assert ad.read_session(sid)["status"] == "running"
+    began, read = app.now, app.rows_read
+    assert ad.stop_session(sid)["ok"] and not app.running
+    assert app.now - began < 9.0 and app.rows_read - read < 2.6 * 520
+
+
+def test_a_page_that_was_rearranged_is_read_in_full_again(start):
+    app, ad = long_one(start)
+    ids(ad)
+    d = ad.driver
+    log = d._log
+    assert log[0] and d.look(messages=False).transcript is None
+    d._log = (log[0].rsplit(".", 1)[0] + ".1", *log[1:])  # now the text box is there
+    m = d.look(messages=False)
+    assert m.composer is not None and d._log[0] == ""
+
+
+def test_a_slow_app_gets_time_to_breathe(start):
+    app, ad = long_one(start)
+    sid = ids(ad)["写一个排序函数"]
+    app.running = True
+    ad.read_session(sid)
+    began, reads = app.now, app.reads
+    while app.now - began < 30.0:
+        ad.read_session(sid)
+        app.sleep(0.7)
+    assert app.reads - reads <= 30.0 / (2.0 * ad.driver._took) + 1
+
+
 def test_conversations_with_one_name_are_not_mixed_up(start):
     app, ad = start()
     app.chats[1]["title"] = app.chats[2]["title"] = "新对话"

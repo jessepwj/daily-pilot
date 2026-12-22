@@ -17,8 +17,8 @@ import os
 import re
 import threading
 import time
-from collections import deque
-from typing import Any
+from collections import Counter, deque
+from typing import Any, Callable
 
 from daily_pilot.config import atomic_write_text, home_dir
 from daily_pilot.hub import apps, ax_bridge, focus, ui_bridge, uimap
@@ -123,6 +123,12 @@ def _same_chat(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> bool |
     return None if unsure else False
 
 
+def _twins(key: str, keys: set[str]) -> int:
+    """How many conversations go by this name; the second is called "name#2" (uimap.analyse)."""
+    name = re.sub(r"#\d+$", "", key)
+    return sum(1 for k in keys if re.sub(r"#\d+$", "", k) == name)
+
+
 class Driver:
     """One app's window."""
 
@@ -144,7 +150,10 @@ class Driver:
         self._moved = False  # show() had to change the conversation on screen
         self._was: tuple[str, list[tuple[str, str]], set[str]] = ("", [], set())  # the conversation on screen when it was last known, and the list
         self.renamed: dict[str, str] = {}  # many apps name a conversation after its first answer
+        self.on_rename: Callable[[str, str], None] = lambda old, new: None
         self._stop_missed = 0
+        self._took = 0.0  # seconds the last look took: a long conversation in an old Electron app needs several
+        self._log: tuple[str, str, int, int] = ("", "", 0, 0)  # path, role, left edge and width of a long conversation
 
     @property
     def profile(self) -> dict[str, Any]:
@@ -155,8 +164,8 @@ class Driver:
 
     # ---- looking
 
-    def raw(self) -> dict[str, Any]:
-        t = ui_bridge.tree(self.app.bundle, via=self._via)
+    def raw(self, leave: str = "") -> dict[str, Any]:
+        t = ui_bridge.tree(self.app.bundle, via=self._via, leave=leave)
         if self._via and (not t.get("ok") or t.get("pid") != self._pid):
             t = ui_bridge.tree(self.app.bundle)  # started anew, perhaps updated
         if not t.get("ok"):
@@ -173,11 +182,31 @@ class Driver:
         self._via, self._pid = str(t.get("via") or ""), t.get("pid")
         return t
 
+    def _without_log(self) -> UIMap | None:
+        """The window but for the messages, when these are many and still where they were."""
+        path, role, x, w = self._log
+        if not path:
+            return None
+        m = uimap.analyse(self.raw(path), app=self.app.name, profile=self.profile, messages=False)
+        log = m.root.at(path) if m.root is not None else None
+        if m.composer is None or log is None or log.role != role or log.kids or abs(log.x - x) > 40 or abs(log.w - w) > 40:
+            self._log = ("", "", 0, 0)
+            return None
+        return m
+
     def look(self, max_age: float = 0.0, *, messages: bool = True) -> UIMap:
+        """max_age: how old an answer may be. Asking a big window without a break would leave the app no time to work."""
         with self.lock:
-            if self._last and max_age and time.monotonic() - self._last[0] < max_age:
+            start = time.monotonic()
+            if self._last and max_age and start - self._last[0] < max(max_age, 2.0 * self._took):
                 return self._last[1]
-            m = uimap.analyse(self.raw(), app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+            m = None if messages else self._without_log()
+            if m is None:
+                m = uimap.analyse(self.raw(), app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+                self._took = time.monotonic() - start
+                log = m.transcript
+                if messages:
+                    self._log = (log.path(), log.role, log.x, log.w) if log is not None and sum(1 for _ in log.below()) > 150 else ("", "", 0, 0)
             if m.stop is None:
                 m.stop = self._known_stop(m)
             elif not self.learned.get("stop"):
@@ -207,9 +236,9 @@ class Driver:
             if cur is not None and self.learned.get("rows_tell"):
                 return cur.status == "running"
             return m.working or now - self._tail[1] < 4.0
-        if now - self._stop_at < 2.0 or now - self._tail[1] < 1.5:
+        if now - self._stop_at < max(2.0, 2.0 * self._took) or now - self._tail[1] < max(1.5, 1.5 * self._took):
             # Caught between two drawings? "Finished" is only said when the button stays away and nothing more is written.
-            for _ in range(4):
+            while time.monotonic() < now + 1.0:
                 time.sleep(0.25)
                 m = self.look()
                 if m.stop is not None:
@@ -281,23 +310,32 @@ class Driver:
         if was and keys:
             fresh = [r for r in m.rows if r.key not in before]
             new = cur or (fresh[0] if len(fresh) == 1 else None)
-            if was in keys:
-                if cur is None and _same_chat(said, now):
-                    cur = next(r for r in m.rows if r.key == was)
-                    cur.current = True
-            elif new is not None and new.key not in before and _same_chat(said, now):
-                self.renamed[was] = new.key
-                self.renamed.pop(new.key, None)
+            if was in keys and cur is None and _same_chat(said, now):
+                cur = next(r for r in m.rows if r.key == was)
+                cur.current = True
+            elif new is not None and new.key not in before and _twins(was, keys) < _twins(was, before) and _same_chat(said, now):
+                self.rename(was, new.key)
                 cur = new
                 cur.current = True
         if cur is not None and now:
             self._was = (cur.key, now, keys)
 
-    def key(self, key: str) -> str:
-        """The present name of a conversation the phone knows from earlier."""
+    def rename(self, old: str, new: str) -> None:
+        self.renamed[old] = new
+        self.renamed.pop(new, None)
+        self.on_rename(old, new)
+
+    def key(self, sid: str) -> str:
+        """The list entry behind an id the phone knows, perhaps from before it got its present name."""
+        if sid.endswith("~"):
+            return sid[:-1]
         for _ in range(5):
-            key = self.renamed.get(key, key)
-        return key
+            sid = self.renamed.get(sid, sid)
+        return sid
+
+    def sid(self, key: str) -> str:
+        """The id for the phone. "New chat" was one conversation and is now another: they must not share it."""
+        return key + "~" if key in self.renamed else key
 
     def settle(self, m: UIMap, row: uimap.Row) -> UIMap:
         """This conversation is on screen, though the app does not say so: keep it in mind."""
@@ -369,7 +407,7 @@ class Driver:
             time.sleep(0.3)  # caught between two drawings, perhaps
             m = self.look()
         if row is None and known and m.current() is not None and _same_chat(_said(known), _said(m.messages)):
-            self.renamed[key] = m.current().key
+            self.rename(key, m.current().key)
             return m
         if row is None:
             raise Trouble("not_listed", f"{self.app.name} 的列表里找不到这个对话，先在电脑上点开它一次")
@@ -438,6 +476,8 @@ class Driver:
                 # Only told apart by their place in the list, and that changes with every new one.
                 if known and not _same_chat(_said(known), _said(m.messages)):
                     raise Trouble("wrong_conversation", f"{self.app.name} 里有几个都叫「{cur.title}」，分不清是哪个，没有发。先在电脑上给它改个名")
+            if not key and known and _same_chat(_said(known), _said(m.messages)) is False:
+                raise Trouble("wrong_conversation", f"电脑上的 {self.app.name} 已经换到别的对话了，没有发。先看一眼现在是哪个")
             if m.composer is None:
                 raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
             if m.how.get("composer") == "shape" and not self.learned.get("send"):
@@ -613,9 +653,9 @@ class Driver:
                 break
             self._act(op, m.stop)  # a page that is just being redrawn may lose a press
             deadline = time.monotonic() + 1.4
-            while time.monotonic() < deadline + (0.0 if m.stop else 3.0):  # what it had ready may still be written
+            while time.monotonic() < deadline + (0.0 if m.stop else 3.0 + 3.0 * self._took):  # what it had ready may still be written
                 time.sleep(0.2)
-                m = self.look()
+                m = self.look(messages=False)
                 back = self.draft(m)
                 if back and not had_draft and squash(back) in [squash(x) for x in self.sent]:
                     # Stopped before any answer, some apps put the message back into the box; it belongs on the phone.
@@ -810,6 +850,7 @@ class AnyAppAdapter:
         self.label = app.name
         self.driver = Driver(app)
         self.history = History(app.slug)
+        self.driver.on_rename = self.history.rename
         self._counts: dict[str, int] = {}
         self._last_rows: list[dict[str, Any]] = []
         self._going, self._sent_at = False, -1e9
@@ -839,18 +880,18 @@ class AnyAppAdapter:
         return STATUS_RUNNING if self.driver.busy(m) else STATUS_IDLE
 
     def _current(self, m: UIMap) -> tuple[str, str]:
-        """Id and title of the conversation on screen."""
+        """Key and title of the conversation on screen."""
         cur = m.current()
         if cur is not None:
             return cur.key, cur.title
         return self.CURRENT, m.title or "当前对话"
 
-    def _session(self, sid: str, title: str, status: str, m: UIMap, **extra: Any) -> dict[str, Any]:
-        chat = self.history.chats.get(sid) or {}
+    def _session(self, key: str, title: str, status: str, m: UIMap, **extra: Any) -> dict[str, Any]:
+        chat = self.history.chats.get(key) or {}
         last = next((x.markdown for x in reversed(chat.get("messages") or []) if x.markdown), "")
         return make_session(
             tool=self.tool,
-            session_id=sid,
+            session_id=self.driver.sid(key),
             title=title,
             status=status,
             last_preview=last,
@@ -895,9 +936,7 @@ class AnyAppAdapter:
                     if not navigate:
                         return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
                     m = self.driver.show(want, title, (self.history.chats.get(want) or {}).get("messages"))
-                if want and self._key(session_id) != want:
-                    self.history.rename(want, self._key(session_id))
-                    want = self._key(session_id)
+                want = self._key(session_id)  # it may turn out to have a new name
         except Trouble as t:
             chat = self.history.chats.get(self._key(session_id) or session_id)
             if not chat or not chat["messages"]:
@@ -913,7 +952,7 @@ class AnyAppAdapter:
             if self.driver.minimized and not self.driver._revived:
                 note = "电脑上这个窗口是最小化的，内容可能不是最新"
         else:
-            key, title, status = session_id, chat["title"], STATUS_IDLE
+            key, title, status = self._key(session_id) or session_id, chat["title"], STATUS_IDLE
             m = m or UIMap()
         messages = [
             make_message(seq=i, role=x.role, markdown=x.markdown, steps=[make_step("step", s) for s in x.steps] or None)
@@ -941,9 +980,9 @@ class AnyAppAdapter:
     def _key(self, session_id: str) -> str:
         return "" if session_id in ("", self.CURRENT) else self.driver.key(session_id)
 
-    def _title_of(self, session_id: str) -> str:
-        row = next((r for r in self._last_rows if r["id"] == session_id), None)
-        return str(row["title"]) if row else str((self.history.chats.get(session_id) or {}).get("title") or "")
+    def _title_of(self, key: str) -> str:
+        row = next((r for r in self._last_rows if r["id"] == self.driver.sid(key)), None)
+        return str(row["title"]) if row else str((self.history.chats.get(key) or {}).get("title") or "")
 
     def is_busy(self, session_id: str = CURRENT) -> bool:
         try:
@@ -966,7 +1005,7 @@ class AnyAppAdapter:
         try:
             if client_id:
                 self._counts[client_id] = self._mine(self.driver.look(2.0).messages, text)
-            known = (self.history.chats.get(key) or {}).get("messages")
+            known = (self.history.chats.get(key or self.CURRENT) or {}).get("messages")
             res = self.driver.deliver(text, key=key, title=title or self._title_of(key), images=attachments, force=force_clear, known=known)
         except Trouble as t:
             if t.code in ("submit_failed", "no_composer", "fill_failed", "unsure_composer"):
@@ -998,18 +1037,25 @@ class AnyAppAdapter:
         del title  # these apps name a conversation themselves
         try:
             with self.driver.lock:
-                known = {r.key for r in self.driver.new_chat().rows}
+                had = Counter(norm(r.title) for r in self.driver.new_chat().rows)
                 warning = "" if not model or self.driver.set_model(model) else f"没能切到 {model}，用的是电脑上当前的模型"
                 res = self.driver.deliver(text, images=attachments)
-                time.sleep(0.5)
-                m = self.driver.look()
-                fresh = [r for r in m.rows if r.key not in known]
-                if m.current() is None and len(fresh) == 1:
-                    self.driver.settle(m, fresh[0])
-                sid, shown = self._current(m)
+                deadline = time.monotonic() + 4.0
+                while True:
+                    time.sleep(0.5)
+                    m = self.driver.look()
+                    if m.current() is not None or not m.rows and time.monotonic() > deadline - 2.0:
+                        break
+                    more = Counter(norm(r.title) for r in m.rows) - had
+                    if len(more) == 1:  # it may be called like another one; the new one stands above
+                        self.driver.settle(m, next(r for r in m.rows if norm(r.title) in more))
+                        break
+                    if time.monotonic() > deadline:
+                        break
+                key, shown = self._current(m)
         except Trouble as t:
             return t.answer()
-        return {**res, "session_id": sid, "title": shown, **({"model_warning": warning} if warning else {})}
+        return {**res, "session_id": self.driver.sid(key), "title": shown, **({"model_warning": warning} if warning else {})}
 
     def desktop_action(self, session_id: str, label: str, title: str = "") -> dict[str, Any]:
         key = self._key(session_id)

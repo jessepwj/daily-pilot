@@ -40,7 +40,8 @@ class FakeApp:
         self.now = 1000.0
         self.did: list[tuple[str, str]] = []
         self.sent: list[tuple[str, str, int]] = []  # conversation, text, pictures
-        self.reads = 0
+        self.reads = self.rows_read = 0
+        self.slow = 0.0  # seconds it takes to read one control
         self.asked = 0
         self.later: list[tuple[float, Any]] = []
 
@@ -97,7 +98,7 @@ class FakeApp:
     def live(self, bundle: str, on: bool = True) -> bool:
         return False
 
-    def tree(self, bundle: str, max_nodes: int = 9000, via: str = "") -> dict[str, Any]:
+    def tree(self, bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> dict[str, Any]:
         self.reads += 1
         if not self.running_app or bundle != self.bundle:
             return {"ok": False, "code": "app_not_running"}
@@ -144,6 +145,13 @@ class FakeApp:
         else:
             full = bool(self.box or self.files)
             add(form, "AXButton", "发送" if self.names else "", (1100, 720, 36, 36), flags=FOCUSABLE if full else DISABLED, do=("send", None))
+        if leave:
+            i = next((i for i, p in path.items() if p == leave), -1)
+            keep = [k for k in range(len(rows)) if not path[k].startswith(leave + ".")] if i >= 0 else list(range(len(rows)))
+            new = {k: n for n, k in enumerate(keep)}
+            rows = [[new.get(rows[k][0], -1), *rows[k][1:]] for k in keep]
+        self.now += self.slow * len(rows)
+        self.rows_read += len(rows)
         return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": False, "rows": rows}
 
     def act(self, bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, key: str = "", images: list[str] | None = None, front: bool = True, timeout: float = 12.0) -> dict[str, Any]:

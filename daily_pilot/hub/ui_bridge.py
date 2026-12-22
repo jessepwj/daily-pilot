@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import platform
+import queue
 import subprocess
 import tempfile
 import threading
@@ -57,7 +58,7 @@ def _windows_binary() -> Path | None:
         tmp = out.with_suffix(".tmp.exe")
         lib = csc.parent
         refs = [lib / "WPF" / "UIAutomationClient.dll", lib / "WPF" / "UIAutomationTypes.dll", lib / "WPF" / "WindowsBase.dll",
-                lib / "System.Web.Extensions.dll", lib / "System.Windows.Forms.dll", lib / "Accessibility.dll"]
+                lib / "System.Web.Extensions.dll", lib / "System.Windows.Forms.dll"]
         proc = subprocess.run(
             [str(csc), "/nologo", "/optimize+", "/target:exe", f"/out:{tmp}", *[f"/r:{r}" for r in refs], str(_CS_SRC)],
             capture_output=True, timeout=90, creationflags=_NO_WINDOW if platform.system() == "Windows" else 0,
@@ -72,6 +73,75 @@ def _windows_binary() -> Path | None:
         return out
 
 
+class _Helper:
+    """windows_ui.cs kept running for one app. Starting it takes a third of a second, and older Electron apps answer six
+    times faster for a control they have handed to it before. It leaves by itself when this program does."""
+
+    IDLE_S = 90.0
+
+    def __init__(self, cmd: list[str]) -> None:
+        self.cmd = cmd
+        self.lock = threading.Lock()
+        self.used = time.monotonic()
+        self.said: queue.Queue[bytes] = queue.Queue()
+        self.proc = subprocess.Popen([*cmd, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW if platform.system() == "Windows" else 0)
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            for line in self.proc.stdout:
+                self.said.put(line)
+        self.said.put(b"")
+
+    def ask(self, args: list[str], timeout: float) -> dict[str, Any] | None:
+        """None: it is gone, and may or may not have done it. TimeoutExpired: it was stuck and had to go."""
+        with self.lock:
+            try:
+                self.proc.stdin.write(json.dumps(args).encode() + b"\n")
+                self.proc.stdin.flush()
+                return json.loads(self.said.get(timeout=timeout) or b"null")
+            except queue.Empty:
+                self.proc.kill()
+                raise subprocess.TimeoutExpired(self.cmd, timeout) from None
+            except (OSError, ValueError):
+                self.proc.kill()
+                return None
+            finally:
+                self.used = time.monotonic()
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()
+
+
+_HELPERS: dict[str, _Helper] = {}
+_HELPERS_LOCK = threading.Lock()
+
+
+def _helper(exe: str, bundle: str) -> _Helper:
+    with _HELPERS_LOCK:
+        h = _HELPERS.get(bundle)
+        if h is None or h.cmd != [exe] or h.proc.poll() is not None:
+            if h is not None:
+                h.close()
+            elif not _HELPERS:
+                threading.Thread(target=_dismiss_idle, daemon=True).start()
+            h = _HELPERS[bundle] = _Helper([exe])
+        h.used = time.monotonic()
+        return h
+
+
+def _dismiss_idle() -> None:
+    while True:
+        time.sleep(15.0)
+        with _HELPERS_LOCK:
+            for bundle, h in list(_HELPERS.items()):
+                if time.monotonic() - h.used > h.IDLE_S and not h.lock.locked():
+                    _HELPERS.pop(bundle).close()
+            if not _HELPERS:
+                return
+
+
 def run(cmd: str, *args: str, timeout: float = 14.0) -> dict[str, Any]:
     if platform.system() != "Windows":
         return ax_bridge.run_ax(cmd, *args, timeout=timeout)
@@ -82,13 +152,15 @@ def run(cmd: str, *args: str, timeout: float = 14.0) -> dict[str, Any]:
     if exe is None:
         return {"ok": False, "code": "unsupported_os", "error": "这台 Windows 没有自带的编译器（.NET Framework 4）"}
     try:
+        res = _helper(str(exe), args[args.index("--bundle") + 1] if "--bundle" in args else "").ask([cmd, *args], timeout)
+        if res is not None or cmd == "ui-act":
+            return res or {"ok": False, "code": "ax_empty", "error": "操作窗口的小程序中途退出了"}
         proc = subprocess.run([str(exe), cmd, *args], capture_output=True, timeout=timeout, creationflags=_NO_WINDOW)
+        return json.loads(proc.stdout.decode("utf-8", "replace"))
     except subprocess.TimeoutExpired:
         return {"ok": False, "code": "ax_timeout", "error": f"读窗口超时：{cmd}"}
-    try:
-        return json.loads(proc.stdout.decode("utf-8", "replace"))
-    except json.JSONDecodeError:
-        return {"ok": False, "code": "ax_empty", "error": (proc.stderr or proc.stdout).decode("utf-8", "replace")[:240] or f"exit {proc.returncode}"}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "code": "ax_empty", "error": str(exc)[:240]}
 
 
 def apps() -> list[dict[str, Any]]:
@@ -97,9 +169,10 @@ def apps() -> list[dict[str, Any]]:
     return [a for a in res.get("apps") or [] if a.get("bundle")]
 
 
-def tree(bundle: str, max_nodes: int = 9000, via: str = "") -> dict[str, Any]:
-    """via: which of two Windows interfaces answered last time ("via" in the answer); saves finding out again."""
-    return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []))
+def tree(bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> dict[str, Any]:
+    """via: which of two Windows interfaces answered last time ("via" in the answer); saves finding out again.
+    leave: path of a control whose contents are of no interest; reading takes as long as there are controls."""
+    return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []), *(["--leave", leave] if leave else []))
 
 
 class _Person:

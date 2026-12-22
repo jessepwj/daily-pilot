@@ -3,6 +3,7 @@
 // Python (hub/uimap.py), so it can be corrected without touching this file.
 // Compiled on the user's machine by the compiler that ships with Windows, so only C# 5 syntax here.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -12,7 +13,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
-using Accessibility;
 
 static class Program
 {
@@ -43,8 +43,11 @@ static class Program
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
-    [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible parent, int start, int n, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] kids, out int got);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, out IntPtr o);
+    [DllImport("oleacc.dll")] static extern int AccessibleChildren(IntPtr parent, int start, int n, [Out] Variant[] kids, out int got);
+    [DllImport("oleaut32.dll")] static extern int VariantClear(ref Variant v);
+    [DllImport("ole32.dll")] static extern int CoRegisterPSClsid(ref Guid iid, ref Guid proxy);
+    [StructLayout(LayoutKind.Sequential)] struct Variant { public short vt, r1, r2, r3; public IntPtr a, b; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -71,6 +74,7 @@ static class Program
     static POINT mouseWas;
     static bool mouseUsed = false;
     static double idleBefore = -1;           // Windows counts our own keys as somebody at the computer: noted before the first of them
+    static bool serving = false;             // one program for many requests, see Serve()
 
     static double IdleSeconds()
     {
@@ -141,9 +145,11 @@ static class Program
         js.MaxJsonLength = int.MaxValue;
         js.RecursionLimit = 64;
         var outp = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-        outp.Write(js.Serialize(o));
+        outp.Write(js.Serialize(o) + "\n");
         outp.Flush();
-        Environment.Exit(code);
+        MsaaNode.LetGo();
+        if (!serving) Environment.Exit(code);
+        Thread.CurrentThread.Abort();  // goes through every "catch" on the way out
     }
 
     static Dictionary<string, object> Fail(string code, string error)
@@ -247,6 +253,19 @@ static class Program
         return c;
     }
 
+    static readonly HashSet<IntPtr> pages = new HashSet<IntPtr>();  // windows that have shown theirs: looking for it takes half a second
+
+    // The first question makes a Chromium window start building its tree: wait until the page is there.
+    static void AwaitPage(IntPtr h, AutomationElement root)
+    {
+        if (pages.Contains(h)) return;
+        for (int i = 0; i < 24; i++)
+        {
+            if (HasPage(root)) { pages.Add(h); return; }
+            Thread.Sleep(100);
+        }
+    }
+
     static bool HasPage(AutomationElement root)
     {
         try
@@ -258,7 +277,8 @@ static class Program
     }
 
     // ---- Older Chromium (many Electron apps) has no UI Automation of its own; Windows translates its MSAA answers one
-    // by one, about 80 ms per control. Asking MSAA directly takes a fraction of a millisecond.
+    // by one, about 80 ms per control. Asking MSAA directly takes a fraction of a millisecond, as long as .NET stays out of
+    // it: its wrappers ask the app several things about every control before handing it over, 2.5 ms each.
 
     // The page's own window, when the page only speaks MSAA.
     static IntPtr MsaaPage(IntPtr top)
@@ -296,47 +316,128 @@ static class Program
 
     static T Try<T>(Func<T> f, T fallback) { try { return f(); } catch (Exception) { return fallback; } }
 
-    class MsaaNode { public IAccessible acc; public object child = 0; }
-
-    static List<MsaaNode> MsaaKids(MsaaNode n)
+    // One control, by the numbers of IAccessible's functions (oleacc.h). What is given out is counted, and given back by
+    // LetGo on a thread of the same kind.
+    class MsaaNode
     {
-        var res = new List<MsaaNode>();
-        if ((int)n.child != 0) return res;
-        int count = Try(() => n.acc.accChildCount, 0);
-        if (count <= 0) return res;
-        var raw = new object[count];
-        int got;
-        if (AccessibleChildren(n.acc, 0, count, raw, out got) < 0) return res;
-        for (int i = 0; i < got; i++)
+        delegate int CountFn(IntPtr me, out int n);
+        delegate int StringFn(IntPtr me, Variant child, out IntPtr s);
+        delegate int VariantFn(IntPtr me, Variant child, out Variant v);
+        delegate int BoxFn(IntPtr me, out int x, out int y, out int w, out int h, Variant child);
+        delegate int DoFn(IntPtr me, Variant child);
+        delegate int SelectFn(IntPtr me, int how, Variant child);
+        delegate int PutFn(IntPtr me, Variant child, IntPtr s);
+        static class Fn<T> { public static readonly ConcurrentDictionary<IntPtr, T> All = new ConcurrentDictionary<IntPtr, T>(); }
+        static ConcurrentBag<IntPtr> held = new ConcurrentBag<IntPtr>(), kept = new ConcurrentBag<IntPtr>();
+        static Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+
+        // Office and the like put a slow general translator in the place of the one Windows has for this interface.
+        static MsaaNode() { var own = new Guid("03022430-ABC4-11D0-BDE2-00AA001A1953"); CoRegisterPSClsid(ref iid, ref own); }
+
+        readonly IntPtr acc;
+        readonly Variant child;
+
+        MsaaNode(IntPtr p, int id) { acc = p; child.vt = 3; child.a = (IntPtr)id; }
+
+        T F<T>(int slot)
         {
-            if (raw[i] is int) res.Add(new MsaaNode { acc = n.acc, child = raw[i] });
-            else if (raw[i] is IAccessible) res.Add(new MsaaNode { acc = (IAccessible)raw[i] });
+            IntPtr f = Marshal.ReadIntPtr(Marshal.ReadIntPtr(acc), slot * IntPtr.Size);
+            return Fn<T>.All.GetOrAdd(f, k => (T)(object)Marshal.GetDelegateForFunctionPointer(k, typeof(T)));
         }
-        return res;
-    }
 
-    static string MsaaKind(MsaaNode n)
-    {
-        object role = Try(() => n.acc.get_accRole(n.child), (object)null);
-        string kind;
-        if (role is int && msaaRole.TryGetValue((int)role, out kind)) return kind;
-        return "Group";
+        string Str(int slot)
+        {
+            IntPtr p;
+            if (F<StringFn>(slot)(acc, child, out p) != 0 || p == IntPtr.Zero) return "";
+            try { return Marshal.PtrToStringBSTR(p); } finally { Marshal.FreeBSTR(p); }
+        }
+
+        int Num(int slot, int fallback)
+        {
+            Variant v;
+            if (F<VariantFn>(slot)(acc, child, out v) != 0) return fallback;
+            if (v.vt == 3) return (int)(v.a.ToInt64() & 0xFFFFFFFF);
+            VariantClear(ref v);
+            return 0;
+        }
+
+        public string Name() { return Str(10); }
+        public string Value() { return Str(11); }
+        public string Describe() { return Str(12); }
+        public int Role() { return Num(13, -1); }  // -1: it is gone
+        public int State() { return Num(14, 0); }
+        public string Action() { return Str(20); }
+        public bool Focus() { return F<SelectFn>(21)(acc, 1, child) >= 0; }
+        public bool Box(out int x, out int y, out int w, out int h) { return F<BoxFn>(22)(acc, out x, out y, out w, out h, child) == 0; }
+        public bool Do() { return F<DoFn>(25)(acc, child) >= 0; }
+
+        public bool Set(string text)
+        {
+            IntPtr s = Marshal.StringToBSTR(text);
+            try { return F<PutFn>(27)(acc, child, s) >= 0; } finally { Marshal.FreeBSTR(s); }
+        }
+
+        public string Kind()
+        {
+            string kind;
+            return msaaRole.TryGetValue(Role(), out kind) ? kind : "Group";
+        }
+
+        public List<MsaaNode> Kids()
+        {
+            var res = new List<MsaaNode>();
+            int count, got;
+            if (child.a != IntPtr.Zero || F<CountFn>(8)(acc, out count) != 0 || count <= 0) return res;
+            var raw = new Variant[count];
+            if (AccessibleChildren(acc, 0, count, raw, out got) < 0) return res;
+            for (int i = 0; i < got; i++)
+            {
+                if (raw[i].vt == 3) { res.Add(new MsaaNode(acc, (int)(raw[i].a.ToInt64() & 0xFFFFFFFF))); continue; }
+                IntPtr p;
+                if (raw[i].vt == 9 && raw[i].a != IntPtr.Zero && Marshal.QueryInterface(raw[i].a, ref iid, out p) == 0) { held.Add(p); res.Add(new MsaaNode(p, 0)); }
+                VariantClear(ref raw[i]);
+            }
+            return res;
+        }
+
+        public static MsaaNode Of(IntPtr window)
+        {
+            IntPtr p;
+            if (AccessibleObjectFromWindow(window, 0xFFFFFFFC, ref iid, out p) < 0 || p == IntPtr.Zero) return null;
+            held.Add(p);
+            return new MsaaNode(p, 0);
+        }
+
+        public static void LetGo() { LetGo(held); }
+
+        static void LetGo(ConcurrentBag<IntPtr> these)
+        {
+            IntPtr p;
+            while (these.TryTake(out p)) Marshal.Release(p);
+        }
+
+        // What the last look has seen stays known until the next one is done: an app answers six times faster for a control
+        // that is out already.
+        public static void Keep()
+        {
+            var old = kept;
+            kept = held;
+            held = new ConcurrentBag<IntPtr>();
+            Parallel.For(0, 8, delegate(int j) { LetGo(old); });
+        }
     }
 
     static string MsaaText(MsaaNode n)
     {
         var b = new StringBuilder();
-        foreach (var k in MsaaKids(n)) b.Append(MsaaKind(k) == "Text" ? Try(() => k.acc.get_accName(k.child), "") : MsaaText(k));
+        foreach (var k in n.Kids()) b.Append(k.Kind() == "Text" ? k.Name() : MsaaText(k));
         return b.ToString();
     }
 
     static MsaaNode MsaaRootNow(IntPtr page)
     {
-        var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
-        object o;
-        if (AccessibleObjectFromWindow(page, 0xFFFFFFFC, ref iid, out o) < 0 || !(o is IAccessible)) return null;
-        var root = new MsaaNode { acc = (IAccessible)o };
-        return MsaaKids(root).Count > 0 ? root : null;
+        var root = MsaaNode.Of(page);
+        return root != null && root.Kids().Count > 0 ? root : null;
     }
 
     static MsaaNode MsaaRoot(IntPtr page)
@@ -351,16 +452,22 @@ static class Program
         return null;
     }
 
-    static int MsaaState(MsaaNode n)
+    // One part of the page the caller has no use for right now (--leave <path>): a long conversation, when only the text
+    // box and its buttons matter. Its own row is there, what is below it is not. How far along that path a control is:
+    // 0 at the top, -1 off it.
+    static readonly List<int> leave = new List<int>();
+
+    static int Along(int above, int nth)
     {
-        object s = Try(() => n.acc.get_accState(n.child), (object)0);
-        return s is int ? (int)s : 0;
+        return above >= 0 && above < leave.Count && leave[above] == nth ? above + 1 : -1;
     }
+
+    static bool LeftOut(int along) { return leave.Count > 0 && along == leave.Count; }
 
     static List<object> MsaaWalk(MsaaNode root, int max, Stopwatch sw, out bool truncated, out int lost)
     {
         var rows = new List<object>();
-        var level = new List<object[]> { new object[] { root, -1, 0 } };
+        var level = new List<object[]> { new object[] { root, -1, 0, 0, false } };  // control, parent, place, along, one of many
         int gone = 0;
         truncated = false;
         while (level.Count > 0)
@@ -371,30 +478,34 @@ static class Program
             var at = level;
             Parallel.For(0, at.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, delegate(int j)
             {
-                var n = (MsaaNode)at[j][0];
-                if (Try(() => n.acc.get_accRole(n.child), (object)null) == null) Interlocked.Increment(ref gone);
-                told[j] = MsaaRow(n, (int)at[j][1], (int)at[j][2], out kids[j]);
+                var it = at[j];
+                if (!MsaaRow((MsaaNode)it[0], (int)it[1], (int)it[2], LeftOut((int)it[3]), (bool)it[4], out told[j], out kids[j])) Interlocked.Increment(ref gone);
             });
             int first = rows.Count;
             rows.AddRange(told);
             level = new List<object[]>();
             for (int j = 0; j < kids.Length; j++)
-                for (int i = 0; i < kids[j].Count; i++) level.Add(new object[] { kids[j][i], first + j, i });
+                for (int i = 0; i < kids[j].Count; i++) level.Add(new object[] { kids[j][i], first + j, i, Along((int)at[j][3], i), kids[j].Count > 12 });
         }
         lost = gone;
         return rows;
     }
 
-    static object[] MsaaRow(MsaaNode n, int parent, int nth, out List<MsaaNode> kids)
+    // Every question here is a round trip to the app, and its window stands still meanwhile: ask no more than needed.
+    // False when the control is gone.
+    static bool MsaaRow(MsaaNode n, int parent, int nth, bool leaf, bool oneOfMany, out object[] row, out List<MsaaNode> kids)
     {
-        string kind = MsaaKind(n), name = Try(() => n.acc.get_accName(n.child), "") ?? "";
-        bool plain = kind == "Text" || kind == "Group";
-        int x = 0, y = 0, w = 0, ht = 0, state = kind == "Text" ? 0 : MsaaState(n);
-        try { n.acc.accLocation(out x, out y, out w, out ht, n.child); } catch (Exception) { }
+        int role = n.Role();
+        string kind, name = n.Name();
+        if (!msaaRole.TryGetValue(role, out kind)) kind = "Group";
+        bool text = kind == "Text", lineBreak = kind == "Group" && name != "" && name.Trim('\r', '\n') == "", plain = text || kind == "Group";
+        int x = 0, y = 0, w = 0, ht = 0, state = text || lineBreak ? 0 : n.State();
+        if (!lineBreak) n.Box(out x, out y, out w, out ht);
         int flags = ((state & 1) != 0 ? 1 : 0) | ((state & 2) != 0 ? 2 : 0) | ((state & 4) != 0 ? 4 : 0) | ((state & 0x200) != 0 ? 8 : 0) | ((state & 0x40) != 0 ? 32 : 0) | ((state & 0x100000) != 0 ? 64 : 0);
-        string more = plain ? "" : Try(() => n.acc.get_accDescription(n.child), ""), value = plain ? "" : Try(() => n.acc.get_accValue(n.child), "");
-        kids = MsaaKids(n);
-        return new object[] { parent, nth, kind, "", Cap(name, 6000), Cap(more, 200), Cap(value, 24000), "", "", "", "", "", "", x, y, w, ht, flags };
+        string more = plain ? "" : n.Describe(), value = plain ? "" : n.Value();
+        kids = leaf || lineBreak || (text && oneOfMany && name != "") ? new List<MsaaNode>() : n.Kids();
+        row = new object[] { parent, nth, kind, "", Cap(name, 6000), Cap(more, 200), Cap(value, 24000), "", "", "", "", "", "", x, y, w, ht, flags };
+        return role >= 0;
     }
 
     static void MsaaTree(IntPtr h, IntPtr page, int max, bool wasMin)
@@ -404,6 +515,7 @@ static class Program
         bool truncated = false;
         // Every question waits for the app's own window thread. Several at a time keep that thread going instead of
         // waking it up for each: one level of the tree after the other, answers in the order of the page.
+        MsaaNode.LetGo();  // those of this thread
         var work = new Thread(delegate()
         {
             var root = MsaaRoot(page);
@@ -417,6 +529,8 @@ static class Program
                 var got = MsaaWalk(root, max, sw, out cut, out lost);
                 if (lost < least) { least = lost; rows = got; truncated = cut; }
             }
+            MsaaNode.Keep();
+            if (!serving) MsaaNode.Keep();
         });
         work.SetApartmentState(ApartmentState.MTA);
         work.Start();
@@ -466,22 +580,18 @@ static class Program
         public MsaaCtl(MsaaNode node) { n = node; }
         public override string Text()
         {
-            string v = Try(() => n.acc.get_accValue(n.child), "");
-            return string.IsNullOrEmpty(v) ? MsaaText(n) : v;
+            string v = n.Value();
+            return v == "" ? MsaaText(n) : v;
         }
-        public override bool Press()
-        {
-            if (string.IsNullOrEmpty(Try(() => n.acc.get_accDefaultAction(n.child), ""))) return false;
-            try { n.acc.accDoDefaultAction(n.child); return true; } catch (Exception) { return false; }
-        }
-        public override bool Plain() { return (MsaaState(n) & 0x40) == 0 && MsaaKids(n).Count == 0; }
-        public override void Set(string text) { n.acc.set_accValue(n.child, text); }
-        public override void Focus() { n.acc.accSelect(1, n.child); }
-        public override bool Focused() { return (MsaaState(n) & 4) != 0; }
+        public override bool Press() { return n.Action() != "" && n.Do(); }
+        public override bool Plain() { return (n.State() & 0x40) == 0 && n.Kids().Count == 0; }
+        public override void Set(string text) { n.Set(text); }
+        public override void Focus() { n.Focus(); }
+        public override bool Focused() { return (n.State() & 4) != 0; }
         public override System.Windows.Rect Box()
         {
             int x, y, w, h;
-            n.acc.accLocation(out x, out y, out w, out h, n.child);
+            n.Box(out x, out y, out w, out h);
             return new System.Windows.Rect(x, y, Math.Max(w, 0), Math.Max(h, 0));
         }
     }
@@ -538,12 +648,12 @@ static class Program
         if (root == null) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
         Func<MsaaNode, bool> same = delegate(MsaaNode n)
         {
-            try { return MsaaKind(n) == role && (name != "" ? (Try(() => n.acc.get_accName(n.child), "") ?? "").StartsWith(name) : InPlace(new MsaaCtl(n))); } catch (Exception) { return false; }
+            return n.Kind() == role && (name != "" ? n.Name().StartsWith(name) : InPlace(new MsaaCtl(n)));
         };
         var at = root;
         foreach (int i in PathArg())
         {
-            var kids = MsaaKids(at);
+            var kids = at.Kids();
             at = i < kids.Count ? kids[i] : null;
             if (at == null) break;
         }
@@ -559,7 +669,7 @@ static class Program
                 if (hit != null) { hit = null; break; }
                 hit = n;
             }
-            foreach (var k in MsaaKids(n)) queue.Enqueue(k);
+            foreach (var k in n.Kids()) queue.Enqueue(k);
         }
         if (hit == null) Finish(Fail("stale", "界面刚变过，要重新识别"), 5);
         return new MsaaCtl(hit);
@@ -726,7 +836,7 @@ static class Program
         else
         {
             var root = AutomationElement.FromHandle(h);
-            for (int i = 0; i < 24 && !HasPage(root); i++) Thread.Sleep(100);
+            AwaitPage(h, root);
             c = Target(root);
         }
         var ok = new Dictionary<string, object> { { "ok", true } };
@@ -812,26 +922,14 @@ static class Program
             { "frontmost", new Dictionary<string, object> { { "bundleId", front }, { "pid", (int)pid } } } }, 0);
     }
 
-    static void Tree()
+    static List<object> UiaWalk(AutomationElement root, int max, Stopwatch sw, out bool truncated)
     {
-        var sw = Stopwatch.StartNew();
-        IntPtr h = FindWindowOf(Arg("--bundle"));
-        int max;
-        if (!int.TryParse(Arg("--max"), out max)) max = 9000;
-        bool wasMin = IsIconic(h);
-        if (!Has("--as-is")) MakeLive(h);
-        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
-        if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
-        AutomationElement root = AutomationElement.FromHandle(h);
-        // The first question makes a Chromium window start building its tree: wait until the page is there.
-        for (int i = 0; i < 24 && !HasPage(root); i++) Thread.Sleep(100);
-        sw.Restart();
         var req = Wanted(TreeScope.Element | TreeScope.Children);
         var rows = new List<object>();
         var queue = new Queue<object[]>();
         AutomationElement first = root.GetUpdatedCache(req);
-        queue.Enqueue(new object[] { first, -1, 0 });
-        bool truncated = false;
+        queue.Enqueue(new object[] { first, -1, 0, 0 });
+        truncated = false;
         while (queue.Count > 0)
         {
             if (rows.Count >= max || sw.ElapsedMilliseconds > 9000) { truncated = true; break; }
@@ -856,15 +954,39 @@ static class Program
                 (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height, flags });
             int me = rows.Count - 1;
             AutomationElementCollection kids = null;
-            try { kids = e.CachedChildren; } catch (Exception) { }
+            if (!LeftOut((int)it[3])) try { kids = e.CachedChildren; } catch (Exception) { }
             if (kids == null) continue;
             for (int i = 0; i < kids.Count; i++)
             {
                 // Each child arrives without its own children: ask for them when its turn comes.
                 AutomationElement k = kids[i];
                 try { k = k.GetUpdatedCache(req); } catch (Exception) { }
-                queue.Enqueue(new object[] { k, me, i });
+                queue.Enqueue(new object[] { k, me, i, Along((int)it[3], i) });
             }
+        }
+        return rows;
+    }
+
+    static void Tree()
+    {
+        var sw = Stopwatch.StartNew();
+        IntPtr h = FindWindowOf(Arg("--bundle"));
+        int max;
+        if (!int.TryParse(Arg("--max"), out max)) max = 9000;
+        foreach (var part in (Arg("--leave") ?? "").Split('.')) { int k; if (int.TryParse(part, out k)) leave.Add(k); }
+        bool wasMin = IsIconic(h);
+        if (!Has("--as-is")) MakeLive(h);
+        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
+        if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
+        AutomationElement root = AutomationElement.FromHandle(h);
+        bool truncated;
+        AwaitPage(h, root);
+        sw.Restart();
+        var rows = UiaWalk(root, max, sw, out truncated);
+        if (leave.Count == 0 && rows.Count < 40 && pages.Remove(h))  // it was there earlier: perhaps the app is building it anew
+        {
+            AwaitPage(h, root);
+            rows = UiaWalk(root, max, sw, out truncated);
         }
         uint pid;
         GetWindowThreadProcessId(h, out pid);
@@ -872,12 +994,9 @@ static class Program
             { "window", TitleOf(h) }, { "minimized", wasMin }, { "pid", (int)pid }, { "os", "windows" }, { "via", "uia" } }, 0);
     }
 
-    [STAThread]
-    static void Main(string[] args)
+    static void Run()
     {
-        argv = args;
-        SetProcessDPIAware();
-        string cmd = args.Length > 0 ? args[0] : "";
+        string cmd = argv.Length > 0 ? argv[0] : "";
         try
         {
             if (cmd == "ui-apps") Apps();
@@ -887,9 +1006,48 @@ static class Program
             else if (cmd == "presence") Presence();
             Finish(Fail("bad_command", cmd), 1);
         }
+        catch (ThreadAbortException) { }  // answered
         catch (Exception e)
         {
             Finish(Fail("exception", e.GetType().Name + ": " + e.Message), 1);
         }
+    }
+
+    // "serve": a line with the arguments as JSON in, a line with the answer out, until the other side hangs up. Starting anew
+    // takes a third of a second every time, and nothing that was seen before is known any more.
+    static void Serve()
+    {
+        serving = true;
+        var stay = new Thread(delegate() { Thread.Sleep(Timeout.Infinite); });  // what Keep() holds lives as long as such a thread
+        stay.SetApartmentState(ApartmentState.MTA);
+        stay.IsBackground = true;
+        stay.Start();
+        var asked = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        var js = new JavaScriptSerializer();
+        for (string line; (line = asked.ReadLine()) != null; )
+        {
+            argv = js.Deserialize<string[]>(line);
+            leave.Clear();
+            frontUsed = false;
+            idleBefore = -1;
+            var t = new Thread(Run);
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join();
+            GC.Collect();  // wrappers hold on to the app's controls until they are collected
+        }
+        var bye = new Thread(delegate() { MsaaNode.Keep(); });
+        bye.SetApartmentState(ApartmentState.MTA);
+        bye.IsBackground = true;
+        bye.Start();
+        bye.Join(1500);
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        argv = args;
+        SetProcessDPIAware();
+        if (args.Length > 0 && args[0] == "serve") Serve(); else Run();
     }
 }

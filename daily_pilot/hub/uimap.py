@@ -168,6 +168,13 @@ class Node:
         parts += [str(p.nth) for p in self.up() if p.parent is not None]
         return ".".join(reversed(parts))
 
+    def at(self, path: str) -> "Node | None":
+        """The control at a path from here."""
+        n: Node | None = self
+        for part in path.split("."):
+            n = next((k for k in n.kids if str(k.nth) == part), None) if n is not None else None
+        return n
+
     def ref(self) -> dict[str, str]:
         """How to find this control again when acting on it."""
         return {"path": self.path(), "role": self.role, "name": self.name[:60], "box": f"{self.x},{self.y},{self.w},{self.h}"}
@@ -1214,7 +1221,7 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
             m.how["new"] = "word"
 
     m.title, m.url = _shown_title(root, m.composer, app)
-    m.transcript = chosen("transcript") or _find_transcript(root, m.composer, row_nodes, H)
+    m.transcript = chosen("transcript") or (_find_transcript(root, m.composer, row_nodes, H) if messages else None)
     if m.transcript is not None and "transcript" not in m.how:
         m.how["transcript"] = "shape"
 
