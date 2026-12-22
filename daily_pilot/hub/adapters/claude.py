@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.hub import ax_bridge
+from daily_pilot.hub.claude_log import ClaudeLog, default_logs, size_of
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_ERROR,
@@ -35,12 +36,14 @@ _CMD_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>(?:.*?<comm
 # Text Claude Code writes into the record for the model (reminders, "a background command finished"): nobody typed it.
 _SYS_TAG_RE = re.compile(r"<(system-reminder|local-command-caveat|command-message|task-notification)\b[^>]*>.*?</\1>", re.S)
 _NOTICE_RE = re.compile(r"\s*(?:<task-notification\b|\[SYSTEM NOTIFICATION - NOT USER INPUT\])")
-# The desktop app writes down which conversation it handed every message to.
-_APP_SENT_RE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d).*?LocalSessions\.sendMessage: sessionId=([\w-]+), messageLength=(\d+)", re.M)
 
 
 def _norm_key(s: str) -> str:
     return re.sub(r"[\s,，。：:()（）]+", "", (s or "").lower())
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"\s+", "", s)
 
 
 def _valid_model(raw: Any) -> str:
@@ -245,12 +248,9 @@ class ClaudeAdapter:
             self.app_session_dirs = [Path(appdata) / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
         else:
             self.app_session_dirs = [home / "Library" / "Application Support" / n / "claude-code-sessions" for n in ("Claude", "Claude-3p")]
-        if app_logs is not None:
-            self.app_logs = app_logs
-        elif platform.system() == "Windows":
-            self.app_logs = [d.parent / "logs" / "main.log" for d in self.app_session_dirs]
-        else:
-            self.app_logs = [home / "Library" / "Logs" / n / "main.log" for n in ("Claude", "Claude-3p")]
+        self.app_log = ClaudeLog(app_logs if app_logs is not None else default_logs(home, platform.system() == "Windows"))
+        self._waiting_text: dict[tuple[str, int, int], str] = {}
+        self._queue_read_at: dict[str, float] = {}
         self._cache_lock = threading.Lock()
         self._reg_cache: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
         self._file_index: dict[str, Path] = {}
@@ -566,12 +566,15 @@ class ClaudeAdapter:
         if status == STATUS_RUNNING and messages and messages[-1].get("role") == "assistant" and not str(messages[-1].get("markdown") or "").strip():
             messages[-1] = {**messages[-1], "status": STATUS_RUNNING}
 
+        # Once the turn is over, whatever was held is in the record or starts the next turn.
+        waiting = self._not_read_yet(session_id, r["app_session"], title, messages) if status == STATUS_RUNNING and r.get("app_session") else []
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
         )
 
         return {
             "ok": True,
+            "waiting": waiting,
             "session": make_session(
                 tool=self.tool,
                 session_id=session_id,
@@ -897,6 +900,12 @@ class ClaudeAdapter:
         if astray:
             other = next((i["title"] for i in self._load_registry().values() if i["app_session"] == astray and i["title"]), "") or "另一个会话"
             return {"ok": False, "code": "wrong_conversation", "error": f"电脑把这条发进了「{other}」，没有发到这里"}
+        held = next((r for r in reversed(self.app_log.waiting(app_id)) if r["size"] == size_of(text)), None)
+        if held:
+            with self._cache_lock:
+                self._waiting_text[(app_id, held["at_ms"], held["size"])] = text
+                while len(self._waiting_text) > 200:
+                    self._waiting_text.pop(next(iter(self._waiting_text)))
         return {
             "ok": True,
             "transport": res.get("transport", "claude_desktop_ax"),
@@ -909,23 +918,70 @@ class ClaudeAdapter:
 
     def _went_to_another(self, app_id: str, text: str, since_ms: int) -> str:
         """Id of the conversation the app really gave our message to, when that is not the one asked for."""
-        size = len(text.encode("utf-16-le")) // 2
-        astray = ""
-        for log in self.app_logs:
-            try:
-                with open(log, "rb") as f:
-                    f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
-                    tail = f.read().decode("utf-8", "replace")
-            except OSError:
-                continue
-            for at, where, length in _APP_SENT_RE.findall(tail):
-                if time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S")) * 1000 < since_ms - 1000:
-                    continue
-                if where == app_id:
-                    return ""
-                if abs(int(length) - size) <= 1:
-                    astray = where
-        return astray
+        rows, size = self.app_log.sent(since_ms), size_of(text)
+        if any(r["session"] == app_id for r in rows):
+            return ""
+        return next((r["session"] for r in reversed(rows) if abs(r["size"] - size) <= 1), "")
+
+    def _not_read_yet(self, session_id: str, app_id: str, title: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Messages the app has taken while the turn runs and the model has not read: sent from the phone or typed there."""
+        def read(r: dict[str, Any]) -> bool:
+            said = [str(m.get("markdown") or "") for m in messages[-60:] if m.get("role") == "user" and int(m.get("ts_ms") or 0) >= r["at_ms"] - 1500]
+            if r["text"]:
+                return any(_squash(r["text"]) in _squash(x) for x in said)
+            # Typed at the computer: only its length is known, and what is held for the next step is not held for long.
+            return any(size_of(x) == r["size"] for x in said) or (r["how"] == "next" and time.time() * 1000 - r["at_ms"] > 120_000)
+
+        rows = self.app_log.waiting(app_id)
+        with self._cache_lock:
+            for r in rows:
+                r["text"] = self._waiting_text.get((app_id, r["at_ms"], r["size"]), "")
+        rows = [r for r in rows if not read(r)]
+        if (any(r["how"] == "later" and not r["text"] for r in rows) or self.app_log.unsure(app_id)) and platform.system() == "Darwin":
+            self._read_app_queue(app_id, title)
+        return [
+            {
+                "id": f"app:{r['at_ms']}-{r['size']}",
+                "text": r["text"],
+                "chars": r["size"],
+                "images": r["images"],
+                "at_ms": r["at_ms"],
+                "next": r["how"] == "next",
+                "acts": ["send_now", "cancel"] if r["how"] == "later" and r["text"] else [],
+            }
+            for r in rows
+        ]
+
+    def _read_app_queue(self, app_id: str, title: str) -> None:
+        """Texts typed at the computer are only in the app's window. Look once, not on every poll, and not while waiting for it."""
+        with self._cache_lock:
+            if time.monotonic() - self._queue_read_at.get(app_id, -60.0) < 15.0:
+                return
+            self._queue_read_at[app_id] = time.monotonic()
+
+        def look() -> None:
+            res = ax_bridge.claude_waiting(app_id, title)
+            if not res.get("ok"):
+                return
+            texts = [str(t) for t in res.get("waiting") or []]
+            rows = self.app_log.settle(app_id, [size_of(t) for t in texts])
+            with self._cache_lock:
+                for r, text in zip(rows, texts):
+                    self._waiting_text[(app_id, r["at_ms"], r["size"])] = text
+
+        threading.Thread(target=look, daemon=True, name="claude-queue").start()
+
+    def waiting_action(self, session_id: str, waiting_id: str, action: str) -> dict[str, Any]:
+        """Send a message queued in the app now, or take it out."""
+        app_id, title = self._app_session(session_id)
+        at, _, size = waiting_id.partition(":")[2].partition("-")
+        with self._cache_lock:
+            text = self._waiting_text.get((app_id, int(at or 0), int(size or 0)), "") if (at + size).isdigit() else ""
+        if not text:
+            return {"ok": False, "code": "queue_item_not_found", "error": "这条已经不在电脑的排队里了"}
+        self.app_log.acting_on(app_id, int(at), int(size))
+        res = ax_bridge.claude_waiting(app_id, title, do="send" if action == "send_now" else "remove", text=text)
+        return {**res, "cancelled_text": text} if res.get("ok") and action == "cancel" else res
 
     def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
         del client_id

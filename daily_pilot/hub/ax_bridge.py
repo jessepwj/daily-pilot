@@ -229,6 +229,19 @@ def claude_send(
     return res
 
 
+def claude_waiting(session_id: str, title: str = "", do: str = "", text: str = "") -> dict[str, Any]:
+    """What is queued for the end of the turn in Claude's own window; do="send" or "remove" acts on the one with this text."""
+    if not do:
+        return _acting("claude-waiting", "--session", session_id, "--title", title, timeout=9.0)
+    with tempfile.NamedTemporaryFile("w", prefix="dp-hub-msg-", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write(text)
+    try:
+        return _acting("claude-waiting", "--session", session_id, "--title", title, "--do", do, "--text-file", f.name, timeout=12.0)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(f.name)
+
+
 def claude_new(text: str, images: list[str] | None = None, model: str = "") -> dict[str, Any]:
     res = _send_with_text_file("claude-new", text, images=images, model=model)
     invalidate("claude_status")

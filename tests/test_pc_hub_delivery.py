@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from daily_pilot.hub import ax_bridge, codex_queue, focus
 from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
 from daily_pilot.hub.adapters.claude import ClaudeAdapter
 from daily_pilot.hub.adapters.codex import CodexAdapter
+from daily_pilot.hub.claude_log import ClaudeLog
 from daily_pilot.hub.server import HubService
 
 
@@ -279,6 +281,20 @@ def test_an_app_that_reads_along_is_not_stopped_unless_asked(hub):
     assert fake.stopped == ["s1"] and fake.sent == ["插一句", "别做了"]
 
 
+def test_queued_message_joins_a_running_turn_unless_it_should_wait(hub):
+    fake = Fake(busy=True)
+    fake.joins_running_turn = True
+    svc = hub(fake)
+    svc.start_worker()
+    svc.send_message(msg("做完再看", sid="s2", mode="queue", after_turn=True))
+    svc.send_message(msg("现在看", mode="queue"))
+    assert until(lambda: fake.sent == ["现在看"])
+    time.sleep(1.2)
+    assert fake.sent == ["现在看"] and svc.queued_count("codex", "s2") == 1
+    fake.busy = False
+    assert until(lambda: fake.sent == ["现在看", "做完再看"]) and fake.stopped == []
+
+
 def test_second_stop_right_after_the_first_is_not_pressed(hub):
     fake = Fake(busy=True, stop={"ok": True, "withdrawn": "还没答的话"})
     svc = hub(fake)
@@ -318,28 +334,140 @@ def test_actions_are_recorded_without_their_content(hub, tmp_path):
     assert row["do"] == "send" and row["session"] == "0123456789abc" and row["chars"] == 4 and row["queued"] and "私密" not in raw
 
 
+# ---- waiting inside the desktop app
+
+
+def _app_line(what, ago=0):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago)) + " [info] " + what + "\n"
+
+
+def _handed(where, text, how, ago=0):
+    n = len(text.encode("utf-16-le")) // 2
+    return _app_line(f"LocalSessions.sendMessage: sessionId={where}, messageLength={n}, imageCount=0, toolStates=0, priority={how}", ago)
+
+
+def test_app_log_follows_what_is_still_unread(tmp_path):
+    path = tmp_path / "main.log"
+    log = ClaudeLog([tmp_path / "missing.log", path])
+    assert log.waiting("local_a") == []
+
+    def add(*lines):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(lines))
+        return [(r["size"], r["how"]) for r in log.waiting("local_a")]
+
+    assert add(_handed("local_a", "一", "(default)"), _handed("local_a", "插话", "next"), _handed("local_b", "别处", "next")) == [(2, "next")]
+    assert add(_handed("local_a", "等会儿", "later"), _handed("local_a", "再等会儿", "later")) == [(2, "next"), (3, "later"), (4, "later")]
+    assert add(_app_line("[LocalSessionManager] flushed held steers (1 steer(s)) for local_a")) == [(3, "later"), (4, "later")]
+    assert add(_app_line("LocalSessions.promoteQueuedMessage: sessionId=local_a, uuid=x")) == [(3, "next"), (4, "later")]
+    assert add(_app_line("[LocalSessionManager] drained 1 deferred send(s) as 1 message(s) for local_a")) == []
+    assert add(_handed("local_a", "删掉", "later"), _app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=y")) == []
+    assert add(_handed("local_a", "一条", "later"), _handed("local_a", "两条了", "later"),
+               _app_line("[LocalSessionManager] drained 2 deferred send(s) as 1 message(s) (2 merged into 1) for local_a")) == []
+    # Which of several was taken out: ours is known, somebody else's is settled by the list in the window.
+    add(_handed("local_a", "一一", "later", ago=3), _handed("local_a", "二二二", "later", ago=2), _handed("local_a", "三三三三", "later", ago=1))
+    log.acting_on("local_a", *[(r["at_ms"], r["size"]) for r in log.waiting("local_a") if r["size"] == 2][0])
+    assert add(_app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=z")) == [(3, "later"), (4, "later")] and not log.unsure("local_a")
+    add(_app_line("LocalSessions.cancelQueuedMessage: sessionId=local_a, uuid=z"), _handed("local_a", "五五五五五", "later"))
+    assert log.unsure("local_a")
+    assert [r["size"] for r in log.settle("local_a", [5, 3])] == [5, 3] and not log.unsure("local_a")
+    assert log.settle("local_a", []) == [] == log.waiting("local_a")
+    # Half a line is read when the rest arrives, and a new file starts from the beginning.
+    whole = _handed("local_a", "断开的", "later")
+    assert add(whole[:40]) == [] and add(whole[40:]) == [(3, "later")]
+    path.unlink()
+    assert add(_app_line("Loaded 3 persisted sessions from here")) == []
+    assert log.waiting("local_b") == []
+
+
+def test_messages_the_model_has_not_read_are_shown(tmp_path, monkeypatch):
+    log = tmp_path / "main.log"
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[log])
+    ad._load_registry = lambda: {"cli-1": {"app_session": "local_one", "title": "甲", "cwd": "", "model": "", "mode": ""}}
+    looked = []
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda ttl=0: {"ok": True, "generating": True, "activeSession": "local_one"})
+
+    def window(session_id, title="", do="", text=""):
+        looked.append((do, text))
+        return {"ok": True, "waiting": ["电脑上 打的"]}
+
+    monkeypatch.setattr(ax_bridge, "claude_waiting", window)
+
+    def send(**kw):
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(_handed("local_one", kw["text"], "next"))
+        return {"ok": True}
+
+    monkeypatch.setattr(ax_bridge, "claude_send", send)
+    now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    (tmp_path / "p").mkdir()
+    record = tmp_path / "p" / "cli-1.jsonl"
+    record.write_text(json.dumps({"type": "user", "timestamp": now, "message": {"role": "user", "content": "先做这个"}}) + "\n", encoding="utf-8")
+    assert ad.send_message("cli-1", "手机插一句")["ok"]
+    rows = ad.read_session("cli-1")["waiting"]
+    assert [(r["text"], r["next"], r["acts"]) for r in rows] == [("手机插一句", True, [])] and looked == []
+
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(_handed("local_one", "电脑上\n打的", "later"))
+    assert ad.read_session("cli-1")["waiting"][1]["text"] == ""  # not known yet; the window is read meanwhile
+    assert until(lambda: ad.read_session("cli-1")["waiting"][1]["text"] == "电脑上 打的") and looked == [("", "")]
+    later = ad.read_session("cli-1")["waiting"][1]
+    assert ad.waiting_action("cli-1", later["id"], "cancel")["cancelled_text"] == "电脑上 打的" and looked[-1] == ("remove", "电脑上 打的")
+    assert ad.waiting_action("cli-1", "app:1-2", "send_now")["code"] == "queue_item_not_found"
+
+    # Once the model has it, it is in the record and no longer waiting.
+    with open(record, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "attachment", "timestamp": now, "attachment": {"type": "queued_command", "prompt": "手机插一句"}}) + "\n")
+    assert [r["text"] for r in ad.read_session("cli-1")["waiting"]] == ["电脑上 打的"]
+
+
+def test_codex_queue_is_shown_and_can_be_taken_back(tmp_path, monkeypatch):
+    con = sqlite3.connect(tmp_path / "queue_1.sqlite")
+    con.execute("CREATE TABLE queued_items (id TEXT, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER)")
+    body = {"UserInput": {"content": [{"type": "text", "text": "排在 Codex 里"}, {"type": "localImage", "path": "/x.png"}]}}
+    con.execute("INSERT INTO queued_items VALUES ('q1', 't1', ?, 0, 5)", (json.dumps(body),))
+    con.execute("INSERT INTO queued_items VALUES ('q2', 't2', 'broken', 0, 6)")
+    con.commit()
+    con.close()
+    assert codex_queue.pending(tmp_path, "t1") == [{"id": "q1", "text": "排在 Codex 里", "images": 1, "at_ms": 5}]
+    assert codex_queue.pending(tmp_path, "t2")[0]["text"] == "" and codex_queue.pending(tmp_path / "none", "t1") == []
+    ad = CodexAdapter.__new__(CodexAdapter)
+    ad.codex_home = tmp_path
+    monkeypatch.setattr(codex_queue, "delete", lambda home, tid, qid: (tid, qid) == ("t1", "q1"))
+    assert ad.waiting_action("t1", "app:q1", "cancel") == {"ok": True, "cancelled_text": "排在 Codex 里"}
+    assert ad.waiting_action("t1", "app:gone", "cancel")["code"] == "queue_item_not_found"
+
+
+def test_queue_action_reaches_the_app(hub):
+    fake = Fake()
+    fake.waiting_action = lambda sid, wid, action: {"ok": True, "cancelled_text": f"{sid} {wid}"}
+    svc = hub(fake)
+    res = svc.queue_action({"tool": "codex", "session_id": "s1", "queue_id": "app:1-2", "action": "cancel"})
+    assert res == {"ok": True, "cancelled_text": "s1 app:1-2", "action": "cancel"}
+
+
 # ---- right conversation
 
 
 def test_message_that_ended_up_elsewhere_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(ax_bridge, "claude_send", lambda **kw: {"ok": True})
-    log = tmp_path / "main.log"
-    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[tmp_path / "none.log", log])
-    ad._load_registry = lambda: {
-        "cli-1": {"app_session": "local_one", "title": "甲"}, "cli-2": {"app_session": "local_two", "title": "乙"},
-    }
 
-    def says(where, chars, ago=0):
-        at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago))
-        return f"{at} [info] LocalSessions.sendMessage: sessionId={where}, messageLength={chars}, imageCount=0, priority=next\n"
+    def send(n, lines):
+        log = tmp_path / f"{n}.log"
+        log.write_text(lines, encoding="utf-8")
+        ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[tmp_path / "none.log", log])
+        ad._load_registry = lambda: {
+            "cli-1": {"app_session": "local_one", "title": "甲"}, "cli-2": {"app_session": "local_two", "title": "乙"},
+        }
+        return ad.send_message("cli-1", "你好")
 
-    log.write_text(says("local_two", 2), encoding="utf-8")
-    res = ad.send_message("cli-1", "你好")
+    res = send(0, _handed("local_two", "你好", "next"))
     assert res["code"] == "wrong_conversation" and "乙" in res["error"]
     # Somebody else's message, an old one, or no record at all says nothing about ours.
-    for text in (says("local_two", 99), says("local_two", 2, ago=60), "", says("local_two", 2) + says("local_one", 2)):
-        log.write_text(text, encoding="utf-8")
-        assert ad.send_message("cli-1", "你好")["ok"]
+    others = _handed("local_two", "别的一条消息", "next"), _handed("local_two", "你好", "next", ago=60), "", _handed("local_two", "你好", "next") + _handed("local_one", "你好", "next")
+    for n, lines in enumerate(others, 1):
+        assert send(n, lines)["ok"]
 
 
 def test_claude_addresses_the_conversation_by_id(tmp_path, monkeypatch):

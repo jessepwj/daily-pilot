@@ -202,6 +202,26 @@ def is_pending(codex_home: Path, queue_id: str) -> bool:
         return con.execute("SELECT 1 FROM queued_items WHERE id=?", (queue_id,)).fetchone() is not None
 
 
+def pending(codex_home: Path, thread_id: str) -> list[dict[str, Any]]:
+    """What waits in this thread's queue, sent from the phone or typed in the app."""
+    db = _queue_db(codex_home)
+    if not db:
+        return []
+    out = []
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.5)) as con:
+        rows = con.execute(
+            "SELECT id, payload_json, created_at_ms FROM queued_items WHERE thread_id=? ORDER BY queue_order, created_at_ms LIMIT 20", (thread_id,)
+        ).fetchall()
+    for qid, payload, at in rows:
+        try:
+            parts = ((json.loads(payload) or {}).get("UserInput") or {}).get("content") or []
+        except (json.JSONDecodeError, AttributeError):
+            parts = []
+        text = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text").strip()
+        out.append({"id": str(qid), "text": text, "images": sum(1 for p in parts if "mage" in str((p or {}).get("type"))), "at_ms": int(at or 0)})
+    return out
+
+
 def wait_taken(codex_home: Path, queue_id: str, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while True:

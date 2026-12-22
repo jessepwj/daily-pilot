@@ -182,8 +182,23 @@ func activateAndWait(_ app: NSRunningApplication) {
     }
 }
 
+// Seconds since a person last touched mouse or keyboard. The hardware counter also jumps when we type into an app
+// ourselves, which made every message look like somebody at the computer; the session counter does not. Clicks and pastes
+// we make on screen do reach it, so the time of the last one is kept in a file.
+let ownInputMark = NSTemporaryDirectory() + "daily-pilot-own-input"
+
+func userIdleSeconds() -> Double {
+    let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    if let at = (try? FileManager.default.attributesOfItem(atPath: ownInputMark))?[.modificationDate] as? Date,
+       idle > Date().timeIntervalSince(at) - 0.3 {
+        return max(idle, 3600)
+    }
+    return idle
+}
+
 func restoreScreen() {
     guard screen.used else { return }
+    defer { FileManager.default.createFile(atPath: ownInputMark, contents: nil) }
     if let w = screen.reminimize {
         AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         screen.reminimize = nil
@@ -1043,8 +1058,7 @@ func sameTitle(_ a: String, _ b: String) -> Bool {
 
 // Switching the page under somebody who is working in that very app is worse than sending a little later.
 func refuseIfInUse(_ app: NSRunningApplication, label: String) {
-    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
-    if idle < 3.0 && frontApp()?.processIdentifier == app.processIdentifier && !allowForeground {
+    if userIdleSeconds() < 3.0 && frontApp()?.processIdentifier == app.processIdentifier && !allowForeground {
         finish(["ok": false, "code": "user_active", "error": "正在电脑上使用 \(label)"], 6)
     }
 }
@@ -1226,6 +1240,94 @@ func runClaudeSend() {
     finishDelivery(d, label: "Claude", transport: "claude_desktop_ax", extra: ["switchedSession": returnTo != nil])
 }
 
+// Messages queued for the end of the turn, in a list above Claude's text box: one shows with its buttons beside it,
+// several fold into a button that opens the list, each with a menu of its own.
+struct QueuedRow {
+    var text: String
+    var buttons: [AXUIElement]
+    var menu: AXUIElement?
+}
+
+func nameOf(_ el: AXUIElement) -> String {
+    let t = copyString(el, kAXTitleAttribute) ?? ""
+    return (t.isEmpty ? (copyString(el, kAXDescriptionAttribute) ?? "") : t).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func copyChildren(_ el: AXUIElement) -> [AXUIElement] {
+    return (copyAttr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+}
+
+func findNamed(_ win: AXUIElement, role: String, _ match: (String) -> Bool) -> AXUIElement? {
+    var hit: AXUIElement? = nil
+    walkBFS(win, maxNodes: 6000, maxDepth: 55) { el, _ in
+        guard (copyString(el, kAXRoleAttribute) ?? "") == role else { return true }
+        if match(nameOf(el)) || (role == "AXStaticText" && match(copyString(el, kAXValueAttribute) ?? "")) { hit = el }
+        return hit == nil
+    }
+    return hit
+}
+
+func claudeQueuedRows(_ win: AXUIElement) -> [QueuedRow] {
+    func row(_ parts: [AXUIElement]) -> QueuedRow? {
+        let words = parts.filter { copyString($0, kAXRoleAttribute) == "AXStaticText" }.compactMap { copyString($0, kAXValueAttribute) }
+        guard let text = words.first, !text.isEmpty else { return nil }
+        return QueuedRow(text: text, buttons: parts.filter { copyString($0, kAXRoleAttribute) == "AXButton" },
+                         menu: parts.first { copyString($0, kAXRoleAttribute) == "AXPopUpButton" })
+    }
+    func all(_ el: AXUIElement) -> [AXUIElement] {
+        var out: [AXUIElement] = []
+        walkBFS(el, maxNodes: 60, maxDepth: 6) { e, _ in out.append(e); return true }
+        return out
+    }
+    if let list = findNamed(win, role: "AXList", { $0 == "Queued messages" }) {
+        return copyChildren(list).compactMap { row(all($0)) }
+    }
+    if let head = findNamed(win, role: "AXStaticText", { $0 == "1 message queued" }), let parent = copyAttr(head, kAXParentAttribute) {
+        let kids = copyChildren(parent as! AXUIElement)
+        if let i = kids.firstIndex(where: { CFEqual($0, head) }) { return row(Array(kids[(i + 1)...].prefix(8))).map { [$0] } ?? [] }
+    }
+    return []
+}
+
+func runClaudeWaiting() {
+    let id = argText("--session")
+    if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    let (app, _, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
+    requireLiveWindow(app, win, label: "Claude")
+    showSession(app, win, label: "Claude", id: id, title: argText("--title"))
+    var opened = false
+    if let fold = findNamed(win, role: "AXButton", { $0.range(of: #"^\d+ messages queued"#, options: .regularExpression) != nil }) {
+        opened = press(fold)
+        for _ in 0..<10 where findNamed(win, role: "AXList", { $0 == "Queued messages" }) == nil { usleep(80_000) }
+    }
+    func done(_ out: [String: Any], _ code: Int32 = 0) -> Never {
+        if opened, let fold = findNamed(win, role: "AXButton", { $0 == "Collapse queued messages" }) { _ = press(fold) }
+        finish(out, code)
+    }
+    var rows = claudeQueuedRows(win)
+    let doing = argText("--do")
+    if !doing.isEmpty {
+        let label = doing == "send" ? "Send now" : "Remove from queue"
+        let want = squash(readTextArg(allowEmpty: false))
+        guard let row = rows.first(where: { squash($0.text) == want }) else {
+            done(["ok": false, "code": "queue_item_not_found", "error": "电脑上已经没有这条排队了"], 4)
+        }
+        var button = row.buttons.first { nameOf($0) == label }
+        if button == nil, let menu = row.menu, press(menu) {
+            for _ in 0..<10 where button == nil {
+                usleep(80_000)
+                button = findNamed(win, role: "AXMenuItem", { $0 == label })
+            }
+        }
+        guard let b = button, shownSessionId(win) == id, press(b) else {
+            done(["ok": false, "code": "action_not_found", "error": "电脑上没找到「\(label)」按钮"], 4)
+        }
+        usleep(200_000)
+        rows.removeAll { squash($0.text) == want }
+    }
+    done(["ok": true, "waiting": rows.map { $0.text }])
+}
+
 func runNew(bundleId: String, label: String, tool: String, transport: String, buttons: [String], requirePress: Bool) {
     let images = imageArgs()
     let text = readTextArg(allowEmpty: !images.isEmpty)
@@ -1357,8 +1459,7 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
 }
 
 func runPresence() {
-    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
-    jsonPrint(["ok": true, "idleSeconds": idle, "locked": screenLocked(), "frontmost": frontmostInfo()])
+    jsonPrint(["ok": true, "idleSeconds": userIdleSeconds(), "locked": screenLocked(), "frontmost": frontmostInfo()])
 }
 
 // For things only the app itself can do on screen (opening a Codex conversation by link): note how it was, put it back.
@@ -2623,6 +2724,7 @@ case "screen-restore": runScreenRestore()
 case "claude-status": runClaudeStatus()
 case "claude-send": runClaudeSend()
 case "claude-new": runNew(bundleId: claudeBundleId, label: "Claude", tool: "claude", transport: "claude_desktop_ax", buttons: ["New", "New session", "新建"], requirePress: true)
+case "claude-waiting": runClaudeWaiting()
 case "claude-stop": runStop(bundleId: claudeBundleId, label: "Claude", transport: "claude_desktop_ax", manualAX: true, find: findStopButton)
 case "codex-status": runCodexStatus()
 case "codex-send": runCodexSend()

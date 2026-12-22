@@ -654,8 +654,13 @@ class CodexAdapter:
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
         )
 
+        try:
+            waiting = codex_queue.pending(self.codex_home, session_id)
+        except (sqlite3.Error, OSError):
+            waiting = []
         return {
             "ok": True,
+            "waiting": [{**w, "id": f"app:{w['id']}", "chars": len(w["text"]), "next": False, "acts": ["cancel"]} for w in waiting],
             "session": make_session(
                 tool=self.tool,
                 session_id=session_id,
@@ -745,6 +750,20 @@ class CodexAdapter:
         if res.get("ok"):
             return {**done, "transport": res.get("transport", "codex_desktop_ax"), "frontmost_unchanged": False}
         return {**res, "ok": False, "code": res.get("code") or "open_failed", "error": res.get("error") or "Codex 没能打开这个会话"}
+
+    def waiting_action(self, session_id: str, waiting_id: str, action: str) -> dict[str, Any]:
+        """Take a message out of Codex's own queue."""
+        qid = waiting_id.partition(":")[2]
+        text = next((w["text"] for w in codex_queue.pending(self.codex_home, session_id) if w["id"] == qid), None)
+        if text is None:
+            return {"ok": False, "code": "queue_item_not_found", "error": "这条已经不在 Codex 的排队里了"}
+        if action != "cancel":
+            return {"ok": False, "code": "unsupported", "error": "Codex 排着的消息要等这轮结束"}
+        try:
+            gone = codex_queue.delete(self.codex_home, session_id, qid)
+        except codex_queue.CodexQueueError as exc:
+            return {"ok": False, "code": "send_failed", "error": f"没撤成：{exc}"}
+        return {"ok": True, "cancelled_text": text} if gone else {"ok": False, "code": "queue_item_not_found", "error": "这条刚被 Codex 取走了"}
 
     @staticmethod
     def _show(session_id: str) -> None:

@@ -432,6 +432,7 @@ class HubService:
         self._done_lock = threading.Lock()
         self._done: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self._stop_evt = threading.Event()
+        self._queue_kick = threading.Event()
         self._worker: threading.Thread | None = None
         self._warmer: threading.Thread | None = None
         self._peek_probe_cache: tuple[float, bool] = (0.0, False)
@@ -478,6 +479,7 @@ class HubService:
 
     def stop_worker(self) -> None:
         self._stop_evt.set()
+        self._queue_kick.set()
 
     def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
         with self._cache_lock:
@@ -652,13 +654,18 @@ class HubService:
         while True:
             with self._queue_lock:
                 pending = bool(self._queue)
-            if self._stop_evt.wait(0.8 if pending else 2.2):
+            self._queue_kick.wait(0.8 if pending else 2.2)
+            self._queue_kick.clear()
+            if self._stop_evt.is_set():
                 break
             with self._queue_lock:
                 due = self._next_due()
             # Probe busy status WITHOUT holding _queue_lock so edit/cancel/send_now stay instant
             for item in due:
-                busy_fn = getattr(self.adapters.get(item["tool"]), "is_busy", None)
+                adapter = self.adapters.get(item["tool"])
+                busy_fn = getattr(adapter, "is_busy", None)
+                if getattr(adapter, "joins_running_turn", False) and not item.get("after_turn"):
+                    busy_fn = None  # the same as pressing Enter at the computer: it is read at the next step
                 try:
                     if busy_fn and busy_fn(item["session_id"]):
                         continue
@@ -909,6 +916,8 @@ class HubService:
             qitems = self.list_queued(tool, session_id)
             res["queued_items"] = qitems
             res["queued_count"] = len(qitems)
+            # Phones before App 1.21.8 only know the plain texts.
+            res.setdefault("desktop_queued", [w["text"] or f"电脑上排着的一条（{w['chars']} 字）" for w in res.get("waiting") or []])
             res["can_stop"] = callable(getattr(adapter, "stop_session", None))
         return res
 
@@ -1181,6 +1190,7 @@ class HubService:
         attachments: list[str],
         client_id: str = "",
         hold: str = "",
+        after_turn: bool = False,
     ) -> dict[str, Any]:
         qid = secrets.token_hex(4)
         item = {
@@ -1196,11 +1206,14 @@ class HubService:
             "client_id": client_id or secrets.token_hex(12),
             "state": "waiting",
         }
+        if after_turn:
+            item["after_turn"] = True
         if hold:
             self._hold(item, hold, focus.HOLD_REASONS[hold], retry_in=5.0)
         with self._queue_lock:
             self._queue.append(item)
             self._save_queue()
+        self._queue_kick.set()
         qitems = self.list_queued(tool, session_id)
         return {
             "ok": True,
@@ -1262,7 +1275,7 @@ class HubService:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
 
         def enqueue(hold: str = "") -> dict[str, Any]:
-            return self._enqueue_item(tool, session_id, title, text, force_clear, attachments, client_id, hold)
+            return self._enqueue_item(tool, session_id, title, text, force_clear, attachments, client_id, hold, bool(body.get("after_turn")))
 
         if mode == "queue":
             return enqueue()
@@ -1328,6 +1341,11 @@ class HubService:
             return {"ok": False, "code": "bad_action", "error": f"不支持的队列操作：{action}"}
         if not queue_id:
             return {"ok": False, "code": "missing_queue_id", "error": "缺少 queue_id"}
+        if queue_id.startswith("app:"):  # not ours: it waits in the desktop app itself
+            fn = getattr(self.adapters.get(tool), "waiting_action", None)
+            if not callable(fn):
+                return {"ok": False, "code": "unsupported", "error": "这个软件里排着的消息只能在电脑上处理"}
+            return {**fn(session_id, queue_id, action), "action": action}
 
         with self._queue_lock:
             item = next(
