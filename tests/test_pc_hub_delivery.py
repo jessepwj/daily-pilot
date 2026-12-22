@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -153,23 +154,24 @@ def test_queue_survives_a_restart(hub):
     second = hub(fake)
     second.start_worker()
     assert until(lambda: fake.sent == ["重启前"] and not second.queued_count("codex", "s1"))
-    assert json.loads(second._queue_path.read_text()) == []
-    assert second._queue_path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(second._queue_path.read_text(encoding="utf-8")) == []
+    if os.name == "posix":
+        assert second._queue_path.stat().st_mode & 0o777 == 0o600
 
 
 def test_restart_in_the_middle_of_a_send_does_not_send_again(hub, tmp_path):
     svc = hub(Fake(busy=True))
     svc.send_message(msg("半路", mode="queue"))
-    rows = json.loads((tmp_path / "q.json").read_text())
+    rows = json.loads((tmp_path / "q.json").read_text(encoding="utf-8"))
     rows[0].update(state="sending", tried_ms=1)
-    (tmp_path / "q.json").write_text(json.dumps(rows))
+    (tmp_path / "q.json").write_text(json.dumps(rows), encoding="utf-8")
 
     unsure = Fake()
     svc2 = hub(unsure)
     svc2._load_queue()
     assert "中断" in svc2.list_queued("codex", "s1")[0]["held"] and not svc2._next_due()
 
-    (tmp_path / "q.json").write_text(json.dumps(rows))
+    (tmp_path / "q.json").write_text(json.dumps(rows), encoding="utf-8")
     arrived = Fake()
     arrived.was_delivered = lambda *a: True
     svc3 = hub(arrived)
@@ -180,9 +182,9 @@ def test_restart_in_the_middle_of_a_send_does_not_send_again(hub, tmp_path):
 def test_very_old_message_waits_for_a_word(hub, tmp_path):
     svc = hub(Fake(busy=True))
     svc.send_message(msg("昨天的", mode="queue"))
-    rows = json.loads((tmp_path / "q.json").read_text())
+    rows = json.loads((tmp_path / "q.json").read_text(encoding="utf-8"))
     rows[0]["queued_at"] -= 13 * 3600 * 1000
-    (tmp_path / "q.json").write_text(json.dumps(rows))
+    (tmp_path / "q.json").write_text(json.dumps(rows), encoding="utf-8")
     fake = Fake()
     svc2 = hub(fake)
     svc2._load_queue()
