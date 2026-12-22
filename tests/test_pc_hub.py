@@ -1821,3 +1821,98 @@ def test_antigravity_send_uses_desktop_ax_not_agentapi(monkeypatch):
         "steer": True,
     }
 
+
+def test_claude_running_status_survives_api_request_and_sidebar_running(tmp_path: Path, monkeypatch):
+    import os
+    from daily_pilot.hub import ax_bridge
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    sid = "sess-running-1"
+    jf = proj / f"{sid}.jsonl"
+    rows = [
+        {"type": "custom-title", "customTitle": "远程控制时的鼠标键盘输入错乱"},
+        {"type": "user", "timestamp": "2026-12-22T10:54:20Z", "message": {"role": "user", "content": "帮我排查"}},
+        {"type": "assistant", "timestamp": "2026-12-22T10:54:24Z", "message": {"model": "claude-sonnet-5-6", "stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "分析中"}]}},
+        {"type": "assistant", "timestamp": "2026-12-22T10:54:25Z", "message": {"model": "claude-sonnet-5-6", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}},
+        {"type": "user", "timestamp": "2026-12-22T10:54:26Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+        {"type": "api-request", "timestamp": "2026-12-22T10:54:27Z"},
+    ]
+    jf.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    # Simulate 30s thinking pause after tool_result + api-request
+    old_ts = time.time() - 30.0
+    os.utime(jf, (old_ts, old_ts))
+    monkeypatch.setattr(ax_bridge, "claude_status", lambda ttl=2.0: {"ok": True, "generating": False, "sidebar": []})
+
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    listed = ad.list_sessions(5)
+    assert listed and listed[0]["status"] == STATUS_RUNNING
+    det = ad.read_session(sid, limit=10)
+    assert det["ok"] is True and det["status"] == STATUS_RUNNING
+    assert det["messages"][-1]["status"] == STATUS_RUNNING
+
+    # Now append end_turn + stop_hook_summary -> transitions to idle
+    rows.extend([
+        {"type": "assistant", "timestamp": "2026-12-22T10:54:57Z", "message": {"model": "claude-sonnet-5-6", "stop_reason": "end_turn", "content": [{"type": "text", "text": "排查完毕"}]}},
+        {"type": "system", "subtype": "stop_hook_summary", "timestamp": "2026-12-22T10:54:58Z"},
+    ])
+    jf.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    os.utime(jf, (old_ts, old_ts))
+    det_done = ad.read_session(sid, limit=10)
+    assert det_done["status"] == STATUS_IDLE
+
+    # Sidebar running=True overrides idle JSONL
+    monkeypatch.setattr(
+        ax_bridge,
+        "claude_status",
+        lambda ttl=2.0: {"ok": True, "generating": False, "sidebar": [{"title": "远程控制时的鼠标键盘输入错乱", "running": True, "error": False, "unread": False}]},
+    )
+    det_sb = ad.read_session(sid, limit=10)
+    assert det_sb["status"] == STATUS_RUNNING
+
+
+def test_models_list_live_clean_and_codex_filters_hidden(tmp_path: Path, monkeypatch):
+    from daily_pilot.hub import ax_bridge
+    from daily_pilot.hub.adapters.codex import CodexAdapter
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    # Claude: live models present -> must NOT mix stale history models and must dedup current_model
+    proj = tmp_path / "cproj"
+    proj.mkdir()
+    (proj / "old.jsonl").write_text(
+        json.dumps({"type": "assistant", "message": {"model": "claude-opus-4-1", "content": [{"type": "text", "text": "hi"}]}}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        ax_bridge,
+        "model_list",
+        lambda tool, live=False: {"ok": True, "currentModel": "Sonnet 5.6 High", "models": ["Sonnet 5.6", "Opus 5.6", "Fable 5.2", "Haiku 5.5"]},
+    )
+    cl = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[])
+    cm = cl.list_models(live=False)
+    assert cm["current_model"] == "Sonnet 5.6 High"
+    assert cm["models"] == ["Sonnet 5.6", "Opus 5.6", "Fable 5.2", "Haiku 5.5"]
+
+    # Codex: models_cache.json filters visibility == "hide"
+    chome = tmp_path / "codex_home"
+    chome.mkdir()
+    (chome / "models_cache.json").write_text(
+        json.dumps({
+            "models": [
+                {"display_name": "GPT-6.3-Astra", "visibility": "list"},
+                {"display_name": "GPT-Reserve", "visibility": "hide"},
+                {"display_name": "GPT-6.1 Terra", "visibility": "list"},
+                {"display_name": "Codex Auto Review", "visibility": "hide"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ax_bridge, "model_list", lambda tool, live=False: {"ok": True, "currentModel": "GPT-6.3 Astra Ultra", "models": []})
+    cd = CodexAdapter(codex_home=chome)
+    xm = cd.list_models(live=False)
+    assert "GPT-6.1 Terra" in xm["models"]
+    assert "GPT-Reserve" not in xm["models"]
+    assert "Codex Auto Review" not in xm["models"]
+
+

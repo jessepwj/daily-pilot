@@ -816,15 +816,19 @@ func claudeSidebarItems(_ win: AXUIElement) -> [[String: Any]] {
                 seen.insert(label)
                 let isError = label.contains("Something went wrong")
                 let isUnread = label.contains("Unread response")
+                let isRunning = label.hasSuffix(" Running") || label.contains(" Running ") || label.contains("运行中")
                 let clean = label
                     .replacingOccurrences(of: "Something went wrong", with: "")
                     .replacingOccurrences(of: "Unread response", with: "")
+                    .replacingOccurrences(of: " Running", with: "")
+                    .replacingOccurrences(of: "运行中", with: "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 items.append([
                     "raw": label,
                     "title": clean,
                     "error": isError,
                     "unread": isUnread,
+                    "running": isRunning,
                 ])
             }
         }
@@ -1990,26 +1994,123 @@ func currentAppModelLabel(tool: String, win: AXUIElement) -> String {
     return findModelPopUp(tool: tool, win: win)?.label ?? ""
 }
 
-func collectMenuItemsFrom(_ roots: [AXUIElement]) -> [(el: AXUIElement, label: String)] {
+func cleanMenuModelLabel(_ tool: String, _ raw: String) -> String? {
+    let t = tool.lowercased()
+    var s = raw.replacingOccurrences(of: "\u{00a0}", with: " ")
+        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty || s.count > 120 { return nil }
+    let low = s.lowercased()
+    let commonSkip = ["反馈", "更多", "添加", "权限", "cancel", "取消", "manage", "管理", "settings", "设置", "learn more", "了解更多", "升级", "upgrade", "查看使用额度", "usage", "quota"]
+    if commonSkip.contains(where: { low == $0 || low.hasPrefix($0 + " ") }) { return nil }
+
+    if t == "claude" {
+        let claudeSkip = ["effort", "思考强度", "extended thinking", "more models", "更多模型", "fast mode", "快速模式", "claude", "code", "chat", "cowork", "new"]
+        if claudeSkip.contains(where: { low == $0 || low.hasPrefix($0 + " ") || low.contains("effort ") }) { return nil }
+        for sep in [" Default", " Most ", " For ", " Fastest", " Best ", " Uses ", " 适用于", " 默认", " 最适合"] {
+            if let r = s.range(of: sep) {
+                s = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    } else if t == "antigravity" {
+        for sep in [" 适用于", " The precursor", " For ", " Best "] {
+            if let r = s.range(of: sep) {
+                s = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        for suf in [" 新", " New"] {
+            if s.hasSuffix(suf) {
+                s = String(s.dropLast(suf.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    } else if t == "codex" {
+        let codexSkip = ["思考强度", "推理强度", "reasoning", "effort", "权限", "permission", "mode"]
+        if codexSkip.contains(where: { low == $0 || low.hasPrefix($0 + " ") }) { return nil }
+        for sep in [" 适用于", " 最适合", " For ", " Best "] {
+            if let r = s.range(of: sep) {
+                s = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+    return s.isEmpty ? nil : s
+}
+
+func collectMenuItemsInSubtree(_ root: AXUIElement, tool: String, allowButtons: Bool, maxNodes: Int, maxDepth: Int) -> [(el: AXUIElement, label: String)] {
     var out: [(AXUIElement, String)] = []
     var seen: Set<String> = []
-    let skipWords = ["反馈", "更多", "添加", "权限", "cancel", "取消", "manage", "管理", "settings", "设置", "learn more", "了解更多", "升级", "upgrade"]
-    for root in roots {
-        walkBFS(root, maxNodes: 900, maxDepth: 16) { el, _ in
-            let role = copyString(el, kAXRoleAttribute) ?? ""
-            if role == "AXMenuItem" || role == "AXRadioButton" {
-                let raw = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXDescriptionAttribute) ?? copyString(el, kAXValueAttribute) ?? "")
-                    .replacingOccurrences(of: "\u{00a0}", with: " ")
-                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let low = raw.lowercased()
-                if !raw.isEmpty && raw.count <= 80 && !seen.contains(raw) && !skipWords.contains(where: { low == $0 || low.hasPrefix($0 + " ") }) {
-                    seen.insert(raw)
-                    out.append((el, raw))
+    walkBFS(root, maxNodes: maxNodes, maxDepth: maxDepth) { el, _ in
+        let role = copyString(el, kAXRoleAttribute) ?? ""
+        let matchRole = (role == "AXMenuItem" || role == "AXRadioButton" || role == "AXMenuItemCheckbox")
+            || (allowButtons && role == "AXButton")
+        if matchRole {
+            let raw = (copyString(el, kAXTitleAttribute) ?? copyString(el, kAXDescriptionAttribute) ?? copyString(el, kAXValueAttribute) ?? "")
+                .replacingOccurrences(of: "\u{00a0}", with: " ")
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let cleaned = cleanMenuModelLabel(tool, raw) {
+                let key = normalizeModelKey(cleaned)
+                if !key.isEmpty && !seen.contains(key) {
+                    seen.insert(key)
+                    out.append((el, cleaned))
                 }
+            }
+        }
+        return true
+    }
+    return out
+}
+
+func collectMenuItemsFrom(_ roots: [AXUIElement], tool: String = "") -> [(el: AXUIElement, label: String)] {
+    // 1. Portal-first fast path: prioritize AXMenuItem / AXRadioButton / AXMenuItemCheckbox in AXWebArea tail children & AXMenu/AXPopover/AXSheet containers.
+    var menuRoots: [AXUIElement] = []
+    var webTailRoots: [AXUIElement] = []
+    for root in roots {
+        let rRole = copyString(root, kAXRoleAttribute) ?? ""
+        if rRole == "AXMenu" || rRole == "AXPopover" || rRole == "AXSheet" {
+            menuRoots.append(root)
+        }
+        walkBFS(root, maxNodes: 800, maxDepth: 20) { el, _ in
+            let role = copyString(el, kAXRoleAttribute) ?? ""
+            if role == "AXMenu" || role == "AXPopover" || role == "AXSheet" {
+                menuRoots.append(el)
+                return false
+            }
+            if role == "AXWebArea" {
+                if let kids = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement], !kids.isEmpty {
+                    let start = max(0, kids.count - 20)
+                    for idx in stride(from: kids.count - 1, through: start, by: -1) {
+                        webTailRoots.append(kids[idx])
+                    }
+                }
+                return false
             }
             return true
         }
+    }
+    func dedupAppend(_ into: inout [(el: AXUIElement, label: String)], _ seen: inout Set<String>, _ hits: [(el: AXUIElement, label: String)]) {
+        for h in hits {
+            let key = normalizeModelKey(h.label)
+            if !key.isEmpty && !seen.contains(key) {
+                seen.insert(key)
+                into.append(h)
+            }
+        }
+    }
+    var out: [(el: AXUIElement, label: String)] = []
+    var seen: Set<String> = []
+    for pr in menuRoots + webTailRoots {
+        dedupAppend(&out, &seen, collectMenuItemsInSubtree(pr, tool: tool, allowButtons: false, maxNodes: 600, maxDepth: 16))
+        if !out.isEmpty { return out }
+    }
+    // 2. Full-tree fallback for menu items inside deeply nested Electron portals.
+    for root in roots {
+        dedupAppend(&out, &seen, collectMenuItemsInSubtree(root, tool: tool, allowButtons: false, maxNodes: 10000, maxDepth: 60))
+        if !out.isEmpty { return out }
+    }
+    // 3. Last resort (e.g. custom Codex popover rendered with AXButton items inside AXMenu/AXPopover).
+    for pr in menuRoots {
+        dedupAppend(&out, &seen, collectMenuItemsInSubtree(pr, tool: tool, allowButtons: true, maxNodes: 400, maxDepth: 12))
+        if !out.isEmpty { return out }
     }
     return out
 }
@@ -2028,6 +2129,39 @@ func normalizeModelKey(_ s: String) -> String {
     return x
 }
 
+func hasExplicitEffort(_ s: String) -> Bool {
+    let low = s.lowercased()
+    let tokens = ["xhigh", "extra high", "extra", "极高", "超高", "ultra", "high", "高", "medium", "中", "low", "低"]
+    for tok in tokens {
+        if low.hasSuffix(" " + tok) || low.hasSuffix("-" + tok) || low.hasSuffix("_" + tok) {
+            return true
+        }
+    }
+    return false
+}
+
+func baseModelKey(_ tool: String, _ s: String) -> String {
+    var x = s.lowercased()
+        .replacingOccurrences(of: "\u{00a0}", with: " ")
+        .replacingOccurrences(of: "[1m]", with: "")
+        .replacingOccurrences(of: "extra high", with: "")
+        .replacingOccurrences(of: "极高", with: "")
+        .replacingOccurrences(of: "超高", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if tool.lowercased() == "claude" {
+        if x.hasPrefix("claude-") { x = String(x.dropFirst(7)) }
+        else if x.hasPrefix("claude ") { x = String(x.dropFirst(7)) }
+    }
+    x = x.replacingOccurrences(of: "[^a-z0-9]+", with: "", options: .regularExpression)
+    for suf in ["xhigh", "extra", "ultra", "high", "medium", "low", "default"] {
+        if x.hasSuffix(suf) && x.count > suf.count + 2 {
+            x = String(x.dropLast(suf.count))
+            break
+        }
+    }
+    return x
+}
+
 func dismissMenuWithEsc(_ pid: pid_t) {
     if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),
        let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) {
@@ -2042,7 +2176,7 @@ func openModelMenuRoots(app: NSRunningApplication, appEl: AXUIElement, win: AXUI
     if err != .success {
         _ = AXUIElementPerformAction(btn, kAXShowMenuAction as CFString)
     }
-    usleep(320_000)
+    usleep(350_000)
     var roots: [AXUIElement] = [btn]
     if let wins = copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] {
         for w in wins { roots.append(w) }
@@ -2051,6 +2185,44 @@ func openModelMenuRoots(app: NSRunningApplication, appEl: AXUIElement, win: AXUI
         roots.append(focused as! AXUIElement)
     }
     return roots
+}
+
+func findBestMenuMatch(_ items: [(el: AXUIElement, label: String)], tool: String, want: String) -> (el: AXUIElement, label: String)? {
+    let wantKey = normalizeModelKey(want)
+    let wantBase = baseModelKey(tool, want)
+    for it in items {
+        if normalizeModelKey(it.label) == wantKey { return it }
+    }
+    if !wantBase.isEmpty {
+        for it in items {
+            if baseModelKey(tool, it.label) == wantBase { return it }
+        }
+    }
+    for it in items {
+        let ik = normalizeModelKey(it.label)
+        if !ik.isEmpty && !wantKey.isEmpty && (ik.contains(wantKey) || wantKey.contains(ik)) {
+            return it
+        }
+    }
+    if !wantBase.isEmpty {
+        for it in items {
+            let ib = baseModelKey(tool, it.label)
+            if !ib.isEmpty && (ib.contains(wantBase) || wantBase.contains(ib)) {
+                return it
+            }
+        }
+    }
+    return nil
+}
+
+func modelMatchesCurrent(tool: String, current: String, want: String) -> Bool {
+    if current.isEmpty || want.isEmpty { return false }
+    let ck = normalizeModelKey(current)
+    let wk = normalizeModelKey(want)
+    if ck == wk { return true }
+    let cb = baseModelKey(tool, current)
+    let wb = baseModelKey(tool, want)
+    return !cb.isEmpty && cb == wb
 }
 
 func setAppModel(tool: String, app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, target: String) -> (ok: Bool, current: String, error: String) {
@@ -2069,37 +2241,44 @@ func setAppModel(tool: String, app: NSRunningApplication, appEl: AXUIElement, wi
     if !wantKey.isEmpty && curKey == wantKey {
         return (true, found.label, "")
     }
+    if !hasExplicitEffort(want) && modelMatchesCurrent(tool: tool, current: found.label, want: want) {
+        return (true, found.label, "")
+    }
     let prevApp = NSWorkspace.shared.frontmostApplication
     defer {
         if let pa = prevApp, pa.processIdentifier != app.processIdentifier {
             restorePrevApp(pa)
         }
     }
-    let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
-    let items = collectMenuItemsFrom(roots)
-    var match: (el: AXUIElement, label: String)? = nil
-    for it in items {
-        if normalizeModelKey(it.label) == wantKey { match = it; break }
-    }
-    if match == nil {
-        for it in items {
-            let ik = normalizeModelKey(it.label)
-            if !ik.isEmpty && !wantKey.isEmpty && (ik.contains(wantKey) || wantKey.contains(ik)) {
-                match = it; break
-            }
+    var activated = false
+    for attempt in 0..<2 {
+        if attempt == 1 {
+            app.activate(options: .activateIgnoringOtherApps)
+            activated = true
+            usleep(200_000)
         }
-    }
-    guard let hit = match else {
+        guard let btnNow = (attempt == 0 ? found : findModelPopUp(tool: tool, win: win)) else { continue }
+        let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: btnNow.el)
+        let items = collectMenuItemsFrom(roots, tool: tool)
+        guard let hit = findBestMenuMatch(items, tool: tool, want: want) else {
+            dismissMenuWithEsc(app.processIdentifier)
+            if attempt == 0 && items.isEmpty { continue }
+            return (false, found.label, "未在 \(tool) 模型菜单中找到「\(want)」")
+        }
+        let perr = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+        usleep(320_000)
+        let after = currentAppModelLabel(tool: tool, win: win)
+        if modelMatchesCurrent(tool: tool, current: after, want: want) || modelMatchesCurrent(tool: tool, current: after, want: hit.label) {
+            return (true, after, "")
+        }
         dismissMenuWithEsc(app.processIdentifier)
-        return (false, found.label, "未在 \(tool) 模型菜单中找到「\(want)」")
+        if attempt == 1 {
+            return (false, after.isEmpty ? found.label : after, "切换 \(tool) 模型未生效（当前仍为「\(after.isEmpty ? found.label : after)」，目标「\(want)」，AXError \(perr.rawValue)）")
+        }
+        if activated { break }
     }
-    let perr = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
-    usleep(280_000)
-    let after = currentAppModelLabel(tool: tool, win: win)
-    if perr == .success || normalizeModelKey(after) == wantKey {
-        return (true, after.isEmpty ? hit.label : after, "")
-    }
-    return (false, after, "切换 \(tool) 模型失败 (AXError \(perr.rawValue))")
+    let finalLabel = currentAppModelLabel(tool: tool, win: win)
+    return (false, finalLabel.isEmpty ? found.label : finalLabel, "切换 \(tool) 模型失败")
 }
 
 func runModelList() {
@@ -2123,8 +2302,17 @@ func runModelList() {
             models = cycleGeminiModels(appEl: appEl, win: win)
         } else if let found = findModelPopUp(tool: tool, win: win) {
             let prevApp = NSWorkspace.shared.frontmostApplication
-            let roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
-            let items = collectMenuItemsFrom(roots)
+            var roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: found.el)
+            var items = collectMenuItemsFrom(roots, tool: tool)
+            if items.isEmpty && tool == "codex" {
+                dismissMenuWithEsc(app.processIdentifier)
+                app.activate(options: .activateIgnoringOtherApps)
+                usleep(200_000)
+                if let f2 = findModelPopUp(tool: tool, win: win) {
+                    roots = openModelMenuRoots(app: app, appEl: appEl, win: win, btn: f2.el)
+                    items = collectMenuItemsFrom(roots, tool: tool)
+                }
+            }
             models = items.map { $0.label }
             dismissMenuWithEsc(app.processIdentifier)
             if let pa = prevApp, pa.processIdentifier != app.processIdentifier {

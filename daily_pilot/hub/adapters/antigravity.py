@@ -1107,15 +1107,34 @@ class AntigravityAdapter:
         ax_models: list[str] = []
         if platform.system() == "Darwin":
             ml = ax_bridge.model_list(self.tool, live=live)
+            if not live and (not ml.get("ok") or not (ml.get("models") or [])):
+                ml_live = ax_bridge.model_list(self.tool, live=True)
+                if ml_live.get("ok"):
+                    ml = ml_live
             if ml.get("ok"):
                 cur = str(ml.get("currentModel") or "").strip()
                 ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
-        seen: set[str] = set()
+        seen_keys: set[str] = set()
         merged: list[str] = []
-        for m in ([cur] if cur else []) + ax_models:
-            if m and m not in seen:
-                seen.add(m)
-                merged.append(m)
+
+        def _ag_k(v: str) -> str:
+            x = (v or "").lower().replace("中", "medium").replace("高", "high").replace("低", "low")
+            return re.sub(r"[^a-z0-9]+", "", x)
+
+        if ax_models:
+            for m in ax_models:
+                nk = _ag_k(m)
+                if m and nk and nk not in seen_keys:
+                    seen_keys.add(nk)
+                    merged.append(m)
+            if cur:
+                ck = _ag_k(cur)
+                if ck and ck not in seen_keys:
+                    merged.insert(0, cur)
+            return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+        if cur:
+            seen_keys.add(_ag_k(cur))
+            merged.append(cur)
         try:
             for tr in sorted(self.brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))[-20:]:
                 try:
@@ -1124,8 +1143,9 @@ class AntigravityAdapter:
                             continue
                         obj = json.loads(line)
                         mv = str(obj.get("model") or "").strip()
-                        if mv and mv not in seen:
-                            seen.add(mv)
+                        nk = _ag_k(mv)
+                        if mv and nk and nk not in seen_keys:
+                            seen_keys.add(nk)
                             merged.append(mv)
                 except Exception:
                     continue

@@ -46,6 +46,37 @@ def _valid_model(raw: Any) -> str:
     return s
 
 
+def _base_model_key(raw: str) -> str:
+    s = (raw or "").lower().replace("\u00a0", " ").replace("[1m]", "")
+    s = s.replace("extra high", "").replace("极高", "").replace("超高", "").strip()
+    if s.startswith("claude-"):
+        s = s[7:]
+    elif s.startswith("claude "):
+        s = s[7:]
+    s = re.sub(r"[^a-z0-9]+", "", s)
+    for suf in ("xhigh", "extra", "ultra", "high", "medium", "low", "default"):
+        if s.endswith(suf) and len(s) > len(suf) + 2:
+            s = s[: -len(suf)]
+            break
+    return s
+
+
+def _find_sidebar_hit(sidebar: list[dict[str, Any]], title: str) -> dict[str, Any] | None:
+    sk = _norm_key(title)
+    if not sk:
+        return None
+    for item in sidebar or []:
+        k = _norm_key(str(item.get("title") or ""))
+        if k and k == sk:
+            return item
+    if len(sk) >= 4:
+        for item in sidebar or []:
+            k = _norm_key(str(item.get("title") or ""))
+            if k and (k.startswith(sk) or sk.startswith(k)):
+                return item
+    return None
+
+
 def _friendly_mode(raw: str) -> str:
     m = {
         "bypassPermissions": "Bypass",
@@ -277,8 +308,11 @@ class ClaudeAdapter:
                 res = dict(hit)
                 # Refresh age-based running status without re-reading the file
                 age_s = max(0.0, time.time() - st.st_mtime)
-                if res["status"] == STATUS_RUNNING and age_s >= 6 and not res.get("_pending_tool"):
-                    res["status"] = STATUS_IDLE
+                if res["status"] == STATUS_RUNNING and age_s >= 6:
+                    keep_tool = bool(res.get("_pending_tool")) and age_s < 300
+                    keep_turn = bool(res.get("_pending_turn")) and age_s < 180
+                    if not (keep_tool or keep_turn):
+                        res["status"] = STATUS_IDLE
                 return res
             mtime_ms = int(st.st_mtime * 1000)
             size = st.st_size
@@ -295,6 +329,7 @@ class ClaudeAdapter:
         last_err = ""
         pending_ask = False
         pending_tool = False
+        pending_turn = False
         last_ts = mtime_ms
         for line in lines:
             line = line.strip()
@@ -310,40 +345,57 @@ class ClaudeAdapter:
                 last_ts = ts
             if typ == "custom-title" and obj.get("customTitle"):
                 title = str(obj["customTitle"]).strip()
-            elif typ == "system" and obj.get("subtype") == "api_error":
-                last_err = "API Error"
+            elif typ == "system":
+                sub = str(obj.get("subtype") or "")
+                if sub == "api_error":
+                    last_err = "API Error"
+                    pending_turn = False
+                    pending_tool = False
+                elif sub in ("turn_duration", "stop_hook_summary"):
+                    pending_turn = False
+                    pending_tool = False
+            elif typ in ("api-request", "api-request-blob", "call-started"):
+                pending_turn = True
             elif typ == "assistant":
                 msg = obj.get("message") or {}
                 m_name = _valid_model(msg.get("model"))
                 if m_name:
                     model = m_name
                 txt, steps, _, is_ask = _extract_claude_blocks(msg.get("content"))
+                stop_reason = str(msg.get("stop_reason") or "")
                 if txt.strip():
                     if "API Error:" in txt:
                         last_err = txt.strip()[:100]
+                        pending_turn = False
                     else:
                         last_err = ""
                         last_preview = txt.strip()
+                        pending_turn = stop_reason not in ("end_turn", "stop_sequence")
+                elif not last_err:
+                    pending_turn = stop_reason not in ("end_turn", "stop_sequence")
                 pending_ask = is_ask
-                pending_tool = bool(steps) and msg.get("stop_reason") == "tool_use"
+                pending_tool = bool(steps) and stop_reason == "tool_use"
             elif typ == "user":
                 msg = obj.get("message") or {}
                 content = msg.get("content")
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
                     pending_tool = False
                     pending_ask = False
+                    pending_turn = True
                 else:
                     txt, _, _, _ = _extract_claude_blocks(content)
                     clean, _ = _format_user_content(txt)
                     if clean and not last_preview:
                         last_preview = clean
+                    if clean:
+                        pending_turn = True
 
         age_s = max(0.0, time.time() - st.st_mtime)
         if last_err:
             status = STATUS_ERROR
         elif pending_ask:
             status = STATUS_WAITING_USER
-        elif (pending_tool and age_s < 300) or age_s < 6:
+        elif (pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6:
             status = STATUS_RUNNING
 
         res_tail = {
@@ -353,6 +405,7 @@ class ClaudeAdapter:
             "updated_ms": last_ts,
             "model": model,
             "_pending_tool": pending_tool,
+            "_pending_turn": pending_turn,
         }
         with self._cache_lock:
             if len(self._tail_cache) >= 128:
@@ -403,16 +456,12 @@ class ClaudeAdapter:
             status = tail["status"]
             unread = False
 
-            sk = _norm_key(title)
-            sb_hit = sidebar_by_key.get(sk)
-            if not sb_hit and len(sk) >= 4:
-                for k, v in sidebar_by_key.items():
-                    if k.startswith(sk) or sk.startswith(k):
-                        sb_hit = v
-                        break
+            sb_hit = _find_sidebar_hit(sidebar, title)
             if sb_hit:
                 if sb_hit.get("error"):
                     status = STATUS_ERROR
+                elif sb_hit.get("running") and status != STATUS_WAITING_USER:
+                    status = STATUS_RUNNING
                 elif sb_hit.get("unread"):
                     unread = True
                     if status == STATUS_IDLE:
@@ -473,6 +522,17 @@ class ClaudeAdapter:
         status = STATUS_ERROR if last_err else (STATUS_WAITING_USER if pending_ask else tail_status)
         ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" else {}
         can_send = bool(ax_st.get("ok"))
+        if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok"):
+            sb_hit = _find_sidebar_hit(ax_st.get("sidebar") or [], title)
+            if sb_hit and sb_hit.get("running"):
+                status = STATUS_RUNNING
+            elif ax_st.get("generating"):
+                wt = _norm_key(str(ax_st.get("windowTitle") or ""))
+                tk = _norm_key(title)
+                if tk and wt and (tk in wt or wt in tk):
+                    status = STATUS_RUNNING
+        if status == STATUS_RUNNING and messages and messages[-1].get("role") == "assistant" and not str(messages[-1].get("markdown") or "").strip():
+            messages[-1] = {**messages[-1], "status": STATUS_RUNNING}
 
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
@@ -524,6 +584,7 @@ class ClaudeAdapter:
                     "last_err": "",
                     "pending_ask": False,
                     "pending_tool": False,
+                    "pending_turn": False,
                     "last_ts": 0,
                     "last_preview": "",
                 }
@@ -556,8 +617,31 @@ class ClaudeAdapter:
                 except OSError:
                     pass
 
+            last_err = state["last_err"]
+            pending_ask = state["pending_ask"]
+            pending_tool = state["pending_tool"]
+            pending_turn = bool(state.get("pending_turn"))
+            model = state["model"] or init_model
+            title = init_title or state["title"]
+            updated_ms = max(state["last_ts"], mtime_ms)
+
+            age_s = max(0.0, time.time() - st.st_mtime)
+            if last_err:
+                tail_status = STATUS_ERROR
+            elif pending_ask:
+                tail_status = STATUS_WAITING_USER
+            elif (pending_tool and age_s < 300) or (pending_turn and age_s < 180) or age_s < 6:
+                tail_status = STATUS_RUNNING
+            else:
+                tail_status = STATUS_IDLE
+
             view_messages = list(state["messages"])
             if state["pending_steps"] or state["pending_thinking"]:
+                syn_status = (
+                    STATUS_WAITING_USER
+                    if pending_ask
+                    else (STATUS_RUNNING if tail_status == STATUS_RUNNING else STATUS_DONE)
+                )
                 view_messages.append(
                     make_message(
                         seq=state["seq"] + 1,
@@ -566,26 +650,11 @@ class ClaudeAdapter:
                         ts_ms=view_messages[-1]["ts_ms"] if view_messages else state["last_ts"],
                         steps=list(state["pending_steps"]),
                         thinking="\n\n".join(state["pending_thinking"]),
-                        model=state["model"] or init_model,
-                        status=STATUS_WAITING_USER if state["pending_ask"] else STATUS_DONE,
+                        model=model,
+                        status=syn_status,
                     )
                 )
-            last_err = state["last_err"]
-            pending_ask = state["pending_ask"]
-            pending_tool = state["pending_tool"]
-            model = state["model"] or init_model
-            title = init_title or state["title"]
-            updated_ms = max(state["last_ts"], mtime_ms)
 
-        age_s = max(0.0, time.time() - st.st_mtime)
-        if last_err:
-            tail_status = STATUS_ERROR
-        elif pending_ask:
-            tail_status = STATUS_WAITING_USER
-        elif (pending_tool and age_s < 300) or age_s < 6:
-            tail_status = STATUS_RUNNING
-        else:
-            tail_status = STATUS_IDLE
         return view_messages, last_err, pending_ask, model, title, tail_status, updated_ms
 
     def _apply_chunk(self, state: dict[str, Any], text: str) -> None:
@@ -599,6 +668,7 @@ class ClaudeAdapter:
         last_err: str = state["last_err"]
         pending_ask: bool = state["pending_ask"]
         pending_tool: bool = state["pending_tool"]
+        pending_turn: bool = bool(state.get("pending_turn"))
         last_ts: int = state["last_ts"]
 
         for line in text.splitlines():
@@ -615,8 +685,17 @@ class ClaudeAdapter:
                 last_ts = ts_ms
             if typ == "custom-title" and obj.get("customTitle"):
                 title = str(obj["customTitle"]).strip()
-            elif typ == "system" and obj.get("subtype") == "api_error":
-                last_err = "API Error"
+            elif typ == "system":
+                sub = str(obj.get("subtype") or "")
+                if sub == "api_error":
+                    last_err = "API Error"
+                    pending_turn = False
+                    pending_tool = False
+                elif sub in ("turn_duration", "stop_hook_summary"):
+                    pending_turn = False
+                    pending_tool = False
+            elif typ in ("api-request", "api-request-blob", "call-started"):
+                pending_turn = True
             elif typ == "attachment":
                 att = obj.get("attachment") or {}
                 if att.get("type") == "queued_command":
@@ -644,6 +723,7 @@ class ClaudeAdapter:
                     if had_result:
                         pending_tool = False
                         pending_ask = False
+                        pending_turn = True
                     if had_result and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
                         continue
                 raw_u, _, _, _ = _extract_claude_blocks(content)
@@ -651,6 +731,7 @@ class ClaudeAdapter:
                 if not clean_u:
                     continue
                 last_err = ""
+                pending_turn = True
                 if pending_steps or pending_thinking:
                     seq += 1
                     messages.append(
@@ -683,10 +764,12 @@ class ClaudeAdapter:
                     pending_ask = True
                 if step_pairs or thoughts:
                     last_err = ""
-                pending_tool = bool(step_pairs) and msg.get("stop_reason") == "tool_use"
+                stop_reason = str(msg.get("stop_reason") or "")
+                pending_tool = bool(step_pairs) and stop_reason == "tool_use"
                 if txt.strip():
                     if "API Error:" in txt:
                         last_err = txt.strip()
+                        pending_turn = False
                         seq += 1
                         messages.append(
                             make_message(
@@ -704,6 +787,7 @@ class ClaudeAdapter:
                         pending_thinking.clear()
                     else:
                         last_err = ""
+                        pending_turn = stop_reason not in ("end_turn", "stop_sequence")
                         seq += 1
                         messages.append(
                             make_message(
@@ -718,6 +802,8 @@ class ClaudeAdapter:
                         )
                         pending_steps.clear()
                         pending_thinking.clear()
+                elif not last_err:
+                    pending_turn = stop_reason not in ("end_turn", "stop_sequence")
 
         state["seq"] = seq
         state["model"] = model
@@ -725,6 +811,7 @@ class ClaudeAdapter:
         state["last_err"] = last_err
         state["pending_ask"] = pending_ask
         state["pending_tool"] = pending_tool
+        state["pending_turn"] = pending_turn
         state["last_ts"] = last_ts
 
     def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None) -> dict[str, Any]:
@@ -771,23 +858,39 @@ class ClaudeAdapter:
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
         cur = ""
-        models: list[str] = []
+        ax_models: list[str] = []
         if platform.system() == "Darwin":
             ml = ax_bridge.model_list(self.tool, live=live)
+            if not live and (not ml.get("ok") or not (ml.get("models") or [])):
+                ml_live = ax_bridge.model_list(self.tool, live=True)
+                if ml_live.get("ok"):
+                    ml = ml_live
             if ml.get("ok"):
                 cur = str(ml.get("currentModel") or "").strip()
-                models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
-        seen: set[str] = set()
+                ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
+        seen_keys: set[str] = set()
         merged: list[str] = []
-        for m in ([cur] if cur else []) + models:
-            if m and m not in seen:
-                seen.add(m)
-                merged.append(m)
+        if ax_models:
+            for m in ax_models:
+                bk = _base_model_key(m) or m.lower()
+                if bk not in seen_keys:
+                    seen_keys.add(bk)
+                    merged.append(m)
+            if cur:
+                ck = _base_model_key(cur) or cur.lower()
+                if ck not in seen_keys:
+                    merged.insert(0, cur)
+            return {"ok": True, "tool": self.tool, "current_model": cur, "models": merged}
+        # Fallback only when live desktop menu is unavailable (e.g. non-macOS or app closed)
+        if cur:
+            seen_keys.add(_base_model_key(cur) or cur.lower())
+            merged.append(cur)
         try:
             for s in self.list_sessions(30):
                 raw = str(s.get("model") or "").strip()
-                if raw and raw not in seen:
-                    seen.add(raw)
+                rk = _base_model_key(raw) or raw.lower()
+                if raw and rk not in seen_keys:
+                    seen_keys.add(rk)
                     merged.append(raw)
         except Exception:
             pass

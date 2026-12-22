@@ -696,11 +696,16 @@ class CodexAdapter:
             if ml.get("ok"):
                 cur = str(ml.get("currentModel") or "").strip()
                 ax_models = [str(x).strip() for x in (ml.get("models") or []) if str(x).strip()]
-        seen: set[str] = set()
+        seen_keys: set[str] = set()
         merged: list[str] = []
+
+        def _norm_k(v: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "", (v or "").lower())
+
         for m in ([cur] if cur else []) + ax_models:
-            if m and m not in seen:
-                seen.add(m)
+            nk = _norm_k(m)
+            if m and nk and nk not in seen_keys:
+                seen_keys.add(nk)
                 merged.append(m)
         cache_file = self.codex_home / "models_cache.json"
         if cache_file.is_file():
@@ -711,9 +716,12 @@ class CodexAdapter:
                     for item in rows:
                         if not isinstance(item, dict):
                             continue
+                        if str(item.get("visibility") or "").strip().lower() == "hide":
+                            continue
                         slug = str(item.get("display_name") or item.get("slug") or item.get("id") or "").strip()
-                        if slug and slug not in seen:
-                            seen.add(slug)
+                        nk = _norm_k(slug)
+                        if slug and nk and nk not in seen_keys:
+                            seen_keys.add(nk)
                             merged.append(slug)
             except Exception:
                 pass
