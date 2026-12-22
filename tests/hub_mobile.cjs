@@ -27,7 +27,7 @@ vm.runInNewContext(source.slice(0,cut) + `
   currentDetail = {tool:'claude', id:'first', messages:[{seq:1,markdown:'abc'}], status:'idle'};
   window.test = {
     refreshCurrent, cancelActivePoll, schedulePoll, openLeft, restoreQueuedText, hydrateSnapshot, rememberDetail,
-    writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, getOptList, rowsOf, workFacts,
+    writeSnapshotNow, trimDetailForSnap, mergeIncomingMessages, knownMark, mergeOptimisticMsgs, lastSaidSeq, getOptList, rowsOf, workFacts,
     saveUnsent, loadUnsent, dispatchOptimisticSend, retryOptimisticMsg, dropPictures, putBackPictures, fetchPic, restoreDraft, onSendOrStop,
     takeAgents, hydrateAgents, toolNames, labelOf, iconOf, moveSession, names: () => agents.map(a => a.tool), goTo(t) {activeTool = t;},
     forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
@@ -57,10 +57,25 @@ function receiving() {
   const opened = [m(1,'user','a'), m(2,'assistant','b',{thinking:'整段', thinking_lazy:false}), m(3,'assistant','c')];
   assert.equal(plain(app.mergeIncomingMessages(opened, [m(2,'assistant','b',{thinking:'整…', thinking_lazy:true})], true, 1))[1].thinking, '整段');
   // the same words again: the new bubble is not taken for the old message, and goes away when the real one arrives
-  app.getOptList('claude','s').push({_optId:'o1', markdown:'继续', ts_ms:Date.now(), afterSeq:2, state:'sent'});
+  const bubble = (id, markdown, seen) => app.getOptList('claude','s').push({_optId:id, markdown, ts_ms:Date.now(), afterSeq:app.lastSaidSeq({messages:seen}), state:'sent'});
+  bubble('o1', '继续', [m(1,'user','继续'), m(2,'assistant','好')]);
   const old = [m(1,'user','继续'), m(2,'assistant','好')];
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old)), ['继续','好','继续']);
   assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old.concat([m(3,'user','继续')]))), ['继续','好','继续']);
+  // sent into a running answer: it takes that answer's place in the count and is still the same message
+  const going = [m(1,'user','做这个'), m(2,'assistant','正在做')];
+  bubble('o2', '插一句', going);
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',going)), ['做这个','正在做','插一句']);
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',[m(1,'user','做这个'), m(2,'user','插一句'), m(3,'assistant','正在做')])), ['做这个','插一句','正在做']);
+  // the same twice in a row are two, whenever they arrive
+  bubble('o3', '继续', old); bubble('o4', '继续', old);
+  const one = old.concat([m(3,'user','继续')]);
+  for (let i = 0; i < 2; i++) assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',one)), ['继续','好','继续','继续']);
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',one.concat([m(4,'user','继续')]))), ['继续','好','继续','继续']);
+  // a short word inside a longer message is not that message
+  bubble('o5', '好', old);
+  assert.deepEqual(texts(app.mergeOptimisticMsgs('claude','s',old.concat([m(3,'user','好的，接着做')]))), ['继续','好','好的，接着做','好']);
+  app.forget();
 }
 async function pictures() {
   const tick = () => new Promise(r => setImmediate(r)), last = a => a[a.length - 1];
@@ -144,6 +159,12 @@ function folding() {
   assert.deepEqual(see('idle', m('assistant','接着上页',2), m('user','停'), m('user','（已停止）',0,{tag:'中断',ts_ms:0}), m('user','来信',0,{tag:'来自 值班'}), m('user','路上',0,{_optId:'o1'})),
     [['w1','','做了 2 步'], ['m1'], ['m2'], ['m3','已停止'], ['m4'], ['oo1']]);
   assert.deepEqual(see('idle', m('user','（上下文已压缩延续）',0,{tag:'系统'})), [['w1','','前面的内容太长，已自动压缩']]);
+  // one more while it is still at the last one; the first message after an answer or a stop; one while it works
+  const going = {_optId:'o2'};
+  assert.deepEqual(see('running', m('user','数数'), m('user','插一句',0,going)), [['m1'], ['live','run','正在想…'], ['oo2']]);
+  assert.deepEqual(see('running', m('user','数数'), m('assistant','好',0,end), m('user','再来',0,going)), [['m1'], ['m2'], ['oo2']]);
+  assert.deepEqual(see('running', m('user','停'), m('user','（已停止）',0,{tag:'中断',ts_ms:0}), m('user','再来',0,going)), [['m1'], ['m2','已停止'], ['oo2']]);
+  assert.deepEqual(see('running', m('user','数数'), m('assistant','',1), m('user','插一句',0,going)), [['m1'], ['w2','run','正在：s20'], ['oo2']]);
 }
 function whateverIsOpen() {
   const four = ['claude','antigravity','codex','gemini'];

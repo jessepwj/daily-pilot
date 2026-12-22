@@ -782,9 +782,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function newMsgId() {
     return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
   }
-  function lastServerSeq(d) {
+  // The last thing I said, not the last message: what is sent into a running answer may end up before parts of it.
+  function lastSaidSeq(d) {
     var n = 0;
-    ((d && d.messages) || []).forEach(function (m) { if (!m._optId && Number(m.seq) > n) n = Number(m.seq); });
+    ((d && d.messages) || []).forEach(function (m) { if (!m._optId && m.role === 'user' && Number(m.seq) > n) n = Number(m.seq); });
     return n;
   }
   // Messages not confirmed yet are kept on disk: closing the app must not make a failed one vanish.
@@ -824,42 +825,25 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var k = tool + ':' + sid;
     var list = optimisticByKey[k];
     if (!list || !list.length || !Array.isArray(serverMsgs)) return;
-    var tailUsers = serverMsgs.slice(-10).filter(function (m) { return m.role === 'user'; });
+    var mine = serverMsgs.filter(function (m) { return m.role === 'user'; }).slice(-10);
+    var past = 0; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
     optimisticByKey[k] = list.filter(function (op) {
+      op.afterSeq = Math.max(op.afterSeq || 0, past);
       // "没收到确认" may still have arrived; a definite failure stays until the user deals with it.
       if (op.state === 'failed' && !op.maybeSent) return true;
       if (op.state !== 'failed' && Date.now() - (op.ts_ms || 0) > 120000) return false;
       var om = normMatch(op.markdown);
-      var matchedU = null;
-      if (!om) {
-        if (op.state !== 'sent') return true;
-        for (var j = tailUsers.length - 1; j >= 0; j--) {
-          var uj = tailUsers[j];
-          if (Number(uj.seq) <= (op.afterSeq || 0)) break;
-          var txt = String(uj.markdown || '');
-          if (txt.indexOf('[已附图片]') >= 0 && (!uj.ts_ms || Math.abs((uj.ts_ms || 0) - (op.ts_ms || 0)) < 120000)) {
-            matchedU = uj;
-            break;
-          }
-        }
-        if (matchedU && op.images && op.images.length) stashSentThumbs(k, matchedU.seq, op.images);
-        return false;
-      }
-      for (var i = tailUsers.length - 1; i >= 0; i--) {
-        var u = tailUsers[i];
-        // Only messages newer than the send count: "继续" twice in a row is two messages.
-        if (Number(u.seq) <= (op.afterSeq || 0)) break;
+      if (!om && op.state !== 'sent') return true;
+      var hit = mine.find(function (u) {
+        if (Number(u.seq) <= op.afterSeq) return false;
+        if (!om) return String(u.markdown || '').indexOf('[已附图片]') >= 0 && (!u.ts_ms || Math.abs(u.ts_ms - (op.ts_ms || 0)) < 120000);
         var um = normMatch(u.markdown);
-        if (um && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)) {
-          matchedU = u;
-          break;
-        }
-      }
-      if (matchedU) {
-        if (op.images && op.images.length) stashSentThumbs(k, matchedU.seq, op.images);
-        return false;
-      }
-      return true;
+        return um && (um === om || (Math.min(um.length, om.length) > 4 && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)));
+      });
+      if (!hit) return !!om;
+      past = Math.max(past, Number(hit.seq));
+      if (op.images && op.images.length) stashSentThumbs(k, hit.seq, op.images);
+      return false;
     });
   }
   function mergeOptimisticMsgs(tool, sid, serverMsgs) {
@@ -1747,7 +1731,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var optId = 'opt_' + (optSeq++);
       var optObj = null;
       if (targetItem) {
-        optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastServerSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
+        optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastSaidSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
         getOptList(tool, sid).push(optObj);
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
         clearSessionEtags(tool, sid);
@@ -2019,6 +2003,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
      before my next message. The thinking, the steps and what it said in between are one line that opens on a tap, as on
      the computer; when a timer of its own set it going, that line says so. While it is still at it, its first words and
      the ones before the last stay too: what is being read must not vanish the moment more comes. */
+  var LIVE = { id: 'live', kind: 'work', parts: [], live: 'run', ms: 0 };
   function rowsOf(m) {
     var msgs = m.messages || [], rows = [], seg = [], since = 0, lastReal = -1, running = m.status === 'running';
     msgs.forEach(function (x, i) { if (!x._optId) lastReal = i; });
@@ -2057,7 +2042,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (x.end) { flush(false, false); since = 0; }
         return;
       }
+      var thinks = x._optId && i === lastReal + 1 && running && !seg.length && msgs[lastReal] && msgs[lastReal].role === 'user' && msgs[lastReal].tag !== '中断';
       flush(running && i > lastReal, i > lastReal);
+      if (thinks) rows.push(LIVE); // on my message before this one, which it will only see afterwards
       if (x.role === 'user' && /^定时/.test(x.tag || '')) { seg.push(x); since = x.ts_ms; return; }
       var id = (x._optId ? 'o' + x._optId : 'm' + x.seq);
       if (x.role === 'user' && x.tag === '中断') rows.push({ id: id, kind: 'note', text: '已停止' + (x.ts_ms ? ' · ' + fmtTime(x.ts_ms) : '') });
@@ -2068,7 +2055,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var quiet = !seg.length;
     flush(running, true);
     // It has my message and has not answered yet.
-    if (quiet && running && lastReal >= 0 && lastReal === msgs.length - 1) rows.push({ id: 'live', kind: 'work', parts: [], live: 'run', ms: 0 });
+    if (quiet && running && lastReal >= 0 && lastReal === msgs.length - 1) rows.push(LIVE);
     return rows;
   }
 
@@ -2083,6 +2070,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return s < 5 ? '' : s < 60 ? s + ' 秒' : min < 60 ? min + ' 分钟' : Math.floor(min / 60) + ' 小时' + (min % 60 ? ' ' + (min % 60) + ' 分' : '');
   }
 
+  var stopping = ''; // "tool:id" of the conversation the computer was just asked to stop
   function workFacts(row) {
     var f = { steps: 0, says: 0, note: '', add: 0, del: 0, files: {}, last: null };
     row.parts.forEach(function (p) {
@@ -2097,7 +2085,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
     var n = Object.keys(f.files).length;
     if (row.live) {
-      f.label = (row.live === 'ask' ? '等你回应：' : f.last ? '正在：' : '正在想…') + (f.last ? stepName(f.last) : '');
+      f.label = stopping && row.live === 'run' && currentDetail && stopping === currentDetail.tool + ':' + currentDetail.id ? '正在停止…'
+        : (row.live === 'ask' ? '等你回应：' : f.last ? '正在：' : '正在想…') + (f.last ? stepName(f.last) : '');
       f.span = f.steps > 1 ? '第 ' + f.steps + ' 步' : '';
     } else if (row.timer) {
       f.label = row.timer.tag + '：' + oneLine(row.timer.markdown);
@@ -2111,11 +2100,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return f;
   }
 
+  // Sent into a running answer: it is there, and read when the step at hand is done.
+  function inLine(msg, m) {
+    var t = normMatch(msg.markdown);
+    return msg._optState === 'sent' && !!t && (m.waiting || []).some(function (w) { return w.next && normMatch(w.text) === t; });
+  }
+
   function rowSig(row, m) {
     if (row.kind === 'note') return row.text;
     var open = openKeys['wk:' + row.id] ? 'O' : '';
     if (row.kind === 'mail') return open + messageSig(row.msg, 0, m.tool, '');
-    if (row.kind === 'msg') return messageSig(row.msg, 0, m.tool, row.foot ? 'F' : '');
+    if (row.kind === 'msg') return messageSig(row.msg, 0, m.tool, row.foot ? 'F' : '') + (inLine(row.msg, m) ? 'Q' : '');
     var f = workFacts(row);
     return [open, row.live, f.label, f.span, f.add, f.del].join('|') + (open ? row.parts.map(function (p) { return messageSig(p.msg, 0, m.tool, p.words ? 'W' : ''); }).join('~') : '');
   }
@@ -2190,7 +2185,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       } else if (msg._optState === 'failed') {
         html += '<div class="msg-foot"><span class="opt-status" style="color:var(--bad)">' + esc(msg._optErr || '发送失败') + '</span><button type="button" class="opt-retry" data-opt-retry="' + esc(msg._optId) + '">重发</button><button type="button" data-opt-edit="' + esc(msg._optId) + '">编辑</button><button type="button" data-opt-drop="' + esc(msg._optId) + '">删除</button></div>';
       } else if (msg._optState === 'sent') {
-        html += '<div class="msg-foot"><span class="opt-status">已送到</span></div>';
+        html += '<div class="msg-foot"><span class="opt-status">' + (inLine(msg, m) ? '已送到，它忙完手上这一步就看' : '已送到') + '</span></div>';
       } else if (row.foot) {
         html += '<div class="msg-foot"><span>' + esc(fmtTime(msg.ts_ms)) + '</span><button type="button" data-copy-idx="' + stashCopy(text) + '">' + SVG.copy + '<span>复制</span></button></div>';
       }
@@ -3360,12 +3355,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     sending = true; syncSendBtn();
     var stopEpoch = loadEpoch;
     var stopTool = currentDetail.tool, stopSid = currentDetail.id;
+    stopping = stopTool + ':' + stopSid;
+    renderStream(true, false);
     var sr = await callHub('POST', '/hub/stop', {
       tool: stopTool,
       session_id: stopSid,
       title: currentDetail.title
     });
-    sending = false; syncSendBtn();
+    sending = false; stopping = ''; syncSendBtn();
+    if (!sr || !sr.ok) renderStream(true, false);
     // Stopped before any reply: the app took the message back, so it returns to the input box here.
     if (sr && sr.withdrawn) {
       var stopKey = stopTool + ':' + stopSid;
@@ -3666,7 +3664,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       markdown: txt,
       images: previewThumbs,
       ts_ms: Date.now(),
-      afterSeq: lastServerSeq(currentDetail),
+      afterSeq: lastSaidSeq(currentDetail),
       state: attLocalIds.length ? 'uploading' : 'sending',
       errText: '',
       attLocalIds: attLocalIds

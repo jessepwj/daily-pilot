@@ -707,6 +707,25 @@ class ClaudeAdapter:
         turn: dict[str, Any] = state["turn"]
         last_ts: int = state["last_ts"]
 
+        def work_so_far(ts_ms: int) -> None:
+            """What it did before a message of mine stands before it, also when that came in the middle of the work."""
+            nonlocal seq
+            if pending_steps or pending_thinking:
+                seq += 1
+                messages.append(
+                    make_message(
+                        seq=seq,
+                        role="assistant",
+                        markdown="",
+                        ts_ms=ts_ms,
+                        steps=list(pending_steps),
+                        thinking="\n\n".join(pending_thinking),
+                        model=model,
+                    )
+                )
+                pending_steps.clear()
+                pending_thinking.clear()
+
         for line in text.split("\n"):  # not splitlines: that also breaks at line separators inside a message
             line = line.strip()
             if not line:
@@ -731,6 +750,7 @@ class ClaudeAdapter:
                     pics_q = images.refs(obj.get("uuid"), raw_q)
                     clean_q = images.marked(clean_q, raw_q)
                     if clean_q:
+                        work_so_far(ts_ms)
                         seq += 1
                         messages.append(make_message(seq=seq, role="user", markdown=clean_q, ts_ms=ts_ms, tag=tag_q or "排队发送", image_refs=pics_q))
             elif typ == "user":
@@ -762,21 +782,7 @@ class ClaudeAdapter:
                         _turn_goes_on(turn, ts_ms)
                     continue
                 _follow_user(turn, tag_u, ts_ms)
-                if pending_steps or pending_thinking:
-                    seq += 1
-                    messages.append(
-                        make_message(
-                            seq=seq,
-                            role="assistant",
-                            markdown="",
-                            ts_ms=ts_ms,
-                            steps=list(pending_steps),
-                            thinking="\n\n".join(pending_thinking),
-                            model=model,
-                        )
-                    )
-                    pending_steps.clear()
-                    pending_thinking.clear()
+                work_so_far(ts_ms)
                 seq += 1
                 messages.append(make_message(seq=seq, role="user", markdown=clean_u, ts_ms=ts_ms, tag=tag_u, image_refs=pics_u))
             elif typ == "assistant":

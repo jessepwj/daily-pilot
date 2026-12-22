@@ -865,6 +865,19 @@ def test_the_apps_own_notices_are_not_shown_as_the_persons_messages(tmp_path):
         ("user", "开始吧", ""), ("user", "做完再测一遍", "排队发送"), ("user", "真正的话", ""), ("assistant", "好了", "")]
 
 
+def test_what_was_done_before_a_message_in_between_stands_before_it(tmp_path):
+    msgs = _claude_record(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-22T14:00:00Z", "message": {"content": "等一会儿"}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:00:02Z", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "sleep 50", "description": "等待"}}]}},
+        {"type": "user", "timestamp": "2026-12-22T14:00:11Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "转到后台了"}]}},
+        {"type": "attachment", "timestamp": "2026-12-22T14:00:10Z", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "插一句"}},
+        {"type": "assistant", "timestamp": "2026-12-22T14:00:13Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "看到了"}]}},
+    ])
+    assert [(m["seq"], m["role"], m["markdown"], len(m.get("steps") or [])) for m in msgs] == [
+        (1, "user", "等一会儿", 0), (2, "assistant", "", 1), (3, "user", "插一句", 0), (4, "assistant", "看到了", 0)]
+    assert msgs[1]["steps"][0]["output"] == "转到后台了"
+
+
 def test_a_person_may_still_quote_a_notice(tmp_path):
     msgs = _claude_record(tmp_path, [
         {"type": "attachment", "timestamp": "2026-12-22T14:00:00Z",

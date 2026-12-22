@@ -200,6 +200,7 @@ final class TimelineView {
 
             @Override public void onPageFinished(WebView v, String url) {
                 pageOverlayOpen = false;
+                if (url == null || !url.contains("/play/")) Calm.on(v);
                 try {
                     String sk = MeView.skinOf(act.getApplicationContext());
                     v.evaluateJavascript("window.dpSetSkin&&window.dpSetSkin('" + sk + "')", null);

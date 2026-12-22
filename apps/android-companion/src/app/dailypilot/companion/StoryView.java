@@ -212,6 +212,7 @@ final class StoryView {
                 v.postDelayed(new Runnable() { @Override public void run() { v.scrollTo(0, y); } }, 250);
             }
             addSay(v);
+            if (!immersive) Calm.on(v);   // 放映页自己往下播，不能停
             try {
                 boolean multiSkin = url.contains("/story/week/") || url.contains("/story/month/")
                         || url.contains("/story/poster/") || url.contains("/story/play/")

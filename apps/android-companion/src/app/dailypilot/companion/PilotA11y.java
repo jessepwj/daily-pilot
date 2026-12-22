@@ -232,35 +232,52 @@ public class PilotA11y extends AccessibilityService {
     static JSONObject typeText(Context ctx, String text) throws Exception {
         PilotA11y svc = inst;
         if (svc == null) return errA11y();
-        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
-        if (root == null) { cache(svc, false); return new JSONObject().put("ok", false).put("error", "无法获取当前界面窗口"); }
-        try {
-            AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (target == null) target = findFirstEditable(root, 0);
-            if (target == null) return new JSONObject().put("ok", false).put("error", "当前界面未找到可输入的焦点框，请先点击输入框");
-            Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text == null ? "" : text);
-            boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-            if (!ok) {
-                // Fallback: clipboard + ACTION_PASTE
-                final String clipText = text == null ? "" : text;
-                CountDownLatch latch = new CountDownLatch(1);
-                MAIN.post(() -> {
-                    try {
-                        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dp", clipText));
-                    } catch (Throwable ignored) { }
-                    latch.countDown();
-                });
-                latch.await(1500, TimeUnit.MILLISECONDS);
-                ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        final String want = text == null ? "" : text;
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, want);
+        String error = "";
+        // A web page only begins to tell about its text boxes when it is asked for the first time: give it a moment.
+        for (long until = android.os.SystemClock.uptimeMillis() + 2500; ; Thread.sleep(200)) {
+            boolean last = android.os.SystemClock.uptimeMillis() >= until, ok = false;
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow(), target = null;
+            try {
+                if (root != null) target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (root != null && (target == null || !target.isEditable())) {
+                    AccessibilityNodeInfo box = findFirstEditable(root, 0);
+                    if (box != null) target = box;
+                }
+                if (target != null) {
+                    if (!target.isFocused()) target.performAction(AccessibilityNodeInfo.ACTION_CLICK);   // 没点进去的框，网页会说收下了、其实没收
+                    String was = String.valueOf(target.getText());
+                    ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    if (!ok && last) ok = paste(ctx, target, want);
+                    if (ok && !target.isPassword() && !was.equals(want)) {
+                        Thread.sleep(120);
+                        ok = !target.refresh() || !was.equals(String.valueOf(target.getText()));
+                    }
+                }
+                error = root == null ? "无法获取当前界面窗口" : target == null ? "当前界面未找到可输入的焦点框，请先点击输入框" : "输入框没有收下文字";
+            } finally {
+                try { if (target != null) target.recycle(); } catch (Throwable ignored) { }
+                try { if (root != null) root.recycle(); } catch (Throwable ignored) { }
+                cache(svc, false);
             }
-            try { target.recycle(); } catch (Throwable ignored) { }
-            return new JSONObject().put("ok", ok).put("transport", "companion_bridge").put("text", text);
-        } finally {
-            try { root.recycle(); } catch (Throwable ignored) { }
-            cache(svc, false);
+            if (ok) return new JSONObject().put("ok", true).put("transport", "companion_bridge").put("text", text);
+            if (last) return new JSONObject().put("ok", false).put("error", error);
         }
+    }
+
+    private static boolean paste(Context ctx, AccessibilityNodeInfo target, final String text) throws InterruptedException {
+        final CountDownLatch latch = new CountDownLatch(1);
+        MAIN.post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dp", text));
+            } catch (Throwable ignored) { }
+            latch.countDown();
+        });
+        latch.await(1500, TimeUnit.MILLISECONDS);
+        return target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
     }
 
     private static AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node, int depth) {
