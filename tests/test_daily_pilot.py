@@ -1360,3 +1360,29 @@ def test_phone_confirm_after_pull_sha256_and_skip_active(isolated_home: Path, tm
         assert ns.cmd == "retention"
 
 
+def test_grant_permissions_autodetects_xiaomi_and_sets_uid_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
+    from daily_pilot.phone import companion
+
+    calls: list[list[str]] = []
+
+    def fake_adb(args: list[str], serial: str | None = None, timeout: int = 8):
+        calls.append(list(args))
+        out = "34\n" if "ro.build.version.sdk" in args else ""
+        return type("P", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+
+    monkeypatch.setattr(companion, "resolve_target_serial", lambda s=None: {"ok": True, "serial": "S1"})
+    monkeypatch.setattr(companion, "probe_device_info", lambda s: {"brand_key": "xiaomi"})
+    monkeypatch.setattr(companion, "run_adb", fake_adb)
+    monkeypatch.setattr(companion, "load_config", lambda: {"phone": {"app_package": "app.dailypilot.companion", "allow_sms_read": False}})
+    monkeypatch.setattr(companion.time, "sleep", lambda _s: None)
+
+    res = companion.grant_permissions(serial="S1", brand_key="generic")
+    assert res["ok"] is True and res["brand_key"] == "xiaomi"
+    # HyperOS double-grant applies UID-scoped overlay, MIUIOPs, and ACCESS_RESTRICTED_SETTINGS.
+    assert calls.count(["shell", "appops", "set", "--uid", "app.dailypilot.companion", "SYSTEM_ALERT_WINDOW", "allow"]) == 2
+    assert calls.count(["shell", "appops", "set", "app.dailypilot.companion", "ACCESS_RESTRICTED_SETTINGS", "allow"]) == 2
+    assert ["shell", "appops", "set", "--uid", "app.dailypilot.companion", "10020", "allow"] in calls
+    assert ["shell", "appops", "set", "--uid", "app.dailypilot.companion", "10021", "allow"] in calls
+
+
+

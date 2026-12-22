@@ -239,6 +239,12 @@ def grant_permissions(
     want_sms = bool(cfg.get("allow_sms_read", False)) if include_sms is None else bool(include_sms)
     sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=dev_serial, timeout=8).stdout.strip()
     dev_sdk = int(sdk_out) if sdk_out.isdigit() else 34
+    eff_brand = brand_key
+    if not eff_brand or eff_brand == "generic":
+        try:
+            eff_brand = str(probe_device_info(dev_serial).get("brand_key") or "generic")
+        except Exception:
+            eff_brand = "generic"
     all_candidates = list(RUNTIME_PERMISSIONS) + (OPTIONAL_SMS_PERMISSIONS if want_sms else [])
     perms_to_grant = [perm for perm, min_api, max_api in all_candidates if min_api <= dev_sdk <= max_api]
 
@@ -246,7 +252,8 @@ def grant_permissions(
     failed: list[str] = []
 
     # HyperOS sometimes resets permissions right after install; wait briefly and apply twice if Xiaomi
-    attempts = 2 if brand_key == "xiaomi" else 1
+    attempts = 2 if eff_brand == "xiaomi" else 1
+    miui_ops = list(get_brand_guide(eff_brand).get("miui_appops", []))
     for i in range(attempts):
         if i > 0:
             time.sleep(2.5)
@@ -261,9 +268,16 @@ def grant_permissions(
 
         for op in APPOPS_ALLOW:
             run_adb(["shell", "appops", "set", pkg, op, "allow"], serial=dev_serial, timeout=8)
+            if op == "SYSTEM_ALERT_WINDOW":
+                # Android 13+/14 HyperOS may evaluate Settings.canDrawOverlays() against the UID-scoped op.
+                run_adb(["shell", "appops", "set", "--uid", pkg, op, "allow"], serial=dev_serial, timeout=8)
 
-        for mop in get_brand_guide(brand_key).get("miui_appops", []):
+        if dev_sdk >= 33:
+            run_adb(["shell", "appops", "set", pkg, "ACCESS_RESTRICTED_SETTINGS", "allow"], serial=dev_serial, timeout=8)
+
+        for mop in miui_ops:
             run_adb(["shell", "appops", "set", pkg, mop, "allow"], serial=dev_serial, timeout=8)
+            run_adb(["shell", "appops", "set", "--uid", pkg, mop, "allow"], serial=dev_serial, timeout=8)
 
         run_adb(
             ["shell", "cmd", "notification", "allow_listener", f"{pkg}/{pkg}.Notif"],
@@ -275,6 +289,7 @@ def grant_permissions(
     return {
         "ok": True,
         "package": pkg,
+        "brand_key": eff_brand,
         "sms_permission_granted": want_sms,
         "granted_count": len(granted),
         "failed": failed,
