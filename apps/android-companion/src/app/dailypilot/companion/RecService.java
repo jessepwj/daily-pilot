@@ -28,8 +28,10 @@ import android.telephony.TelephonyManager;
 
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -44,12 +46,14 @@ import java.util.concurrent.Executors;
  */
 public class RecService extends Service {
     static volatile RecService inst;
-    static volatile long loopBeatMs = 0;   // 主循环最近一次转动的时刻，给 Rec.watch 判卡死用
+    static volatile long loopBeatMs = 0;   // 主循环最近一次转动的时刻（uptimeMillis：手机睡着的时间不算卡住），给 Rec.watch 判卡死用
+    private static final long NAP_IDLE_MS = 10_000;   // 待机时多久转一圈：要明显小于 Rec 里判断「还活着」的 40 秒
     private static final int NID = 40;   // 原来是 20，和「提醒」那一类的编号（20–39）撞了，两条通知会互相盖掉
     private static final String CH = "glasscam_rec";
 
     private volatile boolean quit = false;
     private volatile boolean wake = false;
+    private final Object nap = new Object();     // 主循环歇着的时候等在这上面，有事就叫醒
     private volatile String stopReason = "";
     private Thread worker;
     private volatile String curName = "";
@@ -57,6 +61,7 @@ public class RecService extends Service {
 
     // ----- 配置快照 -----
     private int rate = 16000, kbps = 32, segMin = 30;
+    private int readMs = 0;                  // 0 = 一直等着读；大于 0 = 每隔这么多毫秒取一次
     private String srcName = "voice_recognition";
     private String cfgSig = "";
     private boolean keepOverlay = false;
@@ -66,6 +71,8 @@ public class RecService extends Service {
     private long anchorMs = 0;          // 当前 AudioRecord 第 0 帧对应的墙钟毫秒
     private boolean anchorOk = false;
     private long framesRead = 0;        // 当前 AudioRecord 已读帧数
+    private RecClock clock;             // 数出来的时间和钟点对不对得上
+    private long lastHeardMs = 0;       // 最近一次读到声音的时刻
     private long zeroRunFrames = 0;     // 末尾连续全零帧数
     private volatile boolean cbSilenced = false;
     private AudioManager.AudioRecordingCallback cb;
@@ -79,31 +86,31 @@ public class RecService extends Service {
     private boolean everStarted = false;
     private int openFails = 0;
     private String lastErr = "";
-    private long maxDriftMs = 0, lastDriftMs = 0;
-    private long lastBeat = 0, lastNotif = 0, lastDecide = 0, lastDrift = 0, lastPoll = 0, stopCandSince = 0;
+    private long maxDriftMs = 0, lastDriftMs = 0, lostMs = 0;   // 系统少给的声音：一次最多、最近一次、累计
+    private long lastBeat = 0, lastDecide = 0, lastPoll = 0, stopCandSince = 0;
+    private volatile long lastNotif = 0;         // 0 = 马上重写通知
     private long stateSince = 0;
     private String state = "starting", stateReason = "";
     private String lastEvent = "";
 
     private static final class Seg {
-        File file; String name; long startMs; long frames = 0; long bytes = 0;
-        FileOutputStream out; MediaCodec enc; boolean eos = false;
+        File file; String name; long startMs; long frames = 0; long bytes = 0; long filledMs = 0;
+        OutputStream out; MediaCodec enc; boolean eos = false;
     }
 
     @Override public void onCreate() {
         super.onCreate();
         inst = this;
-        loopBeatMs = System.currentTimeMillis();
-        AiReplyWatch.resumePending(this);
+        loopBeatMs = SystemClock.uptimeMillis();
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
     String currentName() { return curName; }
 
-    void wakeUp() { wake = true; }
+    void wakeUp() { wake = true; synchronized (nap) { nap.notifyAll(); } }
 
-    void requestStop(String reason) { stopReason = reason; quit = true; wake = true; }
+    void requestStop(String reason) { stopReason = reason; quit = true; wakeUp(); }
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         String why = i == null ? "sticky" : i.getStringExtra("why");
@@ -112,6 +119,7 @@ public class RecService extends Service {
             Notification nf = buildNotif("Daily Pilot · 正在启动录音", "");
             if (android.os.Build.VERSION.SDK_INT >= 30) startForeground(NID, nf, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             else startForeground(NID, nf);
+            shownNotif = ""; lastNotif = 0;   // 上面这条把原来的字盖掉了，主循环里重新写
         } catch (Throwable t) {
             String m = String.valueOf(t);
             Store.log(this, "rec startForeground(microphone) 失败 " + m);
@@ -137,8 +145,9 @@ public class RecService extends Service {
     }
 
     @Override public void onDestroy() {
-        quit = true; wake = true;
+        quit = true;
         if (stopReason.isEmpty()) stopReason = "killed";
+        wakeUp();
         Thread w = worker;
         try { if (w != null) w.join(3000); } catch (InterruptedException ignored) { }
         remuxer.shutdown();
@@ -163,9 +172,10 @@ public class RecService extends Service {
             setState("starting", "启动中", System.currentTimeMillis());
             writeState(true);
             short[] buf = new short[rate / 2];
+            boolean more = false;            // 上次没取完，马上接着取
             while (!quit) {
                 long now = System.currentTimeMillis();
-                loopBeatMs = now;
+                loopBeatMs = SystemClock.uptimeMillis();
                 if (wake || now - lastDecide >= 15_000) {
                     wake = false; lastDecide = now;
                     int d = decide(now);
@@ -175,18 +185,19 @@ public class RecService extends Service {
                     if (wasIdle && !idle) { startWhy = "night".equals(idleReason) ? "resume_after_night" : "manual"; idleEmitted = false; }
                 }
                 if (now - lastBeat >= 10_000) { lastBeat = now; writeState(true); }
-                if (now - lastNotif >= 60_000) { lastNotif = now; updateNotif(); }
+                // 状态变了马上改通知；「今天已录多久」每分钟都在变，熄着屏没人看就不报
+                if (lastNotif == 0 || (now - lastNotif >= 60_000 && screenOn())) { lastNotif = now; updateNotif(); }
                 if (idle) {
                     // 夜间在家 / 人工停止：录音服务不退出（前台服务一直在，凌晨 07:00 才能不靠后台启动直接开麦），只放掉麦克风和文件。
                     enterIdle(now);
-                    sleep(1000);
+                    sleep(NAP_IDLE_MS);
                     continue;
                 }
                 if (manualPause) {
                     if (seg != null) closeSegment("pause", "manual", true);
                     releaseAudio();
                     setState("paused", "人工暂停", now);
-                    sleep(1000);
+                    sleep(NAP_IDLE_MS);
                     continue;
                 }
                 if (ar == null) {
@@ -201,10 +212,20 @@ public class RecService extends Service {
                 }
                 AudioRecord r = ar;
                 if (r == null) continue;
-                int n = r.read(buf, 0, buf.length);
+                int want = readMs > 0 ? rate * readMs / 500 : rate / 2;
+                if (buf.length != want) buf = new short[want];
+                int n;
+                if (readMs > 0) {
+                    // 攒一会儿再一次取完：守着读的话，系统每送来一小块（约 20 毫秒）就要把这个线程叫醒一次
+                    if (!more) sleep(readMs);
+                    n = r.read(buf, 0, buf.length, AudioRecord.READ_NON_BLOCKING);
+                    more = n == buf.length;
+                    if (n == 0 && System.currentTimeMillis() - lastHeardMs > 10_000) n = AudioRecord.ERROR;   // 开着麦却一直没声音来
+                } else n = r.read(buf, 0, buf.length);
                 if (n < 0) { onReadError(n); continue; }
                 if (n == 0) continue;
-                handleChunk(buf, n, System.currentTimeMillis());
+                lastHeardMs = System.currentTimeMillis();
+                handleChunk(buf, n, lastHeardMs);
             }
         } catch (Throwable t) {
             lastErr = String.valueOf(t);
@@ -248,11 +269,20 @@ public class RecService extends Service {
         } catch (Throwable t) { return true; }
     }
 
+    /** 歇一会儿；要停、要重新判断（wakeUp）时马上醒。 */
     private void sleep(long ms) {
-        long end = System.currentTimeMillis() + ms;
-        while (!quit && !wake && System.currentTimeMillis() < end) {
-            try { Thread.sleep(200); } catch (InterruptedException e) { return; }
+        long end = SystemClock.uptimeMillis() + ms;
+        synchronized (nap) {
+            while (!quit && !wake) {
+                long left = end - SystemClock.uptimeMillis();
+                if (left <= 0) return;
+                try { nap.wait(left); } catch (InterruptedException e) { return; }
+            }
         }
+    }
+
+    private boolean screenOn() {
+        try { return ((android.os.PowerManager) getSystemService(POWER_SERVICE)).isInteractive(); } catch (Throwable t) { return true; }
     }
 
     /** 定时判断该不该继续录。返回 D_RUN / D_IDLE（夜间在家、人工停止：服务待命）/ D_STOP（模块关了：服务退出）。 */
@@ -284,6 +314,8 @@ public class RecService extends Service {
         if (r != 16000 && r != 8000 && r != 24000 && r != 32000 && r != 44100 && r != 48000) r = 16000;
         int k = Math.max(16, Math.min(128, rc.optInt("bitrate_kbps", 32)));
         int sm = Math.max(1, Math.min(240, rc.optInt("segment_min", 30)));
+        int rm = rc.optInt("read_ms", 0);
+        readMs = rm <= 0 ? 0 : Math.max(200, Math.min(3000, rm));
         String s = rc.optString("source", "voice_recognition");
         String sig = r + "/" + k + "/" + s;
         keepOverlay = rc.optBoolean("keep_overlay", false);
@@ -311,7 +343,7 @@ public class RecService extends Service {
     private boolean openAudio() {
         try {
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bytes = Math.max(min * 4, rate * 2 * 4);
+            int bytes = Math.max(min * 4, rate * 2 * (readMs > 0 ? 8 : 4));   // 能存 4 秒；隔一会儿才取的话存 8 秒，手机忙起来晚取几秒也不丢
             AudioRecord r = new AudioRecord.Builder().setAudioSource(srcConst(srcName))
                     .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
                     .setBufferSizeInBytes(bytes).build();
@@ -319,6 +351,8 @@ public class RecService extends Service {
             r.startRecording();
             if (r.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) { r.release(); throw new IllegalStateException("startRecording 后不是录音状态（麦克风被占用？）"); }
             ar = r; framesRead = 0; zeroRunFrames = 0; anchorOk = false; anchorMs = 0; openFails = 0; cbSilenced = false; warm.clear();
+            lastHeardMs = System.currentTimeMillis();
+            clock = new RecClock(lastHeardMs, SystemClock.elapsedRealtime());
             return true;
         } catch (Throwable t) {
             openFails++;
@@ -359,10 +393,11 @@ public class RecService extends Service {
      * （刚开录的头一两个时间戳偏差可达 0.4 秒，实测），然后把缓存的数据按顺序补处理，一点不丢。
      */
     private void handleChunk(short[] buf, int n, long nowMs) {
-        try { Speech.feed(this, buf, n, rate, nowMs); } catch (Throwable ignored) { }   // 有没有人在说话：拍照策略用，不影响录音
+        try { for (int i = 0; i < n; i += rate / 2) Speech.feed(this, buf, i, Math.min(rate / 2, n - i), rate, nowMs); } catch (Throwable ignored) { }   // 有没有人在说话：拍照策略用，不影响录音
         if (rate > 0) Pw.addMs("rec_ms", n * 1000L / rate);   // 耗电记录：录了多久
         long chunkStartFrame = framesRead;
         framesRead += n;
+        long gap = clock.read(SystemClock.elapsedRealtime(), framesRead * 1000L / rate);
         if (!anchorOk) {
             if (warm.isEmpty()) { warmStartFrame = chunkStartFrame; warmFrames = 0; }
             warm.add(java.util.Arrays.copyOf(buf, n));
@@ -374,7 +409,10 @@ public class RecService extends Service {
                 AudioTimestamp ts = new AudioTimestamp();
                 if (ar.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
                     long wallAtTs = nowMs - (nowNs - ts.nanoTime) / 1_000_000L;
-                    a = wallAtTs - ts.framePosition * 1000L / rate;
+                    long byTs = wallAtTs - ts.framePosition * 1000L / rate;
+                    // 系统报的位置有时会多数几百毫秒（那些声音并没有交到我们手里）：两边差太多就信读到的
+                    if (Math.abs(byTs - a) <= 200) a = byTs;
+                    else Store.log(this, "rec 系统时间戳和读到的声音差 " + (byTs - a) + "ms，按读到的算");
                 }
             } catch (Throwable ignored) { }
             anchorMs = a; anchorOk = true;
@@ -384,7 +422,25 @@ public class RecService extends Service {
             for (short[] w : list) { if (ar == null) break; processChunk(w, w.length, f, nowMs); f += w.length; }
             return;
         }
+        if (gap > 0) fillGap(gap);
         processChunk(buf, n, chunkStartFrame, nowMs);
+    }
+
+    /** 系统少给了 ms 毫秒的声音（手机忙的时候会）：补上等长的静音，后面的声音和钟点重新对上；少得多就换一个文件。 */
+    private void fillGap(long ms) {
+        lostMs += ms; lastDriftMs = ms; maxDriftMs = Math.max(maxDriftMs, ms);
+        Store.log(this, "rec 系统少给了 " + ms + "ms 声音，" + (seg == null ? "对好钟点" : ms <= 5_000 ? "补上静音" : "换个文件") + "（累计 " + lostMs + "ms）");
+        if (seg != null && ms <= 5_000) {
+            int k = (int) (ms * rate / 1000);
+            short[] zero = new short[rate / 2];
+            for (int left = k; left > 0 && !quit; left -= zero.length) writePcm(zero, Math.min(left, zero.length));
+            segFirstFrame -= k;            // 补进去的也占文件里的位置
+            seg.filledMs += ms;
+        } else if (seg != null) {
+            switchFrom = seg.name; switchReason = "gap"; switchOff = seg.frames * 1000L / rate;
+            closeSegment("gap", "", false);
+        }
+        anchorMs += ms;
     }
 
     private void processChunk(short[] buf, int n, long chunkStartFrame, long nowMs) {
@@ -452,31 +508,19 @@ public class RecService extends Service {
         long segMs = segMin * 60_000L;
         long boundary = (seg.startMs / segMs + 1) * segMs;
         long chunkEndMs = anchorMs + endFrame * 1000L / rate;
-        if (chunkEndMs >= boundary) {
+        long wall = System.currentTimeMillis(), up = SystemClock.elapsedRealtime();
+        long off = chunkEndMs >= boundary ? clock.off(wall, up) : 0;   // 数出来的时间和钟点的零头（采样快慢、零星少给的、钟点被校正过）
+        if (chunkEndMs >= boundary && (chunkEndMs + off >= boundary || off < -60_000)) {
             String fromName = seg.name;
             long endOff = seg.frames * 1000L / rate;
             closeSegment("rotate", "", false);
+            anchorMs += off;               // 新文件从对好的钟点开始
+            clock.aligned(wall, up);
+            if (Math.abs(off) >= 100) Store.log(this, "rec 换文件时对钟点 " + off + "ms");
             openSegment(endFrame, "rotate", anchorMs + endFrame * 1000L / rate);
             Timeline.addAt(this, anchorMs + endFrame * 1000L / rate, "rec", "rec_file_switch",
                     Report.jo("from", fromName, "from_end_offset_ms", endOff, "file", seg.name, "offset_ms", 0, "reason", "rotate"));
             lastEvent = "rec_file_switch";
-        }
-        // 墙钟漂移监测（只记，不改）：新估计 − 当前标定。last_drift_ms 写进 state.json 方便看。
-        if (nowMs - lastDrift >= 30_000) {
-            lastDrift = nowMs;
-            try {
-                AudioTimestamp ts = new AudioTimestamp();
-                AudioRecord r1 = ar;
-                if (r1 != null && r1.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
-                    long wallAtTs = nowMs - (System.nanoTime() - ts.nanoTime) / 1_000_000L;
-                    long est = wallAtTs - ts.framePosition * 1000L / rate;
-                    long drift = est - anchorMs;
-                    lastDriftMs = drift;
-                    long lag = (ts.framePosition - framesRead) * 1000L / rate;   // 采集端比我们读到的多出多少
-                    if (Math.abs(drift) > maxDriftMs) maxDriftMs = Math.abs(drift);
-                    if (Math.abs(drift) > 200) Store.log(this, "rec 漂移 " + drift + "ms lag=" + lag + "ms");
-                }
-            } catch (Throwable ignored) { }
         }
     }
 
@@ -595,7 +639,7 @@ public class RecService extends Service {
             File f;
             do { f = new File(dir, "rec_" + stamp(t) + ".aac"); t += 1000; } while (f.exists() || new File(dir, f.getName().replace(".aac", ".m4a")).exists());
             s.file = f; s.name = f.getName().replace(".aac", ".m4a"); s.startMs = startMs;
-            s.out = new FileOutputStream(f);
+            s.out = new BufferedOutputStream(new FileOutputStream(f), 32768);   // 一块（半秒到几秒）写一次盘，见 writePcm 末尾
             MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1);
             fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000);
@@ -657,7 +701,7 @@ public class RecService extends Service {
             drain(s, bi);
         }
         s.frames += n;
-        try { s.out.flush(); } catch (Throwable ignored) { }
+        try { s.out.flush(); } catch (Throwable e) { lastErr = String.valueOf(e); }
     }
 
     private void drain(Seg s, MediaCodec.BufferInfo bi) {
@@ -666,11 +710,11 @@ public class RecService extends Service {
             if (o >= 0) {
                 ByteBuffer ob = s.enc.getOutputBuffer(o);
                 if ((bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bi.size > 0) {
-                    byte[] hdr = adts(bi.size + 7);
-                    byte[] d = new byte[bi.size];
+                    byte[] d = new byte[bi.size + 7];
+                    adts(d);
                     ob.position(bi.offset); ob.limit(bi.offset + bi.size);
-                    ob.get(d);
-                    try { s.out.write(hdr); s.out.write(d); s.bytes += hdr.length + d.length; } catch (Throwable e) { lastErr = String.valueOf(e); }
+                    ob.get(d, 7, bi.size);
+                    try { s.out.write(d); s.bytes += d.length; } catch (Throwable e) { lastErr = String.valueOf(e); }
                 }
                 boolean end = (bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 s.enc.releaseOutputBuffer(o, false);
@@ -680,19 +724,19 @@ public class RecService extends Service {
         }
     }
 
-    private byte[] adts(int len) {
-        int[] rates = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
-        int fi = 8;
-        for (int i = 0; i < rates.length; i++) if (rates[i] == rate) { fi = i; break; }
+    private static final int[] ADTS_RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+
+    /** 把 7 个字节的 ADTS 头写在 h 的最前面，h 的其余部分是这一帧的数据。 */
+    private void adts(byte[] h) {
+        int len = h.length, fi = 8;
+        for (int i = 0; i < ADTS_RATES.length; i++) if (ADTS_RATES[i] == rate) { fi = i; break; }
         int profile = 2, chan = 1;
-        byte[] h = new byte[7];
         h[0] = (byte) 0xFF; h[1] = (byte) 0xF1;
         h[2] = (byte) (((profile - 1) << 6) | (fi << 2) | (chan >> 2));
         h[3] = (byte) (((chan & 3) << 6) | (len >> 11));
         h[4] = (byte) ((len & 0x7FF) >> 3);
         h[5] = (byte) (((len & 7) << 5) | 0x1F);
         h[6] = (byte) 0xFC;
-        return h;
     }
 
     /** 关当前段：EOS 排空 → 写 segments.jsonl → 后台转 m4a。emit=true 时同时写 rec_pause（人工暂停/换参数用的简单路径）。 */
@@ -715,7 +759,7 @@ public class RecService extends Service {
         curName = "";
         try {
             Rec.appendSegment(this, s.startMs, Report.jo("file", s.name, "start_ms", s.startMs, "end_ms", s.startMs + durMs, "dur_ms", durMs, "bytes", s.bytes,
-                    "source", srcName, "bitrate_kbps", kbps, "rate", rate, "end_reason", endReason, "m4a", false));
+                    "source", srcName, "bitrate_kbps", kbps, "rate", rate, "end_reason", endReason, "m4a", false, "filled_ms", s.filledMs));
         } catch (Throwable ignored) { }
         if (emit) {
             Timeline.addAt(this, System.currentTimeMillis(), "rec", "rec_pause", Report.jo("file", s.name, "offset_ms", durMs, "reason", reason.isEmpty() ? "other" : reason));
@@ -903,7 +947,7 @@ public class RecService extends Service {
                     .put("since_ms", stateSince == 0 ? now : stateSince)
                     .put("source", srcName).put("bitrate_kbps", kbps).put("rate", rate)
                     .put("silenced", paused && !manualPause).put("pause_reason", pauseReason).put("pause_since_ms", pauseTs).put("by", pauseBy)
-                    .put("max_drift_ms", maxDriftMs).put("last_drift_ms", lastDriftMs).put("last_event", lastEvent).put("last_error", lastErr);
+                    .put("max_drift_ms", maxDriftMs).put("last_drift_ms", lastDriftMs).put("lost_ms", lostMs).put("last_event", lastEvent).put("last_error", lastErr);
             if (s != null) o.put("file", s.name).put("seg_start_ms", s.startMs).put("offset_ms", s.frames * 1000L / rate);
             File tmp = new File(Rec.recDir(this), "state.json.tmp");
             try (FileOutputStream w = new FileOutputStream(tmp)) { w.write(o.toString(1).getBytes("UTF-8")); }
@@ -919,13 +963,18 @@ public class RecService extends Service {
                 .setOngoing(true).setShowWhen(false).setContentIntent(open).build();
     }
 
+    private volatile String shownNotif = "";
+
     private void updateNotif() {
         try {
             JSONObject st = Rec.status(this);
             long ms = st.optLong("today_rec_ms", 0);
             String dur = (ms / 3600_000L) + "小时" + ((ms / 60_000L) % 60) + "分";
-            String title = paused ? "Daily Pilot · 录音暂停中" : ("recording".equals(state) ? "Daily Pilot · 正在录音" : "Daily Pilot · 录音" + ("error".equals(state) ? "出错" : "启动中"));
+            String title = "Daily Pilot · " + (paused ? "录音暂停中" : "recording".equals(state) ? "正在录音" : "night".equals(state) ? "夜里不录音"
+                    : "stopped".equals(state) ? "录音已停止" : "error".equals(state) ? "录音出错" : "录音启动中");
             String text = (paused ? pauseText() + " · " : "") + "今天已录 " + dur + (seg != null ? " · 当前段 " + seg.name.replace("rec_", "").replace(".m4a", "") : "");
+            if ((title + text).equals(shownNotif)) return;
+            shownNotif = title + text;
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NID, buildNotif(title, text));
         } catch (Throwable ignored) { }
     }

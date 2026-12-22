@@ -154,14 +154,16 @@ final class Rec implements Mod {
             JSONObject st = readState(c);
             // 循环卡死：服务对象还在，但主循环超过 STALL_MS 没动。只看对象在不在，会一直以为它在跑（10-27 就这样卡了约 17 分钟）。
             // 杀本进程，靠闹钟把服务重拉（和 am crash 实测过的自愈一样，约 10 秒）。
-            if (RecService.inst != null && now - RecService.loopBeatMs > STALL_MS) {
-                Store.log(c, "rec 主循环 " + (now - RecService.loopBeatMs) / 1000 + " 秒没动，杀进程自愈");
+            RecService svc = RecService.inst;
+            long still = android.os.SystemClock.uptimeMillis() - RecService.loopBeatMs;   // 手机睡着的时间不算
+            if (svc != null && still > STALL_MS) {
+                Store.log(c, "rec 主循环 " + still / 1000 + " 秒没动，杀进程自愈");
                 Process.killProcess(Process.myPid());
                 return;
             }
             // 服务对象就在本进程里 = 在跑（新进程里 inst 一定是 null，不会被上一个进程留下的旧心跳骗到）
-            boolean alive = RecService.inst != null;
-            if (alive) { downSince = 0; wakeFails = 0; return; }
+            // 待机的时候叫它马上看一眼该不该录：手机睡着时它自己的计时不走，早上到点靠这里叫醒
+            if (svc != null) { downSince = 0; wakeFails = 0; svc.wakeUp(); return; }
             if (!want) { downSince = 0; return; }
             if (downSince == 0) {
                 long beat = st == null ? 0 : st.optLong("last_beat_ms", 0);

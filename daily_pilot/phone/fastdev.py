@@ -139,6 +139,10 @@ def _start(serial: str) -> tuple[socket.socket, dict[str, Any]] | None:
     return None
 
 
+class LostReply(Exception):
+    """A tap, swipe or key went out to the phone and no answer came back: it may or may not have happened."""
+
+
 class Channel:
     """One connection to plfd on the phone. `start=False` only uses one that is already running."""
 
@@ -168,22 +172,28 @@ class Channel:
             self.sock.close()
             self.sock = None
 
-    def call(self, command: str, timeout: float = 8.0) -> bytes | None:
-        """The answer, or None when the channel is gone or refused the command (the caller then uses plain adb)."""
+    def call(self, command: str, timeout: float = 8.0, once: bool = False) -> bytes | None:
+        """The answer, or None when the channel is gone or refused the command (the caller then uses plain adb).
+        `once`: the command does something that must not be done twice, so a lost answer raises LostReply instead."""
         if self.sock is None:
             return None
+        sent = False
         try:
             self.sock.settimeout(timeout)
             send_frame(self.sock, command.encode("utf-8"))
+            sent = True
             out = recv_frame(self.sock)
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError) as exc:
             self.close()
+            if once and sent:
+                raise LostReply(str(exc) or type(exc).__name__) from exc
             return None
         return None if out.startswith(b"ERR:") else out
 
-    def act(self, command: str) -> int | None:
-        """tap / swipe / key. The number of the last frame before it (-1: unknown), or None when it was not done."""
-        out = self.call(command)
+    def act(self, command: str, takes_ms: int = 0) -> int | None:
+        """tap / swipe / key. The number of the last frame before it (-1: unknown), or None when it was not done.
+        Raises LostReply when it went out but no answer came back: doing it again by another way could send twice."""
+        out = self.call(command, timeout=8 + takes_ms / 1000, once=True)
         if out is None or not out.startswith(b"ok"):
             return None
         parts = out.split()

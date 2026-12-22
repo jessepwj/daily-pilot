@@ -109,6 +109,7 @@ final class PcBridge {
                 }
             } catch (Throwable t) {
                 if (ss.isClosed()) break;
+                try { Thread.sleep(1000); } catch (InterruptedException e) { break; }   // 比如句柄用完了：立刻再试只会占满一个核
             }
         }
     }

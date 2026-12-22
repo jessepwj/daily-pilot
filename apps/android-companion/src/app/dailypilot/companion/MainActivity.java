@@ -117,17 +117,27 @@ public class MainActivity extends Activity {
     private static final long REST_MS = 5 * 60_000L;
     /**
      * 离开 App 满 5 分钟就把界面收掉：网页进程和画面约占 100 MB，录音、通知这些后台的事一样都不用它。
-     * 再打开时回到原来的标签、对话和看到的那一屏。上面还开着别的页（远控、选图、设置）或有图没发出去就先不收。
+     * 再打开时回到原来的标签、对话和看到的那一屏。上面还开着别的页（远控、选图、设置）或有图没发出去就先不收；
+     * 停在本页直接锁屏的也不收，不然解锁后看到的是桌面。
      */
     private final Runnable rest = new Runnable() {
         @Override public void run() {
             if (isFinishing() || isDestroyed()) return;
-            if (!onTop() || (pcTab != null && pcTab.hasPicked())) { h.postDelayed(this, REST_MS); return; }
+            if (!onTop() || (pcTab != null && pcTab.hasPicked()) || (lockedHere && locked())) { h.postDelayed(this, REST_MS); return; }
             if (story != null) story.keepPlace();
             if (tl != null) tl.keepPlace();
             finish();
         }
     };
+
+    private boolean lockedHere;                          // 这次离开是因为在本页上锁了屏
+
+    private boolean locked() {
+        try {
+            return !((android.os.PowerManager) getSystemService(POWER_SERVICE)).isInteractive()
+                    || ((android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE)).isKeyguardLocked();
+        } catch (Throwable e) { return false; }
+    }
 
     /** 本任务最上面的一页是不是这一页。 */
     private boolean onTop() {
@@ -312,6 +322,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        lockedHere = locked();
         h.removeCallbacks(rest);
         h.postDelayed(rest, REST_MS);
     }
@@ -635,7 +646,7 @@ public class MainActivity extends Activity {
         }
         if (!resumed) return;
         if (again) { again = false; fetch(); }
-        else h.postDelayed(loop, tab == T_STATUS && !simple ? REFRESH_MS : 20000L);   // 不在状态页时只为标签上的提醒点，20 秒看一次
+        else h.postDelayed(loop, tab == T_STATUS && !simple ? REFRESH_MS : 60_000L);   // 不在状态页时只为标签上的提醒点，一分钟看一次
     }
 
     /** 做完一个操作后马上刷新一次（正在取数就等它完了再取一次）。 */

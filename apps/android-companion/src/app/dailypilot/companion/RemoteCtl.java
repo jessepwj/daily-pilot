@@ -101,11 +101,8 @@ final class RemoteCtl {
     private static void autoRestoreSync(Context ctx) {
         long now = System.currentTimeMillis();
         if (now - lastAutoTryMs < autoCooldownMs) return;
-        if (tcpOk()) {
-            autoCooldownMs = 5 * 60_000L;
-            return;
-        }
-        if (debugOn(ctx)) {
+        if (tcpOk() || debugOn(ctx)) {      // 好着呢：5 分钟后再看
+            lastAutoTryMs = now;
             autoCooldownMs = 5 * 60_000L;
             return;
         }

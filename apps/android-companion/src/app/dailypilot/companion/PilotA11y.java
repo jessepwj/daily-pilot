@@ -358,12 +358,14 @@ public class PilotA11y extends AccessibilityService {
 
     /** Android 11+ (API 30+) 免弹窗无障碍截屏（隔离在独立静态类，避免低版本类校验崩溃）。 */
     private static final class ShotApi30 {
+        private static final java.util.concurrent.ExecutorService SHOT = Executors.newSingleThreadExecutor();
+
         static String captureJpegBase64(AccessibilityService svc) {
             if (Build.VERSION.SDK_INT < 30) return null;
             final CountDownLatch latch = new CountDownLatch(1);
             final AtomicReference<String> ref = new AtomicReference<>(null);
             try {
-                svc.takeScreenshot(Display.DEFAULT_DISPLAY, Executors.newSingleThreadExecutor(),
+                svc.takeScreenshot(Display.DEFAULT_DISPLAY, SHOT,
                         new TakeScreenshotCallback() {
                             @Override public void onSuccess(ScreenshotResult res) {
                                 if (Build.VERSION.SDK_INT < 30) { latch.countDown(); return; }

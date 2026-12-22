@@ -412,7 +412,7 @@ public class Notif extends NotificationListenerService {
             JSONObject o = new JSONObject();
             o.put("ts", System.currentTimeMillis()).put("connected", connected).put("enabled", on)
                     .put("posted", posted).put("removed", removed).put("logged", logged).put("skipped", skipped)
-                    .put("last_event_ts", lastEventTs).put("errors", errors).put("since", since)
+                    .put("last_event_ts", lastEventTs).put("errors", errors).put("since", since).put("cpu_ms", android.os.Process.getElapsedCpuTime())
                     .put("last_snap_ts", lastSnapTs).put("snap_rows", snapRows);
             if (!lastErr.isEmpty()) o.put("last_error", lastErr);
             File dir = Store.dir(this, "health");

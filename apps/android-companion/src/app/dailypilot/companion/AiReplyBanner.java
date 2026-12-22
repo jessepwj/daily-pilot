@@ -1,6 +1,5 @@
 package app.dailypilot.companion;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -18,7 +17,6 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -236,14 +234,14 @@ final class AiReplyBanner {
         final boolean[] dismissed = { false };
         final long[] remainMs = { AUTO_DISMISS_MS };
         final long[] startedAt = { System.currentTimeMillis() };
-        final ValueAnimator[] barAnim = { null };
+        final Runnable[] barStep = { null };       // 倒计时条一秒走一格：逐帧画的话，半分钟里屏幕一直在重画
         final Runnable[] autoHideRef = { null };
 
         final Runnable finishDismiss = () -> {
             if (dismissed[0]) return;
             dismissed[0] = true;
             MAIN.removeCallbacks(autoHideRef[0]);
-            if (barAnim[0] != null) barAnim[0].cancel();
+            MAIN.removeCallbacks(barStep[0]);
             if (onDismissed != null) onDismissed.run();
         };
 
@@ -253,7 +251,7 @@ final class AiReplyBanner {
             @Override public void dismissAnimated(float toX, float toY) {
                 if (dismissed[0]) return;
                 MAIN.removeCallbacks(autoHideRef[0]);
-                if (barAnim[0] != null) barAnim[0].cancel();
+                MAIN.removeCallbacks(barStep[0]);
                 card.animate()
                         .translationX(toX)
                         .translationY(toY)
@@ -266,7 +264,7 @@ final class AiReplyBanner {
 
             @Override public void cancelTimers() {
                 MAIN.removeCallbacks(autoHideRef[0]);
-                if (barAnim[0] != null) barAnim[0].cancel();
+                MAIN.removeCallbacks(barStep[0]);
                 card.animate().cancel();
             }
         };
@@ -279,24 +277,20 @@ final class AiReplyBanner {
             startedAt[0] = System.currentTimeMillis();
             MAIN.removeCallbacks(autoHideRef[0]);
             MAIN.postDelayed(autoHideRef[0], ms);
-            if (barAnim[0] != null) barAnim[0].cancel();
-            float startFrac = Math.max(0f, Math.min(1f, (float) ms / (float) AUTO_DISMISS_MS));
-            ValueAnimator va = ValueAnimator.ofFloat(startFrac, 0f);
-            va.setDuration(ms);
-            va.setInterpolator(new LinearInterpolator());
-            va.addUpdateListener(a -> {
-                float f = (Float) a.getAnimatedValue();
-                progressBar.setScaleX(f);
-            });
-            barAnim[0] = va;
-            va.start();
+            MAIN.removeCallbacks(barStep[0]);
+            barStep[0].run();
+        };
+        barStep[0] = () -> {
+            long left = remainMs[0] - (System.currentTimeMillis() - startedAt[0]);
+            progressBar.setScaleX(Math.max(0f, Math.min(1f, left / (float) AUTO_DISMISS_MS)));
+            if (left > 0) MAIN.postDelayed(barStep[0], 1000L);
         };
 
         final Runnable pauseCountdown = () -> {
             long elapsed = Math.max(0L, System.currentTimeMillis() - startedAt[0]);
             remainMs[0] = Math.max(600L, remainMs[0] - elapsed);
             MAIN.removeCallbacks(autoHideRef[0]);
-            if (barAnim[0] != null) barAnim[0].cancel();
+            MAIN.removeCallbacks(barStep[0]);
         };
 
         closeBtn.setOnClickListener(v -> ctrl.dismissAnimated(0f, -dp(ctx, 130)));

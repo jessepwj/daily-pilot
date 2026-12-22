@@ -124,8 +124,13 @@ def _folder() -> Path:
 
 
 def _trim(folder: Path, keep: int = 600) -> None:
-    files = sorted(folder.glob("*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in files[keep:]:
+    def used(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:        # another request just removed it
+            return 0.0
+
+    for p in sorted(folder.glob("*.jpg"), key=used, reverse=True)[keep:]:
         p.unlink(missing_ok=True)
 
 
