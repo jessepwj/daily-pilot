@@ -1,0 +1,770 @@
+"""Any AI chat app, through its window.
+
+Driver looks at one app's window and acts on it; AnyAppAdapter gives the Hub the same functions the four built-in
+adapters have. What the controls are for comes from hub/uimap.py plus the app's profile (hub/agents/<app>.json).
+
+Every step has a second way: a button that ignores a press is clicked, a text box that ignores typing is pasted into,
+a send button that cannot be told apart is replaced by Return. What worked is remembered per app and tried first.
+A message is only called sent when the text box let go of it, and nothing is typed into a conversation that could not
+be shown to be the right one.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from typing import Any
+
+from daily_pilot.config import atomic_write_text, home_dir
+from daily_pilot.hub import apps, focus, ui_bridge, uimap
+from daily_pilot.hub.models import (
+    STATUS_ERROR,
+    STATUS_IDLE,
+    STATUS_RUNNING,
+    STATUS_WAITING_USER,
+    make_message,
+    make_session,
+    make_step,
+    now_ms,
+    slice_messages,
+)
+from daily_pilot.hub.uimap import Message, UIMap, norm, squash
+
+_LOOK_AGAIN = "没认出来，可以让电脑上的 AI 按说明修（docs/ANY_AGENT.md）"
+
+
+class Trouble(Exception):
+    """Something the user should hear about. Nothing was sent unless the code says submit_unconfirmed."""
+
+    def __init__(self, code: str, text: str) -> None:
+        super().__init__(text)
+        self.code = code
+        self.text = text
+
+    def answer(self) -> dict[str, Any]:
+        return {"ok": False, "code": self.code, "error": self.text}
+
+
+class Learned:
+    """What worked in each app, kept between runs: {"send": "button" | "return" | ..., "empty": [placeholders]}."""
+
+    _lock = threading.Lock()
+
+    def __init__(self, slug: str) -> None:
+        self.slug = slug
+        self.path = home_dir() / "cache" / "hub" / "learned.json"
+        self.data = self._all().get(slug) or {}
+
+    def _all(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def put(self, key: str, value: Any) -> None:
+        if self.data.get(key) == value:
+            return
+        with self._lock:
+            every = self._all()
+            self.data = {**(every.get(self.slug) or {}), key: value}
+            every[self.slug] = self.data
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.path, json.dumps(every, ensure_ascii=False, indent=1))
+
+
+def _same_text(want: str, got: str) -> bool:
+    """Rich text boxes turn "- " into a bullet or a link into a chip; that is still my text."""
+    a, b = squash(want), squash(got)
+    if a == b:
+        return True
+    a, b = re.sub(r"[^\w]+", "", a), re.sub(r"[^\w]+", "", b)
+    if not a:
+        return False
+    return a == b or (len(a) > 12 and difflib.SequenceMatcher(None, a[:3000], b[:3000], autojunk=False).ratio() > 0.93)
+
+
+class Driver:
+    """One app's window."""
+
+    def __init__(self, app: apps.App) -> None:
+        self.app = app
+        self.learned = Learned(app.slug)
+        self.sent: deque[str] = deque(maxlen=40)
+        self.lock = threading.RLock()
+        self.minimized = False
+        self._profile: dict[str, Any] = {}
+        self._stamp: tuple | None = None
+        self._last: tuple[float, UIMap] | None = None
+        self._revived = False
+        self._read_at = 0.0
+
+    @property
+    def profile(self) -> dict[str, Any]:
+        stamp = apps.stamp(self.app.slug)
+        if stamp != self._stamp:
+            self._profile, self._stamp = apps.load_profile(self.app.slug), stamp
+        return self._profile
+
+    # ---- looking
+
+    def raw(self) -> dict[str, Any]:
+        t = ui_bridge.tree(self.app.bundle)
+        if not t.get("ok"):
+            code = str(t.get("code") or "ax_failed")
+            text = {
+                "app_not_running": f"电脑上没有打开 {self.app.name}",
+                "window_not_found": f"{self.app.name} 的窗口关了",
+                "ax_not_trusted": "电脑没给「辅助功能」权限，看不到窗口内容",
+                "ax_timeout": f"{self.app.name} 没有响应",
+                "empty_tree": f"{self.app.name} 不开放界面内容，只能用「看桌面」",
+            }.get(code) or str(t.get("error") or "读不到窗口")
+            raise Trouble(code, text)
+        self.minimized = bool(t.get("minimized"))
+        return t
+
+    def look(self, max_age: float = 0.0, *, messages: bool = True) -> UIMap:
+        with self.lock:
+            if self._last and max_age and time.monotonic() - self._last[0] < max_age:
+                return self._last[1]
+            m = uimap.analyse(self.raw(), app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+            if messages:
+                self._last = (time.monotonic(), m)
+            return m
+
+    def _changed(self) -> None:
+        self._last = None
+
+    def wake(self) -> None:
+        """The phone is reading a minimized window, whose contents stand still: show it, unless somebody sits at the
+        computer. rest() minimizes it again."""
+        self._read_at = time.monotonic()
+        if not self.minimized or self._revived:
+            return
+        if float(ui_bridge.presence().get("idleSeconds") or 0.0) < 20.0:
+            return
+        self._revived = ui_bridge.live(self.app.bundle, True)
+        self._changed()
+
+    def rest(self, idle_s: float = 90.0) -> None:
+        if self._revived and time.monotonic() - self._read_at > idle_s:
+            self._revived = False
+            ui_bridge.live(self.app.bundle, False)
+            self._changed()
+
+    def _alive(self, m: UIMap) -> UIMap:
+        """Before acting: a minimized window neither shows what was typed nor whether it went out."""
+        if not self.minimized:
+            return m
+        if not self._revived:
+            self._revived = ui_bridge.live(self.app.bundle, True)
+            self._read_at = time.monotonic() - 60.0  # minimize again soon, nobody may be reading
+        return self.look()
+
+    # ---- acting
+
+    def _act(self, op: str, node: uimap.Node, **kw: Any) -> dict[str, Any]:
+        self._changed()
+        res = ui_bridge.act(self.app.bundle, op, node.ref(), **kw)
+        if res.get("code") in focus.HOLD_REASONS:
+            raise Trouble(str(res["code"]), focus.HOLD_REASONS[str(res["code"])])
+        return res
+
+    @staticmethod
+    def shows(m: UIMap, key: str, title: str) -> bool:
+        """Whether the conversation on screen is this one."""
+        cur = m.current()
+        if cur is not None:
+            return cur.key == key or (not any(r.key == key for r in m.rows) and bool(title) and norm(cur.title) == norm(title))
+        if m.url and key == m.url:
+            return True
+        same = [r for r in m.rows if norm(r.title) == norm(title or key)]
+        return bool(title or key) and norm(m.title) == norm(title or key) and len(same) <= 1
+
+    def show(self, key: str, title: str = "") -> UIMap:
+        """Bring a conversation on screen (inside the app; the app itself stays where it is)."""
+        m = self.look()
+        if not key or self.shows(m, key, title):
+            return m
+        row = next((r for r in m.rows if r.key == key), None)
+        if row is None:
+            same = [r for r in m.rows if title and norm(r.title) == norm(title)]
+            row = same[0] if len(same) == 1 else None
+        if row is None:
+            raise Trouble("not_listed", f"{self.app.name} 的列表里找不到这个对话，先在电脑上点开它一次")
+        m = self._alive(m)
+        row = next((r for r in m.rows if r.key == row.key), row)
+        before = [(x.role, x.markdown[:80]) for x in m.messages]
+        for op in ("press", "click"):
+            res = self._act(op, row.node)
+            if not res.get("ok"):
+                continue
+            deadline = time.monotonic() + 3.5
+            while time.monotonic() < deadline:
+                time.sleep(0.2)
+                m = self.look()
+                if self.shows(m, row.key, row.title):
+                    return m
+                # Some apps never say which entry is open: other messages than before are proof enough.
+                if not any(r.current for r in m.rows) and not m.title and m.messages and [(x.role, x.markdown[:80]) for x in m.messages] != before:
+                    return m
+        raise Trouble("not_displayed", f"没能在 {self.app.name} 里切到「{row.title}」，为免发错对话没有继续")
+
+    def draft(self, m: UIMap) -> str:
+        """What somebody typed and did not send. Placeholders that look like text are told apart once and remembered."""
+        d = m.draft
+        if not d or m.composer is None or squash(d) in [squash(x) for x in self.learned.get("empty", [])]:
+            return ""
+        hint = len(d) < 90 and (uimap.Words()("composer", d) or re.search(r"[…]|\.\.\.|[@/]\s?\S", d))
+        if hint:
+            self._act("fill", m.composer, text="", front=False)
+            left = self.look(messages=False)
+            if left.composer is not None and squash(left.composer.value) == squash(d):
+                self.learned.put("empty", [*self.learned.get("empty", []), d][-6:])
+                return ""
+            if left.composer is not None:
+                self._act("fill", left.composer, text=d, front=False)
+        return d
+
+    def deliver(self, text: str, *, key: str = "", title: str = "", images: list[str] | None = None, force: bool = False) -> dict[str, Any]:
+        """Type a message into a conversation and send it."""
+        with self.lock:
+            m = self._alive(self.show(key, title))
+            if m.composer is None:
+                raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
+            if m.how.get("composer") == "shape" and m.send is None and m.stop is None and not self.learned.get("send"):
+                # A text box without a name, a class or a send button could be anything.
+                raise Trouble("unsure_composer", f"不确定 {self.app.name} 的哪个框是用来发消息的，为免打错地方没有发。{_LOOK_AGAIN}")
+            draft = self.draft(m)
+            if draft and not force:
+                raise Trouble("draft_protected", focus.HOLD_REASONS["draft_protected"])
+            before = m
+            box = m.composer
+            try:
+                if images:
+                    res = self._act("images", box, images=images, timeout=20.0)
+                    if not res.get("ok"):
+                        raise Trouble("image_failed", f"图片没能贴进 {self.app.name}")
+                    time.sleep(1.2)
+                    box = self.look(messages=False).composer or box
+                if text:
+                    res = self._act("fill", box, text=text)
+                    if not res.get("ok") and not (res.get("code") == "fill_failed" and _same_text(text, str(res.get("value") or ""))):
+                        raise Trouble(str(res.get("code") or "fill_failed"), str(res.get("error") or "文字没有填进输入框"))
+                how = self._submit(before, text, bool(images))
+            except Trouble as t:
+                if t.code != "submit_unconfirmed":
+                    self._clear(text)
+                raise
+            finally:
+                if draft:
+                    self._put_back(draft)
+            self.sent.append(text)
+            return {"ok": True, "transport": "any_app", "how": how, "queued": False, "status": STATUS_RUNNING}
+
+    def _clear(self, text: str) -> None:
+        """Nothing was sent: do not leave my text behind in somebody's text box."""
+        try:
+            m = self.look(messages=False)
+            if m.composer is not None and text and squash(text)[:24] in squash(m.composer.value):
+                self._act("fill", m.composer, text="", front=False)
+        except Trouble:
+            pass
+
+    def _put_back(self, draft: str) -> None:
+        for _ in range(4):
+            try:
+                m = self.look(messages=False)
+                if m.composer is not None and self._act("fill", m.composer, text=draft).get("ok"):
+                    return
+            except Trouble:
+                pass
+            time.sleep(0.4)
+
+    def _gone(self, text: str, before: UIMap, wait_s: float) -> bool | None:
+        """True: the text box let go of the message. False: it is still in there. None: cannot tell."""
+        probe = squash(text)[:24]
+        deadline = time.monotonic() + wait_s
+        last: bool | None = None
+        while True:
+            m = self.look(messages=False)
+            if m.composer is None:
+                last = None
+            elif probe and probe not in squash(m.composer.value):
+                return True
+            elif m.stop is not None and before.stop is None:
+                return True
+            else:
+                last = False if probe else None
+            if time.monotonic() > deadline:
+                return last
+            time.sleep(0.15)
+
+    def _send_button(self, before: UIMap, now: UIMap) -> uimap.Node | None:
+        if now.send is not None:
+            return now.send
+        # The one button by the text box that came to life when there was something to send.
+        words = uimap.Words(self.profile.get("words"))
+        old = {(b.role, b.label, b.w): b.flags & uimap.DISABLED for b in before.near}
+        fresh = [
+            b
+            for b in now.near
+            if not b.flags & uimap.DISABLED
+            and old.get((b.role, b.label, b.w), 1)
+            and b is not now.stop
+            and b is not now.model
+            and not any(words(k, b.label) for k in ("voice", "attach", "stop", "nav", "new", "other_action"))
+        ]
+        return max(fresh, key=lambda b: (b.x, b.order), default=None)
+
+    def _submit(self, before: UIMap, text: str, images: bool) -> str:
+        time.sleep(0.12)
+        now = self.look(messages=False)
+        deadline = time.monotonic() + (12.0 if images else 1.2)
+        button = self._send_button(before, now)
+        while button is None or button.flags & uimap.DISABLED:
+            # Uploads finish and buttons wake up a moment after the text is in.
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+            now = self.look(messages=False)
+            button = self._send_button(before, now)
+        ways = ["button", "return", "mod+return", "click"]
+        first = str(self.profile.get("send") or self.learned.get("send") or "")
+        ways.sort(key=lambda w: w != first)
+        for way in ways:
+            now = self.look(messages=False)
+            button = self._send_button(before, now)
+            if now.composer is None:
+                raise Trouble("submit_unconfirmed", "没确认这条发没发出去，先看一眼对话再决定要不要重发")
+            if way in ("button", "click"):
+                if button is None or button.flags & uimap.DISABLED:
+                    continue
+                res = self._act("press" if way == "button" else "click", button)
+            else:
+                res = self._act("key", now.composer, key="return" if way == "return" else "cmd+return")
+            if not res.get("ok"):
+                continue
+            # A slow app must not be asked twice: after a real press give it time before trying another way.
+            gone = self._gone(text, before, 3.0 if way == "button" else 1.6)
+            if gone or (gone is None and not text):
+                self.learned.put("send", way)
+                return way
+        if self._gone(text, before, 0.0) is False:
+            raise Trouble("submit_failed", f"{self.app.name} 的发送按钮{_LOOK_AGAIN}")
+        raise Trouble("submit_unconfirmed", "没确认这条发没发出去，先看一眼对话再决定要不要重发")
+
+    def stop(self, key: str = "", title: str = "") -> dict[str, Any]:
+        with self.lock:
+            m = self._alive(self.show(key, title))
+            if m.stop is None:
+                return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
+            for op in ("press", "click"):
+                if m.stop is None:
+                    break
+                self._act(op, m.stop)
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    m = self.look()
+                    if m.stop is None:
+                        return {"ok": True, "stopped": True}
+            return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
+
+    def new_chat(self) -> UIMap:
+        with self.lock:
+            m = self._alive(self.look())
+            if m.new is None:
+                raise Trouble("no_new", f"{self.app.name} 的「新建对话」按钮{_LOOK_AGAIN}")
+            if m.composer is not None and not m.messages and m.current() is None:
+                return m  # already on an empty page
+            was = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new)).key)
+            for op in ("press", "click"):
+                if m.new is None or not self._act(op, m.new).get("ok"):
+                    continue
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    m = self.look()
+                    now = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new or was[3])).key)
+                    if m.composer is not None and now != was and len(m.messages) <= 1:
+                        return m
+            raise Trouble("new_failed", f"点了 {self.app.name} 的「新建对话」，但没出现空白对话")
+
+    def press_label(self, key: str, title: str, label: str) -> dict[str, Any]:
+        """One of the app's own confirm buttons, only when the user tapped it on the phone."""
+        with self.lock:
+            m = self.show(key, title)
+            node = next((n for n in m.approvals if norm(n.label) == norm(label)), None)
+            if node is None:
+                return {"ok": False, "code": "action_gone", "error": "这个按钮已经不在了"}
+            res = self._act("press", self._alive(m) and node)
+            return {"ok": bool(res.get("ok")), "code": res.get("code", ""), "error": res.get("error", "")}
+
+    def models(self) -> list[str]:
+        """Open the model menu once, read it, close it."""
+        with self.lock:
+            m = self._alive(self.look())
+            if m.model is None:
+                return []
+            before = {(n.role, n.label) for n in m.root.below()} if m.root else set()
+            if not self._act("press", m.model).get("ok"):
+                return []
+            time.sleep(0.45)
+            now = self.look(messages=False)
+            names = [n.label for n in self._menu(before, now)]
+            box = now.composer or m.composer
+            if box is not None:
+                self._act("key", box, key="escape")
+            return list(dict.fromkeys(names))
+
+    @staticmethod
+    def _menu(before: set[tuple[str, str]], now: UIMap) -> list[uimap.Node]:
+        fresh = [n for n in now.root.below("menuitem", "tab", "item", "row", "check", "button") if (n.role, n.label) not in before and 1 < len(n.label) <= 80] if now.root else []
+        items = [n for n in fresh if n.kind in ("menuitem", "tab", "item", "row", "check")] or fresh
+        return [n for n in items if not n.flags & uimap.DISABLED]
+
+    def set_model(self, want: str) -> bool:
+        with self.lock:
+            m = self._alive(self.look())
+            if m.model is None:
+                return False
+            if norm(want) in norm(m.model.label):
+                return True
+            before = {(n.role, n.label) for n in m.root.below()} if m.root else set()
+            if not self._act("press", m.model).get("ok"):
+                return False
+            time.sleep(0.45)
+            now = self.look(messages=False)
+            hits = [n for n in self._menu(before, now) if norm(n.label) == norm(want)] or [n for n in self._menu(before, now) if norm(n.label).startswith(norm(want))]
+            if len(hits) != 1:
+                box = now.composer or m.composer
+                if box is not None:
+                    self._act("key", box, key="escape")
+                return False
+            self._act("press", hits[0])
+            time.sleep(0.4)
+            m = self.look(messages=False)
+            return m.model is not None and norm(want)[:14] in norm(m.model.label)
+
+
+# ---- what was read before
+
+def merge_history(old: list[Message], new: list[Message], *, at_end: bool = True) -> list[Message]:
+    """Fit what is on screen now onto what was read earlier. Apps drop far-away messages from the window; numbering has
+    to stay the same all the same. Where nothing fits, the conversation was replaced and starts over."""
+    if not old or not new:
+        return new or old
+
+    def key(m: Message) -> tuple[str, str]:
+        return m.role, squash(m.markdown) or "\0".join(m.steps)
+
+    def grew(a: Message, b: Message) -> bool:
+        x, y = squash(a.markdown), squash(b.markdown)
+        return a.role == b.role and (y.startswith(x) or x.startswith(y) or (len(x) > 40 and (x in y or y in x)))
+
+    ok, nk = [key(m) for m in old], [key(m) for m in new]
+    best: tuple[int, int] | None = None
+    for d in range(len(ok)):  # new[0] is old[d]
+        n = min(len(ok) - d, len(nk))
+        score = same = bad = 0
+        for j in range(n):
+            if ok[d + j] == nk[j]:
+                same += 1
+                score += 3
+            elif grew(old[d + j], new[j]):
+                score += 1
+            else:
+                bad += 1
+                score -= 3
+        if same + (n == 1 and score > 0) and bad <= max(1, n // 5) and score > 0 and (best is None or score >= best[0]):
+            best = (score, d)
+    if best is None:
+        return new
+    d = best[1]
+    tail = [] if at_end else old[d + len(new) :]
+    return old[:d] + new + tail
+
+
+class History:
+    """Messages read so far, per conversation, in one small private file per app."""
+
+    KEEP_CHATS, KEEP_MESSAGES = 40, 500
+
+    def __init__(self, slug: str) -> None:
+        self.path = home_dir() / "cache" / "hub" / "any" / f"{slug}.json"
+        self.chats: dict[str, dict[str, Any]] = {}
+        self._saved = 0.0
+        self._dirty = False
+        try:
+            for k, c in json.loads(self.path.read_text(encoding="utf-8")).items():
+                self.chats[k] = {**c, "messages": [Message(m[0], m[1], list(m[2])) for m in c["messages"]]}
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            self.chats = {}
+
+    def merge(self, key: str, title: str, shown: list[Message], *, at_end: bool = True) -> dict[str, Any]:
+        chat = self.chats.pop(key, None) or {"title": title, "updated": 0, "messages": []}
+        merged = merge_history(chat["messages"], shown, at_end=at_end)[-self.KEEP_MESSAGES :]
+        old = [(m.role, m.markdown, m.steps) for m in chat["messages"]]
+        if [(m.role, m.markdown, m.steps) for m in merged] != old:
+            chat.update(messages=merged, updated=now_ms())
+            self._dirty = True
+        chat["title"] = title or chat["title"]
+        self.chats[key] = chat  # the last one used sits at the end
+        while len(self.chats) > self.KEEP_CHATS:
+            self.chats.pop(next(iter(self.chats)))
+        self.save()
+        return chat
+
+    def rename(self, old: str, new: str) -> None:
+        """A new conversation gets its name after the first answer."""
+        if old in self.chats and new not in self.chats:
+            self.chats[new] = self.chats.pop(old)
+            self._dirty = True
+
+    def save(self, force: bool = False) -> None:
+        if not self._dirty or (not force and time.monotonic() - self._saved < 4.0):
+            return
+        self._dirty, self._saved = False, time.monotonic()
+        data = {k: {**c, "messages": [[m.role, m.markdown, m.steps] for m in c["messages"]]} for k, c in self.chats.items()}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.path, json.dumps(data, ensure_ascii=False))
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+
+
+# ---- the Hub's side
+
+_PARTS = {
+    "composer": "输入框", "send": "发送按钮", "stop": "停止按钮", "new": "新建对话按钮", "conversations": "对话列表", "transcript": "消息区",
+    "user": "分清谁说的", "model": "模型按钮", "tree": "窗口内容",
+}
+
+
+class AnyAppAdapter:
+    reads_screen = True  # what the window shows is all there is: opening a conversation switches it on the computer too
+    CURRENT = "active"
+
+    def __init__(self, app: apps.App) -> None:
+        self.app = app
+        self.tool = app.slug
+        self.label = app.name
+        self.driver = Driver(app)
+        self.history = History(app.slug)
+        self._counts: dict[str, int] = {}
+        self._last_rows: list[dict[str, Any]] = []
+        self._row_ts: dict[str, tuple[str, int]] = {}
+
+    # ---- listing and reading
+
+    def detect(self) -> dict[str, Any]:
+        out = {"tool": self.tool, "label": self.label, "installed": True, "running": False, "can_send": False, "send_mode": "any_app", "generic": True}
+        try:
+            m = self.driver.look(4.0)
+        except Trouble as t:
+            return {**out, "error": t.text, "code": t.code}
+        return {**out, "running": True, "can_send": m.composer is not None, "problems": self.problems(m)}
+
+    def problems(self, m: UIMap) -> list[dict[str, str]]:
+        """What does not work in this app, for a small notice on the phone."""
+        out = [{"part": p["part"], "label": _PARTS.get(p["part"], p["part"]), "why": p["why"]} for p in m.problems if p["part"] != "transcript"]
+        if self.driver.learned.get("trouble"):
+            out.append({"part": "send", "label": _PARTS["send"], "why": str(self.driver.learned.get("trouble"))})
+        return out
+
+    @staticmethod
+    def _status(m: UIMap) -> str:
+        if m.approvals:
+            return STATUS_WAITING_USER
+        return STATUS_RUNNING if m.stop is not None else STATUS_IDLE
+
+    def _current(self, m: UIMap) -> tuple[str, str]:
+        """Id and title of the conversation on screen."""
+        cur = m.current()
+        if cur is not None:
+            return cur.key, cur.title
+        return self.CURRENT, m.title or "当前对话"
+
+    def _session(self, sid: str, title: str, status: str, m: UIMap, **extra: Any) -> dict[str, Any]:
+        chat = self.history.chats.get(sid) or {}
+        last = next((x.markdown for x in reversed(chat.get("messages") or []) if x.markdown), "")
+        return make_session(
+            tool=self.tool,
+            session_id=sid,
+            title=title,
+            status=status,
+            last_preview=last,
+            updated_ms=int(extra.pop("updated_ms", 0) or chat.get("updated") or 0),
+            can_send=m.composer is not None,
+            send_mode="any_app",
+            model=re.sub(r"^\s*(?:模型|model)\s*[:：]\s*|，?选择模型[^:：]*[:：]?\s*", "", m.model.label, flags=re.I).strip()[:40] if m.model is not None and extra.get("is_active") else "",
+            unread=bool(extra.pop("unread", False)),
+            project=str(extra.pop("project", "")),
+            extra={"tool_label": self.label, **extra},
+        )
+
+    def list_sessions(self, limit: int = 30) -> list[dict[str, Any]]:
+        try:
+            m = self.driver.look(2.5)
+        except Trouble as t:
+            if t.code in ("app_not_running", "window_not_found"):
+                return [{**r, "can_send": False, "status": STATUS_IDLE} for r in self._last_rows[:limit]]
+            raise RuntimeError(t.text) from t
+        cur_key, cur_title = self._current(m)
+        rows = []
+        if m.current() is None:
+            rows.append(self._session(self.CURRENT, cur_title, self._status(m), m, is_active=True, project="电脑上正开着"))
+        for r in m.rows[:limit]:
+            on = r.key == cur_key
+            status = self._status(m) if on else {"running": STATUS_RUNNING, "waiting_user": STATUS_WAITING_USER, "error": STATUS_ERROR}.get(r.status, STATUS_IDLE)
+            rows.append(self._session(r.key, r.title, status, m, is_active=on, unread=r.unread and not on, project=r.group, updated_ms=uimap.age_ms(r.age)))
+        self._last_rows = rows
+        return rows[:limit]
+
+    def read_session(self, session_id: str = CURRENT, limit: int = 40, after_seq: int = 0, from_seq: int = 0, before_seq: int = 0, navigate: bool = True) -> dict[str, Any]:
+        note = ""
+        m: UIMap | None = None
+        try:
+            with self.driver.lock:
+                self.driver.wake()
+                m = self.driver.look(1.0)
+                want = "" if session_id in ("", self.CURRENT) else session_id
+                title = self._title_of(want)
+                if want and not Driver.shows(m, want, title):
+                    if not navigate:
+                        return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
+                    m = self.driver.show(want, title)
+        except Trouble as t:
+            chat = self.history.chats.get(session_id)
+            if not chat or not chat["messages"]:
+                return t.answer()
+            note = f"{t.text}，下面是上次读到的内容"
+        if m is not None and not note:
+            key, title = self._current(m)
+            if session_id not in ("", self.CURRENT) and key != session_id:
+                key, title = session_id, self._title_of(session_id) or title
+            chat = self.history.merge(key, title, m.messages, at_end=not m.scrolled_up)
+            status = self._status(m)
+            if self.driver.minimized and not self.driver._revived:
+                note = "电脑上这个窗口是最小化的，内容可能不是最新"
+        else:
+            key, title, status = session_id, chat["title"], STATUS_IDLE
+            m = m or UIMap()
+        messages = [
+            make_message(seq=i, role=x.role, markdown=x.markdown, steps=[make_step("step", s) for s in x.steps] or None)
+            for i, x in enumerate(chat["messages"], start=1)
+        ]
+        sliced, meta = slice_messages(messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
+        return {
+            "ok": True,
+            "session": self._session(key, title, status, m, is_active=True, updated_ms=chat["updated"]),
+            "messages": sliced,
+            "total_messages": len(messages),
+            "status": status,
+            "can_send": m.composer is not None or bool(note),
+            "send_hint": note,
+            "note": note,
+            "problems": self.problems(m) if m.window else [],
+            "desktop_actions": [{"label": n.label, "kind": "confirm"} for n in m.approvals],
+            **meta,
+        }
+
+    def read_shown(self, session_id: str, limit: int = 40) -> dict[str, Any]:
+        """For background checks, which must not switch what the computer shows."""
+        return self.read_session(session_id, limit=limit, navigate=False)
+
+    def _title_of(self, session_id: str) -> str:
+        row = next((r for r in self._last_rows if r["id"] == session_id), None)
+        return str(row["title"]) if row else str((self.history.chats.get(session_id) or {}).get("title") or "")
+
+    def is_busy(self, session_id: str = CURRENT) -> bool:
+        try:
+            m = self.driver.look(0.6)
+        except Trouble:
+            return False
+        if session_id in ("", self.CURRENT) or Driver.shows(m, session_id, self._title_of(session_id)):
+            return m.stop is not None
+        return any(r.key == session_id and r.status == "running" for r in m.rows)
+
+    # ---- sending
+
+    @staticmethod
+    def _mine(messages: list[Message], text: str) -> int:
+        return sum(1 for x in messages if x.role == "user" and squash(text) and squash(text) in squash(x.markdown))
+
+    def send_message(self, session_id: str, text: str, title: str = "", force_clear: bool = False, attachments: list[str] | None = None, client_id: str = "") -> dict[str, Any]:
+        key = "" if session_id in ("", self.CURRENT) else session_id
+        try:
+            if client_id:
+                self._counts[client_id] = self._mine(self.driver.look(2.0).messages, text)
+            res = self.driver.deliver(text, key=key, title=title or self._title_of(key), images=attachments, force=force_clear)
+        except Trouble as t:
+            if t.code in ("submit_failed", "no_composer", "fill_failed", "unsure_composer"):
+                self.driver.learned.put("trouble", t.text)
+            return t.answer()
+        self.driver.learned.put("trouble", "")
+        return res
+
+    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
+        del since_ms
+        if client_id not in self._counts:
+            return False
+        try:
+            m = self.driver.look()
+        except Trouble:
+            return False
+        return Driver.shows(m, session_id, self._title_of(session_id)) and self._mine(m.messages, text) > self._counts[client_id]
+
+    def stop_session(self, session_id: str, title: str = "") -> dict[str, Any]:
+        key = "" if session_id in ("", self.CURRENT) else session_id
+        try:
+            return self.driver.stop(key, title or self._title_of(key))
+        except Trouble as t:
+            return t.answer()
+
+    def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", **_: Any) -> dict[str, Any]:
+        del title  # these apps name a conversation themselves
+        try:
+            with self.driver.lock:
+                self.driver.new_chat()
+                warning = "" if not model or self.driver.set_model(model) else f"没能切到 {model}，用的是电脑上当前的模型"
+                res = self.driver.deliver(text, images=attachments)
+                time.sleep(0.5)
+                sid, shown = self._current(self.driver.look())
+        except Trouble as t:
+            return t.answer()
+        return {**res, "session_id": sid, "title": shown, **({"model_warning": warning} if warning else {})}
+
+    def desktop_action(self, session_id: str, label: str, title: str = "") -> dict[str, Any]:
+        key = "" if session_id in ("", self.CURRENT) else session_id
+        try:
+            return self.driver.press_label(key, title or self._title_of(key), label)
+        except Trouble as t:
+            return t.answer()
+
+    def list_models(self, live: bool = False) -> dict[str, Any]:
+        try:
+            if live:
+                names = self.driver.models()
+                if names:
+                    self.driver.learned.put("models", names[:40])
+            m = self.driver.look(3.0)
+        except Trouble as t:
+            return {**t.answer(), "tool": self.tool, "current_model": "", "models": []}
+        current = m.model.label if m.model is not None else ""
+        return {"ok": True, "tool": self.tool, "current_model": current, "models": self.driver.learned.get("models", [])}
+
+    def rest(self) -> None:
+        """Called now and then while nobody reads."""
+        self.driver.rest()
+        self.history.save(force=True)

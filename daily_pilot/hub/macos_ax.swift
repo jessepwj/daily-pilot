@@ -29,7 +29,8 @@ func jsonPrint(_ obj: Any) {
     }
 }
 
-let _valueFlags: Set<String> = ["--text-file", "--title", "--label", "--image-file", "--text", "--session", "--bundle", "--pid", "--mouse", "--mode", "--model", "--tool"]
+let _valueFlags: Set<String> = ["--text-file", "--title", "--label", "--image-file", "--text", "--session", "--bundle", "--pid", "--mouse", "--mode", "--model", "--tool",
+    "--path", "--role", "--name", "--op", "--key", "--window", "--max"]
 
 func argValue(_ flag: String) -> String? {
     let args = CommandLine.arguments
@@ -64,7 +65,7 @@ struct ElementKey: Hashable {
 }
 var snapshotOn = false
 var snapshot: [ElementKey: [String: CFTypeRef]] = [:]
-let snapshotAttrs: [String] = [
+var snapshotAttrs: [String] = [
     kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute,
     kAXIdentifierAttribute, kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
     kAXURLAttribute, "AXDOMClassList", "AXARIACurrent",
@@ -2578,10 +2579,241 @@ func runAntigravityAction() {
 
 // MARK: - Dispatch
 
+// MARK: - Any other app: hand over the control tree as it is, and act on one control of it.
+// What each control is for is decided in Python (hub/uimap.py), so it can be corrected without touching this file.
+
+let uiTreeAttrs: [String] = snapshotAttrs + ["AXDOMIdentifier", "AXPlaceholderValue", "AXSelected", "AXFocused", "AXExpanded"]
+
+func uiApp() -> (NSRunningApplication, AXUIElement) {
+    let bundle = argText("--bundle")
+    guard AXIsProcessTrusted() else { finish(["ok": false, "code": "ax_not_trusted", "error": "macOS 辅助功能权限未授予"], 2) }
+    guard let app = findApp(bundle) else { finish(["ok": false, "code": "app_not_running", "error": "软件没有打开"], 2) }
+    enableManualAX(app.processIdentifier)
+    return (app, AXUIElementCreateApplication(app.processIdentifier))
+}
+
+func uiWindow(_ app: NSRunningApplication) -> AXUIElement {
+    let ws = appWindows(app)
+    if let n = Int(argText("--window")), ws.indices.contains(n) { return ws[n] }
+    guard let w = primaryWindow(app) else { finish(["ok": false, "code": "window_not_found", "error": "软件没有打开的窗口"], 3) }
+    return w
+}
+
+func capped(_ s: String?, _ n: Int) -> String {
+    guard let s = s else { return "" }
+    return s.count > n ? String(s.prefix(n)) + "…" : s
+}
+
+func runUiApps() {
+    var out: [[String: Any]] = []
+    for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
+        guard let b = a.bundleIdentifier else { continue }
+        out.append(["bundle": b, "name": a.localizedName ?? b, "path": a.bundleURL?.path ?? "", "pid": Int(a.processIdentifier)])
+    }
+    finish(["ok": true, "apps": out])
+}
+
+// One row per control: parent row, place among its siblings, then the texts and the frame.
+func runUiTree() {
+    let (app, _) = uiApp()
+    let started = Date()
+    // Only Chromium has to be asked first and then builds its page's tree.
+    let frameworks = (try? FileManager.default.contentsOfDirectory(atPath: (app.bundleURL?.path ?? "") + "/Contents/Frameworks")) ?? []
+    if frameworks.contains(where: { $0.hasSuffix(" Framework.framework") || $0.contains("Helper") }) {
+        for _ in 0..<14 where !hasPageTree(app) { usleep(40_000) }
+    }
+    let win = uiWindow(app)
+    snapshotAttrs = uiTreeAttrs
+    snapshotOn = true
+    let maxNodes = Int(argText("--max")) ?? 9000
+    var rows: [[Any]] = []
+    var queue: [(AXUIElement, Int, Int)] = [(win, -1, 0)]
+    var head = 0
+    var truncated = false
+    while head < queue.count {
+        if rows.count >= maxNodes || Date().timeIntervalSince(started) > 6.0 { truncated = true; break }
+        let (el, parent, nth) = queue[head]
+        head += 1
+        let role = copyString(el, kAXRoleAttribute) ?? ""
+        let f = copyFrame(el) ?? .zero
+        var flags = 0
+        if copyBool(el, kAXEnabledAttribute) == false { flags |= 1 }
+        if copyBool(el, "AXSelected") == true { flags |= 2 }
+        if copyBool(el, "AXFocused") == true { flags |= 4 }
+        if copyBool(el, "AXExpanded") == true { flags |= 8 }
+        let cur = copyString(el, "AXARIACurrent") ?? ""
+        if !cur.isEmpty && cur != "false" { flags |= 16 }
+        let url = role == "AXWebArea" || role == "AXLink" || role == "AXImage" ? ((copyAttr(el, kAXURLAttribute) as? URL)?.absoluteString ?? copyString(el, kAXURLAttribute) ?? "") : ""
+        rows.append([
+            parent, nth, role, copyString(el, kAXSubroleAttribute) ?? "", capped(copyString(el, kAXTitleAttribute), 400),
+            capped(copyString(el, kAXDescriptionAttribute), 6000), capped(copyString(el, kAXValueAttribute), 24000), capped(copyString(el, kAXHelpAttribute), 200),
+            copyString(el, kAXIdentifierAttribute) ?? "", copyString(el, "AXDOMIdentifier") ?? "",
+            copyStrings(el, "AXDOMClassList").joined(separator: " "), capped(copyString(el, "AXPlaceholderValue"), 200), capped(url, 300),
+            Int(f.minX), Int(f.minY), Int(f.width), Int(f.height), flags,
+        ])
+        let me = rows.count - 1
+        if let ch = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
+            for (i, c) in ch.enumerated() { queue.append((c, me, i)) }
+        }
+    }
+    finish(["ok": true, "rows": rows, "truncated": truncated, "ms": Int(Date().timeIntervalSince(started) * 1000),
+            "window": copyString(win, kAXTitleAttribute) ?? "", "minimized": copyBool(win, kAXMinimizedAttribute) ?? false,
+            "windows": appWindows(app).count, "name": app.localizedName ?? "", "pid": Int(app.processIdentifier)])
+}
+
+// A minimized window's contents are frozen. Show it for as long as the phone is looking, without taking the focus,
+// and minimize it again afterwards.
+func runUiLive() {
+    let (app, _) = uiApp()
+    let win = uiWindow(app)
+    let was = copyBool(win, kAXMinimizedAttribute) ?? false
+    let on = argText("--op") != "off"
+    let front = frontApp()
+    if was == on {
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, on ? kCFBooleanFalse : kCFBooleanTrue)
+        usleep(450_000)
+        // Bringing a window back may bring its app along: give the front back to whoever had it.
+        if on, let f = front, f.processIdentifier != app.processIdentifier, frontApp()?.processIdentifier == app.processIdentifier { activateAndWait(f) }
+    }
+    finish(["ok": true, "wasMinimized": was])
+}
+
+func uiNames(_ el: AXUIElement) -> String {
+    return [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { copyString(el, $0) }.first { !$0.isEmpty } ?? ""
+}
+
+// Pages redraw while we look: follow the path, and when something else sits there now, take the only control of the
+// same kind and name. Never guess between two.
+func uiTarget(_ win: AXUIElement) -> AXUIElement {
+    let role = argText("--role"), name = argText("--name")
+    func same(_ el: AXUIElement) -> Bool {
+        (copyString(el, kAXRoleAttribute) ?? "") == role && (name.isEmpty || uiNames(el).hasPrefix(name))
+    }
+    var el: AXUIElement? = win
+    for part in argText("--path").split(separator: ".") {
+        guard let i = Int(part), let cur = el, let ch = copyAttr(cur, kAXChildrenAttribute) as? [AXUIElement], ch.indices.contains(i) else { el = nil; break }
+        el = ch[i]
+    }
+    if let hit = el, same(hit) { return hit }
+    var hits: [AXUIElement] = []
+    if !name.isEmpty || role == "AXTextArea" || role == "AXTextField" {
+        walkBFS(win, maxNodes: 9000, maxDepth: 80) { e, _ in
+            if same(e) { hits.append(e) }
+            return hits.count < 2
+        }
+    }
+    guard hits.count == 1 else { finish(["ok": false, "code": "stale", "error": "界面刚变过，要重新识别"], 5) }
+    return hits[0]
+}
+
+let uiKeys: [String: CGKeyCode] = ["return": 36, "escape": 53, "tab": 48, "delete": 51, "down": 125, "up": 126]
+
+func runUiAct() {
+    let op = argText("--op")
+    let (app, appEl) = uiApp()
+    let pid = app.processIdentifier
+    let win = uiWindow(app)
+    let el = uiTarget(win)
+    if op == "value" {
+        finish(["ok": true, "value": copyString(el, kAXValueAttribute) ?? ""])
+    }
+    requireLiveWindow(app, win, label: app.localizedName ?? "软件")
+    switch op {
+    case "press":
+        if press(el) { finish(["ok": true, "how": "press"]) }
+        if copyActions(el).contains("AXOpen"), AXUIElementPerformAction(el, "AXOpen" as CFString) == .success { finish(["ok": true, "how": "open"]) }
+        needScreen("这个按钮只认鼠标")
+        fallthrough
+    case "click":
+        needScreen("这个按钮只认鼠标")
+        bringUp(app, win)
+        AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+        usleep(120_000)
+        guard let f = copyFrame(el), f.width > 2, f.height > 2 else { finish(["ok": false, "code": "not_visible", "error": "按钮不在屏幕上"], 5) }
+        let pt = CGPoint(x: f.midX, y: f.midY)
+        // The point must really be that control: another window or a dialog may cover it.
+        var under: AXUIElement?
+        AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &under)
+        var owner: pid_t = 0
+        if let u = under { AXUIElementGetPid(u, &owner) }
+        guard owner == pid else { finish(["ok": false, "code": "covered", "error": "按钮被别的窗口挡住"], 5) }
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(160_000)
+        clickCenterAlways(pt)
+        usleep(250_000)
+        finish(["ok": true, "how": "click"])
+    case "fill":
+        let text = readTextArg(allowEmpty: true)
+        if text.isEmpty {
+            AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, "" as CFTypeRef)
+            usleep(160_000)
+            finish(["ok": (copyString(el, kAXValueAttribute) ?? "").isEmpty, "how": "clear", "value": copyString(el, kAXValueAttribute) ?? ""])
+        }
+        var got = injectIntoElectronInput(pid, el, text)
+        if squash(got.actual) != squash(text) && allowForeground {
+            bringUp(app, win)
+            got = pasteInto(app, appEl, el, text)
+        }
+        let ok = squash(got.actual) == squash(text)
+        if !ok { needScreen("后台填不进输入框") }
+        finish(["ok": ok, "code": ok ? "" : "fill_failed", "error": ok ? "" : "文字没有填进输入框", "how": got.method, "value": got.actual])
+    case "key":
+        let parts = argText("--key").split(separator: "+").map(String.init)
+        guard let last = parts.last, let code = uiKeys[last] else { finish(["ok": false, "code": "bad_key", "error": "不认识的按键"], 1) }
+        var flags: CGEventFlags = []
+        if parts.contains("cmd") { flags.insert(.maskCommand) }
+        if parts.contains("shift") { flags.insert(.maskShift) }
+        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(60_000)
+        postKey(pid, keyCode: code, flags: flags)
+        finish(["ok": true, "how": "key"])
+    case "images":
+        needScreen("粘贴图片要用到剪贴板")
+        bringUp(app, win)
+        let r = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: el, imagePaths: imageArgs())
+        usleep(600_000)
+        finish(["ok": r.pasted == imageArgs().count, "code": "image_failed", "how": r.method, "pasted": r.pasted])
+    default:
+        finish(["ok": false, "code": "bad_op", "error": op], 1)
+    }
+}
+
+func clickCenterAlways(_ pt: CGPoint) {
+    for t in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(30_000)
+    }
+}
+
+func pasteInto(_ app: NSRunningApplication, _ appEl: AXUIElement, _ el: AXUIElement, _ text: String) -> (method: String, actual: String) {
+    let pb = NSPasteboard.general
+    let snap = snapshotPasteboard(pb)
+    AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, "" as CFTypeRef)
+    AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    clickCenter(el)
+    pb.clearContents()
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    pb.writeObjects([item])
+    let mine = pb.changeCount
+    usleep(80_000)
+    if let mi = findPasteMenuItem(appEl), AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {} else { postGlobalCmdV() }
+    usleep(320_000)
+    let v = (copyString(el, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if pb.changeCount == mine { restorePasteboard(pb, snap) }
+    return ("paste", v)
+}
+
 let cmd = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 snapshotOn = cmd.hasSuffix("-status") || cmd == "gemini-read" || (cmd == "model-list" && !hasFlag("--live"))
 switch cmd {
 case "windows": runWindows()
+case "ui-apps": runUiApps()
+case "ui-tree": runUiTree()
+case "ui-act": runUiAct()
+case "ui-live": runUiLive()
 case "presence": runPresence()
 case "screen-save": runScreenSave()
 case "screen-restore": runScreenRestore()
