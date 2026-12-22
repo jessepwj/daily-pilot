@@ -9,7 +9,7 @@ import CoreGraphics
 //   --allow-foreground is passed; then the front app, the minimized state, the mouse and the clipboard are put back.
 // - "frontmostUnchanged" is false whenever the screen was used at any moment, even though it was put back.
 // - Types only into the conversation that was asked for: checked by id where the app exposes one, never by similar title.
-// - Protects non-empty drafts unless --force-clear is explicitly passed.
+// - A draft somebody is writing is left alone unless --force-clear is passed; one nobody is writing steps aside and comes back.
 // - Never auto-clicks permission/approval prompts.
 
 let claudeBundleId = "com.anthropic.claudefordesktop"
@@ -227,15 +227,52 @@ func setDraftAside(_ comp: AXUIElement, restore: @escaping (String) -> Bool) {
     usleep(150_000)
 }
 
-func putDraftBack() {
-    guard let d = draftAside else { return }
+// Returns the file the draft is kept in when it could not go back into the box, otherwise "".
+func putDraftBack() -> String {
+    guard let d = draftAside else { return "" }
     draftAside = nil
     for _ in 0..<12 {
         if d.restore(d.text) {
             try? FileManager.default.removeItem(atPath: d.file)
-            return
+            return ""
         }
         usleep(120_000)
+    }
+    return d.file
+}
+
+// Is somebody writing in this very box? A draft in a conversation that was not on screen, or behind another app, is not
+// being written right now: it steps aside for the message and comes back.
+func isBeingWritten(_ app: NSRunningApplication) -> Bool {
+    return returnTo == nil && frontApp()?.processIdentifier == app.processIdentifier && userIdleSeconds() < 45
+}
+
+// The buttons that take a picture or file out of the text box again, one for each. What somebody attached there cannot
+// step aside, and would go out together with our message.
+func filesInBox(_ comp: AXUIElement) -> [AXUIElement] {
+    guard let size = copyFrame(comp) else { return [] }
+    var box = comp
+    for _ in 0..<9 {
+        guard let p = copyAttr(box, kAXParentAttribute), CFGetTypeID(p) == AXUIElementGetTypeID() else { break }
+        let up = p as! AXUIElement
+        guard let f = copyFrame(up), f.height < size.height + 330 else { break }  // the box around the text, not the page
+        box = up
+    }
+    var out: [AXUIElement] = []
+    walkBFS(box, maxNodes: 900, maxDepth: 22) { el, _ in
+        if copyString(el, kAXRoleAttribute) == "AXButton" {
+            let name = nameOf(el).lowercased()
+            if ["remove", "移除", "删除"].contains(where: { name.hasPrefix($0) }) && !name.contains("queue") && !name.contains("队列") { out.append(el) }
+        }
+        return true
+    }
+    return out
+}
+
+func takeFilesOut(_ comp: AXUIElement) {
+    for _ in 0..<12 {
+        guard let b = filesInBox(comp).first, press(b) else { return }
+        usleep(150_000)
     }
 }
 
@@ -243,7 +280,7 @@ func putDraftBack() {
 var returnTo: (entry: AXUIElement, win: AXUIElement)? = nil
 
 func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
-    putDraftBack()  // while its own conversation is still the one on screen
+    let draftFile = putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
         let ours = shownSessionId(b.win)
         usleep(250_000)
@@ -258,6 +295,7 @@ func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
     }
     restoreScreen()
     var out = obj
+    if !draftFile.isEmpty { out["draftFile"] = draftFile }
     out["frontmostUnchanged"] = !screen.used
     jsonPrint(out)
     exit(code)
@@ -1131,9 +1169,12 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
     guard let comp = box else {
         finish(["ok": false, "code": "composer_not_found", "error": "未找到 \(label) 输入框，可能有弹窗挡着"], 4)
     }
+    if !filesInBox(comp).isEmpty {
+        finish(["ok": false, "code": "draft_files", "error": "电脑的 \(label) 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发"], 3)
+    }
     let existing = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        finish(["ok": false, "code": "draft_protected", "error": "\(label) 输入框里有没发的草稿，没有动它", "existingChars": existing.count], 3)
+    if !existing.isEmpty && !forceClear && isBeingWritten(app) {
+        finish(["ok": false, "code": "draft_protected", "error": "\(label) 输入框里正有人在写", "existingChars": existing.count], 3)
     }
     if !existing.isEmpty {
         refuseIfInUse(app, label: label)
@@ -1144,6 +1185,7 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         d.pasted = pr.pasted
         d.paste = pr.method
         if pr.pasted < images.count {
+            takeFilesOut(comp)
             finish(["ok": false, "code": "image_failed", "error": "图片没能贴进 \(label)"], 5)
         }
     }
@@ -1159,6 +1201,7 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         for c in [comp, composer(win)].compactMap({ $0 }) where !want.isEmpty && squash(copyString(c, kAXValueAttribute) ?? "").contains(want) {
             AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, "" as CFTypeRef)
         }
+        if d.pasted > 0 { takeFilesOut(comp) }
         d.strayed = true
         return d
     }
@@ -1780,9 +1823,12 @@ func runGeminiSend() {
     guard let input = findGeminiPrompt(win) else {
         finish(["ok": false, "code": "composer_not_found", "error": "未找到 Gemini 输入框"], 4)
     }
+    if !filesInBox(input).isEmpty {
+        finish(["ok": false, "code": "draft_files", "error": "电脑的 Gemini 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发"], 3)
+    }
     let existing = (copyString(input, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !existing.isEmpty && !forceClear {
-        finish(["ok": false, "code": "draft_protected", "error": "Gemini 输入框已有未发送草稿，已保护未覆盖", "existingChars": existing.count], 3)
+    if !existing.isEmpty && !forceClear && isBeingWritten(app) {
+        finish(["ok": false, "code": "draft_protected", "error": "Gemini 输入框里正有人在写", "existingChars": existing.count], 3)
     }
     if !existing.isEmpty {
         refuseIfInUse(app, label: "Gemini")

@@ -377,7 +377,7 @@ def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
 _NEEDS_LOOK = {
     "submit_unconfirmed", "session_not_in_app", "session_not_in_sidebar", "session_not_found", "not_displayed",
     "invalid_session_id", "invalid_attachment", "missing_session", "unknown_tool", "empty_text", "image_failed",
-    "wrong_conversation",
+    "wrong_conversation", "draft_files",
 }
 # The bridge broke off somewhere in the middle: the message may or may not be there.
 _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
@@ -699,7 +699,7 @@ class HubService:
                 self._queue = [x for x in self._queue if x is not item]
             elif code in focus.HOLD_REASONS:
                 item["tries"] = 0
-                self._hold(item, code, focus.HOLD_REASONS[code], retry_in={"user_active": 5.0, "screen_locked": 15.0}.get(code, 60.0))
+                self._hold(item, code, focus.HOLD_REASONS[code], retry_in=focus.RETRY_S[code])
             elif code in _NEEDS_LOOK or item["tries"] >= _MAX_TRIES:
                 self._hold(item, code, str(res.get("error") or "没发出去"))
             else:

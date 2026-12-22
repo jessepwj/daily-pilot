@@ -106,9 +106,23 @@ def run_ax(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
         err = (proc.stderr or "").strip() or f"exit {proc.returncode}"
         return {"ok": False, "code": "ax_empty", "error": err[:240]}
     try:
-        return json.loads(raw)
+        res = json.loads(raw)
     except json.JSONDecodeError:
         return {"ok": False, "code": "ax_bad_json", "error": raw[:240]}
+    if res.get("draftFile"):
+        res["warning"] = _keep_draft(Path(res.pop("draftFile")))
+    return res
+
+
+def _keep_draft(path: Path) -> str:
+    """Somebody's draft stepped aside for a message and could not go back: keep the text and say where it is."""
+    kept = home_dir() / "run" / "drafts" / path.name
+    try:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(path, kept)
+    except OSError:
+        kept = path
+    return f"电脑输入框里原来的草稿没能放回去，已存成文件：{kept}"
 
 
 def _cached(key: str, ttl: float, fn) -> dict[str, Any]:

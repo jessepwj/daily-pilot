@@ -1035,7 +1035,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return new Promise(function (resolve) {
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
       var id = reqSeq++;
-      pending[id] = resolve;
+      pending[id] = function (r) { if (r && r.warning) toast(r.warning); resolve(r); };
       if (typeof onReqId === 'function') onReqId(id);
       try {
         window.DP_PC.hubRequest(id, activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');

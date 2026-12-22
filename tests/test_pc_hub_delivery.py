@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import time
+import types
 import urllib.error
 
 import pytest
@@ -775,6 +776,29 @@ def test_send_now_past_a_draft_asks_the_app_to_put_it_back(hub):
     svc = hub(fake)
     qid = svc.send_message(msg("先发"))["queue_id"]
     assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"] and seen == [False, True]
+
+
+def test_files_left_in_the_box_wait_for_somebody(hub):
+    fake = Fake({"ok": False, "code": "draft_files", "error": "放着图片"}, {"ok": True})
+    svc = hub(fake)
+    svc.start_worker()
+    qid = svc.send_message(msg("排着", mode="queue"))["queue_id"]
+    assert until(lambda: [q["held"] for q in svc.list_queued("codex", "s1")] == ["放着图片"])
+    time.sleep(1.2)
+    assert len(fake.sent) == 1  # no trying again behind their back
+    assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
+
+
+def test_draft_that_could_not_go_back_is_kept(tmp_path, monkeypatch):
+    left = tmp_path / "daily-pilot-draft-1.txt"
+    left.write_text("写了一半", encoding="utf-8")
+    monkeypatch.setattr(ax_bridge, "home_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(ax_bridge, "ensure_binary", lambda: "x")
+    monkeypatch.setattr(ax_bridge.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({"ok": True, "draftFile": str(left)}), stderr="", returncode=0))
+    res = ax_bridge.run_ax("claude-send")
+    kept = tmp_path / "home" / "run" / "drafts" / left.name
+    assert kept.read_text(encoding="utf-8") == "写了一半" and str(kept) in res["warning"] and "draftFile" not in res
 
 
 NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<output-file>/tmp/x/tasks/b1.output</output-file>\n"
