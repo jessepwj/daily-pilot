@@ -185,6 +185,8 @@ class Driver:
                 self.learned.put("stop", {"named": True})
             if m.stop is not None:
                 self._stop_at = time.monotonic()
+                if any(r.current and r.status == "running" for r in m.rows):
+                    self.learned.put("rows_tell", True)  # its list says so too, also when the button is out of sight
             if messages:
                 self._place(m)
                 last = m.messages[-1] if m.messages else None
@@ -199,7 +201,11 @@ class Driver:
         if m.stop is not None:
             return True
         now = time.monotonic()
-        if not self.learned.get("stop"):
+        cur = m.current()
+        if cur is not None and self.learned.get("rows_tell"):
+            return cur.status == "running"
+        if not self.learned.get("stop") or self.draft(m):
+            # With text in the box, many apps show "send" where the stop button would be.
             return m.working or now - self._tail[1] < 4.0
         if now - self._stop_at < 2.0 or now - self._tail[1] < 1.5:
             # Caught between two drawings? "Finished" is only said when the button stays away and nothing more is written.
@@ -481,18 +487,22 @@ class Driver:
 
     def _put_back(self, draft: str) -> str:
         """Give the box its text back. Returns what to tell the user when that did not work, else ""."""
-        for _ in range(4):
+        mine = False
+        for _ in range(6):
             try:
                 m = self.look(messages=False)
-                if m.composer is not None and squash(m.composer.value) == squash(draft):
-                    # It is there without my doing: that was no draft but the hint of an empty box.
-                    self.learned.put("empty", [*self.learned.get("empty", []), draft][-6:])
+                there = squash(m.composer.value) if m.composer is not None else None
+                if there == squash(draft):
+                    if not mine:  # it is there without my doing: that was no draft but the hint of an empty box
+                        self.learned.put("empty", [*self.learned.get("empty", []), draft][-6:])
                     return ""
-                if m.composer is not None and self._act("fill", m.composer, text=draft).get("ok"):
-                    return ""
+                if there == "" or (there is not None and not mine):
+                    mine = bool(self._act("fill", m.composer, text=draft).get("ok")) or mine
+                elif there:
+                    break  # somebody is writing something else by now
             except Trouble:
                 pass
-            time.sleep(0.4)
+            time.sleep(0.4)  # and it has to stay: some apps empty the box once more when they are done
         return ax_bridge.keep_draft(draft)
 
     def _gone(self, text: str, before: UIMap, wait_s: float) -> bool | None:
@@ -574,19 +584,43 @@ class Driver:
     def stop(self, key: str = "", title: str = "") -> dict[str, Any]:
         with self.lock:
             m = self._alive(self.show(key, title))
-            if m.stop is None:
-                return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
-            for op in ("press", "press", "click"):
-                if m.stop is None:
-                    break
-                self._act(op, m.stop)  # a page that is just being redrawn may lose a press
-                deadline = time.monotonic() + 1.4
-                while time.monotonic() < deadline:
-                    time.sleep(0.2)
+            draft, aside = self.draft(m), False
+            if m.stop is None and draft and self.busy(m):
+                if self._being_written():
+                    raise Trouble("draft_protected", focus.HOLD_REASONS["draft_protected"])
+                self._act("fill", m.composer, text="")
+                for _ in range(6):
                     m = self.look()
-                    if m.stop is None and not self.busy(m):  # and not just caught between two drawings
-                        return {"ok": True, "stopped": True}
-            return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
+                    aside = aside or self.draft(m) != draft
+                    if m.stop is not None:
+                        break
+                    time.sleep(0.15)
+            try:
+                return self._press_stop(m, had_draft=bool(draft) and not aside)
+            finally:
+                if aside:
+                    self._put_back(draft)
+
+    def _press_stop(self, m: UIMap, had_draft: bool) -> dict[str, Any]:
+        if m.stop is None:
+            return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
+        for op in ("press", "press", "click"):
+            if m.stop is None:
+                break
+            self._act(op, m.stop)  # a page that is just being redrawn may lose a press
+            deadline = time.monotonic() + 1.4
+            while time.monotonic() < deadline + (0.0 if m.stop else 3.0):  # what it had ready may still be written
+                time.sleep(0.2)
+                m = self.look()
+                back = self.draft(m)
+                if back and not had_draft and squash(back) in [squash(x) for x in self.sent]:
+                    # Stopped before any answer, some apps put the message back into the box; it belongs on the phone.
+                    self._act("fill", m.composer, text="", front=False)
+                    return {"ok": True, "stopped": True, "withdrawn": back}
+                if m.stop is None and not self.busy(m):  # and not just caught between two drawings
+                    self._tail = (self._tail[0], -1e9)
+                    return {"ok": True, "stopped": True}
+        return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
 
     def new_chat(self) -> UIMap:
         with self.lock:

@@ -20,6 +20,9 @@ class FakeApp:
         self.deaf: dict[str, int] = {}  # control -> how many presses it ignores
         self.presses_send = True  # does the send button answer a press?
         self.return_sends = True
+        self.hides_stop = False  # with text in the box: "send" where "stop" would be
+        self.wipes_late = False  # empties the box a moment after stopping
+        self.takes_back = False  # stopped before any answer: the message returns to the box
         self.names_after_answer = ""  # what the open conversation is called once it was answered
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
@@ -130,7 +133,7 @@ class FakeApp:
             add(form, "AXButton", IMAGE, (280, 720, 40, 40), flags=FOCUSABLE, do=("drop", f))
         if self.attach:
             add(form, "AXButton", "添加附件", (330, 720, 36, 36), flags=FOCUSABLE)
-        if self.running:
+        if self.running and not (self.hides_stop and self.box):
             add(form, "AXButton", "停止生成" if self.names else "", (1100, 720, 36, 36), flags=FOCUSABLE, do=("stop", None))
         else:
             full = bool(self.box or self.files)
@@ -164,6 +167,10 @@ class FakeApp:
             self._send()
         elif what == "stop":
             self.running = False
+            if self.wipes_late:
+                self.after(0.5, lambda: setattr(self, "box", ""))
+            if self.takes_back and self.open and self.open["said"][-1][0] == "user":
+                self.box = self.open["said"].pop()[1]
         elif what == "drop":
             self.files.remove(arg)
         return {"ok": True, "how": op}

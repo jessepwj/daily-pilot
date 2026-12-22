@@ -553,6 +553,73 @@ func restorePasteboard(_ pb: NSPasteboard, _ snap: [[NSPasteboard.PasteboardType
     pb.writeObjects(items)
 }
 
+// The clipboard, lent for one paste. What is on it is handed over when the app asks for it, and only then does the
+// user's own content come back: after a fixed wait, a slow app would have pasted that instead.
+final class Lent: NSObject, NSPasteboardItemDataProvider {
+    private let pb: NSPasteboard
+    private let own: [[NSPasteboard.PasteboardType: Data]]
+    private var data: [NSPasteboard.PasteboardType: Data] = [:]
+    private var mark: Int
+    private var taken = false
+
+    init(_ pb: NSPasteboard = .general) {
+        self.pb = pb
+        own = snapshotPasteboard(pb)
+        mark = pb.changeCount
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard let d = data[type] else { return }
+        item.setData(d, forType: type)
+        taken = true
+    }
+
+    // Offers it, has the app paste, and waits until the app has fetched it.
+    func paste(_ what: [NSPasteboard.PasteboardType: Data], into appEl: AXUIElement) -> String? {
+        data = what
+        let item = NSPasteboardItem()
+        item.setDataProvider(self, forTypes: Array(what.keys))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        pb.prepareForNewContents(with: .currentHostOnly)  // not to the user's other devices either
+        pb.writeObjects([item])
+        mark = pb.changeCount
+        taken = false
+        usleep(80_000)
+        if let mi = findPasteMenuItem(appEl), copyBool(mi, kAXEnabledAttribute) ?? true,
+           AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success, fetched(within: 2.5) {
+            return "ax_menu_paste"
+        }
+        postGlobalCmdV()
+        return fetched(within: 2.5) ? "cmd_v_hid" : nil
+    }
+
+    private func fetched(within seconds: Double) -> Bool {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while !taken && Date() < end {
+            if !RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.03)) { usleep(5_000) }
+        }
+        return taken
+    }
+
+    // Someone copied something meanwhile: that is theirs, leave it.
+    func giveBack() {
+        if pb.changeCount == mark { restorePasteboard(pb, own) }
+    }
+}
+
+// The text shows up in the box a moment after the app has fetched it.
+func boxShows(_ el: AXUIElement, _ text: String, within seconds: Double) -> String {
+    let want = squash(String(text.prefix(40)))
+    let end = Date(timeIntervalSinceNow: seconds)
+    var v = ""
+    repeat {
+        usleep(80_000)
+        v = (copyString(el, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    } while !squash(v).contains(want) && Date() < end
+    return v
+}
+
 func postGlobalCmdV() {
     if let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
        let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) {
@@ -612,61 +679,25 @@ func requireLiveWindow(_ app: NSRunningApplication, _ win: AXUIElement, label: S
 func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, imagePaths: [String]) -> (pasted: Int, method: String) {
     if imagePaths.isEmpty { return (0, "none") }
     needScreen("粘贴图片要弹出一下电脑窗口")
-    let pb = NSPasteboard.general
-    let snap = snapshotPasteboard(pb)
+    let lent = Lent()
     bringUp(app, win)
-    var mine = pb.changeCount
-    defer {
-        usleep(260_000)
-        // Someone copied something meanwhile: that is theirs, leave it.
-        if pb.changeCount == mine { restorePasteboard(pb, snap) }
-    }
+    defer { lent.giveBack() }
 
     AXUIElementPerformAction(comp, kAXPressAction as CFString)
     AXUIElementSetAttributeValue(comp, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     clickCenter(comp)
     usleep(120_000)
     var pasted = 0
-    var method = "ax_menu_paste"
-
+    var method = "none"
     for path in imagePaths {
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path),
-              let rawData = try? Data(contentsOf: url),
-              let img = NSImage(data: rawData) else {
-            continue
-        }
-        // Pure image pasteboard write (no .fileURL so editors attach image thumbnail instead of filename)
-        pb.clearContents()
-        let item = NSPasteboardItem()
-        let ext = url.pathExtension.lowercased()
-        if ext == "png" {
-            item.setData(rawData, forType: .png)
-        }
-        if let tiff = img.tiffRepresentation {
-            item.setData(tiff, forType: .tiff)
-            if ext != "png", let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                item.setData(png, forType: .png)
-            }
-        }
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        pb.writeObjects([item])
-        mine = pb.changeCount
-        usleep(100_000)
-
-        var didPaste = false
-        if let mi = findPasteMenuItem(appEl), (copyBool(mi, kAXEnabledAttribute) ?? true) {
-            if AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {
-                didPaste = true
-            }
-        }
-        if !didPaste {
-            method = "cmd_v_hid"
-            postGlobalCmdV()
-        }
+        guard let raw = try? Data(contentsOf: URL(fileURLWithPath: path)), let img = NSImage(data: raw), let tiff = img.tiffRepresentation else { break }
+        // The picture alone, no file: editors would attach its name instead of a thumbnail.
+        var what: [NSPasteboard.PasteboardType: Data] = [.tiff: tiff]
+        what[.png] = path.lowercased().hasSuffix(".png") ? raw : NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        guard let how = lent.paste(what, into: appEl) else { break }
+        method = how
         pasted += 1
-        usleep(800_000)
+        usleep(600_000)  // the app makes a thumbnail of it
     }
     return (pasted, method)
 }
@@ -881,14 +912,9 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
 }
 
 func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool, stillThere: () -> Bool) -> (submitted: Bool, method: String) {
-    let pb = NSPasteboard.general
-    let snap = snapshotPasteboard(pb)
+    let lent = Lent()
     bringUp(app, win)
-    var mine = pb.changeCount
-    defer {
-        usleep(220_000)
-        if pb.changeCount == mine { restorePasteboard(pb, snap) }
-    }
+    defer { lent.giveBack() }
 
     let hadStopBefore = hasStopButton(win)
     AXUIElementPerformAction(comp, kAXPressAction as CFString)
@@ -900,25 +926,11 @@ func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, w
     let curVal = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     var method = "fallback_active_submit"
     if !text.isEmpty && (curVal.isEmpty || !curVal.contains(prefix)) {
-        pb.clearContents()
-        let txtItem = NSPasteboardItem()
-        txtItem.setString(text, forType: .string)
-        txtItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        txtItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        pb.writeObjects([txtItem])
-        mine = pb.changeCount
-        usleep(80_000)
-        var didPaste = false
-        if let mi = findPasteMenuItem(appEl), (copyBool(mi, kAXEnabledAttribute) ?? true) {
-            if AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {
-                didPaste = true
-            }
-        }
-        if !didPaste {
-            postGlobalCmdV()
+        // An empty box would look like a message that went out.
+        guard lent.paste([.string: Data(text.utf8)], into: appEl) != nil, squash(boxShows(comp, text, within: 1.5)).contains(squash(text)) else {
+            return (false, "paste_failed")
         }
         method = "fallback_paste_submit"
-        usleep(240_000)
     }
 
     if !stillThere() { return (false, "strayed") }
@@ -1223,6 +1235,11 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         if !stillThere() { return takeBack() }
         let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0, stillThere: stillThere)
         if fb.method == "strayed" { return takeBack() }
+        if fb.method == "paste_failed" {
+            _ = takeBack()
+            AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+            finish(["ok": false, "code": "fill_failed", "error": "文字没有填进 \(label) 的输入框，没有发"], 5)
+        }
         d.sent = fb.submitted
         d.submit = fb.method
     }
@@ -2942,7 +2959,8 @@ func runUiAct() {
         if text.isEmpty {
             AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, "" as CFTypeRef)
             usleep(160_000)
-            finish(["ok": (copyString(el, kAXValueAttribute) ?? "").isEmpty, "how": "clear", "value": copyString(el, kAXValueAttribute) ?? ""])
+            let left = (copyString(el, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)  // an empty rich text box holds a line break
+            finish(["ok": left.isEmpty, "how": "clear", "value": left])
         }
         var got = injectIntoElectronInput(pid, el, text)
         if squash(got.actual) != squash(text) && allowForeground {
@@ -2958,8 +2976,13 @@ func runUiAct() {
         var flags: CGEventFlags = []
         if parts.contains("cmd") { flags.insert(.maskCommand) }
         if parts.contains("shift") { flags.insert(.maskShift) }
-        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        usleep(60_000)
+        for _ in 0..<4 {
+            AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            usleep(60_000)
+            if copyBool(el, kAXFocusedAttribute) != false { break }
+        }
+        // Return pressed somewhere else could press anything.
+        if copyBool(el, kAXFocusedAttribute) == false { finish(["ok": false, "code": "no_focus", "error": "没能把光标放进输入框"], 5) }
         postKey(pid, keyCode: code, flags: flags)
         finish(["ok": true, "how": "key"])
     case "images":
@@ -2981,24 +3004,14 @@ func clickCenterAlways(_ pt: CGPoint) {
 }
 
 func pasteInto(_ app: NSRunningApplication, _ appEl: AXUIElement, _ el: AXUIElement, _ text: String) -> (method: String, actual: String) {
-    let pb = NSPasteboard.general
-    let snap = snapshotPasteboard(pb)
+    let lent = Lent()
     AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, "" as CFTypeRef)
     AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     clickCenter(el)
-    pb.clearContents()
-    let item = NSPasteboardItem()
-    item.setString(text, forType: .string)
-    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-    pb.writeObjects([item])
-    let mine = pb.changeCount
-    usleep(80_000)
-    if let mi = findPasteMenuItem(appEl), AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {} else { postGlobalCmdV() }
-    usleep(320_000)
-    let v = (copyString(el, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if pb.changeCount == mine { restorePasteboard(pb, snap) }
-    return ("paste", v)
+    let how = lent.paste([.string: Data(text.utf8)], into: appEl)
+    let v = boxShows(el, text, within: how == nil ? 0 : 1.5)
+    lent.giveBack()
+    return (how ?? "paste", v)
 }
 
 let cmd = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""

@@ -229,6 +229,28 @@ def test_a_press_that_got_lost_is_repeated(start):
     assert ad.stop_session(sid)["code"] == "not_generating"
 
 
+@pytest.mark.parametrize("wipes_late", [False, True])
+def test_stopping_with_a_draft_in_the_box(start, wipes_late):
+    app, ad = start(hides_stop=True, wipes_late=wipes_late)
+    app.box = "写了一半"
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "从一数到一百")["ok"] and app.box == "写了一半"
+    app.answer("一、二、", more=True)
+    assert ad.is_busy(sid)
+    assert ad.stop_session(sid)["ok"] and not app.running and app.box == "写了一半"
+    app.sleep(8)
+    assert not ad.is_busy(sid)
+    assert ad.stop_session(sid)["code"] == "not_generating" and app.box == "写了一半"
+
+
+def test_a_message_that_comes_back_on_stopping_goes_to_the_phone(start):
+    app, ad = start(takes_back=True)
+    sid = ids(ad)["写一个排序函数"]
+    ad.send_message(sid, "先别答")
+    res = ad.stop_session(sid)
+    assert res["ok"] and res["withdrawn"] == "先别答" and app.box == ""
+
+
 def test_pictures_go_with_the_text(start):
     app, ad = start()
     assert ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])["ok"]
