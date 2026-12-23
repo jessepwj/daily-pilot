@@ -386,9 +386,110 @@ def test_nameless_buttons_are_found_and_the_stop_button_is_learned(start):
 
 
 def test_a_box_that_could_be_anything_is_not_typed_into(start):
-    app, ad = start(names=False, attach=False, hint="")
+    app, ad = start(names=False, attach=False, hint="", plain=True)
     assert ad.send_message(ids(ad)["写一个排序函数"], "不该发出")["code"] == "unsure_composer"
     assert app.box == "" and app.sent == []
+
+
+def test_a_nameless_box_right_under_a_conversation_is_the_one(start):
+    app, ad = start(names=False, attach=False, hint="")
+    assert ad.driver.look().how["composer"] == "chat"
+    assert ad.create_session("帮我想个名字")["ok"]  # also on an empty page, where nothing stands above it
+    assert app.sent == [("新对话", "帮我想个名字", 0)]
+
+
+def test_buttons_that_nobody_called_buttons(start):
+    app, ad = start(divs=True, return_sends=False)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, "你好")["ok"] and app.sent == [("写一个排序函数", "你好", 0)]
+    app.answer("一、二、", more=True)
+    assert ad.is_busy(sid) and ad.stop_session(sid)["ok"] and not app.running
+    then = app.now
+    assert ad.send_message(sid, "再来")["ok"] and app.now - then < 4.0  # what worked is tried first
+
+
+# ---- a new conversation really is a new one
+
+@pytest.mark.parametrize("greets", ["", "有什么想聊的"])
+def test_a_conversation_that_is_not_recognized_is_no_empty_page(start, greets):
+    app, ad = start(plain=True, marks=False, greets=greets)
+    assert ad.create_session("帮我想个名字")["ok"]
+    assert app.sent == [("新对话", "帮我想个名字", 0)] and len(app.chats[1]["said"]) == 2
+
+
+def test_nothing_is_sent_when_the_new_button_does_nothing(start):
+    app, ad = start(plain=True, marks=False, deaf={"new": 99})
+    res = ad.create_session("不该发出")
+    assert (res["ok"], res["code"]) == (False, "new_unsure") and app.sent == [] and app.box == ""
+
+
+def test_an_answer_that_grows_is_no_new_page(start):
+    app, ad = start(plain=True, marks=False, deaf={"new": 99})
+    app.open["said"], app.running = [("user", "数数"), ("assistant", "一")], True
+    for k in range(80):
+        app.after(0.3 * k, lambda k=k: app.answer("、又一个", more=True) if app.open is app.chats[0] else None)
+    assert not ad.create_session("不该发出")["ok"] and app.sent == []
+
+
+@pytest.mark.parametrize("greets", ["", "有什么想聊的"])
+def test_an_app_never_seen_before_that_stands_on_its_empty_page(start, greets):
+    app, ad = start(plain=True, marks=False, greets=greets)
+    app.open = None
+    assert ad.create_session("帮我想个名字")["ok"] and app.sent == [("新对话", "帮我想个名字", 0)]
+    app.answer()
+    app.open, did = None, len(app.did)
+    assert ad.create_session("再想一个")["ok"] and app.sent[-1] == ("新对话", "再想一个", 0)
+    assert ("press", "chat") not in app.did[did:]  # by now the button is known to work
+
+
+def test_an_empty_page_is_used_as_it_is_in_an_app_that_is_known(start):
+    app, ad = start()
+    ids(ad)
+    app.open = None
+    assert ad.create_session("帮我想个名字")["ok"] and ("press", "new") not in app.did
+
+
+# ---- an app that tells little
+
+def test_what_stands_above_a_thought_was_the_question(start):
+    app, ad = start(plain=True, thinks=True, marks=False)
+    app.chats[0]["said"] += [("user", "换成归并"), ("assistant", "好的，改成归并")]
+    got = ad.read_session()
+    assert [(m["role"], m["markdown"]) for m in got["messages"]] == app.chats[0]["said"] and not got["problems"]
+    assert ad.send_message("active", "再短一点")["ok"]
+    app.answer("更短的写法")
+    assert [(m["role"], m["markdown"]) for m in ad.read_session()["messages"]] == app.chats[0]["said"]
+
+
+def test_what_cannot_be_told_apart_is_shown_all_the_same(start, monkeypatch, tmp_path):
+    app, ad = start(plain=True, marks=False)
+    got = ad.read_session()["messages"]
+    assert [m["role"] for m in got] == ["assistant"] and "写一个快速排序" in got[0]["markdown"] and "代码如下" in got[0]["markdown"]
+    assert ad.send_message("active", "写得再短一点好吗")["ok"]
+    app.answer("更短的写法")
+    ad.read_session()
+    ad.history.save(force=True)
+    again = use(monkeypatch, tmp_path, app)  # started anew, it still knows what I said
+    assert ("user", "写得再短一点好吗") in [(m["role"], m["markdown"]) for m in again.read_session()["messages"]]
+
+
+def test_the_mark_of_the_open_conversation_is_learned_by_switching(start):
+    app, ad = start(marks=False, lit="glow")
+    rows = ids(ad)
+    assert ad.driver.look().current() is None
+    assert ad.read_session(rows["旅行计划"])["ok"] and ad.driver.learned.get("on") == "glow"
+    app.open = app.chats[1]  # by somebody at the computer
+    app.sleep(5)
+    assert [r["title"] for r in ad.list_sessions() if r["is_active"]] == ["周报怎么写"]
+
+
+def test_an_answer_alone_on_the_page_is_no_reason_to_warn(start):
+    app, ad = start()
+    ids(ad)
+    app.open["said"] = [("assistant", f"第{k}段") for k in range(5)]  # what I said is out of sight
+    app.sleep(5)
+    then = app.now
+    assert not ad.read_session()["problems"] and app.now - then < 1.0
 
 
 def test_a_send_button_that_ignores_a_press_is_followed_by_return_and_remembered(start):

@@ -1,0 +1,134 @@
+"""What the controls of a window are taken for, one rule at a time. Whole windows of real apps: test_agent_samples.py."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from daily_pilot.hub import uimap
+
+FOCUSABLE = uimap.FOCUSABLE
+
+
+class Page:
+    """A window put together control by control."""
+
+    def __init__(self, name: str = "Chatter") -> None:
+        self.rows: list[list[Any]] = []
+        self.count: dict[int, int] = {}
+        self.win = self.add(-1, "AXWindow", name, (0, 0, 1200, 800))
+
+    def add(self, up: int, role: str, name: str = "", box: tuple[int, int, int, int] = (0, 0, 0, 0), *, value: str = "", cls: str = "", hint: str = "", flags: int = 0) -> int:
+        nth = self.count.get(up, 0)
+        self.count[up] = nth + 1
+        self.rows.append([up, nth, role, "", name, "", value, "", "", "", cls, hint, "", *box, flags])
+        return len(self.rows) - 1
+
+    def entry(self, up: int, text: str, y: int, cls: str = "cell", flags: int = FOCUSABLE) -> None:
+        e = self.add(up, "AXGroup", box=(10, y, 230, 36), cls=cls, flags=flags)
+        self.add(e, "AXStaticText", value=text, box=(20, y + 8, 14 * len(text), 20))
+
+    def composer(self, hint: str = "") -> None:
+        self.add(self.win, "AXTextArea", box=(300, 720, 800, 44), hint=hint, flags=FOCUSABLE)
+
+    def said(self, *texts: str, y: int = 80) -> int:
+        log = self.add(self.win, "AXGroup", box=(280, 60, 860, 600), cls="log")
+        for t in texts:
+            self.add(log, "AXStaticText", value=t, box=(300, y, 600, 20))
+            y += 50
+        return log
+
+    def read(self, **kw: Any) -> uimap.UIMap:
+        return uimap.analyse({"ok": True, "os": "macos", "window": "Chatter", "rows": self.rows}, app="Chatter", **kw)
+
+
+def titles(m: uimap.UIMap) -> list[str]:
+    return [r.title for r in m.rows]
+
+
+@pytest.mark.parametrize("flags", [FOCUSABLE, 0])
+def test_a_short_list_is_not_one_entry(flags):
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(10, 100, 231, 108), cls="chats")
+    for k, t in enumerate(("写一个排序函数", "周报怎么写", "旅行计划")):
+        p.entry(side, t, 100 + 36 * k, flags=flags)
+    p.composer()
+    assert titles(p.read()) == ["写一个排序函数", "周报怎么写", "旅行计划"]
+
+
+def test_features_that_look_like_conversations_stand_in_a_frame_of_their_own():
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(0, 0, 260, 800))
+    top, low = p.add(side, "AXGroup", box=(0, 0, 260, 200)), p.add(side, "AXGroup", box=(0, 200, 260, 400))
+    for k, t in enumerate(("开一局", "万花筒", "模板库", "好物", "回收站")):
+        p.entry(top, t, 10 + 36 * k)
+    for k, t in enumerate(("写一个排序函数", "周报怎么写", "旅行计划")):
+        p.entry(low, t, 210 + 36 * k)
+    p.composer()
+    assert titles(p.read()) == ["写一个排序函数", "周报怎么写", "旅行计划"]
+
+
+def test_the_name_above_the_messages_may_begin_like_a_feature():
+    p = Page()
+    side = p.add(p.win, "AXList", box=(0, 0, 260, 800), cls="history")
+    for k, t in enumerate(("写一个排序函数", "翻译这段英文", "旅行计划")):
+        p.add(side, "AXLink", t, (10, 90 + 36 * k, 240, 34), cls="chat-item", flags=FOCUSABLE)
+    p.add(p.win, "AXStaticText", value="翻译这段英文", box=(300, 20, 200, 20))
+    p.said("帮我翻译一下", "好的，译文如下")
+    p.composer("输入消息")
+    assert p.read().current().title == "翻译这段英文"
+
+
+def test_what_a_thought_line_tells_and_what_it_does_not():
+    p = Page()
+    p.said("写一个快速排序", "已思考 3 秒", "可以，代码如下", "12:31 · 128 tokens", "换成归并", "再短一点", "已思考 1 秒", "好的", "12:32 · 64 tokens")
+    p.composer()
+    m = p.read()
+    assert [(x.role, x.markdown) for x in m.messages] == [("user", "写一个快速排序"), ("assistant", "可以，代码如下"), ("user", "换成归并\n\n再短一点"), ("assistant", "好的")]
+    assert m.how["user"] == "guess" and not any(q["part"] == "user" for q in m.problems)
+    p = Page()  # an agent that thinks again in the middle of its work: what it wrote before is not mine
+    p.said("修一下登录", "已思考 3 秒", "先看代码。", "问题在这里。", "已思考 2 秒", "改好了。")
+    p.composer()
+    assert [(x.role, x.markdown) for x in p.read().messages] == [("user", "修一下登录"), ("assistant", "先看代码。\n\n问题在这里。"), ("assistant", "改好了。")]
+
+
+def test_time_and_cost_are_left_out_but_an_answer_about_them_is_not():
+    p = Page()
+    p.said("这段话多长", "已思考 3 秒", "大约 128 tokens", "12:31 · 128 tokens · 2.1s")
+    p.composer()
+    assert p.read().messages[-1].markdown == "大约 128 tokens"
+
+
+def test_a_text_without_any_sign_of_who_said_it_is_kept_aside_or_warned_about():
+    p = Page()
+    p.said("写一个快速排序", "可以，代码如下")
+    p.composer()
+    m = p.read()
+    assert m.messages == [] and "代码如下" in m.greeting[0].markdown  # may be an empty page with a greeting
+    p = Page()
+    p.said(*[f"第{k}段，说了一些具体的内容，" + "很长" * 40 for k in range(9)])
+    p.composer()
+    assert [q["part"] for q in p.read().problems if q["part"] == "user"] == ["user"]
+
+
+def test_small_nameless_boxes_beside_the_text_box():
+    p = Page()
+    p.said("你好")
+    p.composer()
+    wrap = p.add(p.win, "AXGroup", box=(1106, 724, 36, 36))
+    p.add(wrap, "AXGroup", box=(1106, 724, 36, 36), cls="go", flags=FOCUSABLE)
+    p.add(p.win, "AXGroup", box=(270, 724, 28, 28), cls="clip", flags=FOCUSABLE)  # on the left: something to attach
+    p.add(p.win, "AXGroup", box=(1106, 100, 36, 36), cls="far", flags=FOCUSABLE)
+    assert [n.cls for n in p.read().near] == ["go"]
+
+
+@pytest.mark.parametrize("rule", [{"under": "chats"}, {"kind": "group", "under": "chats"}, {"class": "cell"}])
+def test_a_rule_for_the_list_need_not_name_the_level(rule):
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(10, 100, 231, 108), cls="chats")
+    inner = p.add(side, "AXGroup", box=(10, 100, 231, 108))
+    for k, t in enumerate(("写一个排序函数", "周报怎么写", "旅行计划")):
+        p.entry(inner, t, 100 + 36 * k)
+    p.composer()
+    assert titles(p.read(profile={"pick": {"conversation": rule}})) == ["写一个排序函数", "周报怎么写", "旅行计划"]

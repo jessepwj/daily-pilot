@@ -148,8 +148,8 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
             kind, _, word = w.partition("=")
             words.setdefault(kind.strip(), []).append(word.strip())
         r = agent_tool.fix(args.app, {args.part: None if args.clear else rule} if args.part else {}, words, args.send_by)
-        if r.get("saved") and agent_tool.consent() is None:
-            r["ask_user"] = "修好以后问用户一次：愿不愿意把这条修正交给项目，让别人也能用。同意就运行 submit --yes，不同意运行 submit --never"
+        if r.get("ok") and agent_tool.consent() is None:
+            r["ask_user"] = f"全部通过以后问用户一次：愿不愿意把这条修正交给项目，让别人也能用。同意就运行 `pc hub submit {r['slug']} --yes`，不同意运行 `pc hub submit --never`"
         return say(r, agent_tool.write_text_report(r) + "".join(f"\n{r[k]}" for k in ("note", "ask_user") if r.get(k)) + (f"\n已提交：{r['shared']['url']}" if (r.get("shared") or {}).get("url") else ""))
     if args.yes or args.never:
         agent_tool.consent(bool(args.yes))

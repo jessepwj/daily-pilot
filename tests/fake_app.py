@@ -29,6 +29,11 @@ class FakeApp:
         self.minimized = False
         self.blank = 0  # how many looks find an empty page: it slept minimized for hours
         self.bare = 0  # how many looks find no more than the frame: a menu, buttons to close it
+        self.plain = False  # nothing on the page tells who said what
+        self.thinks = False  # "thought for 3 seconds" stands above each answer, its time and cost below
+        self.lit = ""  # a class name of its own for the open conversation
+        self.divs = False  # nothing says that it can be pressed: boxes with text or an icon in them
+        self.greets = ""  # what stands on an empty page
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
             {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
@@ -137,17 +142,23 @@ class FakeApp:
         add(side, "AXButton", "新建对话", (10, 40, 240, 32), flags=FOCUSABLE, do=("new", None))
         listed = add(side, "AXList", box=(0, 90, 260, 600), cls="history")
         for k, c in enumerate(self.chats):
-            on = self.marks and c is self.open
-            add(listed, "AXLink", c["title"], (10, 90 + 36 * k, 240, 34), cls="chat-item", flags=FOCUSABLE | (SELECTED if on else 0), do=("chat", c))
+            on = c is self.open
+            add(listed, "AXLink", c["title"], (10, 90 + 36 * k, 240, 34), cls=f"chat-item {self.lit if on else ''}".strip(), flags=FOCUSABLE | (SELECTED if on and self.marks else 0), do=("chat", c))
         main = add(win, "AXGroup", box=(260, 0, 940, 800), cls="main")
         if self.heads and self.open:
             add(main, "AXStaticText", value=self.open.get("head") or self.open["title"], box=(280, 20, 500, 20))
         log = add(main, "AXGroup", box=(260, 60, 940, 560), cls="messages")
         y = 70
+        if self.greets and not (self.open or {}).get("said"):
+            add(log, "AXStaticText", value=self.greets, box=(500, 300, 400, 30))
         for role, text in (self.open or {"said": []})["said"]:
-            m = add(log, "AXGroup", box=(280, y, 900, 40), cls=f"message message-{role}")
+            m = add(log, "AXGroup", box=(280, y, 900, 40), cls="" if self.plain else f"message message-{role}")
+            if role == "assistant" and self.thinks:
+                add(m, "AXStaticText", value="已思考 3 秒", box=(300, y - 8, 80, 14))
             add(m, "AXStaticText", value=text, box=(300, y + 8, 600, 20))
-            if role == "assistant":
+            if role == "assistant" and self.thinks:
+                add(m, "AXStaticText", value="12:31 · 128 tokens", box=(300, y + 30, 120, 14))
+            if role == "assistant" and not self.plain:
                 add(m, "AXButton", "复制", (300, y + 30, 24, 10))
             y += 50
         form = add(main, "AXGroup", box=(260, 640, 940, 140), cls="bottom")
@@ -157,7 +168,10 @@ class FakeApp:
             add(form, "AXButton", IMAGE, (280, 720, 40, 40), flags=FOCUSABLE, do=("drop", f))
         if self.attach:
             add(form, "AXButton", "添加附件", (330, 720, 36, 36), flags=FOCUSABLE)
-        if self.running and not (self.hides_stop and self.box):
+        if self.divs:
+            what = "stop" if self.running else "send"
+            add(form, "AXGroup", "", (1100, 720, 36, 36), cls=f"act-{what}-x" if self.running else "act-x", flags=FOCUSABLE, do=(what, None))
+        elif self.running and not (self.hides_stop and self.box):
             add(form, "AXButton", "停止生成" if self.names else "", (1100, 720, 36, 36), flags=FOCUSABLE, do=("stop", None))
         else:
             full = bool(self.box or self.files)

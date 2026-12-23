@@ -97,6 +97,11 @@ class Words:
         return 0
 
 
+    def other(self, label: str, *but: str) -> bool:
+        """Does the label say something else than these kinds?"""
+        return bool(_MODEL.search(label)) or any(self(k, label) for k in self._t if k not in but)
+
+
 @dataclass(eq=False)
 class Node:
     i: int
@@ -210,7 +215,28 @@ class Message:
     markdown: str = ""
     steps: list[str] = field(default_factory=list)
     parts: list[tuple[str, str]] = field(default_factory=list)  # ("text" | "step", what it says), in order
-    sure: bool = False  # who said it was written there, not guessed from where it stands
+    by: str = field(default="", compare=False)  # what told who said it: profile | word | class | sent | edit | shape | guess
+    at: list[Node] = field(default_factory=list, compare=False, repr=False)  # where each part stands
+    cuts: list[int] = field(default_factory=list, compare=False, repr=False)  # parts before which an answer had ended
+
+    @property
+    def sure(self) -> bool:
+        """Who said it was written there, not guessed from where it stands."""
+        return self.by in ("profile", "word", "class", "sent")
+
+    def take(self, k: int) -> "Message":
+        """Cut off everything from part k on, as a message of its own."""
+        rest = Message(self.role, parts=self.parts[k:], at=self.at[k:], by=self.by)
+        del self.parts[k:], self.at[k:]
+        self.cuts = [c for c in self.cuts if c < k]
+        self.told()
+        return rest.told()
+
+    def told(self) -> "Message":
+        body = "\n\n".join(t for k, t in self.parts if k == "text")
+        self.markdown = re.sub(r"\n{3,}", "\n\n", body.replace("\ufffc", "").replace("\u200b", "")).strip()
+        self.steps = [t for k, t in self.parts if k == "step"]
+        return self
 
 
 @dataclass
@@ -228,13 +254,14 @@ class UIMap:
     rows: list[Row] = field(default_factory=list)
     listed: list[Node] = field(default_factory=list)  # every entry of the list, also the second ones of the same conversation
     messages: list[Message] = field(default_factory=list)
+    greeting: list[Message] = field(default_factory=list)  # what stands where the messages would be, when this looks like an empty page
     approvals: list[Node] = field(default_factory=list)
     dialog: str = ""  # what a window in front of the conversation says; its buttons are in approvals
     near: list[Node] = field(default_factory=list)  # buttons around the text box
     attached: list[Node] = field(default_factory=list)  # those that take a picture or file out of the text box again
     scrolled_up: bool = False  # the end of the conversation is out of sight
     working: bool = False  # the last line says it is still at it ("Thinking…"); a stop button is the better sign
-    how: dict[str, str] = field(default_factory=dict)  # part -> profile | word | class | near | shape
+    how: dict[str, str] = field(default_factory=dict)  # part -> profile | word | class | near | chat | shape
     problems: list[dict[str, str]] = field(default_factory=list)
 
     @property
@@ -420,6 +447,18 @@ def _buttons_near(root: Node, c: Node, H: int) -> list[Node]:
     return sorted(near, key=lambda n: n.order)
 
 
+def _bare_boxes(root: Node, c: Node, near: list[Node]) -> list[Node]:
+    """Small nameless things beside or under the right half of the text box: buttons that nobody called a button."""
+    seen = {id(k) for n in near for k in [n, *n.up(), *n.below()]}
+    hits = [
+        n for n in root.below("group", "image")
+        if id(n) not in seen and 14 <= n.w <= 64 and 14 <= n.h <= 64 and not n.weight and not n.name and not n.within(c)
+        and c.x + c.w / 2 < n.x + n.w / 2 <= c.right + 90 and c.y - 8 <= n.y + n.h / 2 <= c.y + c.h + 64
+    ]
+    outer = {id(p) for n in hits for p in n.up()}
+    return [n for n in hits if id(n) not in outer]
+
+
 def _best_word(nodes: Iterable[Node], words: Words, kind: str) -> tuple[Node | None, str]:
     best: Node | None = None
     score = 0.0
@@ -483,6 +522,8 @@ def _row_groups(root: Node, words: Words, edge: int, W: int, plain: bool) -> lis
                 continue
             if any(k.label.strip() and not words("row_menu", k.label) for k in n.below("input", "field", *_PRESSABLE)):
                 continue  # a box with buttons of its own is not an entry
+            if _holds_entries(n):
+                continue
         elif n.kind == "menuitem":
             continue
         if n.kind in ("row", "item"):
@@ -512,6 +553,26 @@ def _row_groups(root: Node, words: Words, edge: int, W: int, plain: bool) -> lis
                     many[look] = ns
         out += [(kind, " ".join(sorted(look)), ident, sorted(ns, key=lambda n: n.order)) for look, ns in many.items()]
     return out
+
+
+def _holds_entries(n: Node) -> bool:
+    """A short list as a whole is no bigger than an entry with a preview; but what is in it looks alike, one below the
+    other, or can be focused by itself."""
+    kids = [k for k in n.below("group") if k.weight and k.w > 0.8 * n.w]
+    if not n.flags & FOCUSABLE and sum(1 for k in kids if k.flags & FOCUSABLE) > 1:
+        return True
+    looks = [(k.cls, k.x, k.w) for k in kids if k.cls]
+    return len(looks) > len(set(looks))
+
+
+def _entries(hits: list[Node]) -> list[Node]:
+    """Of everything a rule matches ("whatever is under chat-list"), the list entries: not the frame around them all, nor
+    the texts within each."""
+    out: list[Node] = []
+    for n in hits:  # in reading order, so what is outside comes first
+        if n.label.strip() and n.h <= 150 and not _holds_entries(n) and not (out and n.within(out[-1])):
+            out.append(n)
+    return out or hits
 
 
 def _alike(a: frozenset[str], b: frozenset[str]) -> bool:
@@ -563,7 +624,8 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
         if good:
             break
         if spare:
-            good.append((1.0, max(spare, key=len)))
+            # Features ("Trash", "Templates") may look just like the conversations beside them.
+            good.append((1.0, max(spare, key=lambda ns: (not any(words("nav", n.label) == 2 for n in ns), len(ns)))))
             break
     rows = [n for s, ns in good for n in ns if words("nav", n.label) != 2 and not (n.flags & EXPANDED and _is_folder(n))]
     button = next(iter(elsewhere(rows) or new), None)
@@ -579,6 +641,16 @@ def _by_heading(groups: Iterable[tuple[str, str, str, list[Node]]], words: Words
             parts: dict[str, list[Node]] = {}
             for n in ns:
                 parts.setdefault(_heading_before(n), []).append(n)
+            if len(parts) == 1:  # no heading between them, but perhaps a frame around the features
+                held: dict[int, int] = {}
+                for n in ns:
+                    for p in n.up():
+                        held[p.i] = held.get(p.i, 0) + 1
+                home = {n.i: next((p.i for p in n.up() if held[p.i] > 1), n.i) for n in ns}
+                features = {home[n.i] for n in ns if words("nav", n.label) == 2 or _starts_new(n.label, words)}
+                parts = {}
+                for n in ns:
+                    parts.setdefault(str(home[n.i]) if home[n.i] in features else "", []).append(n)
             if len(parts) > 1:
                 for part in parts.values():
                     yield kind, cls, ident, part
@@ -672,7 +744,9 @@ _STATUS_LINE = re.compile(
 )
 _WORKING = re.compile(rf"(?:正在|\b(?:thinking|working|generating|running|typing|writing)\b).{{0,24}}(?:…|\.{{2,3}})$|^(?:{_AT_WORK})$", re.I)
 _FOOTNOTE = re.compile(
-    r"(?:can make mistakes|may (?:display|produce) inaccurate|double-check|AI\s*(?:工具|生成)|由\s*AI\s*生成|仅供参考|未必正确|可能(?:会)?(?:出错|不准确)|请核查|请仔细甄别|注意核实)", re.I
+    r"(?:can make mistakes|may (?:display|produce) inaccurate|double-check|AI\s*(?:工具|生成)|由\s*AI\s*生成|仅供参考|未必正确|可能(?:会)?(?:出错|不准确)|请核查|请仔细甄别|注意核实)"
+    r"|^\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\s*[·•|,，-]\s*[~约]?[\d.,]+\s*k?\s*(?:tokens?|tok/s|字|s|秒)(?![a-z]).{0,30}$"
+    r"|^[~约]?[\d.,]+\s*k?\s*tokens?\s*[·•|,，/-]\s*[\d.,]+\s*\S{1,8}$", re.I
 )
 _HOWTO = re.compile(r"^use the (?:up and down )?arrow keys", re.I)
 _INLINE_SUB = ("AXStrongStyleGroup", "AXEmphasisStyleGroup", "AXCodeStyleGroup", "AXDeleteStyleGroup", "AXInsertStyleGroup")
@@ -994,6 +1068,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     flat = ""  # speaker of the last mark on a flat page
     scopes: list[tuple[Node, str]] = []
     closed = True
+    ended = 0  # what stands under an answer (its time, "regenerate", a row of buttons) was just passed
     after_tools: Node | None = None  # the last button of a message, or a note beside it
     after_status: Node | None = None  # a line like "thinking", or a tip printed beside it
     last_text: Node | None = None
@@ -1022,9 +1097,10 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             if b.who == "edit" and cur is not None and cur.role == "assistant" and len(out) >= 1 and not marks and last_text is not None and not _class_who(last_text, top):
                 # Only my own messages can be edited; the shape did not tell (a message as wide as the page).
                 if not any(k == "step" for k, _ in cur.parts) and (len(out) == 1 or out[-2].role == "assistant"):
-                    cur.role = "user"
+                    cur.role, cur.by = "user", "edit"
             after_tools = n
             closed = True
+            ended += 2 if b.who in ("rate", "again") else 1  # one button alone may be "copy" at a piece of code
             continue
         text = b.text
         if after_status is not None and _beside(after_status, n) and len(text) <= 80 and "\n" not in text:
@@ -1042,27 +1118,28 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             if _HOWTO.match(text) or words("earlier", text) or _AGE.match(norm(text)):
                 continue
             if _FOOTNOTE.search(text) and len(text) < 90:
+                ended = 2
                 continue
         elif words("earlier", text):
             continue
-        who, sure = "", True
+        who, by = "", "profile"
         if user_rule and any(_matches(p, user_rule) for p in [n, *n.up()]):
             who = "user"
         elif ai_rule and any(_matches(p, ai_rule) for p in [n, *n.up()]):
             who = "assistant"
         if not who:
-            who = next((w for s, w in reversed(scopes) if n.within(s)), "")
+            who, by = next((w for s, w in reversed(scopes) if n.within(s)), ""), "word"
         if not who and flat and (both or b.kind == "text"):
             who = flat
             if not both:
                 flat = ""  # only one side is announced: it says nothing about what comes later
         if not who:
-            who = _class_who(n, top)
+            who, by = _class_who(n, top), "class"
         if not who and squash(text) in mine:
-            who = "user"
-        if not who:
-            who, sure = shape_who(n) if b.kind == "text" else "", False
-        who = who or "assistant"
+            who, by = "user", "sent"
+        if not who and b.kind == "text":
+            who, by = shape_who(n), "shape"
+        who, by = (who, by) if who else ("assistant", "")
         after_tools = None
         if b.kind == "step" or (b.kind == "text" and _STATUS_LINE.match(text) and len(text) < 70 and who == "assistant"):
             if who == "user":
@@ -1073,25 +1150,52 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             told = squash(text)
             # The caption beside a button repeats what the button is called.
             while m.parts and m.parts[-1][0] == "text" and len(m.parts[-1][1]) < 160 and squash(m.parts[-1][1]) in told:
-                m.parts.pop()
+                m.take(len(m.parts) - 1)
             if m.parts and m.parts[-1][0] == "text":
                 # Work after an answer starts the next part, so that the order stays and finished parts never change.
                 cur = m = Message("assistant")
                 out.append(m)
             if not m.parts or m.parts[-1] != ("step", text):
                 m.parts.append(("step", text))
+                m.at.append(n)
+            ended = 0
             continue
         m = put(who)
         if m.parts and m.parts[-1][0] == "step" and squash(text) in squash(m.parts[-1][1]):
             continue
+        if ended > 1:
+            m.cuts.append(len(m.parts))
+        ended = 0
         m.parts.append(("text", text))
-        m.sure = m.sure or sure
+        m.at.append(n)
+        if by and not (m.sure or m.by and by == "shape"):
+            m.by = by
         last_text = n
-    for m in out:
-        body = "\n\n".join(t for k, t in m.parts if k == "text")
-        m.markdown = re.sub(r"\n{3,}", "\n\n", body.replace("\ufffc", "").replace("\u200b", "")).strip()
-        m.steps = [t for k, t in m.parts if k == "step"]
-    return [m for m in out if m.markdown or m.steps]
+    if not any(m.role == "user" and m.by != "sent" for m in out):
+        out = _guess_sides(out)
+    return [m for m in out if m.told().markdown or m.steps]
+
+
+_THOUGHT = re.compile(r"^(?:已?(?:经)?(?:深度)?(?:思考|推理)|(?:thought|thinking|reasoned|reasoning)\b)", re.I)
+
+
+def _guess_sides(messages: list[Message]) -> list[Message]:
+    """For a page on which nothing tells who said what: what stands between the end of an answer, or the top of the page,
+    and a line like "thought for 3 seconds" was the question."""
+    out: list[Message] = []
+    for i, m in enumerate(messages):
+        out.append(m)
+        after = messages[i + 1] if i + 1 < len(messages) else None
+        if m.role != "assistant" or m.by or after is None or after.by or not after.parts or after.parts[0][0] != "step" or not _THOUGHT.match(after.parts[0][1]):
+            continue
+        k = m.cuts[-1] if m.cuts else 0 if i == 0 or messages[i - 1].role == "user" else -1
+        if k < 0 or not m.parts[k:] or any(kind == "step" for kind, _ in m.parts[k:]):
+            continue
+        q = m if k == 0 else m.take(k)
+        q.role, q.by = "user", "guess"
+        if q is not m:
+            out.append(q)
+    return out
 
 
 def _still_working(messages: list[Message]) -> bool:
@@ -1101,8 +1205,7 @@ def _still_working(messages: list[Message]) -> bool:
     while messages and messages[-1].parts and messages[-1].parts[-1][0] == "step" and _WORKING.search(messages[-1].parts[-1][1]):
         found = True
         last = messages[-1]
-        last.parts.pop()
-        last.steps = last.steps[:-1]
+        last.take(len(last.parts) - 1)
         if not last.parts:
             messages.pop()
     return found
@@ -1127,15 +1230,22 @@ def _shown_title(root: Node, composer: Node | None, app: str) -> tuple[str, str]
 _ON_CLASS = re.compile(r"(?:^|[_-])(?:active|selected|current|checked|is-?open|on)(?:$|[_-])|Active|Selected|Current", re.I)
 
 
-def _odd_one(rows: list[Row]) -> Row | None:
-    """The one entry whose class says "active"."""
+def own_class(rows: list[Row], row: Row) -> str:
+    """The one word that only this entry has in its class, "" when there is none or more than one."""
+    rest = {c for r in rows if r is not row for c in r.node.cls.split()}
+    own = {c for c in row.node.cls.split() if ":" not in c} - rest
+    return own.pop() if len(own) == 1 and len(rows) > 1 else ""
+
+
+def _odd_one(rows: list[Row], on: str = "") -> Row | None:
+    """The one entry whose class says "active"; on: what this app was seen to call it."""
     if len(rows) < 2:
         return None
     count: dict[str, int] = {}
     for r in rows:
         for c in set(r.node.cls.split()):
             count[c] = count.get(c, 0) + 1
-    odd = [r for r in rows if any(count[c] == 1 and ":" not in c and _ON_CLASS.search(c) for c in r.node.cls.split())]
+    odd = [r for r in rows if any(count[c] == 1 and ":" not in c and (c == on or _ON_CLASS.search(c)) for c in r.node.cls.split())]
     return odd[0] if len(odd) == 1 else None
 
 
@@ -1172,7 +1282,7 @@ def _has_actions(n: Node, words: Words) -> bool:
     return any(_action(b, words) in ("copy", "rate", "again", "edit") for b in n.below("button", "menubutton"))
 
 
-def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | None = None, sent: Iterable[str] = (), messages: bool = True) -> UIMap:
+def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | None = None, sent: Iterable[str] = (), messages: bool = True, on: str = "") -> UIMap:
     profile = profile or {}
     rules = profile.get("pick") or {}
     words = Words(profile.get("words"))
@@ -1207,8 +1317,10 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         setattr(m, part, node)
     if m.stop is not None and m.stop is m.send:
         m.send = None
+    if m.composer is not None and m.send is None and m.stop is None:
+        near += _bare_boxes(root, m.composer, near)
 
-    row_nodes = pick(root, rules.get("conversation"))
+    row_nodes = _entries(pick(root, rules.get("conversation")))
     if row_nodes:
         m.how["conversations"] = "profile"
     else:
@@ -1252,8 +1364,8 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         for n in root.below("heading", "text", "button", "menubutton"):
             if n.x < tb[0] - 40 or n.h < 9 or not (floor - 90 <= n.y and n.y + n.h <= floor) or not 1 < len(n.label) <= 160:
                 continue
-            if any(p.kind in ("menu", "menuitem") for p in n.up()) or any(words(k, n.label) for k in ("other_action", "row_menu", "search", "nav")):
-                continue
+            if any(p.kind in ("menu", "menuitem") for p in n.up()) or any(words(k, n.label) > (n.kind in ("heading", "text")) for k in ("other_action", "row_menu", "search", "nav")):
+                continue  # (a title may well begin with "search" or "translate")
             if norm(n.label) != norm(app):
                 heads.append((n.kind in ("heading", "text"), re.sub(r"\s+", " ", n.label).strip()))
 
@@ -1277,7 +1389,7 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         age = next((t.text.strip() for t in n.below("text") if _AGE.match(norm(t.text))), "")
         m.rows.append(Row(title, n, key, _heading_before(n), status, unread, bool(n.flags & (SELECTED | CURRENT)), age))
     if not any(r.current for r in m.rows):
-        odd = _odd_one(m.rows)
+        odd = _odd_one(m.rows, on)
         if odd is not None:
             odd.current = True
     if not any(r.current for r in m.rows):
@@ -1289,9 +1401,9 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
             if same:
                 same[0].current = len(same) == 1
                 break
-    on = m.current()
-    if on is not None:
-        m.title = on.title
+    cur = m.current()
+    if cur is not None:
+        m.title = cur.title
     elif not m.title or norm(m.title) == norm(app):
         m.title = next((t for plain, t in heads if plain), m.title)
 
@@ -1311,15 +1423,20 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
     m.scrolled_up = any(words("to_bottom", n.label) for n in root.below("button"))
     if messages and m.transcript is not None:
         m.messages = read_messages(m.transcript, words, app=app, profile=profile, sent=sent, skip=[*m.approvals, *([front] if front is not None else [])])
-        said = any(x.role == "user" for x in m.messages)
+        mine = [x.by for x in m.messages if x.role == "user"]
+        if mine:
+            m.how["user"] = min(mine, key=("profile", "word", "class", "edit", "shape", "sent", "guess", "").index)
         if m.composer is None:
             if not any(x.role == "user" and x.sure for x in m.messages):
                 m.messages = []  # a login or settings page, whatever it says
-        elif not said and m.current() is None:
+        elif mine:
+            if m.how.get("composer") == "shape":
+                m.how["composer"] = "chat"  # nameless, but right under a conversation
+        elif m.current() is None:
             # A new, empty page: the text box is in the middle, or there is a greeting and nothing to copy or rate.
             little = sum(len(x.markdown) for x in m.messages) < 600 and not _has_actions(m.transcript, words)
             if little or m.composer.y + m.composer.h < b[1] + 0.78 * H:
-                m.messages = []
+                m.greeting, m.messages = m.messages, []
         m.working = _still_working(m.messages)
     login = any(words("login", n.label) == 2 for n in root.below("button", "link") if n.h > 3)
     _judge(m, tree, login)
@@ -1362,7 +1479,7 @@ def _judge(m: UIMap, tree: dict[str, Any], login: bool) -> None:
         say("composer", "没认出输入框，发不了消息")
     if not m.rows and not login and not m.dialog:
         say("conversations", "没认出对话列表，只能看电脑上正开着的那个对话")
-    if len(m.messages) > 1 and not any(x.role == "user" for x in m.messages):
+    if not any(x.role == "user" for x in m.messages) and (len(m.messages) > 1 or sum(1 for x in m.messages for k, _ in x.parts if k == "text") > 2):
         say("user", "分不清哪些是你说的、哪些是它说的")
     if m.new is None and not m.dialog:
         say("new", "没认出「新建对话」按钮")

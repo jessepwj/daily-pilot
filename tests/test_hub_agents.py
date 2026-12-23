@@ -205,7 +205,7 @@ def test_another_ai_is_asked_to_put_it_right(world):
 def test_check_says_what_is_what(world):
     r = agent_tool.check("grok-bot")
     assert r["ok"] and r["parts"]["composer"]["found"] and r["conversations"]["count"] == 3
-    assert r["messages"] == {"count": 2, "user": 1, "assistant": 1, "tail": [{"role": "user", "text": "写一个快速排序", "steps": 0}, {"role": "assistant", "text": "可以，代码如下", "steps": 0}]}
+    assert r["messages"] == {"count": 2, "user": 1, "assistant": 1, "how": "靠类名", "tail": [{"role": "user", "text": "写一个快速排序", "steps": 0}, {"role": "assistant", "text": "可以，代码如下", "steps": 0}]}
     text = agent_tool.write_text_report(r)
     assert "✓ 输入框" in text and "对话列表：3 个" in text
     assert not agent_tool.check("没有这个软件")["ok"]
@@ -230,6 +230,47 @@ def test_a_round_in_a_new_conversation_is_the_proof(world):
     assert all(c["said"][-1][0] == "assistant" and len(c["said"]) == 2 for c in app.chats[1:])  # the old ones are untouched
 
 
+def test_a_round_tells_what_went_wrong(world):
+    app = world.app
+    app.plain, app.marks = True, False  # nothing tells who said what, not even which conversation is open
+    r = agent_tool.check("grok-bot", send=True)
+    assert not r["ok"] and [s["what"] for s in r["round"] if not s["ok"]] == ["读到它的回复"]  # nobody answered
+    app.running = False
+    app.deaf = {"chat": 99}
+    app.now += 60
+    send = app._send
+    app._send = lambda: (send(), app.after(3.0, lambda: app.answer("收到")))
+    r = agent_tool.check("grok-bot", send=True)
+    assert [s["what"] for s in r["round"] if not s["ok"]] == ["切到另一个对话再切回来"]
+    assert "✗ 切到另一个对话再切回来" in agent_tool.write_text_report(r)
+
+
+def test_a_test_message_in_an_old_conversation_is_admitted(world, monkeypatch):
+    app = world.app
+    send = app._send
+    app._send = lambda: (send(), app.after(3.0, lambda: app.answer("收到")))
+    monkeypatch.setattr(any_app.Driver, "new_chat", lambda self: self.look())  # whatever it was that got pressed
+    r = agent_tool.check("grok-bot", send=True)
+    wrong = [s for s in r["round"] if not s["ok"]]
+    assert not r["ok"] and wrong[0]["what"] == "发进的是新对话" and "写一个排序函数" in wrong[0]["why"]
+
+
+def test_the_tree_says_what_each_line_was_taken_for(world):
+    lines = agent_tool.tree("grok-bot", part="messages")["lines"]
+    assert any("写一个快速排序" in x and "← 我说的" in x for x in lines) and any("可以，代码如下" in x and "← 它说的" in x for x in lines)
+    world.app.plain, world.app.marks = True, False
+    assert any("没当成消息" in x for x in agent_tool.tree("grok-bot", part="messages")["lines"])
+    text = agent_tool.write_text_report(agent_tool.check("grok-bot"))
+    assert "它 1 条" in text and "? 消息" in text  # shown, but not vouched for
+
+
+def test_a_box_that_is_only_guessed_is_no_pass(world):
+    app = world.app
+    app.plain, app.marks, app.names, app.attach, app.hint = True, False, False, False, ""
+    r = agent_tool.check("grok-bot")
+    assert not r["ok"] and "? 输入框" in agent_tool.write_text_report(r) and any("没有把握" in p["why"] for p in r["problems"])
+
+
 def test_fix_writes_a_correction_and_looks_again(world):
     world.app.names, world.app.attach, world.app.hint = False, False, ""
     before = agent_tool.check("grok-bot")
@@ -244,6 +285,37 @@ def test_fix_writes_a_correction_and_looks_again(world):
 # ---- handing it in
 
 SECRET = "张三的合同金额是四十二万，电话 13800001111，见 D:/zhangsan/secret.docx"
+
+
+@pytest.mark.parametrize("by", ["word", "name"])
+def test_a_button_put_right_by_its_name_can_be_handed_in(world, monkeypatch, by):
+    app = world.app
+    tree = app.tree
+    bridge = agent_tool.ui_bridge
+
+    def odd(*a, **k):
+        got = tree(*a, **k)
+        for r in got["rows"]:
+            r[4] = "开一局新的" if r[4] == "新建对话" else r[4]
+        return got
+
+    monkeypatch.setattr(bridge, "tree", odd)
+    assert not agent_tool.check("grok-bot")["parts"]["new"]["found"]
+    fixed = agent_tool.fix("grok-bot", {}, {"new": ["开一局新的"]}) if by == "word" else agent_tool.fix("grok-bot", {"new": {"name": "^开一局新的$"}})
+    assert fixed["ok"], fixed
+    done = agent_tool.submit("grok-bot", dry=True)
+    assert done["ok"], done
+    sample = agent_tool.read_sample(world.home / "hub/share/grok-bot" / next(f for f in done["files"] if f.endswith(".gz")).split("/")[-1])
+    assert "开一局新的" in json.dumps(sample, ensure_ascii=False) and "排序" not in json.dumps(sample, ensure_ascii=False)
+
+
+def test_a_correction_that_quotes_the_user_stays_at_home(world):
+    world.app.chats[0]["title"] = "张三的合同"
+    agent_tool.fix("grok-bot", {"conversation": {"name": "张三|周报|旅行"}})
+    got = agent_tool.submit("grok-bot", dry=True)
+    assert not got["ok"] and "张三" in got["error"]
+    greedy = agent_tool.Scrub("Grok Bot", {"pick": {"new": {"name": ".*"}}})
+    assert "张三" not in greedy.text("张三的合同金额", False)
 
 
 def test_a_sample_tells_the_shape_and_none_of_the_words(world):

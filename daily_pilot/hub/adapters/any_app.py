@@ -137,7 +137,7 @@ class Driver:
     def __init__(self, app: apps.App) -> None:
         self.app = app
         self.learned = Learned(app.slug)
-        self.sent: deque[str] = deque(maxlen=40)
+        self.sent: deque[str] = deque(maxlen=400)  # what I said, here or in what was read before: known again by its words
         self.lock = threading.RLock()
         self.minimized = False
         self._profile: dict[str, Any] = {}
@@ -196,7 +196,7 @@ class Driver:
         while True:
             start = time.monotonic()
             t = self.raw()
-            m = uimap.analyse(t, app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+            m = uimap.analyse(t, app=self.app.name, profile=self.profile, sent=self.sent, messages=messages, on=self.learned.get("on", ""))
             now = time.monotonic()
             self._took = now - start
             if m.composer is not None or m.new is not None or m.rows or m.messages:
@@ -224,7 +224,7 @@ class Driver:
         path, role, x, w = self._log
         if not path:
             return None
-        m = uimap.analyse(self.raw(path), app=self.app.name, profile=self.profile, messages=False)
+        m = uimap.analyse(self.raw(path), app=self.app.name, profile=self.profile, messages=False, on=self.learned.get("on", ""))
         log = m.root.at(path) if m.root is not None else None
         if m.composer is None or log is None or log.role != role or log.kids or abs(log.x - x) > 40 or abs(log.w - w) > 40:
             self._log = ("", "", 0, 0)
@@ -252,6 +252,7 @@ class Driver:
                 if any(r.current and r.status == "running" for r in m.rows):
                     self.learned.put("rows_tell", True)  # its list says so too, also when the button is out of sight
             if messages:
+                self._get_to_know(m)
                 self._place(m)
                 last = m.messages[-1] if m.messages else None
                 tail = f"{last.markdown[-400:]}\0{last.steps[-1:]}" if last else self._tail[0]
@@ -259,6 +260,26 @@ class Driver:
                     self._tail = (tail, time.monotonic() if self._tail[1] else -1e9)  # nothing is known at first sight
                 self._last = (time.monotonic(), m)
             return m
+
+    def _get_to_know(self, m: UIMap) -> None:
+        """What one page tells about the others of this app."""
+        how, reads = m.how.get("user"), self.learned.get("reads")
+        if how and reads != "surely":  # by a name or a class; the place of a bubble may fail for a long message
+            self.learned.put("reads", "surely" if how in ("profile", "word", "class") else "mostly")
+        elif not reads and not m.messages:
+            m.messages = m.greeting  # perhaps a conversation that is not recognized as one: rather show it than nothing
+        elif reads:
+            m.problems = [p for p in m.problems if p["part"] != "user"]  # what I said is out of sight
+        if m.how.get("composer") == "chat":
+            self.learned.put("box", [m.composer.role, m.composer.cls])
+
+    def knows_box(self, m: UIMap) -> bool:
+        """Is this the box messages are written in? One without a name, a class or a chat's buttons beside it could be
+        anything, unless a message went out of it before or a conversation stood right above it."""
+        if m.composer is None or m.how.get("composer") != "shape" or self.learned.get("send"):
+            return m.composer is not None
+        role, cls = self.learned.get("box") or ("", "")
+        return role == m.composer.role and (cls == m.composer.cls or bool(set(cls.split()) & set(m.composer.cls.split())))
 
     def sure(self, m: UIMap) -> UIMap:
         """The same window, once it is certain that what is not recognized in it is not merely still to come."""
@@ -490,6 +511,7 @@ class Driver:
         before, title = _said(m.messages), m.title
         for op in ops:
             row = self._row(m, row.key, row.title) or row
+            looks = row.node.cls.split()
             if not self._act(op, row.node).get("ok"):
                 continue
             own = ""
@@ -509,8 +531,16 @@ class Driver:
                 # Some apps never say which entry is open: other messages than before are proof enough, and so is a page
                 # that stays empty. More of the same only means that the old one is still being answered.
                 if (m.messages and _same_chat(before, _said(m.messages)) is False) or (before and not m.messages and time.monotonic() - start > 1.3):
+                    self._learn_mark(m, row, looks)
                     return self.settle(m, row)
         return None
+
+    def _learn_mark(self, m: UIMap, row: uimap.Row, looks: list[str]) -> None:
+        """How this app's list shows which entry is open: a word in its class that it did not have before, and no other has."""
+        now = self._row(m, row.key, row.title)
+        mark = uimap.own_class(m.rows, now) if now is not None else ""
+        if mark and mark not in looks:
+            self.learned.put("on", mark)
 
     def draft(self, m: UIMap) -> str:
         """What somebody typed and did not send. Some apps show the hint of an empty box as its text; _put_back finds out."""
@@ -540,8 +570,7 @@ class Driver:
             m = self._until(m, lambda m: m.composer)
             if m.composer is None:
                 raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
-            if m.how.get("composer") == "shape" and not self.learned.get("send"):
-                # A text box without a name, a class or a chat's buttons beside it could be anything.
+            if not self.knows_box(m):
                 raise Trouble("unsure_composer", f"不确定 {self.app.name} 的哪个框是用来发消息的，为免打错地方没有发。{_LOOK_AGAIN}")
             if m.attached and not force:
                 raise Trouble("draft_files", f"电脑的 {self.app.name} 输入框里放着没发的图片或文件，先在电脑上发掉或拿掉再发")
@@ -645,6 +674,19 @@ class Driver:
         ]
         return max(fresh, key=lambda b: (b.x, b.order), default=None)
 
+    def _last_button(self, m: UIMap) -> uimap.Node | None:
+        """When no button is known to send and Return does not either: the last one on the right, unless its name says that it
+        does something else."""
+        words = uimap.Words(self.profile.get("words"))
+        c = m.composer
+        left = [
+            b
+            for b in m.near
+            if not b.flags & uimap.DISABLED and b is not m.stop and b is not m.model and b not in m.attached
+            and b.x + b.w / 2 > c.x + c.w / 2 and len(b.label) <= 12 and not words.other(b.label, "send", "composer")
+        ]
+        return max(left, key=lambda b: (b.right, b.order), default=None)
+
     def _submit(self, before: UIMap, text: str, images: bool) -> str:
         time.sleep(0.12)
         now = self.look(messages=False)
@@ -665,6 +707,8 @@ class Driver:
         for way in ways:
             now = self.look(messages=False)
             button = self._send_button(before, now)
+            if button is None and now.composer is not None and way in ("button", "click"):
+                button = self._last_button(now)
             if now.composer is None:
                 raise Trouble("submit_unconfirmed", "没确认这条发没发出去，先看一眼对话再决定要不要重发")
             if way in ("button", "click"):
@@ -727,25 +771,74 @@ class Driver:
         return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
 
     def new_chat(self) -> UIMap:
+        """Bring up an empty conversation. What is typed next goes into whatever is on screen, so it has to be shown that this
+        is one, not merely that no message was recognized."""
         with self.lock:
             m = self._until(self._alive(self.look()), lambda m: m.new)
             if m.new is None:
                 raise Trouble("no_new", f"{self.app.name} 的「新建对话」按钮{_LOOK_AGAIN}")
-            if m.composer is not None and not m.messages and m.current() is None:
-                return m  # already on an empty page
-            was = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new)).key)
+            if self._empty(m) and self.learned.get("reads") == "surely":
+                return m
             self._was = ("", [], set())
-            for op in ("press", "click"):
-                if m.new is None or not self._act(op, m.new).get("ok"):
+            got = self._press_new(m)
+            if got is not None:
+                return got
+            m = self.look()
+            if m.new is None or not self._empty(m):
+                raise Trouble("new_failed", f"点了 {self.app.name} 的「新建对话」，但没出现空白对话")
+            if self.learned.get("new") or not (m.rows or m.greeting):
+                return m  # the button works, so this is the page it gives; or there is no conversation yet
+            # It never worked so far. Was this an empty page all along, or a conversation that is not recognized as one? If
+            # the button brings it back from elsewhere, it is an empty page.
+            for row in m.rows[:2]:
+                if self._act("press", row.node).get("ok") and (away := self._changes(self._page(m), 2.5)) is not None:
+                    got = self._press_new(away)
+                    if got is not None:
+                        return got
+            raise Trouble("new_unsure", f"点了 {self.app.name} 的「新建对话」，看不出是不是空白对话，为免发进已有的对话没有发。{_LOOK_AGAIN}")
+
+    def _press_new(self, m: UIMap) -> UIMap | None:
+        """None when no other page, and an empty one, came up."""
+        was, said = self._page(m), _said(m.messages or m.greeting)
+        for op in sorted(("press", "click"), key=lambda op: op != self.learned.get("new")):
+            if m.new is None or not self._act(op, m.new).get("ok"):
+                continue
+            end = time.monotonic() + 3.0 + self._took
+            while time.monotonic() < end:
+                time.sleep(0.25)
+                m = self.look()
+                if m.composer is None or not self._silent(m) or self._page(m) == was:
                     continue
-                deadline = time.monotonic() + 3.0
-                while time.monotonic() < deadline:
-                    time.sleep(0.25)
-                    m = self.look()
-                    now = (m.title, [(x.role, x.markdown[:80]) for x in m.messages], m.url, (m.current() or uimap.Row("", m.new or was[3])).key)
-                    if m.composer is not None and now != was and len(m.messages) <= 1:
-                        return m
-            raise Trouble("new_failed", f"点了 {self.app.name} 的「新建对话」，但没出现空白对话")
+                now = _said(m.messages or m.greeting)
+                if said and now and _same_chat(said, now) is not False:
+                    continue  # the same answer, grown a little
+                self.learned.put("new", op)
+                return m
+        return None
+
+    def _changes(self, was: tuple, wait_s: float) -> UIMap | None:
+        end = time.monotonic() + wait_s + self._took
+        while time.monotonic() < end:
+            time.sleep(0.25)
+            m = self.look()
+            if self._page(m) != was:
+                return m
+        return None
+
+    @staticmethod
+    def _page(m: UIMap) -> tuple:
+        cur = m.current()
+        return m.title, m.url, cur.key if cur else "", [(x.role, x.markdown[:80]) for x in m.messages or m.greeting]
+
+    @staticmethod
+    def _silent(m: UIMap) -> bool:
+        """Nothing was said on this page yet; at most there is a greeting."""
+        return not any(x.role == "user" or x.steps for x in m.messages) and sum(len(x.markdown) for x in m.messages) < 600
+
+    def _empty(self, m: UIMap) -> bool:
+        """Does this look like a new conversation?"""
+        cur = m.current()
+        return self._silent(m) and (cur is None or bool(uimap.Words(self.profile.get("words"))("new", cur.title)))
 
     def press_label(self, key: str, title: str, label: str) -> dict[str, Any]:
         """One of the app's own confirm buttons, only when the user tapped it on the phone."""
@@ -911,6 +1004,7 @@ class AnyAppAdapter:
         self.driver = Driver(app)
         self.history = History(app.slug)
         self.driver.on_rename = self.history.rename
+        self.driver.sent.extend(x.markdown for c in self.history.chats.values() for x in c["messages"][-20:] if x.role == "user" and len(squash(x.markdown)) > 5)
         self._counts: dict[str, int] = {}
         self._last_rows: list[dict[str, Any]] = []
         self._going, self._sent_at = False, -1e9
