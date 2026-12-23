@@ -101,3 +101,24 @@ def test_asking_whether_it_would_work_takes_no_picture(monkeypatch, allowed):
     hub = server.HubService(adapters={})
     assert hub._peek_available() is allowed
     assert (mac.shots, mac.on) == (0, False)
+
+
+def test_windows_takes_it_through_its_own_helper(monkeypatch):
+    from pathlib import Path
+
+    from daily_pilot.hub import server
+
+    asked = []
+
+    def run(cmd, *args, timeout=0):
+        asked.append((cmd, args[2:]))
+        Path(args[1]).write_bytes(b"\xff\xd8win")
+        return {"ok": True}
+
+    monkeypatch.setattr(server.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(server.ui_bridge, "run", run)
+    data, meta = server.capture_peek_jpeg(1200, 60)
+    assert (data, meta["ok"], asked) == (b"\xff\xd8win", True, [("ui-shot", ("--width", "1200", "--quality", "60"))])
+    monkeypatch.setattr(server.ui_bridge, "run", lambda *a, **k: {"ok": False, "code": "screen_locked", "error": "电脑锁着屏，看不到桌面"})
+    data, meta = server.capture_peek_jpeg()
+    assert (data, meta["code"]) == (None, "screen_locked")

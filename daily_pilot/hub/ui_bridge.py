@@ -58,7 +58,7 @@ def _windows_binary() -> Path | None:
         tmp = out.with_suffix(".tmp.exe")
         lib = csc.parent
         refs = [lib / "WPF" / "UIAutomationClient.dll", lib / "WPF" / "UIAutomationTypes.dll", lib / "WPF" / "WindowsBase.dll",
-                lib / "System.Web.Extensions.dll", lib / "System.Windows.Forms.dll"]
+                lib / "System.Web.Extensions.dll", lib / "System.Windows.Forms.dll", lib / "System.Drawing.dll"]
         proc = subprocess.run(
             [str(csc), "/nologo", "/optimize+", "/target:exe", f"/out:{tmp}", *[f"/r:{r}" for r in refs], str(_CS_SRC)],
             capture_output=True, timeout=90, creationflags=_NO_WINDOW if platform.system() == "Windows" else 0,

@@ -34,7 +34,7 @@ from typing import Any
 
 from daily_pilot import REPO_ROOT, __version__
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert
+from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert, ui_bridge
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
@@ -234,45 +234,25 @@ def capture_peek_jpeg(max_width: int = 1080, quality: int = 72) -> tuple[bytes |
     max_width = max(480, min(1920, int(max_width)))
     quality = max(35, min(92, int(quality)))
     sys_name = platform.system()
-
-    if sys_name == "Darwin":
-        fd, raw_path = tempfile.mkstemp(prefix="dp-peek-", suffix=".jpg")
-        os.close(fd)
-        fd2, out_path = tempfile.mkstemp(prefix="dp-peek-s-", suffix=".jpg")
-        os.close(fd2)
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="dp-peek-") as tmp:
+        raw, small = Path(tmp) / "raw.jpg", Path(tmp) / "small.jpg"
         try:
-            t0 = time.monotonic()
-            no = screen.shoot(raw_path)
+            if sys_name == "Darwin":
+                no = screen.shoot(str(raw))
+                if not no:  # made smaller by what macOS brings along; as it is when that fails
+                    subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", str(quality), "-Z", str(max_width), str(raw), "--out", str(small)], capture_output=True, timeout=6)
+            elif sys_name == "Windows":
+                r = ui_bridge.run("ui-shot", "--out", str(small), "--width", str(max_width), "--quality", str(quality), timeout=8.0)
+                no = None if r.get("ok") else {"ok": False, "code": r.get("code") or "peek_failed", "error": r.get("error") or "没截到桌面"}
+            else:
+                no = {"ok": False, "code": "screen_permission_required", "error": f"{sys_name} 暂未启用直接截图，将使用 OpenUU 单帧抓取"}
             if no:
                 return None, no
-            # Resize & recompress via built-in macOS sips
-            sips_cmd = [
-                "sips",
-                "-s", "format", "jpeg",
-                "-s", "formatOptions", str(quality),
-                "-Z", str(max_width),
-                raw_path,
-                "--out", out_path,
-            ]
-            sproc = subprocess.run(sips_cmd, capture_output=True, text=True, timeout=6)
-            src = Path(out_path) if (sproc.returncode == 0 and Path(out_path).is_file() and Path(out_path).stat().st_size > 0) else Path(raw_path)
-            data = src.read_bytes()
-            ms = int((time.monotonic() - t0) * 1000)
-            return data, {"ok": True, "source": "http_screencapture", "ms": ms, "bytes": len(data)}
+            data = (small if small.is_file() and small.stat().st_size else raw).read_bytes()
         except Exception as exc:
             return None, {"ok": False, "code": "peek_failed", "error": str(exc)}
-        finally:
-            for p in (raw_path, out_path):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
-
-    return None, {
-        "ok": False,
-        "code": "screen_permission_required",
-        "error": f"{sys_name} 暂未启用直接截图，将使用 OpenUU 单帧抓取",
-    }
+    return data, {"ok": True, "source": "http_screencapture", "ms": int((time.monotonic() - t0) * 1000), "bytes": len(data)}
 
 
 def _host_display_name() -> str:
@@ -827,7 +807,7 @@ class HubService:
         now = time.monotonic()
         if self._peek_probe_cache[0] and now - self._peek_probe_cache[0] < 60.0:
             return self._peek_probe_cache[1]
-        ok = bool(screen.state().get("allowed"))
+        ok = ui_bridge.is_supported() if platform.system() == "Windows" else bool(screen.state().get("allowed"))
         self._peek_probe_cache = (now, ok)
         return ok
 
@@ -853,7 +833,7 @@ class HubService:
             "host_name": self.host_name,
             "os": platform.system().lower(),
             "tools": tools_info,
-            "peek_available": self._peek_available() if platform.system() == "Darwin" else False,
+            "peek_available": platform.system() in ("Darwin", "Windows") and self._peek_available(),
             "cert_sha256": self.cert_sha256,
             "uptime_s": int(time.time() - self.started_at),
         }

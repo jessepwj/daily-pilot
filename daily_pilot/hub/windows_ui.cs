@@ -6,6 +6,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -909,11 +911,40 @@ static class Program
         Finish(new Dictionary<string, object> { { "ok", true }, { "wasMinimized", was } }, 0);
     }
 
-    static void Presence()
+    static bool Locked()
     {
         IntPtr d = OpenInputDesktop(0, false, 0x0001);
-        bool locked = d == IntPtr.Zero;
-        if (!locked) CloseDesktop(d);
+        if (d != IntPtr.Zero) CloseDesktop(d);
+        return d == IntPtr.Zero;
+    }
+
+    // The primary screen as whoever sits there sees it, as a small JPEG.
+    static void Shot()
+    {
+        if (Locked()) Finish(Fail("screen_locked", "电脑锁着屏，看不到桌面"), 1);
+        var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+        int w, q;
+        if (!int.TryParse(Arg("--width"), out w) || w > b.Width) w = b.Width;
+        if (!int.TryParse(Arg("--quality"), out q)) q = 72;
+        using (var full = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
+        using (var small = new Bitmap(w, (int)((long)b.Height * w / b.Width), PixelFormat.Format24bppRgb))
+        {
+            using (var g = Graphics.FromImage(full)) g.CopyFromScreen(b.Location, System.Drawing.Point.Empty, b.Size);
+            using (var g = Graphics.FromImage(small))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(full, 0, 0, small.Width, small.Height);
+            }
+            var how = new EncoderParameters(1);
+            how.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q);
+            foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.FormatID == ImageFormat.Jpeg.Guid) small.Save(Arg("--out"), c, how);
+        }
+        Finish(new Dictionary<string, object> { { "ok", true }, { "width", w } }, 0);
+    }
+
+    static void Presence()
+    {
+        bool locked = Locked();
         uint pid;
         GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         string front = "";
@@ -1003,6 +1034,7 @@ static class Program
             else if (cmd == "ui-tree") Tree();
             else if (cmd == "ui-act") Act();
             else if (cmd == "ui-live") Live();
+            else if (cmd == "ui-shot") Shot();
             else if (cmd == "presence") Presence();
             Finish(Fail("bad_command", cmd), 1);
         }
