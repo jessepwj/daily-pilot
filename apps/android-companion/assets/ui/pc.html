@@ -182,7 +182,7 @@ html[data-ai="codex"] .u-bub{border:1px solid var(--line)}
 .a-body{width:100%;max-width:100%;color:var(--ink);font-size:14.5px;line-height:1.64;word-break:normal;overflow-wrap:break-word}
 html[data-ai="claude"] .a-body{font-size:15px;line-height:1.7}
 html[data-ai="gemini"] .a-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:11.5px;font-weight:700;color:var(--sub)}
-.err-box{width:100%;padding:9px 12px;border-radius:12px;background:var(--diff-del-bg);color:var(--diff-del-ink);font-size:13px;line-height:1.5;word-break:break-word;border:1px solid rgba(220,38,38,.18)}
+.err-box{width:100%;padding:9px 12px;border-radius:12px;background:var(--diff-del-bg);color:var(--diff-del-ink);font-size:13px;line-height:1.5;word-break:break-word;white-space:pre-line;border:1px solid rgba(220,38,38,.18)}
 .msg-foot{display:flex;align-items:center;gap:10px;margin-top:4px;font-size:11px;color:var(--dim)}
 .msg-foot button{color:var(--sub);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:3px;flex:none;white-space:nowrap}
 .opt-status{font-size:11px;color:var(--dim);font-weight:600}
@@ -373,7 +373,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .ld-search-clr.on{display:grid}
 .ld-list{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:6px 10px 18px}
 .proj-hd{padding:10px 6px 4px;font-size:11px;font-weight:700;color:var(--dim);letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between}
-.s-item{width:100%;padding:9px 10px;border-radius:10px;text-align:left;display:flex;flex-direction:column;gap:2px;margin-bottom:2px}
+.s-item{width:100%;padding:9px 10px;border-radius:10px;text-align:left;display:flex;flex-direction:column;align-items:stretch;gap:2px;margin-bottom:2px} /* stretch: older Chrome has a button start its column at the left, as wide as its words */
 .s-item.on{background:var(--accent-soft)}
 .s-item-t{display:flex;align-items:center;gap:6px;min-width:0}
 .s-item-t b{flex:1;min-width:0;font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
@@ -2260,6 +2260,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     flush(running, true);
     // It has my message and has not answered yet.
     if (quiet && running && lastReal >= 0 && lastReal === msgs.length - 1) rows.push(LIVE);
+    if (!running && lastReal >= 0 && lastReal === msgs.length - 1 && msgs[lastReal].role === 'error') rows.push({ id: 'none', kind: 'note', text: '', go: true });
     return rows;
   }
 
@@ -2672,10 +2673,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     for (var ci = 0; ci < msgs.length; ci++) { if (!msgs[ci]._optId) serverCount++; }
     var total = m.total_messages || serverCount;
     var hasMore = (typeof m.has_more === 'boolean') ? m.has_more : (total > serverCount);
-    var remain = Math.max(0, total - serverCount);
     var loadMoreHtml = hasMore
       ? ('<div class="load-more-wrap" id="loadMoreWrap"><button type="button" class="load-more-btn" id="btnLoadMore">'
-        + (loadingMore ? '加载中…' : ('↑ 加载更早消息' + (remain > 0 ? ('（还有 ' + remain + ' 条）') : ''))) + '</button></div>')
+        + (loadingMore ? '加载中…' : '↑ 更早的消息') + '</button></div>')
       : '';
 
     var rows = rowsOf(m);
@@ -3429,7 +3429,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return 0;
   }
 
-  async function loadEarlier() {
+  function answersIn(m) { return rowsOf(m).filter(function (r) { return r.kind === 'msg'; }).length; }
+
+  // One tap brings something to read. A long piece of work is hundreds of messages folded into one line, and thirty more
+  // of those look as if nothing had come.
+  async function loadEarlier(rounds) {
     if (!currentDetail || loadingMore || !HAS) return;
     var firstSeq = findFirstServerSeq(currentDetail.messages);
     if (firstSeq <= 1) {
@@ -3439,14 +3443,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     loadingMore = true;
     renderStream(true, true);
-    var myEpoch = loadEpoch;
+    var myEpoch = loadEpoch, had = answersIn(currentDetail);
+    rounds = rounds || 0;
     var url = '/hub/session?tool=' + encodeURIComponent(currentDetail.tool)
       + '&id=' + encodeURIComponent(currentDetail.id)
-      + '&before_seq=' + firstSeq + '&limit=30&compact=1';
+      + '&before_seq=' + firstSeq + '&limit=' + (rounds ? 60 : 30) + '&compact=1';
     var res = await callHub('GET', url, null);
     loadingMore = false;
     if (myEpoch !== loadEpoch || !currentDetail) return;
-    if (findFirstServerSeq(currentDetail.messages) !== firstSeq) return loadEarlier(); // newer ones took their place: these no longer reach up to them
+    if (findFirstServerSeq(currentDetail.messages) !== firstSeq) return loadEarlier(rounds); // newer ones took their place: these no longer reach up to them
     if (res && res.ok && !res.not_modified) {
       var earlier = res.messages || [];
       var existing = (currentDetail.messages || []).filter(function (x) { return !x._optId; });
@@ -3465,6 +3470,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       currentDetail.total_messages = res.total_messages || currentDetail.messages.length;
       currentDetail.has_more = typeof res.has_more === 'boolean' ? res.has_more : (earlier.length >= 30);
       hasMoreByKey[currentDetail.tool + ':' + currentDetail.id] = currentDetail.has_more;
+      if (currentDetail.has_more && earlier.length && rounds < 12 && answersIn(currentDetail) <= had) return loadEarlier(rounds + 1);
       renderStream(true, true);
     } else {
       renderStream(true, true);

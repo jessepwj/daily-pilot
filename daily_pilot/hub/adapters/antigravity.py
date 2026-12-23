@@ -24,6 +24,7 @@ from daily_pilot import winproc
 from daily_pilot.hub import ax_bridge, images
 from daily_pilot.hub.models import (
     STATUS_DONE,
+    STATUS_ERROR,
     STATUS_IDLE,
     STATUS_RUNNING,
     clean_preview,
@@ -38,6 +39,7 @@ from daily_pilot.hub.records import new_lines
 from daily_pilot.net import open_local
 
 _NOT_OPEN = "电脑上没有打开 Antigravity"
+_MULTI_LINE_RE = re.compile(r"\s+")
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _CTX_BLOCK_RE = re.compile(
     r"<(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>.*?</(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>",
@@ -234,6 +236,11 @@ def _build_ag_step(tc: dict[str, Any], output_text: str = "", exit_code: int | N
     )
 
 
+def _is_error(row: dict[str, Any]) -> bool:
+    """It could not go on here. Mostly it tries again by itself, and what comes next is an answer."""
+    return row.get("type") == "ERROR_MESSAGE" or (row.get("type") == "PLANNER_RESPONSE" and row.get("status") == "ERROR" and not row.get("tool_calls"))
+
+
 def _format_selected_model(raw: str) -> str:
     """Format Antigravity AX selector label (e.g. 'Orchestrator Gemini Neon Extra High') concisely."""
     s = re.sub(r"\s+", " ", (raw or "").strip())
@@ -261,6 +268,23 @@ def _format_plan_model(raw: str) -> str:
 
 
 _PLAN_EXEC_RE = re.compile(r"\bplan_execute\s*:\s*true\b")
+_PLAN_PART_RE = re.compile(r"plan_(?:mode|execute)")
+_FEW = 12  # steps of a conversation that never got to work
+
+
+def _error_words(raw: str) -> str:
+    """Why it stopped, for somebody who reads no stack traces; the app's own words after it."""
+    s = re.sub(r"^API error \(attempt \d+\): (?:transport error \([^)]*\): )?", "", _MULTI_LINE_RE.sub(" ", raw or "")).strip()
+    s = re.sub(r"^(.{20,}?): [A-Z_]+ \(code \d+\): \1.*$", r"\1", s)  # says it twice
+    if re.search(r"no capacity|overloaded", s, re.I):
+        why = "这个模型现在人太多，没排上。换个模型，或者过一会儿回一句「继续」。"
+    elif re.search(r"RESOURCE_EXHAUSTED|quota|HTTP 429", raw or "", re.I):
+        why = "这个模型的额度用完了。换个模型再说一句「继续」。"
+    elif re.search(r"request failed: Post|closed network|broken pipe|unexpected EOF|connection (?:refused|reset)|no such host|timed? ?out|deadline", s, re.I):
+        why = "它连不上自己的服务器，网络断过。网好了回一句「继续」。"
+    else:
+        why = "它出错停下了。"
+    return f"{why}\n{s[:300]}".strip()
 
 
 class AntigravityAdapter:
@@ -271,7 +295,7 @@ class AntigravityAdapter:
         self._cache_lock = threading.Lock()
         self._read_cache: dict[str, dict[str, Any]] = {}
         self._full_index_cache: dict[str, dict[str, Any]] = {}
-        self._tail_cache: dict[tuple[str, int, int], tuple[str, str]] = {}
+        self._tail_cache: dict[tuple[str, int, int], tuple[str, str, str]] = {}
         self._conv_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._ann_cache: dict[tuple[str, int], bool] = {}
         self._selected_model_cache: dict[str, str] = {}
@@ -317,11 +341,11 @@ class AntigravityAdapter:
         pm = _format_plan_model(last_plan_model)
         return f"Orchestrator · {pm}" if pm else "Orchestrator · Neon"
 
-    def _tail_transcript_meta(self, conv_id: str) -> tuple[str, str]:
-        """Return (latest_assistant_preview, latest_model) from the tail of transcript.jsonl."""
+    def _tail_transcript_meta(self, conv_id: str) -> tuple[str, str, str]:
+        """Return (latest_assistant_preview, latest_model, the error it ended with) from the tail of transcript.jsonl."""
         tr_path = self.brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
         if not tr_path.is_file():
-            return "", ""
+            return "", "", ""
         try:
             st = tr_path.stat()
             ck = (conv_id, st.st_mtime_ns, st.st_size)
@@ -334,13 +358,14 @@ class AntigravityAdapter:
                 f.seek(st.st_size - read_len)
                 chunk = f.read(read_len).decode("utf-8", errors="ignore")
         except OSError:
-            return "", ""
+            return "", "", ""
         lines = chunk.split("\n")
         if st.st_size > 32768 and lines:
             lines = lines[1:]
         preview = ""
         model = ""
         plan_model = ""
+        error: str | None = None
         is_pe = self._read_annotation_plan_execute(conv_id)
         for line in reversed(lines):
             line = line.strip()
@@ -351,6 +376,8 @@ class AntigravityAdapter:
             except json.JSONDecodeError:
                 continue
             typ = obj.get("type")
+            if error is None and typ in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"):
+                error = _error_words(str(obj.get("error"))) if _is_error(obj) else ""
             if typ == "PLANNER_RESPONSE" and obj.get("model"):
                 m_str = str(obj["model"])
                 if not model:
@@ -377,8 +404,8 @@ class AntigravityAdapter:
         with self._cache_lock:
             if len(self._tail_cache) >= 64:
                 self._tail_cache.pop(next(iter(self._tail_cache)))
-            self._tail_cache[ck] = (preview, display_model)
-        return preview, display_model
+            self._tail_cache[ck] = (preview, display_model, error or "")
+        return preview, display_model, error or ""
 
     @property
     def db_path(self) -> Path:
@@ -543,7 +570,9 @@ class AntigravityAdapter:
                     run_state = str(st.get("runState") or "")
                     status = STATUS_RUNNING if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING") else STATUS_IDLE
                     title = (ann.get("title") or db_row.get("title") or st.get("summary") or "未命名对话").strip()
-                    tail_prev, tail_model = self._tail_transcript_meta(cid)
+                    tail_prev, tail_model, error = self._tail_transcript_meta(cid)
+                    if error and status == STATUS_IDLE:
+                        status, tail_prev = STATUS_ERROR, clean_preview(error)
                     preview = tail_prev or st.get("summary") or db_row.get("preview") or ""
                     if preview.strip() == title:
                         preview = ""
@@ -572,7 +601,9 @@ class AntigravityAdapter:
             raw_status = str(r.get("status") or "")
             status = STATUS_RUNNING if ("RUNNING" in raw_status or bool(r.get("not_fully_idle"))) else STATUS_IDLE
             proj = _project_from_uris(r.get("workspace_uris")) or "默认工作区"
-            tail_prev, tail_model = self._tail_transcript_meta(cid)
+            tail_prev, tail_model, error = self._tail_transcript_meta(cid)
+            if error and status == STATUS_IDLE:
+                status, tail_prev = STATUS_ERROR, clean_preview(error)
             merged[cid] = make_session(
                 tool=self.tool,
                 session_id=cid,
@@ -658,6 +689,24 @@ class AntigravityAdapter:
         except Exception:
             return None
 
+    def _never_began(self, session_id: str, before: int) -> list[dict[str, Any]]:
+        """Turns that ended before they began are in no transcript: what was written, and why nothing came of it, from the
+        app. before: the first step that is in the transcript."""
+        daemon = self.discover_daemon()
+        try:
+            steps = self._ls(daemon, "GetCascadeTrajectorySteps", {"cascadeId": session_id, "stepOffset": 0}).get("steps") if daemon else []
+        except Exception:
+            return []
+        out: list[dict[str, Any]] = []
+        for st in (steps or [])[:before]:
+            said = _strip_user_text(str((st.get("userInput") or {}).get("userResponse") or ""))
+            error = (st.get("errorMessage") or {}).get("error") or {}
+            if said or error:
+                text = said or _error_words(str(error.get("modelErrorMessage") or error.get("userErrorMessage") or ""))
+                out.append(make_message(seq=len(out) + 1, role="user" if said else "error", markdown=text,
+                                        ts_ms=iso_to_ms((st.get("metadata") or {}).get("createdAt")), status=STATUS_DONE if said else STATUS_ERROR))
+        return out
+
     def read_session(
         self,
         session_id: str,
@@ -702,6 +751,10 @@ class AntigravityAdapter:
 
         tr_path = self.brain_dir / session_id / ".system_generated" / "logs" / "transcript.jsonl"
         if not tr_path.is_file():
+            messages = self._never_began(session_id, _FEW) if 0 < int(db_row.get("step_count") or 0) <= _FEW else []
+            if status == STATUS_IDLE and messages and messages[-1]["role"] == "error":
+                status = STATUS_ERROR
+            sliced, meta = slice_messages(messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
             return {
                 "ok": True,
                 "session": make_session(
@@ -710,18 +763,16 @@ class AntigravityAdapter:
                     title=title or "未命名对话",
                     project=proj,
                     status=status,
+                    last_preview=clean_preview(messages[-1]["markdown"]) if messages else "",
+                    updated_ms=messages[-1]["ts_ms"] if messages else 0,
                     can_send=bool(daemon),
                     send_mode="native",
                 ),
-                "messages": [],
-                "total_messages": 0,
-                "incremental": False,
-                "has_more": False,
-                "first_seq": 0,
-                "last_seq": 0,
+                "messages": sliced,
                 "status": status,
                 "can_send": bool(daemon),
                 "send_hint": "" if daemon else _NOT_OPEN,
+                **meta,
             }
 
         try:
@@ -730,6 +781,8 @@ class AntigravityAdapter:
             return {"ok": False, "error": "读取 Antigravity 转录失败"}
 
         messages, last_model, last_preview = self._read_transcript_incremental(session_id, tr_path, tr_st, status)
+        if status == STATUS_IDLE and messages and messages[-1]["role"] == "error":
+            status = STATUS_ERROR
 
         sliced, meta = slice_messages(
             messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq
@@ -743,7 +796,7 @@ class AntigravityAdapter:
         if platform.system() == "Darwin" and daemon:
             try:
                 # The window has what is waiting for a tap and what is queued; while nothing runs, now and then is enough.
-                ax_st = ax_bridge.antigravity_status(ttl=30.0) if status == STATUS_IDLE else ax_bridge.antigravity_status(ttl=4.0)
+                ax_st = ax_bridge.antigravity_status(ttl=30.0) if status != STATUS_RUNNING else ax_bridge.antigravity_status(ttl=4.0)
                 # A minimized window shows whatever was there when it went down.
                 if ax_st.get("ok") and ax_st.get("activeSession") == session_id and not ax_st.get("minimized"):
                     desktop_actions = list(ax_st.get("desktopActions") or [])
@@ -815,6 +868,7 @@ class AntigravityAdapter:
                         "last_plan_model": "",
                         "seq": 0,
                         "last_preview": "",
+                        "error": None,  # (words, when): what it ended with, or is trying to get past
                     }
                     if len(self._read_cache) >= 12:
                         self._read_cache.pop(next(iter(self._read_cache)))
@@ -823,6 +877,7 @@ class AntigravityAdapter:
             if size > state["offset"]:
                 rows_to_apply: list[dict[str, Any]] = []
                 consumed_bytes = 0
+                first = 0
                 for raw_ln_b in (ln for piece in new_lines(tr_path, state["offset"]) for ln in piece.splitlines(keepends=True)):
                     raw_ln = raw_ln_b.decode("utf-8", errors="ignore")
                     if not raw_ln.strip():
@@ -836,6 +891,8 @@ class AntigravityAdapter:
                     # Expand truncated_fields (incl. thinking & SYSTEM_MESSAGE) BEFORE filtering
                     tf = obj.get("truncated_fields") or []
                     si = obj.get("step_index")
+                    if not state["offset"] and not consumed_bytes and isinstance(si, int):
+                        first = si
                     if (
                         any(k in tf for k in ("content", "tool_calls", "thinking"))
                         and isinstance(si, int)
@@ -848,15 +905,19 @@ class AntigravityAdapter:
                             break
                     consumed_bytes += len(raw_ln_b)
                     t = obj.get("type")
-                    if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
+                    if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"):
                         rows_to_apply.append(obj)
                     elif t == "SYSTEM_MESSAGE":
                         raw_sys = str(obj.get("content") or "")
                         if _extract_agentapi_user_text(raw_sys) or _woken_by(raw_sys)[0]:
                             rows_to_apply.append(obj)
 
+                before = self._never_began(session_id, first) if 0 < first <= _FEW else []
                 with self._cache_lock:
                     state["offset"] += consumed_bytes
+                    if before:
+                        state["messages"] = before
+                        state["seq"] = len(before)
                     messages: list[dict[str, Any]] = state["messages"]
                     pending_steps: list[dict[str, Any]] = state["pending_steps"]
                     pending_thinking: list[str] = state["pending_thinking"]
@@ -865,6 +926,7 @@ class AntigravityAdapter:
                     last_plan_model: str = state.get("last_plan_model", "")
                     seq: int = state["seq"]
                     last_preview: str = state["last_preview"]
+                    error: tuple[str, int] | None = state["error"]
 
                     def _flush_unpaired() -> None:
                         for tc in unpaired_tool_calls:
@@ -875,6 +937,10 @@ class AntigravityAdapter:
                     for row in rows_to_apply:
                         typ = row.get("type")
                         ts_ms = iso_to_ms(row.get("created_at"))
+                        if _is_error(row):
+                            error = _error_words(str(row.get("error") or "")), ts_ms
+                        elif typ == "PLANNER_RESPONSE":
+                            error = None  # it got past it
                         if typ in ("USER_INPUT", "SYSTEM_MESSAGE"):
                             raw_txt, tag = str(row.get("content") or ""), ""
                             if typ == "USER_INPUT":
@@ -905,6 +971,10 @@ class AntigravityAdapter:
                                 )
                                 pending_steps.clear()
                                 pending_thinking.clear()
+                            if error:
+                                seq += 1
+                                messages.append(make_message(seq=seq, role="error", markdown=error[0], ts_ms=error[1], status=STATUS_ERROR))
+                                error = None
                             seq += 1
                             messages.append(make_message(seq=seq, role="user", markdown=txt, ts_ms=ts_ms, tag=tag, image_refs=pics))
                             last_preview = txt
@@ -982,6 +1052,7 @@ class AntigravityAdapter:
                     state["last_plan_model"] = last_plan_model
                     state["seq"] = seq
                     state["last_preview"] = last_preview
+                    state["error"] = error
 
             with self._cache_lock:
                 view_messages = list(state["messages"])
@@ -989,6 +1060,8 @@ class AntigravityAdapter:
                 for tc in state["unpaired_tool_calls"]:
                     if str(tc.get("name") or "") not in skip_tools:
                         live_steps.append(_build_ag_step(tc))
+                if state["error"] and status == STATUS_RUNNING:
+                    live_steps.append(make_step("重试", state["error"][0].split("\n")[-1][:90] + "，它在自己重试", is_error=True))
                 if live_steps or state["pending_thinking"]:
                     view_messages.append(
                         make_message(
@@ -1007,8 +1080,12 @@ class AntigravityAdapter:
                     last_m["markdown"] = "正在思考与执行…"
                     last_m["status"] = STATUS_RUNNING
                     view_messages[-1] = last_m
+                if state["error"] and status != STATUS_RUNNING:
+                    last_preview, ts_ms = state["error"]
+                    view_messages.append(make_message(seq=(view_messages[-1]["seq"] if view_messages else 0) + 1, role="error", markdown=last_preview, ts_ms=ts_ms, status=STATUS_ERROR))
+                else:
+                    last_preview = state["last_preview"]
                 last_model = state["last_model"]
-                last_preview = state["last_preview"]
 
         return view_messages, last_model, last_preview
 
@@ -1051,6 +1128,26 @@ class AntigravityAdapter:
                 return cfg
         return {}
 
+    def _recent_place(self) -> dict[str, Any]:
+        """The project the user last worked in, as StartCascade takes it. Without one a new conversation knows none of the
+        rules and skills that live there."""
+        rows: list[Any] = []
+        for cols in ("project_id, workspace_uris", "'', workspace_uris"):  # older versions know no projects
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=1.5)) as con:
+                rows = con.execute(f"SELECT {cols} FROM conversation_summaries WHERE COALESCE(nesting_depth, 0) = 0 AND COALESCE(killed, 0) = 0 "
+                                   "ORDER BY last_modified_time DESC LIMIT 20").fetchall()
+                break
+        for project, uris in rows:
+            if project == "outside-of-project":
+                return {}
+            if project and project != "default-cli-project":
+                return {"projectEnvConfig": {"projectId": project, "defaultProjectEnvironment": {}}}
+            with contextlib.suppress(ValueError, TypeError):
+                folders = [u for u in json.loads(uris or "[]") if u]
+                if folders and not project:
+                    return {"workspaceUris": folders}
+        return {}
+
     def _model_choices(self, daemon: dict[str, Any]) -> list[tuple[str, str]]:
         """[(label shown in the app, internal model id)] straight from the app, no menu opened."""
         now = time.monotonic()
@@ -1087,10 +1184,38 @@ class AntigravityAdapter:
             return None
         out = copy.deepcopy(cfg)
         pc = out.setdefault("plannerConfig", {})
-        pc["planModel"] = mid
         pc.pop("requestedModel", None)
-        pc.pop("planExecuteConfig", None)
+        does = (pc.pop("planExecuteConfig", None) or {}).get("executionModel")
+        pair = re.match(r"Orchestrator\W+(.+?)\W*$", model)
+        if pair:  # one that plans and a smaller one that does the routine, as the app sets it up by itself
+            ids = {key(lb): m for lb, m in choices}
+            does = does or ids.get(key("Gemini Helium (High)"))
+            plans = ids.get(key(f"Gemini {pair[1]} (High)"))
+            if plans and does:
+                pc["planModel"], pc["planExecuteConfig"] = plans, {"executionModel": does}
+                return out
+        pc["planModel"] = mid
         return out
+
+    @staticmethod
+    def _sound(cfg: dict[str, Any]) -> dict[str, Any]:
+        """With the parts for "plan first, then execute" in the list, but no model to execute with, Antigravity does not even start."""
+        pc = cfg.get("plannerConfig") or {}
+        parts = pc.get("declarativeMixinConfig")
+        if not parts or (pc.get("planExecuteConfig") or {}).get("executionModel"):
+            return cfg
+        parts = {k: [x for x in v if not _PLAN_PART_RE.search(str(x.get("name") or x.get("builtinName") or ""))] if isinstance(v, list) else v for k, v in parts.items()}
+        return {**cfg, "plannerConfig": {**pc, "declarativeMixinConfig": parts}}
+
+    @staticmethod
+    def _by_itself(cfg: dict[str, Any]) -> dict[str, Any]:
+        """What a new conversation is sent the way the window does it: the model and what it may do; which parts that takes
+        is for Antigravity to say, and differs from version to version."""
+        pc = {k: v for k, v in (cfg.get("plannerConfig") or {}).items() if k not in ("declarativeMixinConfig", "customizationDiscoveryConfig")}
+        agent: dict[str, Any] = {"isInteractive": True, "surface": 3}  # 3: the desktop app
+        if (pc.get("planExecuteConfig") or {}).get("executionModel"):
+            agent["planExecute"] = True
+        return {"cascadeConfig": {**cfg, "plannerConfig": pc}, "customAgentSpec": {"builtinAgent": {"defaultAgent": agent}}}
 
     @staticmethod
     def _media(attachments: list[str] | None) -> list[dict[str, str]]:
@@ -1101,7 +1226,7 @@ class AntigravityAdapter:
         return out
 
     def _post_message(
-        self, daemon: dict[str, Any], session_id: str, text: str, attachments: list[str] | None, cfg: dict[str, Any], client_id: str
+        self, daemon: dict[str, Any], session_id: str, text: str, attachments: list[str] | None, cfg: dict[str, Any], client_id: str, new: bool = False
     ) -> None:
         payload: dict[str, Any] = {
             "cascadeId": session_id,
@@ -1111,8 +1236,16 @@ class AntigravityAdapter:
         media = self._media(attachments)
         if media:
             payload["media"] = media
+        if new and cfg:
+            try:
+                self._ls(daemon, "SendUserCascadeMessage", {**payload, **self._by_itself(cfg)}, timeout=20.0)
+                return
+            except urllib.error.HTTPError as exc:
+                if exc.code >= 500 and not self._not_offered(exc):
+                    raise
+                # a version that does not take it like this: with the parts of the latest conversation
         if cfg:
-            payload["cascadeConfig"] = cfg
+            payload["cascadeConfig"] = self._sound(cfg)
         self._ls(daemon, "SendUserCascadeMessage", payload, timeout=20.0)
 
     def send_message(
@@ -1274,10 +1407,17 @@ class AntigravityAdapter:
             warning = f"没能读到模型设置，已用默认模型：{self._rpc_error(exc)}"
         cid = ""
         try:
-            cid = str(self._ls(daemon, "StartCascade", {"source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"}).get("cascadeId") or "")
+            start = {"source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"}
+            place = self._recent_place()
+            try:
+                cid = str(self._ls(daemon, "StartCascade", {**start, **place}).get("cascadeId") or "")
+            except urllib.error.HTTPError:
+                if not place:
+                    raise
+                cid = str(self._ls(daemon, "StartCascade", start).get("cascadeId") or "")  # the project is gone, or this version has none
             if not cid:
                 return {"ok": False, "code": "create_failed", "error": "创建对话未返回会话 ID"}
-            self._post_message(daemon, cid, text, attachments, cfg, client_id)
+            self._post_message(daemon, cid, text, attachments, cfg, client_id, new=True)
         except urllib.error.HTTPError as exc:
             return {"ok": False, "code": "create_failed", "error": f"创建对话失败：{self._rpc_error(exc)}"}
         except Exception as exc:

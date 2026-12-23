@@ -1748,7 +1748,7 @@ def test_antigravity_orchestrator_model_from_annotation(tmp_path: Path, monkeypa
     assert res["ok"] is True
     assert res["session"]["model"] == "Orchestrator · Neon High"
     # Tail metadata helper also resolves Orchestrator label for sidebar list
-    prev, model = ad._tail_transcript_meta(cid)
+    prev, model, error = ad._tail_transcript_meta(cid)
     assert "执行完成" in prev and model == "Orchestrator · Neon High"
 
 

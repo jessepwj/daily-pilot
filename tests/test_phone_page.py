@@ -292,6 +292,41 @@ def test_older_messages_that_come_late_leave_no_gap(phone):
     p.shows("问：甲", "中间插的一句")
 
 
+def test_one_tap_on_earlier_brings_something_to_read(phone):
+    """Hours of work are hundreds of messages in one folded line: thirty more of those looked as if nothing had come."""
+    mac = computer()
+    said = mac.talks["m1"]["messages"] = [{"seq": 1, "role": "user", "markdown": "最早的一问", "ts_ms": 1}, {"seq": 2, "role": "assistant", "markdown": "最早的一答", "ts_ms": 1, "end": True}]
+    says(mac, "m1", "去做一件大事")
+    for i in range(150):
+        says(mac, "m1", "", role="assistant")
+        said[-1].update(steps=[{"tool": "Bash", "summary": f"第 {i} 步", "kind": "cmd"}], end=False)
+    says(mac, "m1", "大事做完了", role="assistant")
+    for i in range(20):
+        says(mac, "m1", f"再问 {i}")
+        says(mac, "m1", f"再答 {i}" + "，说得细一点" * 20, role="assistant")
+
+    def paged(method, path, body):
+        q = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+        if q.get("id") != "m1" or "limit" not in q:
+            return None
+        part, meta = slice_messages(said, limit=int(q["limit"]), before_seq=int(q.get("before_seq", 0)), from_seq=int(q.get("from_seq", 0)))
+        detail = {**mac._talk("m1"), "messages": part, **meta}
+        return detail if path.startswith("/hub/session") else {"ok": True, "sessions": mac.rows["claude"], "active_id": "m1", "detail": detail, "agents": mac.agents}
+
+    mac.instead = paged
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("再答 19")
+    first = "document.querySelector('#stream .u-bub, #stream .a-body').innerText"
+    seen = [p.js(first)]
+    while p.js("!!document.getElementById('btnLoadMore')"):
+        assert "条" not in p.js("document.getElementById('btnLoadMore').innerText")   # hundreds, most of them folded away: the number only alarmed
+        p.js("document.getElementById('btnLoadMore').click()")
+        p.until(f"{first} !== {json.dumps(seen[-1])} && !/加载中/.test(document.body.innerText)")
+        seen.append(p.js(first))
+    assert seen[-1] == "最早的一问" and len(seen) <= 5, seen
+
+
 def test_details_that_come_late_stay_with_their_conversation(phone):
     mac = computer()
     for sid, w in (("m1", "甲"), ("m2", "乙")):
@@ -464,6 +499,20 @@ def test_a_turn_without_a_word_can_be_told_to_go_on(phone):
     time.sleep(0.3)
     assert p.sent() == [] and p.text == "别的"
     p.write("")
+    p.tap("[data-go-on]")
+    p.until_sent(1)
+    assert p.sent()[0][1]["text"] == "继续"
+
+
+def test_a_turn_that_ended_with_an_error_says_why_and_can_go_on(phone):
+    mac = computer()
+    says(mac, "m1", "画一张图")
+    says(mac, "m1", "它连不上自己的服务器，网络断过。网好了回一句「继续」。\nrequest failed: Post", role="error")
+    mac.talks["m1"]["status"] = "error"
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("画一张图", "网络断过")
+    assert "\n" in p.js("document.querySelector('.err-box').innerText")
     p.tap("[data-go-on]")
     p.until_sent(1)
     assert p.sent()[0][1]["text"] == "继续"

@@ -691,10 +691,13 @@ def test_claude_addresses_the_conversation_by_id(tmp_path, monkeypatch):
     assert ad.stop_session("cli-2")["code"] == "session_not_in_app"
 
 
-CFG = {"plannerConfig": {"planModel": "M-GOOD", "declarativeMixinConfig": {"x": 1}, "planExecuteConfig": {}}}
+PARTS = {"tools": [{"name": "read_file"}, {"name": "enter_plan_mode"}, {"name": "exit_plan_mode"}], "promptSections": [{"builtinName": "identity"}, {"builtinName": "plan_execute_protocol"}],
+         "preToolHooks": [{"name": "plan_mode_gate"}], "preInvocationHooks": [{"name": "plan_mode_review"}, {"name": "message_delivery"}], "forceDisableFundamentalComponents": True}
+WITHOUT_PLAN = {"tools": [{"name": "read_file"}], "promptSections": [{"builtinName": "identity"}], "preToolHooks": [], "preInvocationHooks": [{"name": "message_delivery"}], "forceDisableFundamentalComponents": True}
+CFG = {"plannerConfig": {"planModel": "M-GOOD", "declarativeMixinConfig": PARTS, "planExecuteConfig": {"executionModel": "M-SMALL"}, "toolConfig": {"runCommand": "eager"}}, "executorConfig": {"useCoreDirect": True}}
 
 
-def antigravity(monkeypatch, fail=None):
+def antigravity(monkeypatch, fail=None, cfg=CFG):
     ad = AntigravityAdapter()
     calls = []
 
@@ -703,9 +706,10 @@ def antigravity(monkeypatch, fail=None):
         if fail and method == fail[0]:
             raise fail[1]
         if method == "GetCascadeTrajectorySteps":
-            return {"steps": [{"userInput": {"userConfig": CFG, "clientMessageId": "known"}}, {"metadata": {}}]}
+            return {"steps": [{"userInput": {"userConfig": cfg, "clientMessageId": "known"}}, {"metadata": {}}]}
         if method == "GetCascadeModelConfigData":
-            return {"clientModelConfigs": [{"label": "Neon (High)", "modelOrAlias": {"model": "M-NEON"}}]}
+            return {"clientModelConfigs": [{"label": lb, "modelOrAlias": {"model": m}} for lb, m in (
+                ("Neon (High)", "M-NEON"), ("Gemini Carbon (High)", "M-CARBON"), ("Orchestrator (Carbon)", "M-O"), ("Gemini Helium (High)", "M-HELIUM"))]}
         if method == "StartCascade":
             return {"cascadeId": "new-1"}
         return {}
@@ -713,6 +717,7 @@ def antigravity(monkeypatch, fail=None):
     monkeypatch.setattr(ad, "discover_daemon", lambda: {"pid": 1, "http_port": 9, "csrf_token": "t"})
     monkeypatch.setattr(ad, "_ls", ls)
     monkeypatch.setattr(ad, "_read_db_summaries", lambda limit=80: {"old-1": {}})
+    monkeypatch.setattr(ad, "_recent_place", lambda: {"projectEnvConfig": {"projectId": "p1", "defaultProjectEnvironment": {}}})
     return ad, calls
 
 
@@ -727,12 +732,73 @@ def test_antigravity_keeps_the_model_of_the_conversation(monkeypatch):
 
 
 def test_antigravity_new_conversation_uses_the_picked_model(monkeypatch):
+    """Sent as the window sends it: where the user works, the model, what it may do. Which parts that takes is not ours to say:
+    with the parts of a "plan first" conversation and a plain model it stopped before it began."""
     ad, calls = antigravity(monkeypatch)
     res = ad.create_session("开始", model="neon high")
-    assert res["ok"] and res["session_id"] == "new-1" and "model_warning" not in res
-    pc = calls[-1][1]["cascadeConfig"]["plannerConfig"]
-    assert pc["planModel"] == "M-NEON" and "planExecuteConfig" not in pc and pc["declarativeMixinConfig"] == {"x": 1}
+    assert res["ok"] and res["session_id"] == "new-1" and "model_warning" not in res and res["selected_model"] == "Neon (High)"
+    assert calls[-2][0] == "StartCascade" and calls[-2][1]["projectEnvConfig"]["projectId"] == "p1"
+    sent = calls[-1][1]
+    assert sent["cascadeConfig"] == {"plannerConfig": {"planModel": "M-NEON", "toolConfig": {"runCommand": "eager"}}, "executorConfig": {"useCoreDirect": True}}
+    assert "planExecute" not in sent["customAgentSpec"]["builtinAgent"]["defaultAgent"]
     assert "没有" in ad.create_session("开始", model="不存在的模型")["model_warning"]
+    # nothing picked: as the latest conversation, planning first
+    sent = calls[-1][1]
+    assert sent["cascadeConfig"]["plannerConfig"]["planExecuteConfig"] == {"executionModel": "M-SMALL"} and sent["customAgentSpec"]["builtinAgent"]["defaultAgent"]["planExecute"] is True
+
+
+def test_antigravity_orchestrator_is_a_pair_of_models(monkeypatch):
+    ad, calls = antigravity(monkeypatch, cfg={"plannerConfig": {"planModel": "M-NEON", "declarativeMixinConfig": WITHOUT_PLAN}})
+    assert ad.create_session("开始", model="Orchestrator (Carbon)")["selected_model"] == "Orchestrator · Gemini Carbon (High)"
+    pc = calls[-1][1]["cascadeConfig"]["plannerConfig"]
+    assert pc["planModel"] == "M-CARBON" and pc["planExecuteConfig"] == {"executionModel": "M-HELIUM"} and calls[-1][1]["customAgentSpec"]["builtinAgent"]["defaultAgent"]["planExecute"]
+
+
+def test_antigravity_of_another_version_gets_the_parts_without_those_for_planning(monkeypatch):
+    ad, calls = antigravity(monkeypatch)
+    real = ad._ls
+
+    def older(daemon, method, payload, timeout=6.0):
+        if "customAgentSpec" in payload or "projectEnvConfig" in payload:
+            calls.append((method, payload))
+            raise urllib.error.HTTPError("u", 400, "unknown field", {}, None)
+        return real(daemon, method, payload, timeout)
+
+    monkeypatch.setattr(ad, "_ls", older)
+    assert ad.create_session("开始", model="neon high", client_id="c9")["ok"]
+    assert [m for m, _ in calls if m[0] == "S"] == ["StartCascade", "StartCascade", "SendUserCascadeMessage", "SendUserCascadeMessage"]
+    assert calls[-1][1]["cascadeConfig"]["plannerConfig"]["declarativeMixinConfig"] == WITHOUT_PLAN and calls[-1][1]["clientMessageId"] == "c9"
+
+
+def test_antigravity_conversation_that_could_not_start_goes_on(monkeypatch):
+    """Its settings are the ones that kept it from starting: with the next message they are put right."""
+    broken = {"plannerConfig": {"planModel": "M-NEON", "declarativeMixinConfig": PARTS}}
+    ad, calls = antigravity(monkeypatch, cfg=broken)
+    assert ad.send_message("cid", "再试一次")["ok"]
+    assert calls[-1][1]["cascadeConfig"] == {"plannerConfig": {"planModel": "M-NEON", "declarativeMixinConfig": WITHOUT_PLAN}}
+    assert broken["plannerConfig"]["declarativeMixinConfig"]["tools"][1] == {"name": "enter_plan_mode"}
+
+
+@pytest.mark.parametrize("projects", [True, False], ids=["with projects", "older"])
+def test_antigravity_new_conversation_starts_where_the_user_works(tmp_path, projects):
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    assert ad._recent_place() == {}
+    con = sqlite3.connect(ad.db_path)
+    con.execute(f"create table conversation_summaries (conversation_id, {'project_id,' if projects else ''} workspace_uris, last_modified_time, nesting_depth, killed)")
+
+    def add(when, project, uris, depth=0):
+        con.execute(f"insert into conversation_summaries values ({','.join('?' * (6 if projects else 5))})", ("c", *([project] if projects else []), uris, when, depth, 0))
+        con.commit()
+
+    add("2026-12-01", "outside-of-project", "")
+    add("2026-12-02", "p1", '["file:///w"]')
+    add("2026-12-03", "default-cli-project", "[]")   # from the terminal, not the window
+    add("2026-12-04", "", "")                        # one that was started without any
+    add("2026-12-05", "p2", '["file:///sub"]', depth=1)
+    assert ad._recent_place() == ({"projectEnvConfig": {"projectId": "p1", "defaultProjectEnvironment": {}}} if projects else {"workspaceUris": ["file:///w"]})
+    if projects:
+        add("2026-12-06", "outside-of-project", "")
+        assert ad._recent_place() == {}
 
 
 def test_antigravity_lost_answer_is_not_called_a_failure(monkeypatch):

@@ -157,6 +157,70 @@ def test_html_to_markdown():
 # ---- what the others used to swallow or show raw
 
 
+def ag_log(tmp_path, *rows, mode="w"):
+    logs = tmp_path / "brain" / "c1" / ".system_generated" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / "transcript.jsonl").open(mode, encoding="utf-8") as f:
+        f.writelines(json.dumps({"created_at": "2026-12-14T15:26:47Z", **r}, ensure_ascii=False) + "\n" for r in rows)
+
+
+def ag_said(ad):
+    r = ad.read_session("c1")
+    return r["status"], [(m["seq"], m["role"], m["markdown"].split("\n")[0]) for m in r["messages"]]
+
+
+NO_NET = {"type": "ERROR_MESSAGE", "source": "SYSTEM", "status": "DONE", "error": 'API error (attempt 3): request failed: Post "https://x.example/v1:stream?alt=sse": write tcp 1.2.3.4:5->6.7.8.9:443: use of closed network connection'}
+FULL = {"type": "ERROR_MESSAGE", "error": "API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server: UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high on the server"}
+
+
+def test_antigravity_says_when_a_turn_ended_with_an_error(tmp_path, monkeypatch):
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    monkeypatch.setattr(ad, "discover_daemon", lambda: None)
+    ag_log(tmp_path, {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>画图</USER_REQUEST>"}, {"type": "PLANNER_RESPONSE", "content": "在画"}, FULL)
+    assert ag_said(ad) == ("error", [(1, "user", "画图"), (2, "assistant", "在画"), (3, "error", "这个模型现在人太多，没排上。换个模型，或者过一会儿回一句「继续」。")])
+    assert ad.read_session("c1")["messages"][-1]["markdown"].endswith("\nNo capacity available for model gemini-4-neon-high on the server")
+    ses = ad.list_sessions(5) or [ad.read_session("c1")["session"]]
+    assert ses[0]["status"] == "error" and "人太多" in ses[0]["last_preview"]
+    # Mostly it tries again by itself and gets there: then there is nothing to tell.
+    ag_log(tmp_path, {"type": "PLANNER_RESPONSE", "content": "画好了"}, mode="a")
+    assert ag_said(ad) == ("idle", [(1, "user", "画图"), (2, "assistant", "在画"), (3, "assistant", "画好了")])
+    # One that stopped it for good stays where it was, whatever is written after it.
+    ag_log(tmp_path, {"type": "USER_INPUT", "content": "<USER_REQUEST>再来</USER_REQUEST>"}, NO_NET, mode="a")
+    ended = ag_said(ad)
+    assert ended[0] == "error" and ended[1][-1] == (5, "error", "它连不上自己的服务器，网络断过。网好了回一句「继续」。")
+    ag_log(tmp_path, {"type": "USER_INPUT", "content": "<USER_REQUEST>继续</USER_REQUEST>"}, mode="a")
+    assert ag_said(ad)[1][-2:] == [ended[1][-1], (6, "user", "继续")]
+
+
+def test_antigravity_while_it_tries_again_says_so(tmp_path, monkeypatch):
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    monkeypatch.setattr(ad, "discover_daemon", lambda: {"http_port": 1})
+    monkeypatch.setattr(ad, "_rpc", lambda *a, **k: {"state": {"runState": "RUN_STATE_RUNNING"}})
+    monkeypatch.setattr(ax_bridge, "antigravity_status", lambda **k: {})
+    ag_log(tmp_path, {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>画图</USER_REQUEST>"}, NO_NET)
+    r = ad.read_session("c1")
+    assert r["status"] == "running" and r["messages"][-1]["role"] == "assistant" and r["messages"][-1]["steps"][-1]["summary"].endswith("它在自己重试")
+
+
+def test_antigravity_that_never_began_is_not_an_empty_page(tmp_path, monkeypatch):
+    """It keeps no transcript then: what was written and why nothing came of it are asked for."""
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    steps = [{"userInput": {"userResponse": "把二维码发我"}, "metadata": {"createdAt": "2026-12-23T14:57:41Z"}},
+             {"errorMessage": {"error": {"userErrorMessage": "Agent execution terminated due to error.", "modelErrorMessage": "failed to construct executor: x"}}, "metadata": {"createdAt": "2026-12-23T14:57:42Z"}}]
+    monkeypatch.setattr(ad, "discover_daemon", lambda: {"http_port": 1})
+    monkeypatch.setattr(ad, "_rpc", lambda *a, **k: {"state": {"runState": "RUN_STATE_IDLE"}})
+    monkeypatch.setattr(ad, "_ls", lambda d, method, payload, timeout=6.0: {"steps": steps})
+    monkeypatch.setattr(ad, "_read_db_summary_one", lambda cid: {"title": "二维码", "step_count": len(steps)})
+    monkeypatch.setattr(ax_bridge, "antigravity_status", lambda **k: {})
+    assert ag_said(ad) == ("error", [(1, "user", "把二维码发我"), (2, "error", "它出错停下了。")])
+    svc = HubService(adapters={"antigravity": ad})
+    got = svc.watch_check({"items": [{"watch_id": "w", "tool": "antigravity", "session_id": "c1", "sent_at_ms": 1}]})["results"][0]
+    assert got["done"] and got["kind"] == "error" and "出错" in got["preview"]
+    # The next message gets it going: from there on there is a transcript, which begins in the middle.
+    ag_log(tmp_path, {"step_index": 2, "type": "USER_INPUT", "content": "<USER_REQUEST>再试</USER_REQUEST>"}, {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "好"})
+    assert ag_said(ad) == ("idle", [(1, "user", "把二维码发我"), (2, "error", "它出错停下了。"), (3, "user", "再试"), (4, "assistant", "好")])
+
+
 def test_antigravity_plan_is_shown_as_the_reply(tmp_path):
     logs = tmp_path / "brain" / "c1" / ".system_generated" / "logs"
     logs.mkdir(parents=True)
