@@ -712,7 +712,6 @@ def build_pair_payload(port: int = OPENUU_PORT, host_name: str | None = None, in
         "tailscale_ip": net["tailscale_ip"],
         "device_id": ident.get("device_id", ""),
         "device_code": ident.get("device_code", ""),
-        "default_host": True,
     }
     if include_pin and pin:
         payload["pin"] = pin
@@ -777,7 +776,7 @@ def pair_with_phone(serial: str | None = None, host_name: str | None = None, por
 
     hosts = verify_res.get("hosts") if isinstance(verify_res.get("hosts"), list) else []
     matched = any(h.get("id") == pair_res.get("host_id") or h.get("name") == payload["name"] for h in hosts if isinstance(h, dict))
-    return {
+    out = {
         "ok": bool(pair_res.get("ok") and matched),
         "transport": transport,
         "paired": bool(pair_res.get("ok")),
@@ -786,6 +785,9 @@ def pair_with_phone(serial: str | None = None, host_name: str | None = None, por
         "host_count": len(hosts),
         "payload": redact_pair_payload(payload),
     }
+    if len(hosts) > 1:
+        out["hint"] = f"手机上现在有 {len(hosts)} 台电脑：「电脑」页右上角点电脑的名字就能换到「{payload['name']}」。"
+    return out
 
 
 def setup_pc_remote(

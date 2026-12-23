@@ -54,10 +54,11 @@ final class AiReplyNotifier {
         }
     }
 
-    static Intent buildOpenIntent(Context ctx, String tool, String sessionId, String title) {
+    static Intent buildOpenIntent(Context ctx, String hostId, String tool, String sessionId, String title) {
         Intent in = new Intent(ctx, MainActivity.class);
         in.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         in.putExtra("tab", "pc");
+        in.putExtra("ai_host_id", hostId == null ? "" : hostId);
         in.putExtra("ai_tool", tool == null ? "" : tool);
         in.putExtra("ai_session_id", sessionId == null ? "" : sessionId);
         in.putExtra("ai_title", title == null ? "" : title);
@@ -111,10 +112,10 @@ final class AiReplyNotifier {
         }
     }
 
-    static boolean notifyReply(Context ctx, String tool, String sessionId, String title, String preview, String kind) {
+    static boolean notifyReply(Context ctx, String hostId, String tool, String sessionId, String title, String preview, String kind) {
         Context app = ctx.getApplicationContext();
-        AiReplyBanner.Payload p = new AiReplyBanner.Payload(tool, sessionId, title, preview, kind);
-        String nTitle = AiReplyBanner.toolLabel(app, p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
+        AiReplyBanner.Payload p = new AiReplyBanner.Payload(hostId, tool, sessionId, title, preview, kind);
+        String nTitle = AiReplyBanner.heading(app, p);
         String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : ("error".equals(p.kind) ? "[出错] " : "");
         String nBody = nPrefix + (p.preview.isEmpty() ? "会话已结束，点击查看回复" : p.preview);
         int nid = notifIdFor(p.tool, p.sessionId);
@@ -130,12 +131,13 @@ final class AiReplyNotifier {
 
         vibrateWeChat(app);
 
-        Intent openIntent = buildOpenIntent(app, p.tool, p.sessionId, p.title);
+        Intent openIntent = buildOpenIntent(app, p.hostId, p.tool, p.sessionId, p.title);
         PendingIntent openPi = PendingIntent.getActivity(app, nid, openIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         Intent popupIntent = new Intent(app, AiLockPopupActivity.class);
         popupIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        popupIntent.putExtra("ai_host_id", p.hostId);
         popupIntent.putExtra("ai_tool", p.tool);
         popupIntent.putExtra("ai_session_id", p.sessionId);
         popupIntent.putExtra("ai_title", p.title);

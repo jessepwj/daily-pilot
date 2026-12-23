@@ -67,6 +67,7 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         self.assertEqual(payload["lan_ips"], ["192.168.1.10"])
         self.assertEqual(payload["tailscale_ip"], "100.64.0.9")
         self.assertEqual(payload["pin"], "88997766")
+        self.assertNotIn("default_host", payload)  # a second computer does not take the first one's place on the phone
 
         redacted = pc_host.redact_pair_payload(payload)
         self.assertEqual(redacted["pin"], "***")
@@ -81,7 +82,6 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
             "tailscale_ip": "100.64.0.22",
             "device_id": "dev-1",
             "device_code": "987654321",
-            "default_host": True,
             "pin": "12345678",
         }
         with (
@@ -94,7 +94,15 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         self.assertTrue(res["verified_on_phone"])
         self.assertEqual(res["transport"], "companion_bridge")
         self.assertEqual(res["payload"]["pin"], "***")
+        self.assertNotIn("hint", res)
         m_post.assert_called_once()
+        two = {"ok": True, "hosts": [{"id": "h-0", "name": "Home"}, {"id": "h-1", "name": "Lab Mac"}]}
+        with (
+            patch.object(pc_host, "build_pair_payload", return_value=fake_payload),
+            patch("daily_pilot.phone.bridge.bridge_post_json", return_value={"ok": True, "host_id": "h-1"}),
+            patch("daily_pilot.phone.bridge.bridge_get_json", return_value=two),
+        ):
+            self.assertIn("「Lab Mac」", pc_host.pair_with_phone()["hint"])
 
     def test_cli_pc_subcommands(self) -> None:
         p = build_parser()

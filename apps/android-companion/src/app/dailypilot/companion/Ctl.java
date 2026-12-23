@@ -160,7 +160,7 @@ public class Ctl extends ContentProvider {
                 String title = j.optString("title", "测试提醒");
                 String preview = j.optString("preview", "消息已回复完成，点开即可查看详情。");
                 String kind = j.optString("kind", "done");
-                boolean sent = AiReplyNotifier.notifyReply(c, tool, sid, title, preview, kind);
+                boolean sent = AiReplyNotifier.notifyReply(c, j.optString("host_id", ""), tool, sid, title, preview, kind);
                 return ok().put("sent", sent).put("tool", tool).put("kind", kind);
             }
             case "config_reset": return configReset(c, arg);

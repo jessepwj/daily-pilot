@@ -254,7 +254,7 @@ public class MainActivity extends Activity {
             else if ("pc".equals(want)) {
                 lastTab = T_PC;
                 if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
-                    pcTab.openSession(in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
+                    pcTab.openSession(in.getStringExtra("ai_host_id"), in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
                 }
             }
             else if ("timeline".equals(want) && tlOn) lastTab = T_TL;
@@ -285,7 +285,7 @@ public class MainActivity extends Activity {
         if ("status".equals(want)) applyTab(T_STATUS, true);
         else if ("pc".equals(want)) {
             if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
-                pcTab.openSession(in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
+                pcTab.openSession(in.getStringExtra("ai_host_id"), in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
             }
             applyTab(T_PC, true);
         }

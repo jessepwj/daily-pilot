@@ -211,20 +211,21 @@ final class PcTabView {
     /** 选好还没发出去的图片只在内存里，这时不能把页面收掉。 */
     boolean hasPicked() { return !pickedFiles.isEmpty(); }
 
-    void openSession(String tool, String sessionId, String title) {
+    void openSession(String hostId, String tool, String sessionId, String title) {
         String t = tool == null ? "" : tool.trim().toLowerCase();
         if (t.isEmpty()) return;
         String sid = sessionId == null ? "" : sessionId.trim();
         String ttl = title == null ? "" : title.trim();
+        String hid = hostId == null ? "" : hostId.trim();
         curTool = t;
         curSessionId = sid;
         AiReplyNotifier.cancelForSession(act.getApplicationContext(), t, sid);
         try {
-            JSONObject o = new JSONObject().put("tool", t).put("session_id", sid).put("title", ttl);
+            JSONObject o = new JSONObject().put("tool", t).put("session_id", sid).put("title", ttl).put("host_id", hid);
             pendingOpenJson = o.toString();
             if (web != null) {
                 evalJs("window.dpPcOpenSession&&window.dpPcOpenSession("
-                        + JSONObject.quote(t) + "," + JSONObject.quote(sid) + "," + JSONObject.quote(ttl) + ")");
+                        + JSONObject.quote(t) + "," + JSONObject.quote(sid) + "," + JSONObject.quote(ttl) + "," + JSONObject.quote(hid) + ")");
             }
         } catch (Throwable ignored) { }
     }

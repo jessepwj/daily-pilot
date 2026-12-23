@@ -32,13 +32,15 @@ final class AiReplyBanner {
     static final long AUTO_DISMISS_MS = 32500L;
 
     static final class Payload {
+        final String hostId; // 哪台电脑
         final String tool;
         final String sessionId;
         final String title;
         final String preview;
         final String kind; // done | waiting_user | error
 
-        Payload(String tool, String sessionId, String title, String preview, String kind) {
+        Payload(String hostId, String tool, String sessionId, String title, String preview, String kind) {
+            this.hostId = hostId == null ? "" : hostId;
             this.tool = tool == null ? "" : tool.trim().toLowerCase();
             this.sessionId = sessionId == null ? "" : sessionId;
             this.title = title == null ? "" : title.trim();
@@ -66,6 +68,12 @@ final class AiReplyBanner {
         if ("codex".equals(tool)) return "Codex";
         if ("gemini".equals(tool)) return "Gemini";
         return ctx.getSharedPreferences("ai_names", Context.MODE_PRIVATE).getString(tool, "电脑 AI");
+    }
+
+    /** 「Claude · 标题」；配了不止一台电脑时前面加上是哪台。 */
+    static String heading(Context ctx, Payload p) {
+        String pc = PcHosts.nameIfMany(ctx, p.hostId);
+        return (pc.isEmpty() ? "" : pc + " · ") + toolLabel(ctx, p.tool) + (p.title.isEmpty() ? "" : " · " + p.title);
     }
 
     static void nameTool(Context ctx, String tool, String label) {
@@ -181,8 +189,7 @@ final class AiReplyBanner {
         head.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView titleTv = new TextView(ctx);
-        String header = toolLabel(ctx, p.tool) + (p.title.isEmpty() ? "" : (" · " + p.title));
-        titleTv.setText(header);
+        titleTv.setText(heading(ctx, p));
         titleTv.setTextColor(ink);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);

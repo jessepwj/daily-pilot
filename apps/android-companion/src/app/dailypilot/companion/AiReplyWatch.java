@@ -335,7 +335,7 @@ final class AiReplyWatch {
                 if (isViewingRightNow(app, tool, sid)) {
                     continue;
                 }
-                AiReplyNotifier.notifyReply(app, tool, sid, title, preview, kind);
+                AiReplyNotifier.notifyReply(app, hid, tool, sid, title, preview, kind);
             }
         }
         if (anyOk) failStreak = 0;

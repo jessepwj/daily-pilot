@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8').split('<script>')[1].split('</script>')[0];
-const uploads = [], dropped = [];
+const uploads = [], dropped = [], watched = [];
+let hosts = [];
 const requests = [], cancelled = [], timers = new Map(), store = new Map();
 let nextTimer = 1;
 const fields = {};
@@ -15,7 +16,9 @@ const context = {
   document: {visibilityState:'visible', getElementById:get, addEventListener(){}, querySelector(){return null;}, querySelectorAll(){return [];}},
   window: {addEventListener(){}, localStorage: {getItem:k=>store.get(k), setItem:(k,v)=>store.set(k,v)},
     DP_PC: {hubRequest:(id,host,verb,path,body)=>requests.push({id,host,verb,path,body}), hubCancel:id=>cancelled.push(id),
-      hubUpload:(id,host,localId)=>uploads.push({id,localId}), clearPicked:id=>dropped.push(id)}},
+      hubUpload:(id,host,localId)=>uploads.push({id,host,localId}), clearPicked:id=>dropped.push(id),
+      state:()=>JSON.stringify({skin:'swiss', hosts}), setDefault:id=>hosts.forEach(h=>h.default_host = h.id === id),
+      watchSession:j=>watched.push(JSON.parse(j))}},
   setTimeout(fn,ms) {timers.set(++nextTimer,fn); return nextTimer;},
   clearTimeout(id) {timers.delete(id);}
 };
@@ -33,6 +36,7 @@ vm.runInNewContext(source.slice(0,cut) + `
     forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
+    loadLocalState, useHost, hostName, elsewhere, host: () => activeHostId, sids: () => activeSessionIdByTool,
     switchTool(t) {activeTool = t; ++loadEpoch;},
     show(k) {currentDetail = detailCache[k];},
     clear() {detailCache = {};},
@@ -195,6 +199,43 @@ function whateverIsOpen() {
   app.forget(); delete v.draftsByKey['grok-bot:周报提纲']; app.clear();
   store.delete('dp_ai_agents_v1'); app.takeAgents(four.map(t => ({tool:t, label:app.labelOf(t)})));
 }
+async function twoComputers() {
+  const tick = () => new Promise(r => setImmediate(r)), last = a => a[a.length - 1];
+  hosts = [{id:'local', name:'潘家的Mac', short:'Mac', default_host:true}, {id:'office', name:'办公室'}];
+  assert.equal(app.loadLocalState(), false); // still the same one: nothing to load again
+  assert.match(get('metaLink').innerHTML, /<b>Mac<\/b>/);
+  const here = {tool:'claude', id:'a1', title:'t', messages:[], status:'idle', queued_items:[]};
+  app.at(here); app.sids().claude = 'a1'; get('chatInput').value = '写了一半';
+  // a message with a picture is on its way when the other computer is chosen: all of it goes to the first one
+  const op = {_optId:'h1', cid:'h1', markdown:'图', images:[], ts_ms:Date.now(), state:'uploading', attLocalIds:['H1']};
+  app.getOptList('claude','a1').push(op);
+  const going = app.dispatchOptimisticSend('claude','a1','t',op,['H1'],{seq:3});
+  assert.equal(last(uploads).host, 'local');
+  assert.equal(app.useHost('office'), true);
+  assert.deepEqual([app.host(), hosts[1].default_host, app.view().currentDetail, get('chatInput').value], ['office', true, null, '']);
+  assert.deepEqual([plain(app.sids()), app.view().draftsByKey['claude:a1']], [{}, '写了一半']);
+  assert.equal(Object.keys(app.view().detailCache).length, 0);
+  assert.match(get('metaLink').innerHTML, /<b>办公室<\/b>/);
+  reply(last(uploads).id, {ok:true, attachment_id:'H1.jpg'}); await tick();
+  assert.deepEqual([last(requests).host, JSON.parse(last(requests).body).attachment_ids], ['local', ['H1.jpg']]);
+  reply(last(requests).id, {ok:false, error:'没发出去'}); await going;
+  // a conversation of the same name here does not show it, also after the app was closed; back there it is
+  app.forget(); app.loadUnsent();
+  const shown = () => plain(app.mergeOptimisticMsgs('claude','a1',[])).length;
+  assert.equal(shown(), 0);
+  assert.equal(app.useHost('nowhere'), false);
+  app.useHost('local');
+  assert.deepEqual([shown(), app.sids().claude], [1, 'a1']);
+  app.at(here); app.retryOptimisticMsg(app.getOptList('claude','a1')[0]._optId); await tick();
+  reply(last(requests).id, {ok:true}); await tick();
+  assert.deepEqual([last(requests).host, last(watched).host_id, last(watched).session_id], ['local', 'local', 'a1']);
+  // the one in use is taken off the list: on to the one that is left, and one needs no name
+  hosts = hosts.filter(h => h.id !== 'local');
+  assert.equal(app.loadLocalState(), true);
+  assert.equal(app.host(), 'office');
+  assert.doesNotMatch(String(get('metaLink').textContent), /办公室/);
+  app.forget();
+}
 async function main() {
   receiving();
   folding();
@@ -242,7 +283,7 @@ async function main() {
   state.etagCache[key] = 'full';
   state.bootstrapEtag.claude = 'bootstrap';
   app.writeSnapshotNow();
-  const snap = JSON.parse(store.get('dp_ai_snap_v1'));
+  const snap = JSON.parse(store.get('dp_ai_snap_v1:local'));
   assert.equal(snap.etags,undefined);
   assert.equal(snap.bootstrapEtag,undefined);
   assert.equal(snap.details[key].messages.length,1);
@@ -266,6 +307,7 @@ async function main() {
   app.hydrateSnapshot();
   assert.equal(app.view().detailCache[key],undefined);
   await pictures();
+  await twoComputers();
   console.log('mobile callbacks OK');
 }
 const watchdog = setTimeout(()=>{console.error('unsettled request');process.exit(1);},3000);

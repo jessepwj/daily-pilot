@@ -160,6 +160,9 @@ html[data-ai="claude"] .meta-title{font-family:var(--serif);font-size:13.5px;let
 .meta-r .live-dot.run{background:var(--run)}
 .meta-r .live-dot.off{background:var(--warn)}
 .meta-r button{color:var(--sub);width:22px;height:22px;display:grid;place-items:center;border-radius:6px}
+.meta-r #metaLink{white-space:nowrap}
+.meta-r #metaLink.pick{display:flex;align-items:center;gap:4px;max-width:128px;padding:3px 7px;border-radius:999px;background:var(--card2);color:var(--sub)}
+.meta-r #metaLink.pick b{font-weight:700;overflow:hidden;text-overflow:ellipsis;min-width:0}
 
 /* Message Stream */
 .stream{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 26px 20px 13px;display:flex;flex-direction:column;gap:14px}
@@ -350,6 +353,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .btn.pri{background:var(--accent);color:var(--accent-ink)}
 .btn.soft{background:var(--card2);color:var(--ink)}
 .btn.sm{height:29px;padding:0 10px;font-size:12px;border-radius:8px}
+.btn.bad{color:var(--bad)}
 
 /* Left Slide-Over Sidebar Drawer */
 .lmask{position:fixed;inset:0;background:rgba(0,0,0,.44);z-index:35;display:none;justify-content:flex-start}
@@ -433,9 +437,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .host-row{padding:10px;border-radius:10px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
 .host-row b{display:block;font-size:13.5px}
 .host-row small{display:block;font-size:11px;color:var(--sub)}
+.host-row.on{border-color:var(--accent)}
+.host-row .on-now{color:var(--accent);font-size:11px;font-weight:700;margin-left:5px}
+.host-row .who{min-width:0;flex:1}
+.host-row .who b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .toast{position:fixed;left:16px;right:16px;bottom:68px;max-width:360px;margin:0 auto;padding:9px 13px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:12.5px;font-weight:600;text-align:center;display:none;z-index:80}
 .toast.on{display:block}
+/* sideways: more room for the conversation, and with the keyboard open the text box is what has to stay in sight */
+@media (max-height:300px){.topbar{padding-top:2px;padding-bottom:2px}.metabar{padding-top:0;padding-bottom:3px}.stream{padding-top:6px;padding-bottom:10px;gap:9px}}
+@media (max-height:170px){.topbar,.metabar{display:none!important}}
 </style>
 </head>
 <body>
@@ -718,8 +729,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var detailCache = {}; // key: tool + ':' + sid -> detail object
   var etagCache = {};   // key: tool + ':' + sid -> etag
   var bootstrapEtag = {}; // key: tool -> etag
-  var activeSessionIdByTool = {};
+  var modelsCacheByTool = {};
+  var activeSessionIdByTool = {}; // of the computer in use; the others keep theirs in sidsByHost
   try { activeSessionIdByTool = JSON.parse(safeGet('dp_ai_last_sid', '{}')) || {}; } catch (e) { }
+  var sidsByHost = {};
+  try { sidsByHost = JSON.parse(safeGet('dp_ai_sids_by_host', '{}')) || {}; } catch (e) { }
   var draftsByKey = {};
   try { draftsByKey = JSON.parse(safeGet('dp_ai_drafts_v1', '{}')) || {}; } catch (e) { draftsByKey = {}; }
   var attsKey = '', attsByKey = {}; // pictures chosen but not sent belong to one conversation, like its draft
@@ -796,7 +810,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var rows = (optimisticByKey[k] || []).filter(function (o) { return (o.markdown || (o.attLocalIds || []).length) && !o.isInterrupt && o.state !== 'sent'; });
       if (rows.length) out[k] = rows.map(function (o) {
         var pics = (o.attLocalIds || []).map(function (id, i) { return { id: id, up: uploadedAs[id] || '', thumb: small((o.images || [])[i]) }; });
-        return { cid: o.cid, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '', pics: pics };
+        return { cid: o.cid, host: o.host, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '', pics: pics };
       });
     });
     safeSet('dp_ai_unsent_v1', JSON.stringify(out));
@@ -810,7 +824,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }).map(function (o) {
         var pics = o.pics || [];
         pics.forEach(function (p) { if (p.up) uploadedAs[p.id] = p.up; });
-        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), markdown: o.markdown || '', ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
+        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), host: o.host, markdown: o.markdown || '', ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
           images: pics.map(function (p) { return p.thumb; }).filter(Boolean), attLocalIds: pics.map(function (p) { return p.id; }),
           state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认' };
       });
@@ -821,6 +835,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!optimisticByKey[k]) optimisticByKey[k] = [];
     return optimisticByKey[k];
   }
+  // Two computers may each have a conversation of the same name in the same app.
+  function elsewhere(op) { return !!op.host && op.host !== activeHostId; }
   function pruneMatchedOptimistic(tool, sid, serverMsgs) {
     var k = tool + ':' + sid;
     var list = optimisticByKey[k];
@@ -828,6 +844,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var mine = serverMsgs.filter(function (m) { return m.role === 'user'; }).slice(-10);
     var past = 0; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
     optimisticByKey[k] = list.filter(function (op) {
+      if (elsewhere(op)) return true;
       op.afterSeq = Math.max(op.afterSeq || 0, past);
       // "没收到确认" may still have arrived; a definite failure stays until the user deals with it.
       if (op.state === 'failed' && !op.maybeSent) return true;
@@ -863,6 +880,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     var opts = optimisticByKey[k] || [];
     opts.forEach(function (op) {
+      if (elsewhere(op)) return;
       base.push({
         seq: 900000 + (op.ts_ms % 90000),
         role: 'user',
@@ -881,12 +899,26 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   function markNetFail(isBackground) {
     failStreak++;
-    var dot = document.getElementById('liveDot');
-    var lnk = document.getElementById('metaLink');
     if (failStreak >= 2 || !isBackground) {
+      var dot = document.getElementById('liveDot');
       if (dot) dot.className = 'live-dot off';
-      if (lnk) lnk.textContent = '重连中…';
+      drawLink('重连中…');
     }
+  }
+  function hostList() { return (localState && localState.hosts) || []; }
+  function hostName(id, brief) {
+    var h = hostList().find(function (x) { return x.id === id; });
+    return (h && ((brief && h.short) || h.name)) || '电脑';
+  }
+  // One computer: how it is reached and how fast. More than one: which one this is, and a tap changes to another.
+  function drawLink(note) {
+    var el = document.getElementById('metaLink'), many = hostList().length > 1;
+    if (!el) return;
+    var ms = lastLinkLabel ? fmtLat(lastRttMs) : '';
+    el.classList.toggle('pick', many);
+    el.setAttribute('role', many ? 'button' : 'none');
+    if (many) el.innerHTML = '<b>' + esc(hostName(activeHostId, true)) + '</b>' + esc(note || ms) + SVG.chevD;
+    else el.textContent = note || (lastLinkLabel ? lastLinkLabel + ' ' + ms : '');
   }
 
   function agentOf(tool) { return agents.find(function (a) { return a.tool === tool; }); }
@@ -948,7 +980,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   // Hydrate compact SWR snapshot from localStorage synchronously for 0ms cold open
   function hydrateSnapshot() {
-    var raw = safeGet('dp_ai_snap_v1', '');
+    var raw = activeHostId && (safeGet('dp_ai_snap_v1:' + activeHostId, '') || safeGet('dp_ai_snap_v1', ''));
     if (!raw) return;
     try {
       var snap = JSON.parse(raw);
@@ -1009,6 +1041,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function writeSnapshotNow() {
     clearTimeout(snapTimer);
     snapTimer = null;
+    if (!activeHostId) return;
     try {
       var sMap = {};
       var dMap = {};
@@ -1027,7 +1060,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           if (trimmed) dMap[key] = trimmed;
         }
       });
-      safeSet('dp_ai_snap_v1', JSON.stringify({
+      safeSet('dp_ai_snap_v1:' + activeHostId, JSON.stringify({
         ts: Date.now(),
         sessions: sMap,
         hostId: activeHostId,
@@ -1114,14 +1147,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
     }
   }
-  function callHub(method, path, bodyObj, onReqId) {
+  // host: for what takes more than one step; by the last one another computer may be in use.
+  function callHub(method, path, bodyObj, onReqId, host) {
     return new Promise(function (resolve) {
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
       var id = reqSeq++;
       pending[id] = function (r) { if (r && r.warning) toast(r.warning); resolve(r); };
       if (typeof onReqId === 'function') onReqId(id);
       try {
-        window.DP_PC.hubRequest(id, activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');
+        window.DP_PC.hubRequest(id, host || activeHostId, method, path, bodyObj ? JSON.stringify(bodyObj) : '');
       } catch (e) {
         delete pending[id];
         resolve({ ok: false, error: '电脑连接已中断' });
@@ -1137,7 +1171,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
   var uploadedAs = {}; // local_id -> attachment_id: a picture that is on the computer already is not sent up twice
-  function callUpload(localId) {
+  function callUpload(localId, host) {
     if (uploadedAs[localId]) return Promise.resolve({ ok: true, attachment_id: uploadedAs[localId] });
     return new Promise(function (resolve) {
       if (!HAS) { resolve({ ok: false, error: '预览模式' }); return; }
@@ -1146,7 +1180,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (r && r.ok && r.attachment_id) { uploadedAs[localId] = r.attachment_id; saveUnsent(); } // the phone's own copy is gone now
         resolve(r);
       };
-      window.DP_PC.hubUpload(id, activeHostId, localId);
+      window.DP_PC.hubUpload(id, host || activeHostId, localId);
     });
   }
   window.__dpPickedImages = function (jsonStr) {
@@ -1358,11 +1392,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     return { seq: bSeq, user_seq: bUserSeq, prev: bPrev };
   }
-  function watchReply(tool, sid, title, base) {
+  function watchReply(tool, sid, title, base, host) {
     if (!HAS || !window.DP_PC.watchSession || !activeHostId || !tool) return;
     try {
       window.DP_PC.watchSession(JSON.stringify({
-        host_id: activeHostId,
+        host_id: host || activeHostId,
         tool: tool,
         tool_label: labelOf(tool),
         session_id: sid || '',
@@ -1377,14 +1411,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!HAS || !window.DP_PC.unwatchSession || !tool) return;
     try { window.DP_PC.unwatchSession(tool, sid || ''); } catch (e) { }
   }
-  window.dpPcOpenSession = function (tool, sid, title) {
+  window.dpPcOpenSession = function (tool, sid, title, host) {
     if (!tool) return;
+    var moved = useHost(host);
     if (sid) {
       activeSessionIdByTool[tool] = sid;
       safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
       clearSessionEtags(tool, sid);
       delete bootstrapEtag[tool];
-      if (activeTool === tool) {
+      if (activeTool === tool && !moved) {
         selectSession(tool, sid, title || labelOf(tool));
         return;
       }
@@ -1412,7 +1447,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     visible = !!on;
     syncTick();
     if (!visible) { saveDraft(); writeSnapshotNow(); clearTimeout(pollTimer); cancelActivePoll(); }
-    else { loadLocalState(); applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); schedulePoll(150); }
+    else if (loadLocalState()) switchApp(activeTool);
+    else { applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); schedulePoll(150); }
   };
   document.addEventListener('visibilitychange', function () {
     syncTick();
@@ -1425,7 +1461,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
   });
   window.dpPcRefresh = function () {
-    loadLocalState();
+    if (loadLocalState()) { switchApp(activeTool); return; }
     applyTheme();
     if (currentDetail) refreshCurrent(true);
   };
@@ -1437,7 +1473,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }, 80);
   };
 
-  var agentsHost = '';
+  var shownHost = '';
+  // True when the page now belongs to another computer than before: the caller has to load it.
   function loadLocalState() {
     if (!HAS) {
       localState = {
@@ -1452,9 +1489,42 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var def = hosts.find(function (h) { return h.default_host; }) || hosts[0];
       activeHostId = def ? def.id : '';
     }
-    if (activeHostId !== agentsHost) { agentsHost = activeHostId; hydrateAgents(); }
-    var cur = hosts.find(function (h) { return h.id === activeHostId; });
-    document.getElementById('ldHostName').textContent = (cur && cur.name) || '电脑';
+    document.getElementById('ldHostName').textContent = hostName(activeHostId);
+    var before = shownHost;
+    shownHost = activeHostId;
+    if (before === activeHostId) { drawLink(); return false; }
+    if (before) forgetHost(before);
+    hydrateAgents();
+    if (before) hydrateSnapshot();
+    drawLink();
+    return !!before;
+  }
+  // Everything held here came from that computer. Its conversations are on disk for when it is wanted again.
+  function forgetHost(id) {
+    cancelActivePoll();
+    ++loadEpoch;
+    saveDraft();
+    document.getElementById('chatInput').value = ''; // what is written there belongs to a conversation over there
+    showPictures('');
+    sidsByHost[id] = activeSessionIdByTool;
+    activeSessionIdByTool = sidsByHost[activeHostId] || {};
+    safeSet('dp_ai_sids_by_host', JSON.stringify(sidsByHost));
+    safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
+    [sessionsByTool, detailCache, etagCache, deltaEtagCache, bootstrapEtag, sessionsEtagByTool, hasMoreByKey, prevSessionStatusByKey,
+      modelsCacheByTool, recentAlertsByKey, picCache].forEach(function (m) { Object.keys(m).forEach(function (k) { delete m[k]; }); });
+    currentDetail = null;
+    lastEtag = lastLinkLabel = lastPeekUrl = '';
+    lastRttMs = failStreak = lastSessionsPollAt = 0;
+    prefetchedOnce = false;
+    tabsDrawn = '';
+  }
+  function useHost(id) {
+    if (!id || id === activeHostId || !hostList().some(function (h) { return h.id === id; })) return false;
+    writeSnapshotNow();
+    if (HAS && window.DP_PC.setDefault) window.DP_PC.setDefault(id); // the next start begins with the one used last
+    activeHostId = id;
+    loadLocalState();
+    return true;
   }
 
   function applyTheme() {
@@ -1631,7 +1701,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   // A message queued in the app on the computer itself: send it now, or take it back into the box here.
   async function handleWaitingAction(action, wid) {
     if (!currentDetail) return;
-    var tool = currentDetail.tool, sid = currentDetail.id;
+    var tool = currentDetail.tool, sid = currentDetail.id, host = activeHostId;
     pendingRemovedQids[wid] = Date.now();
     renderBusyAndQueueBars();
     var res = await callHub('POST', '/hub/queue/action', { tool: tool, session_id: sid, title: currentDetail.title, queue_id: wid, action: action });
@@ -1643,7 +1713,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       toast((res && res.error) || '没弄成，再试一次');
     }
     clearSessionEtags(tool, sid);
-    if (currentDetail && currentDetail.id === sid) { renderBusyAndQueueBars(); refreshCurrent(true); }
+    if (host === activeHostId && currentDetail && currentDetail.id === sid) { renderBusyAndQueueBars(); refreshCurrent(true); }
   }
 
   async function handleQueueAction(action, qid) {
@@ -1651,6 +1721,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var tool = currentDetail.tool;
     var sid = currentDetail.id;
     var title = currentDetail.title;
+    var host = activeHostId;
+    function here() { return host === activeHostId && currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
+    function nothingLeft() { return here() && !currentDetail.queued_items.length && currentDetail.status !== 'running'; }
     var qList = currentDetail.queued_items || [];
     var idx = -1;
     for (var i = 0; i < qList.length; i++) {
@@ -1680,7 +1753,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       if (isTmp) {
         cancelledTmpIds[qid] = true;
-        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
+        if (nothingLeft()) unwatchReply(tool, sid);
         syncSendBtn();
         return;
       }
@@ -1689,10 +1762,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resEdit && resEdit.ok) {
-        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
+        if (nothingLeft()) unwatchReply(tool, sid);
       } else {
         var inpE = document.getElementById('chatInput');
-        if (currentDetail && currentDetail.id === sid && inpE.value === after) { inpE.value = before; saveDraft(); autoGrow(inpE); syncSendBtn(); }
+        if (here() && inpE.value === after) { inpE.value = before; saveDraft(); autoGrow(inpE); syncSendBtn(); }
         delete pendingRemovedQids[qid];
         toast(resEdit && resEdit.code === 'queue_item_not_found' ? '该消息刚刚已发出' : ((resEdit && resEdit.error) || '没撤回来，仍在队列里'));
         clearSessionEtags(tool, sid);
@@ -1704,7 +1777,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (action === 'cancel') {
       if (isTmp) {
         cancelledTmpIds[qid] = true;
-        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
+        if (nothingLeft()) unwatchReply(tool, sid);
         syncSendBtn();
         return;
       }
@@ -1713,12 +1786,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resCan && resCan.ok) {
-        if (!currentDetail.queued_items.length && currentDetail.status !== 'running') unwatchReply(tool, sid);
+        if (nothingLeft()) unwatchReply(tool, sid);
       } else if (resCan && resCan.code === 'queue_item_not_found') {
         toast('该消息刚刚已发出');
         clearSessionEtags(tool, sid);
         refreshCurrent(true);
-      } else if (targetItem && currentDetail && currentDetail.id === sid) {
+      } else if (targetItem && here()) {
         delete pendingRemovedQids[qid];
         currentDetail.queued_items.push(targetItem);
         renderBusyAndQueueBars();
@@ -1731,7 +1804,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var optId = 'opt_' + (optSeq++);
       var optObj = null;
       if (targetItem) {
-        optObj = { _optId: optId, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastSaidSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
+        optObj = { _optId: optId, host: host, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastSaidSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
         getOptList(tool, sid).push(optObj);
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
         clearSessionEtags(tool, sid);
@@ -1749,7 +1822,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       });
       if (resNow && resNow.ok) {
         if (optObj) optObj.state = 'sent';
-        if (currentDetail && currentDetail.id === sid) {
+        if (here()) {
           currentDetail.status = 'running';
           clearSessionEtags(tool, sid);
           currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
@@ -1762,11 +1835,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (optObj) {
           var ol = getOptList(tool, sid);
           optimisticByKey[tool + ':' + sid] = ol.filter(function (x) { return x._optId !== optId; });
-          if (currentDetail && currentDetail.id === sid) {
+          if (here()) {
             currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
           }
         }
-        if (targetItem && currentDetail && currentDetail.id === sid) {
+        if (targetItem && here()) {
           if (resNow && resNow.queued_items) currentDetail.queued_items = filterPendingRemoved(resNow.queued_items);
           else currentDetail.queued_items.push(targetItem);
           renderStream(true, false);
@@ -2432,7 +2505,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     var dot = document.getElementById('liveDot');
     dot.className = 'live-dot ' + (m.status === 'running' ? 'run' : (lastLinkLabel ? 'ok' : 'off'));
-    document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+    drawLink();
     syncSendBtn();
 
     var msgs = m.messages || [];
@@ -3012,7 +3085,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             if (!hadCache || cachedDetail.id !== updatedDetail.id) restoreDraft(tool, updatedDetail.id);
             if (changed) renderStream(hadCache, false);
             else {
-              document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+              drawLink();
               document.getElementById('liveDot').className = 'live-dot ' + (currentDetail.status === 'running' ? 'run' : 'ok');
               syncSendBtn();
             }
@@ -3033,7 +3106,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       // 304 Not Modified on cached switch
       if (myEpoch === loadEpoch) {
-        document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+        drawLink();
         document.getElementById('liveDot').className = 'live-dot ' + (currentDetail && currentDetail.status === 'running' ? 'run' : 'ok');
         schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
         if (!prefetchedOnce) setTimeout(runPrefetchOnce, 450);
@@ -3048,9 +3121,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       return;
     }
     document.getElementById('metaTitle').textContent = labelOf(tool);
-    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>暂时连不上电脑</h2><p>' + esc((bRes && bRes.error) || '网络波动，稍后将自动重试') + '</p><code>daily-pilot pc hub start</code><div style="margin-top:12px"><button type="button" class="btn pri" id="btnRetry">重试</button></div></div>';
-    var rb = document.getElementById('btnRetry');
+    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>暂时连不上' + (hostList().length > 1 ? '「' + esc(hostName(activeHostId)) + '」' : '电脑') + '</h2><p>' + esc((bRes && bRes.error) || '网络波动，稍后将自动重试') + '</p><code>daily-pilot pc hub start</code><div style="margin-top:12px;display:flex;gap:8px;justify-content:center"><button type="button" class="btn pri" id="btnRetry">重试</button>'
+      + (hostList().length > 1 ? '<button type="button" class="btn soft" id="btnOther">换一台电脑</button>' : '') + '</div></div>';
+    var rb = document.getElementById('btnRetry'), ob = document.getElementById('btnOther');
     if (rb) rb.onclick = function () { switchApp(activeTool); };
+    if (ob) ob.onclick = openHostsModal;
   }
 
   async function selectSession(tool, sid, title) {
@@ -3236,7 +3311,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (useIncremental && res._etag) deltaEtagCache[cKey] = res._etag;
       else if (res._etag) lastEtag = res._etag;
       if (res.not_modified) {
-        document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+        drawLink();
         var dot = document.getElementById('liveDot');
         dot.className = 'live-dot ' + (currentDetail.status === 'running' ? 'run' : 'ok');
         return { usedLongPoll: usedLongPoll, ok: true };
@@ -3291,7 +3366,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       saveSnapshotDebounced();
       if (!silent || changed) renderStream(silent, false);
       else {
-        document.getElementById('metaLink').textContent = lastLinkLabel ? (lastLinkLabel + ' ' + fmtLat(lastRttMs)) : '';
+        drawLink();
         document.getElementById('liveDot').className = 'live-dot ' + (currentDetail.status === 'running' ? 'run' : 'ok');
         syncSendBtn();
       }
@@ -3403,7 +3478,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   async function dispatchOptimisticSend(tool, sid, title, optObj, attLocalIds, replyBase) {
     var uploadedIds = [];
-    function here() { return currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
+    var host = optObj.host = optObj.host || activeHostId;
+    function up(id) { return callUpload(id, host); }
+    function here() { return host === activeHostId && currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
     function failed(res) {
       var list = getOptList(tool, sid);
       optObj.state = 'failed';
@@ -3419,12 +3496,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     saveUnsent();
     if (attLocalIds && attLocalIds.length > 0) {
       optObj.state = 'uploading';
-      if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) renderStream(true, false);
-      var upResults = await Promise.all(attLocalIds.map(callUpload));
+      if (here()) renderStream(true, false);
+      var upResults = await Promise.all(attLocalIds.map(up));
       for (var i = 0; i < upResults.length; i++) {
-        var up = upResults[i];
-        if (!up || !up.ok || !up.attachment_id) {
-          failed({ error: (up && up.error) || '图片上传失败' });
+        var one = upResults[i];
+        if (!one || !one.ok || !one.attachment_id) {
+          failed({ error: (one && one.error) || '图片上传失败' });
           if (here()) {
             currentDetail.status = 'idle';
             currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
@@ -3432,7 +3509,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           }
           return;
         }
-        uploadedIds.push(up.attachment_id);
+        uploadedIds.push(one.attachment_id);
       }
     }
     optObj.state = 'sending';
@@ -3446,14 +3523,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       mode: 'auto',
       queue_if_busy: false,
       client_msg_id: optObj.cid
-    });
+    }, null, host);
     if (res && res.ok && res.queued && Array.isArray(res.queued_items)) {
       // It could not go right now and waits on the computer: show it in the queue bar with the reason.
       markNetOk();
       optimisticByKey[tool + ':' + sid] = getOptList(tool, sid).filter(function (x) { return x !== optObj; });
       saveUnsent();
       clearSessionEtags(tool, sid);
-      watchReply(tool, sid, title, replyBase);
+      watchReply(tool, sid, title, replyBase, host);
       if (here()) {
         if (res.held) currentDetail.status = 'idle';
         currentDetail.queued_items = filterPendingRemoved(res.queued_items);
@@ -3469,7 +3546,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       optObj.state = 'sent';
       saveUnsent();
       clearSessionEtags(tool, sid);
-      watchReply(tool, sid, title, replyBase);
+      watchReply(tool, sid, title, replyBase, host);
       if (here()) {
         currentDetail.status = 'running';
         lastEtag = '';
@@ -3520,6 +3597,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var tool = currentDetail.tool;
     var sid = currentDetail.id;
     var title = currentDetail.title;
+    var host = activeHostId;
+    function here() { return host === activeHostId && currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
     var previewThumbs = atts.map(function (a) { return a.thumb; }).filter(Boolean);
     var attLocalIds = atts.map(function (a) { return a.local_id; }).filter(Boolean);
     var isRunning = currentDetail.status === 'running';
@@ -3548,11 +3627,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       syncSendBtn();
 
       var uploadedIds = [];
-      var qUpResults = await Promise.all(attLocalIds.map(callUpload));
+      var qUpResults = await Promise.all(attLocalIds.map(function (id) { return callUpload(id, host); }));
       for (var i = 0; i < qUpResults.length; i++) {
         var up = qUpResults[i];
         if (!up || !up.ok || !up.attachment_id) {
-          if (currentDetail && currentDetail.id === sid) {
+          if (here()) {
             currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
             renderBusyAndQueueBars();
           }
@@ -3569,7 +3648,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var qRes = await callHub('POST', '/hub/send', {
         tool: tool, session_id: sid, title: title, text: txt,
         attachment_ids: uploadedIds, mode: 'queue', queue_if_busy: true, client_msg_id: newMsgId()
-      });
+      }, null, host);
       if (qRes && qRes.ok) {
         markNetOk();
         if (cancelledTmpIds[tmpId] && qRes.queue_id) {
@@ -3577,7 +3656,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           delete cancelledTmpIds[tmpId];
           callHub('POST', '/hub/queue/action', {
             tool: tool, session_id: sid, title: title, queue_id: qRes.queue_id, action: 'cancel'
-          });
+          }, null, host);
           return;
         }
         if (sendNowTmpIds[tmpId] && qRes.queue_id) {
@@ -3588,10 +3667,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           pendingRemovedQids[realQid] = Date.now();
           callHub('POST', '/hub/queue/action', {
             tool: tool, session_id: sid, title: title, queue_id: realQid, action: 'send_now'
-          }).then(function (snRes) {
+          }, null, host).then(function (snRes) {
             if (snRes && snRes.ok) {
               if (pendingOpt) pendingOpt.state = 'sent';
-              if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+              if (here()) {
                 currentDetail.status = 'running';
                 clearSessionEtags(tool, sid);
                 currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
@@ -3605,7 +3684,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
                 var ol2 = getOptList(tool, sid);
                 optimisticByKey[tool + ':' + sid] = ol2.filter(function (x) { return x._optId !== pendingOpt._optId; });
               }
-              if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+              if (here()) {
                 currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
                 currentDetail.queued_items = filterPendingRemoved(snRes && snRes.queued_items ? snRes.queued_items : (currentDetail.queued_items || []));
                 renderStream(true, false);
@@ -3616,8 +3695,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           });
           return;
         }
-        watchReply(tool, sid, title, replyBase);
-        if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+        watchReply(tool, sid, title, replyBase, host);
+        if (here()) {
           var mergedQ = filterPendingRemoved(qRes.queued_items);
           (currentDetail.queued_items || []).forEach(function (qi) {
             if (qi.id !== tmpId && String(qi.id).indexOf('tmp_') === 0 && !cancelledTmpIds[qi.id] && !sendNowTmpIds[qi.id] && !pendingRemovedQids[qi.id]) {
@@ -3635,13 +3714,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           if (failedOpt && failedOpt._optId) {
             var ol3 = getOptList(tool, sid);
             optimisticByKey[tool + ':' + sid] = ol3.filter(function (x) { return x._optId !== failedOpt._optId; });
-            if (currentDetail && currentDetail.tool === tool && currentDetail.id === sid) {
+            if (here()) {
               currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
               renderStream(true, false);
             }
           }
         }
-        if (currentDetail && currentDetail.id === sid) {
+        if (here()) {
           currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
           renderBusyAndQueueBars();
         }
@@ -3661,6 +3740,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var optObj = {
       _optId: 'opt_' + (optSeq++),
       cid: newMsgId(),
+      host: host,
       markdown: txt,
       images: previewThumbs,
       ts_ms: Date.now(),
@@ -3784,8 +3864,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     appsSheet('电脑上的 AI 软件', html);
   }
   function openApps() {
+    var host = activeHostId;
     appsSheet('电脑上的 AI 软件', '<p class="app-tip">读取中…</p>');
-    callHub('GET', '/hub/agents?others=1', null).then(drawApps);
+    callHub('GET', '/hub/agents?others=1', null).then(function (r) { if (host === activeHostId) drawApps(r); });
   }
   var fixFor = '';
   function openFix(tool) {
@@ -3799,36 +3880,45 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('appsBox').onclick = function (e) {
     var b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
-    var act = b.getAttribute('data-act'), tool = b.getAttribute('data-tool') || '';
+    var act = b.getAttribute('data-act'), tool = b.getAttribute('data-tool') || '', host = activeHostId;
     b.disabled = true;
     b.textContent = '…';
     if (act === 'fix') {
       callHub('POST', '/hub/agents/fix', { tool: fixFor, via: tool, client_msg_id: newMsgId() }).then(function (r) {
         closeModal('appsModal');
-        if (r && r.ok) watchReply(tool, r.session_id || '', '认出 ' + labelOf(fixFor), { seq: 0, prev: '' });
+        if (r && r.ok) watchReply(tool, r.session_id || '', '认出 ' + labelOf(fixFor), { seq: 0, prev: '' }, host);
         toast(r && r.ok ? '已交给 ' + labelOf(tool) + '，修完会提醒你' : (r && r.error) || '没交出去，再试一次');
       });
       return;
     }
     callHub('POST', '/hub/agents', { action: act === 'hide' ? 'hide' : 'show', tool: tool, bundle: b.getAttribute('data-bundle') || '' }).then(function (r) {
+      if (host !== activeHostId) return;
       drawApps(r);
       if (r && r.ok && act === 'hide' && tool === activeTool && agents.length) switchApp(agents[0].tool);
     });
   };
 
   function openHostsModal() {
-    loadLocalState();
-    var hosts = localState.hosts || [];
+    if (loadLocalState()) switchApp(activeTool); // the one in use was taken off the list
+    var hosts = localState.hosts || [], many = hosts.length > 1;
     var box = document.getElementById('hostsListBox');
+    function btn(attr, h, txt, cls) { return '<button type="button" class="btn sm ' + (cls || 'soft') + '" ' + attr + '="' + esc(h.id) + '">' + txt + '</button>'; }
     box.innerHTML = hosts.length === 0 ? '<div style="color:var(--sub);font-size:13px;padding:8px 0">暂无已配对电脑</div>'
       : hosts.map(function (h) {
-        return '<div class="host-row"><div style="min-width:0;flex:1"><b>' + esc(h.name) + (h.default_host ? ' · 默认' : '') + '</b>'
-          + '<small>' + esc((h.lan_ips && h.lan_ips[0]) || h.tailscale_ip || '') + (h.has_hub ? (h.has_tls ? ' · TLS 已钉扎' : ' · 已配对') : ' · 待配对') + '</small></div>'
+        var on = many && h.id === activeHostId;
+        return '<div class="host-row' + (on ? ' on' : '') + '"><div class="who"' + (many ? ' data-huse="' + esc(h.id) + '"' : '') + '>'
+          + '<b>' + esc(h.name) + '</b><small>' + esc((h.lan_ips && h.lan_ips[0]) || h.tailscale_ip || '')
+          + (h.has_hub ? (h.has_tls ? ' · 已加密' : ' · 已配对') : ' · 待配对') + (on ? '<span class="on-now">正在用</span>' : '') + '</small></div>'
           + '<div style="display:flex;gap:5px">'
-          + (h.has_hub ? ('<button type="button" class="btn soft sm" data-hrot="' + esc(h.id) + '">轮换令牌</button>') : '')
-          + '<button type="button" class="btn soft sm" data-hedit="' + esc(h.id) + '">编辑</button>'
-          + '<button type="button" class="btn soft sm" style="color:var(--bad)" data-hdel="' + esc(h.id) + '">删</button></div></div>';
+          + (many && !on ? btn('data-huse', h, '切换', 'pri') : h.has_hub ? btn('data-hrot', h, '轮换令牌') : '')
+          + btn('data-hedit', h, '编辑') + btn('data-hdel', h, '删', 'soft bad') + '</div></div>';
       }).join('');
+    box.querySelectorAll('[data-huse]').forEach(function (b) {
+      b.onclick = function () {
+        closeModal('hostsModal');
+        if (useHost(b.getAttribute('data-huse'))) switchApp(agentOf(activeTool) ? activeTool : (agents[0] || {}).tool || activeTool);
+      };
+    });
     box.querySelectorAll('[data-hrot]').forEach(function (b) {
       b.onclick = function () {
         if (!confirm('轮换此电脑的 AI Hub 访问令牌？旧令牌将立即失效。')) return;
@@ -3856,9 +3946,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
     box.querySelectorAll('[data-hdel]').forEach(function (b) {
       b.onclick = function () {
-        if (!confirm('移除这台电脑？')) return;
-        if (HAS) window.DP_PC.removeHost(b.getAttribute('data-hdel'));
+        if (!confirm('移除「' + hostName(b.getAttribute('data-hdel')) + '」？手机上不再连它，电脑上的东西不受影响。')) return;
+        var gone = b.getAttribute('data-hdel');
+        if (HAS) window.DP_PC.removeHost(gone);
         openHostsModal();
+        delete sidsByHost[gone];
+        delete agentsByHost[gone];
+        safeSet('dp_ai_sids_by_host', JSON.stringify(sidsByHost));
+        safeSet('dp_ai_agents_v1', JSON.stringify(agentsByHost));
+        safeSet('dp_ai_snap_v1:' + gone, '');
       };
     });
     openModal('hostsModal');
@@ -3888,16 +3984,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       lan_ips: document.getElementById('fLan').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean),
       tailscale_ip: document.getElementById('fTs').value.trim(),
       device_code: document.getElementById('fCode').value.replace(/\D+/g, ''),
-      pin: document.getElementById('fPin').value.trim(),
-      default_host: true
+      pin: document.getElementById('fPin').value.trim()
     };
     if (HAS) {
       var res = JSON.parse(window.DP_PC.saveHost(JSON.stringify(payload)));
       if (!res.ok) { toast(res.error || '保存失败'); return; }
-      activeHostId = res.host_id || activeHostId;
+      loadLocalState();
+      if (!payload.id) useHost(res.host_id); // just added: that is the one to look at
     }
     closeModal('editModal');
-    loadLocalState();
     switchApp(activeTool);
     toast('已保存');
   }
@@ -3951,6 +4046,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     inp.focus();
   };
   document.getElementById('btnOpenHosts').onclick = function () { closeLeft(); openHostsModal(); };
+  document.getElementById('ldHostName').onclick = document.getElementById('btnOpenHosts').onclick;
+  document.getElementById('metaLink').onclick = function () { if (hostList().length > 1) openHostsModal(); };
   document.getElementById('btnPeekHandle').onclick = openRight;
   document.getElementById('btnCloseRight').onclick = closeRight;
   document.getElementById('rightMask').onclick = function (e) { if (e.target === e.currentTarget) closeRight(); };
@@ -4000,7 +4097,6 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   var newSelectedMode = 'task';
   var geminiTaskMentions = [];
-  var modelsCacheByTool = {};
   var modelReqEpoch = 0;
 
   function loadSavedNewModels() {
@@ -4088,10 +4184,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (live) toast('已刷新模型列表（' + (demo.models || []).length + ' 个）');
       return;
     }
-    var url = '/hub/models?tool=' + encodeURIComponent(tool) + (live ? '&live=1' : '');
+    var url = '/hub/models?tool=' + encodeURIComponent(tool) + (live ? '&live=1' : ''), host = activeHostId;
     var res = await callHub('GET', url, null);
     if (btn && myM === modelReqEpoch) { btn.disabled = false; btn.textContent = '刷新'; }
-    if (myM !== modelReqEpoch || activeTool !== tool) return;
+    if (myM !== modelReqEpoch || activeTool !== tool || host !== activeHostId) return;
     if (res && res.ok) {
       if (tool === 'gemini' && Array.isArray(res.task_mentions)) {
         geminiTaskMentions = res.task_mentions;
@@ -4156,6 +4252,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     // Same text again after a lost answer is the same conversation, not a second one.
     if (!newChatId || newChatText !== txt) { newChatId = newMsgId(); newChatText = txt; }
     payload.client_msg_id = newChatId;
+    var tool = activeTool, host = activeHostId;
     var btn = this; btn.disabled = true; btn.textContent = '发送中…';
     var res = await callHub('POST', '/hub/new', payload);
     if (res && (res.ok || res.code === 'submit_unconfirmed')) newChatId = '';
@@ -4164,9 +4261,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       safeSet('dp_ai_new_draft_v1', '');
       closeModal('newModal');
       var newT = document.getElementById('newTitle').value.trim();
-      watchReply(activeTool, res.session_id || '', newT || labelOf(activeTool), { seq: 0, prev: '' });
-      if (res.session_id) selectSession(activeTool, res.session_id, newT || labelOf(activeTool));
-      else { delete activeSessionIdByTool[activeTool]; delete sessionsByTool[activeTool]; switchApp(activeTool); } // the newest one, not the one looked at before
+      watchReply(tool, res.session_id || '', newT || labelOf(tool), { seq: 0, prev: '' }, host);
+      if (tool === activeTool && host === activeHostId) { // else the user has gone elsewhere meanwhile
+        if (res.session_id) selectSession(tool, res.session_id, newT || labelOf(tool));
+        else { delete activeSessionIdByTool[tool]; delete sessionsByTool[tool]; switchApp(tool); } // the newest one, not the one looked at before
+      }
       var warn = [res.mode_warning, res.model_warning].filter(Boolean).join('；');
       toast(warn ? ('已新建对话（' + warn + '）') : '已在电脑端新建对话');
     } else {
@@ -4189,6 +4288,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (poRaw) {
         var po = JSON.parse(poRaw);
         if (po && po.tool) {
+          useHost(po.host_id);
           activeTool = po.tool;
           if (po.session_id) {
             activeSessionIdByTool[po.tool] = po.session_id;

@@ -14,7 +14,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 import javax.crypto.Cipher;
@@ -34,11 +36,9 @@ final class PcHosts {
     private static final long HUB_FLUSH_INTERVAL_MS = 60_000L;
     private static final Object LOCK = new Object();
     private static String sCachedJson = null;
-    private static String sLastHubHostId = "";
-    private static String sLastHubUrl = "";
-    private static String sLastHubLink = "";
-    private static int sLastHubRttMs = 0;
-    private static long sLastHubFlushMs = 0L;
+    /** 上次走通的那条路，一台电脑一份：两台轮着问的时候，谁也不冲掉谁的（冲掉一次就要多写一次文件）。 */
+    private static final class LastHub { String url = "", link = ""; int rttMs; long flushMs; }
+    private static final Map<String, LastHub> LAST_HUB = new HashMap<>();
 
     private static final String ENC_PREFIX = "enc:v1:";
     private static final String KEY_ALIAS = "dp_pc_secrets_v1";
@@ -309,12 +309,7 @@ final class PcHosts {
     }
 
     static void clearLastHubRouteCache() {
-        synchronized (LOCK) {
-            sLastHubUrl = "";
-            sLastHubLink = "";
-            sLastHubRttMs = 0;
-            sLastHubFlushMs = 0L;
-        }
+        synchronized (LOCK) { LAST_HUB.clear(); }
     }
 
     private static void saveLocked(Context ctx, JSONObject root) throws Exception {
@@ -441,6 +436,13 @@ final class PcHosts {
                     matchIdx = i;
                     break;
                 }
+                // 没装远程桌面、也没有 Tailscale 的电脑只有这些可认；认不出来，重新配对一次就会多出一台
+                boolean sameHub = !hubToken.isEmpty() && hubToken.equals(h.optString("hub_token", ""))
+                        || !hubCertSha.isEmpty() && hubCertSha.equals(h.optString("hub_cert_sha256", ""));
+                if (sameHub || name.equals(h.optString("name", "")) && os.equals(h.optString("os", "")) && shareOne(lanIps, h.optJSONArray("lan_ips"))) {
+                    matchIdx = i;
+                    break;
+                }
             }
 
             JSONObject entry = matchIdx >= 0 ? hosts.optJSONObject(matchIdx) : new JSONObject();
@@ -502,6 +504,29 @@ final class PcHosts {
             if (h != null && hostId.equals(h.optString("id", ""))) return h;
         }
         return null;
+    }
+
+    /** 不止一台电脑时，这台叫什么；只有一台时不用说是哪台，给空。 */
+    static String nameIfMany(Context ctx, String hostId) {
+        JSONArray hosts = load(ctx).optJSONArray("hosts");
+        if (hosts == null || hosts.length() < 2 || hostId == null || hostId.isEmpty()) return "";
+        JSONObject h = getById(ctx, hostId);
+        return h == null ? "" : shortName(hosts, h);
+    }
+
+    /** 窄处用的名字：「潘文杰的Mac Studio」只说「Mac Studio」。说短了和另一台分不清的，就都用全名。 */
+    static String shortName(JSONArray hosts, JSONObject h) {
+        String full = h.optString("name", "").trim(), brief = brief(full);
+        for (int i = 0; i < hosts.length(); i++) {
+            JSONObject o = hosts.optJSONObject(i);
+            if (o != null && !o.optString("id", "").equals(h.optString("id", "")) && brief.equals(brief(o.optString("name", "").trim()))) return full;
+        }
+        return brief;
+    }
+
+    private static String brief(String name) {
+        String s = name.replaceFirst("^.{1,14}?(的|['’]s )\\s*", "");
+        return s.isEmpty() ? name : s;
     }
 
     static JSONObject getDefault(Context ctx) {
@@ -631,13 +656,15 @@ final class PcHosts {
 
     static String fastLastHubUrl(String hostId) {
         synchronized (LOCK) {
-            return (hostId != null && hostId.equals(sLastHubHostId)) ? sLastHubUrl : "";
+            LastHub l = LAST_HUB.get(hostId == null ? "" : hostId);
+            return l == null ? "" : l.url;
         }
     }
 
     static String fastLastHubLink(String hostId) {
         synchronized (LOCK) {
-            return (hostId != null && hostId.equals(sLastHubHostId)) ? sLastHubLink : "";
+            LastHub l = LAST_HUB.get(hostId == null ? "" : hostId);
+            return l == null ? "" : l.link;
         }
     }
 
@@ -647,16 +674,17 @@ final class PcHosts {
         String link = linkLabel == null ? "" : linkLabel;
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
-            int rtt = rttMs > 0 ? rttMs : sLastHubRttMs;
-            boolean routeChanged = !hid.equals(sLastHubHostId) || !url.equals(sLastHubUrl) || !link.equals(sLastHubLink);
-            sLastHubHostId = hid;
-            sLastHubUrl = url;
-            sLastHubLink = link;
-            sLastHubRttMs = rtt;
-            if (!routeChanged && sLastHubFlushMs > 0L && (now - sLastHubFlushMs) < HUB_FLUSH_INTERVAL_MS) {
+            LastHub l = LAST_HUB.get(hid);
+            if (l == null) LAST_HUB.put(hid, l = new LastHub());
+            int rtt = rttMs > 0 ? rttMs : l.rttMs;
+            boolean routeChanged = !url.equals(l.url) || !link.equals(l.link);
+            l.url = url;
+            l.link = link;
+            l.rttMs = rtt;
+            if (!routeChanged && l.flushMs > 0L && (now - l.flushMs) < HUB_FLUSH_INTERVAL_MS) {
                 return;
             }
-            sLastHubFlushMs = now;
+            l.flushMs = now;
             JSONObject root = loadLocked(ctx);
             JSONArray hosts = root.optJSONArray("hosts");
             if (hosts == null) return;
@@ -730,6 +758,7 @@ final class PcHosts {
             try {
                 safe.put("id", h.optString("id", ""));
                 safe.put("name", h.optString("name", "电脑"));
+                safe.put("short", shortName(hosts, h));
                 safe.put("os", h.optString("os", "macos"));
                 safe.put("port", h.optInt("port", DEFAULT_PORT));
                 safe.put("hub_port", h.optInt("hub_port", DEFAULT_HUB_PORT));
@@ -753,6 +782,11 @@ final class PcHosts {
             } catch (Throwable ignored) { }
         }
         return out;
+    }
+
+    private static boolean shareOne(JSONArray a, JSONArray b) {
+        for (int i = 0; b != null && i < b.length(); i++) if (containsStr(a, b.optString(i, ""))) return true;
+        return false;
     }
 
     private static boolean containsStr(JSONArray arr, String value) {

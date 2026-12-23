@@ -64,6 +64,7 @@ public class AiLockPopupActivity extends Activity {
             finishAndRemoveTask();
             return;
         }
+        final String hostId = in.getStringExtra("ai_host_id");
         final String tool = in.getStringExtra("ai_tool");
         final String sid = in.getStringExtra("ai_session_id");
         final String title = in.getStringExtra("ai_title");
@@ -76,7 +77,7 @@ public class AiLockPopupActivity extends Activity {
         }
         host.removeAllViews();
 
-        AiReplyBanner.Payload p = new AiReplyBanner.Payload(tool, sid, title, preview, kind);
+        AiReplyBanner.Payload p = new AiReplyBanner.Payload(hostId, tool, sid, title, preview, kind);
         activeCtrl = AiReplyBanner.buildCard(this, p, () -> openTargetSession(p), () -> {
             if (!waitingUnlock && !isFinishing()) finishAndRemoveTask();
         });
@@ -88,7 +89,7 @@ public class AiLockPopupActivity extends Activity {
 
     private void openTargetSession(AiReplyBanner.Payload p) {
         try {
-            Intent open = AiReplyNotifier.buildOpenIntent(this, p.tool, p.sessionId, p.title);
+            Intent open = AiReplyNotifier.buildOpenIntent(this, p.hostId, p.tool, p.sessionId, p.title);
             KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
             if (km != null && km.isKeyguardLocked()) {
                 waitingUnlock = true;
