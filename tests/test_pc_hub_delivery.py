@@ -799,6 +799,7 @@ def test_antigravity_new_conversation_starts_where_the_user_works(tmp_path, proj
     if projects:
         add("2026-12-06", "outside-of-project", "")
         assert ad._recent_place() == {}
+    con.close()
 
 
 def test_antigravity_lost_answer_is_not_called_a_failure(monkeypatch):
