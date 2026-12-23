@@ -251,6 +251,23 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         applyImmersive();
     }
 
+    private static final long REST_MS = 2 * 60_000L;
+    /** 离开满 2 分钟就断开：不看的时候画面和声音也一直在传，电脑一直在录屏。再点一次「实时控制」，几秒就连上。 */
+    private final Runnable rest = new Runnable() {
+        @Override public void run() { finish(); }
+    };
+
+    @Override protected void onStart() {
+        super.onStart();
+        main.removeCallbacks(rest);
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        main.removeCallbacks(rest);
+        main.postDelayed(rest, REST_MS);
+    }
+
     @Override protected void onDestroy() {
         isActive = false;
         if (orientationGuard != null) { orientationGuard.detach(); orientationGuard = null; }

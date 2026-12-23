@@ -953,6 +953,8 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
     styled = any(k.sub in _INLINE_SUB or k.kind == "link" or (k.kind == "group" and _is_inline(k)) for k in kids)
     texts = [k for k in kids if k.kind == "text"]
     para = bool(texts) and all(_is_inline(k) or k.kind == "image" or (k.kind in ("button", "menubutton") and not _action(k, words)) for k in kids)
+    if para and app and norm(texts[0].text) == norm(app) and any(_STATUS_LINE.match(t.text.strip()) for t in texts[1:]):
+        para = False  # its name, "working for 7 s" and the words below: lines of their own, read while they were being moved
     if para and (styled or any(k.text in ("\n", "\r\n") for k in texts) or (len(kids) > len(texts) and not _stacked(texts, n.box()[2]))):
         body = "".join(_inline(k) for k in kids).strip()
         if body:
@@ -1043,6 +1045,11 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
         else:
             yield from _blocks(k, words, app)
     yield from flush()
+
+
+def _right_behind(a: Node, b: Node) -> bool:
+    """The next piece of the same line, though that is just being moved down: of its pieces, some are where they were."""
+    return 0 <= b.x - a.right <= 24 and abs(b.y - a.y) <= 1.5 * max(a.h, b.h, 1)
 
 
 def _is_turn_list(n: Node) -> bool:
@@ -1204,7 +1211,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             ended += 2 if b.who in ("rate", "again") else 1  # one button alone may be "copy" at a piece of code
             continue
         text = b.text
-        if after_status is not None and _beside(after_status, n) and len(text) <= 80 and "\n" not in text:
+        if after_status is not None and len(text) <= 80 and "\n" not in text and (_beside(after_status, n) or (len(text) <= 12 and _right_behind(after_status, n))):
             after_status = n
             continue
         after_status = None

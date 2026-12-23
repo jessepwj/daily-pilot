@@ -93,8 +93,9 @@ class Computer:
     def _talk(self, sid):
         d = self.talks[sid]
         head = {"id": sid, "tool": d["tool"], "title": d["title"], "status": d["status"], "model": "", "updated_ms": int(time.time() * 1000)}
-        rest = {"queued_items": d.get("queued", []), "desktop_actions": d.get("actions", []), "waiting": d.get("waiting", []), "joins": d.get("joins", False)}
-        return {"ok": True, "session": head, "status": d["status"], "messages": d["messages"], "total_messages": len(d["messages"]), "has_more": False, "can_send": True, "compact": True, **rest}
+        rest = {"queued_items": d.get("queued", []), "desktop_actions": d.get("actions", []), "waiting": d.get("waiting", []), "joins": d.get("joins", False), "problems": d.get("problems", [])}
+        return {"ok": True, "session": head, "status": d["status"], "messages": d["messages"], "total_messages": len(d["messages"]), "has_more": False,
+                "can_send": not d.get("hint"), "send_hint": d.get("hint", ""), "compact": True, **rest}
 
 
 class Phone:

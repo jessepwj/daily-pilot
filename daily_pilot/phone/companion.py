@@ -130,6 +130,24 @@ def app_on_phone(serial: str) -> bool | None:
     return f"package:{APP_PACKAGE}" in (proc.stdout or "").split()
 
 
+def _recording_is_back(serial: str, wait_s: float = 30.0) -> bool | None:
+    """Did the recorder come back after an update? None: it is not meant to record now, or cannot be asked. A phone that
+    sleeps gives the microphone back only once the app has lit the screen for a moment. For some seconds it still says
+    "recording" from before; a recorder that lives goes on counting."""
+    end, before = time.monotonic() + wait_s, None
+    while True:
+        got = ctl_call("rec", payload={"cmd": "status"}, serial=serial).get("data")
+        if not isinstance(got, dict) or not got.get("enabled") or not got.get("should_record"):
+            return None
+        beat = float(got.get("last_beat_ms") or 0)
+        if got.get("state") == "recording" and before is not None and beat > before:
+            return True
+        if time.monotonic() > end:
+            return False
+        before = beat
+        time.sleep(2.0)
+
+
 def install_apk(
     apk_path: str | None = None,
     serial: str | None = None,
@@ -203,6 +221,8 @@ def install_apk(
                             "daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false，然后用 daily-pilot phone rec status 核对。")
     elif enable_recording is False:
         rec_res = rec_control("off", serial=dev_serial)
+    if not warnings and enable_recording is not False and _recording_is_back(dev_serial) is False:
+        warnings.append("App 装好了，但录音还没接着录：把手机解锁、打开一次 Daily Pilot 就会恢复，再用 daily-pilot phone rec status 核对。")
     update_state(installed_apk_version=installed_app_version(dev_serial), pending_phone_apk_update="")   # unknown stays "": the next update asks the phone
     if chat_preview is False:
         try:   # they said no before it was installed: the organizer is not to suggest it again

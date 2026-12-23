@@ -991,7 +991,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!Array.isArray(list)) return;
     function rank(a) { var i = OWN.indexOf(a.tool); return i < 0 ? OWN.length : i; }
     agents = list.filter(function (a) { return a && a.tool; }).map(function (a) {
-      return { tool: String(a.tool), label: String(a.label || a.tool), generic: !!a.generic, bundle: String(a.bundle || '') };
+      return { tool: String(a.tool), label: String(a.label || a.tool), generic: !!a.generic, bundle: String(a.bundle || ''), open: a.open !== false };
     }).sort(function (a, b) { return rank(a) - rank(b); });
     agents.forEach(function (a) {
       TOOL_LABEL[a.tool] = a.label;
@@ -2596,7 +2596,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (msgs.length === 0) {
       stream.setAttribute('data-session-key', '');
       copyStore = {};
-      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || labelOf(m.tool)) + '</h2><p>这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。</p></div>';
+      stream.innerHTML = '<div class="center-state"><h2>' + esc(m.title || labelOf(m.tool)) + '</h2><p>'
+        + (m.can_send === false ? '这里没有能显示的消息。' + esc(m.send_hint ? m.send_hint + '。' : '') : '这个对话还没有消息，直接在下方输入即可同步到电脑桌面端。') + '</p></div>';
       return;
     }
 
@@ -4082,10 +4083,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var fixFor = '';
   function openFix(tool) {
     fixFor = tool;
-    var who = agents.filter(function (a) { return /^(claude|codex|antigravity)$/.test(a.tool); });
+    var who = agents.filter(function (a) { return a.open && /^(claude|codex|antigravity)$/.test(a.tool); });
     appsSheet('让谁来修「' + labelOf(tool) + '」？', '<p class="app-tip">' + (who.length
       ? '会在电脑上给它新开一个对话，让它照说明把没认出来的地方补上，修好后这里自动就好，不用重装。'
-      : '电脑上没有能动手修的 AI（Claude、Codex、Antigravity 都行）。') + '</p>'
+      : '要有一个能动手修的 AI：在电脑上打开 Claude、Codex 或 Antigravity，再点一次。') + '</p>'
       + who.map(function (a) { return appRow(iconOf(a.tool), a.label, 'fix', 'data-tool', a.tool); }).join(''));
   }
   document.getElementById('appsBox').onclick = function (e) {

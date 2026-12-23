@@ -13,8 +13,11 @@ import android.os.Looper;
  * （此时进程是 TOP，符合开麦条件），服务起来后自己关掉。屏幕几秒后按系统超时自动熄灭。
  */
 public class RecWakeActivity extends Activity {
+    static volatile long shownMs = 0;   // 上次露面的时刻，见 Rec.wakeViaActivity
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        shownMs = System.currentTimeMillis();
         try { setShowWhenLocked(true); setTurnScreenOn(true); } catch (Throwable ignored) { }
         try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(Rec.WAKE_NOTIF_ID); } catch (Throwable ignored) { }
         try {

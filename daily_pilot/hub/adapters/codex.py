@@ -690,7 +690,7 @@ class CodexAdapter:
             "messages": sliced,
             "status": status,
             "can_send": can_send,
-            "send_hint": "" if can_send else "请确认 Codex 桌面版已打开",
+            "send_hint": "" if can_send else ax_bridge.why_not(_APP, "Codex"),
             **meta,
         }
 

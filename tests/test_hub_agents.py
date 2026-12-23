@@ -53,6 +53,7 @@ def world(monkeypatch, tmp_path):
     more = [{"bundle": "com.apple.TextEdit", "name": "TextEdit", "path": "/x"}, {"bundle": "com.tencent.xinWeChat", "name": "WeChat", "path": "/y"}]
     own = apps.OWN_ADAPTER
     monkeypatch.setattr(apps, "own_ids", lambda: own)
+    monkeypatch.setattr(apps, "own_open", None)
     bridge = types.SimpleNamespace(apps=lambda: app.apps() + more, tree=app.tree, act=app.act, presence=app.presence, live=app.live,
                                    run=lambda cmd, *a, **k: {"ok": True, "apps": app.apps() + more})
     for mod in (apps, any_app, agent_tool):
@@ -91,6 +92,16 @@ def test_an_ai_app_shows_up_by_being_open_and_leaves_when_closed(world):
     assert tabs(world.hub) == ["claude"]
     world.app.running_app = True
     assert tabs(world.hub) == ["claude", "grok-bot"]
+
+
+def test_which_of_the_four_are_open(world):
+    """The phone offers only those that can be asked to put things right."""
+    tabs(world.hub)
+    mine, other = world.hub.known_agents()
+    assert mine["open"] is False and "open" not in other  # another app is only listed while it is open
+    world.more.append({"bundle": "com.anthropic.claudefordesktop", "name": "Claude", "path": "/z"})
+    tabs(world.hub)
+    assert world.hub.known_agents()[0]["open"] is True
 
 
 def test_short_names_tell_apps_apart():

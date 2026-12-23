@@ -37,6 +37,7 @@ from daily_pilot.hub.models import (
 from daily_pilot.hub.records import new_lines
 from daily_pilot.net import open_local
 
+_NOT_OPEN = "电脑上没有打开 Antigravity"
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _CTX_BLOCK_RE = re.compile(
     r"<(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>.*?</(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>",
@@ -720,6 +721,7 @@ class AntigravityAdapter:
                 "last_seq": 0,
                 "status": status,
                 "can_send": bool(daemon),
+                "send_hint": "" if daemon else _NOT_OPEN,
             }
 
         try:
@@ -778,7 +780,7 @@ class AntigravityAdapter:
             "can_send": can_send,
             "desktop_actions": desktop_actions,
             "desktop_queued": desktop_queued,
-            "send_hint": "" if can_send else "未检测到正在运行的 Antigravity 桌面端",
+            "send_hint": "" if can_send else _NOT_OPEN,
             **meta,
         }
 

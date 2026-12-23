@@ -163,7 +163,7 @@ final class Rec implements Mod {
             }
             // 服务对象就在本进程里 = 在跑（新进程里 inst 一定是 null，不会被上一个进程留下的旧心跳骗到）
             // 待机的时候叫它马上看一眼该不该录：手机睡着时它自己的计时不走，早上到点靠这里叫醒
-            if (svc != null) { downSince = 0; wakeFails = 0; svc.wakeUp(); return; }
+            if (svc != null) { downSince = 0; wakeFails = 0; wakeUnseen = 0; svc.wakeUp(); return; }
             if (!want) { downSince = 0; return; }
             if (downSince == 0) {
                 long beat = st == null ? 0 : st.optLong("last_beat_ms", 0);
@@ -268,10 +268,12 @@ final class Rec implements Mod {
     private static volatile boolean screenWoken = false;
     private static volatile long lastWakeMs = 0;
     private static volatile int wakeFails = 0;
+    private static volatile int wakeUnseen = 0;     // 亮屏页连着几次没露面
     private static volatile long permWaitSince = 0;
 
     /** 透明 Activity 路径：先直接 startActivity；同时发一条全屏通知兜底（系统在锁屏/灭屏时会把它的 fullScreenIntent 拉起）。 */
     static void wakeViaActivity(final Context c, final String why) {
+        final long t0 = System.currentTimeMillis();
         final Intent ai = new Intent(c, RecWakeActivity.class).putExtra("why", why).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         try {
             android.app.NotificationManager nm = (android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -284,6 +286,19 @@ final class Rec implements Mod {
             nm.notify(WAKE_NOTIF_ID, n);
         } catch (Throwable t) { Store.log(c, "rec 全屏通知失败 " + t); }
         try { c.startActivity(ai); } catch (Throwable t) { Store.log(c, "rec 直接启动亮屏 Activity 失败（改靠全屏通知）" + t); }
+        // 亮屏页没露面：刚装完新版的几秒里，系统会先收走「后台弹出页面」的权限，随后才补回来（12-23 因此多停了一分多钟）。
+        // 这不算起不来，隔几秒再试，最多连试 5 次；还不行就照常退避。
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                if (RecService.inst != null || RecWakeActivity.shownMs >= t0 || wakeUnseen >= 5) return;
+                wakeUnseen++;
+                wakeFails = Math.max(0, wakeFails - 1);
+                lastWakeMs = 0;
+                startingSince = 0;
+                Store.log(c, "rec 亮屏页没露面，几秒后再试（第 " + wakeUnseen + " 次）");
+                armWatch(c, 4_000);
+            }
+        }, 6_000);
     }
 
     static void removeOverlay(final Context c) {

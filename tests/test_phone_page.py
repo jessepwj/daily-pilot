@@ -510,6 +510,21 @@ def test_an_app_that_is_not_open_is_not_a_computer_that_is_away(phone):
     p.shows("答：甲")  # on to one that is open
 
 
+def test_an_app_that_is_closed_is_not_offered(phone):
+    mac = two()["mac"]
+    mac.agents = [{**a, "open": a["tool"] != "codex"} if not a["generic"] else a for a in mac.agents]
+    mac.talks["新对话"]["problems"] = [{"part": "send", "label": "发送按钮", "why": "按了发送，字还在输入框里"}]
+    mac.talks["c1"].update(messages=[], hint="电脑上没有打开 Codex")
+    p = phone(mac=mac).load("workbuddy")
+    p.shows("答：这台")
+    p.tap("#btnFixGo")
+    assert p.js("[...document.querySelectorAll('#appsBox [data-act=fix]')].map(b => b.dataset.tool)") == ["claude", "antigravity"]
+    p.tap("#btnAppsClose")
+    p.tab("codex")
+    p.shows("电脑上没有打开 Codex")
+    assert "直接在下方输入" not in p.stream and p.js("document.getElementById('chatInput').placeholder") == "电脑上没有打开 Codex"
+
+
 # ---- what is on the screen
 
 

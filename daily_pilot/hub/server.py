@@ -479,6 +479,8 @@ class HubService:
             row = {"tool": name, "label": str(getattr(ad, "label", "") or name.capitalize()), "generic": generic, "state": states.get(name, "idle")}
             if generic:
                 row["bundle"] = ad.app.bundle
+            elif apps.own_open is not None:
+                row["open"] = name in apps.own_open
             out.append(row)
         return out
 

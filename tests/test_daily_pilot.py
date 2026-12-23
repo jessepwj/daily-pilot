@@ -628,6 +628,29 @@ def test_phone_setup_default_night_quiet_stops_everywhere_not_only_at_home(monke
     assert res["ok"] and seen["rec"] == ["off"] and seen["privacy"] is None
 
 
+def test_after_an_update_it_is_told_whether_recording_came_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """12-23: installed while the phone slept, "ok", and nothing was recorded for two minutes."""
+    from daily_pilot.phone import companion
+
+    now = [0.0]
+    phone = {"enabled": True, "should_record": True, "state": "recording", "last_beat_ms": 5000, "beats": False}  # what it said last before the update
+
+    def status(*_a, **_k):
+        if phone["beats"]:
+            phone["last_beat_ms"] = 5000 + int(now[0] * 1000)
+        return {"ok": True, "data": dict(phone)}
+
+    monkeypatch.setattr(companion, "time", type("T", (), {"monotonic": lambda: now[0], "sleep": lambda s: now.__setitem__(0, now[0] + s)}))
+    monkeypatch.setattr(companion, "ctl_call", status)
+    assert companion._recording_is_back("S1") is False and now[0] >= 30
+    now[0], phone["beats"] = 1.0, True
+    assert companion._recording_is_back("S1") is True and now[0] < 5
+    phone["should_record"] = False  # at night
+    assert companion._recording_is_back("S1") is None
+    monkeypatch.setattr(companion, "ctl_call", lambda *a, **k: {"ok": False, "error": "x"})
+    assert companion._recording_is_back("S1") is None
+
+
 def test_phone_setup_command_hands_the_recording_choice_to_the_installer(monkeypatch: pytest.MonkeyPatch, isolated_home: Path) -> None:
     from daily_pilot import cli
 

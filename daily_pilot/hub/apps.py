@@ -119,11 +119,18 @@ def choose(bundle: str, show: bool) -> None:
     save_config(cfg)
 
 
+own_open: set[str] | None = None  # those with an adapter of their own that were open when find_apps() last looked
+
+
 def find_apps() -> list[App]:
     """AI apps that are open now and have no adapter of their own."""
+    global own_open
     chosen = settings()
     out: dict[str, App] = {}
-    for a in ui_bridge.apps():
+    programs = ui_bridge.apps()
+    if programs:  # none at all: they could not be listed
+        own_open = {own_ids()[b] for a in programs if (b := str(a["bundle"]).lower()) in own_ids()}
+    for a in programs:
         bundle, name = str(a["bundle"]), str(a.get("name") or a["bundle"])
         low = bundle.lower()
         if low in own_ids() or low in chosen["hide"] or talks_to_people(name, bundle):

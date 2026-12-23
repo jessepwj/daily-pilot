@@ -260,6 +260,13 @@ def app_ready(bundle_id: str) -> bool:
     return bool(st.get("trusted")) and bundle_id in (st.get("apps") or [])
 
 
+def why_not(bundle_id: str, label: str) -> str:
+    """Why nothing can be sent to this app right now, in words for the phone."""
+    if platform.system() == "Darwin" and _cached_swr("running", 8.0, 60.0, lambda: run_ax("running", timeout=4.0)).get("trusted") is False:
+        return "电脑没给「辅助功能」权限，还发不了"
+    return "" if app_ready(bundle_id) else f"电脑上没有打开 {label}"
+
+
 _BUNDLES = {"com.anthropic.claudefordesktop": "claude", "com.openai.codex": "codex"}
 
 
