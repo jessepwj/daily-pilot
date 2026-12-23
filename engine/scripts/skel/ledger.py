@@ -744,8 +744,8 @@ def add_tasks(ledger, tasks, in_place=False):
 # ---------------------------------------------------------------- 网页上的标签（tl/serve.py）和 learn 的 ledger 更新
 WEB_TAGS = {"已办": "done", "不用做了": "dropped", "还在等": "waiting"}      # 状态标签 → 账本状态
 WEB_VOTES = ("同意建议", "不同意建议")      # 本人对研判（judge）给的建议点的态度：不是状态标签，账本状态不变，只在条目历史里记一笔
-WEB_ACTIONS = tuple(WEB_TAGS) + ("写一句", "撤销") + WEB_VOTES
-WEB_CHANGE = {"已办": "done", "不用做了": "dropped", "还在等": "waiting", "写一句": "note", "撤销": "undo", "同意建议": "agree", "不同意建议": "disagree"}
+WEB_ACTIONS = tuple(WEB_TAGS) + ("写一句", "撤销") + WEB_VOTES + ("延后",)
+WEB_CHANGE = {"已办": "done", "不用做了": "dropped", "还在等": "waiting", "写一句": "note", "撤销": "undo", "同意建议": "agree", "不同意建议": "disagree", "延后": "snooze"}
 SIM_WEB = 0.6          # 页面上的待办原文和账本条目文字这么像，就当同一件事
 
 
@@ -798,20 +798,34 @@ def web_apply(ledger, rec):
         item["status"] = WEB_TAGS[tag]
     elif tag == "撤销" and rec.get("restore_status") in STATUSES:
         item["status"] = rec["restore_status"]
-    if tag in WEB_VOTES:
-        pass                      # 态度不改状态，已办的 closed 日期也不动
+    if tag == "延后" and re.match(r"^\d{4}-\d{2}-\d{2}$", str(rec.get("remind_on") or "")):
+        item["remind_on"] = rec["remind_on"]
+    elif tag == "撤销" and rec.get("undo_tag") == "延后":
+        prev_r = str(rec.get("restore_remind_on") or "")
+        if prev_r:
+            item["remind_on"] = prev_r
+        else:
+            item.pop("remind_on", None)
+    if tag in WEB_VOTES or tag == "延后":
+        pass                      # 态度与延后不改状态，已办的 closed 日期也不动
     elif item["status"] in ("done", "dropped"):
         item["closed"] = rec["at"][:10]
     elif before in ("done", "dropped"):
         item.pop("closed", None)
     hh = rec["at"][11:16]
     adv_do = str((rec.get("advice") or {}).get("do") or "").strip() if isinstance(rec.get("advice"), dict) else ""
-    what = {"已办": "在网页标了「已办」", "不用做了": "在网页标了「不用做了」", "还在等": "在网页标了「还在等」", "写一句": "在网页写了一句",
+    as_rule = bool(rec.get("as_rule")) and tag == "写一句"
+    what = {"已办": "在网页标了「已办」", "不用做了": "在网页标了「不用做了」", "还在等": "在网页标了「还在等」",
+            "写一句": "在网页写了一条长期规矩" if as_rule else "在网页写了一句",
+            "延后": f"在网页延后到 {rec.get('remind_on', '')} 再提醒",
             "同意建议": "在网页同意了建议" + (f"：{adv_do}" if adv_do else ""), "不同意建议": "在网页不同意了建议" + (f"：{adv_do}" if adv_do else ""),
             "撤销": "在网页撤销了" + (f"「{rec['undo_tag']}」" if rec.get("undo_tag") else "上一个标签")}.get(tag, f"在网页做了「{tag}」")
     note = f"本人 {hh} {what}" + ((f"（备注：{rec['note']}）" if tag in WEB_VOTES else f"：{rec['note']}") if rec.get("note") else "")
-    hist.append({"id": rec.get("id"), "at": rec["at"], "by": "本人（网页）", "day": rec.get("day") or rec["at"][:10], "mode": "web",
-                 "change": WEB_CHANGE.get(tag, tag), "note": note, "status": item["status"]})
+    entry = {"id": rec.get("id"), "at": rec["at"], "by": "本人（网页）", "day": rec.get("day") or rec["at"][:10], "mode": "web",
+             "change": WEB_CHANGE.get(tag, tag), "note": note, "status": item["status"]}
+    if as_rule:
+        entry["as_rule"] = True
+    hist.append(entry)
     return item
 
 

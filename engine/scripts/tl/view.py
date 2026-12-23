@@ -535,6 +535,12 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 [data-tkw].s-done .vtag,[data-tkw].s-drop .vtag,[data-tkw].ls-done .vtag,[data-tkw].ls-drop .vtag{opacity:.55}
 [data-tkw].s-wait .vtag,[data-tkw].ls-wait .vtag{background:var(--warn-soft)}
 [data-tkw].s-wait .tx::after{content:"（在等）";color:var(--warn);font-size:11px}
+[data-tkw].s-snz .vtag,[data-tkw].s-snz .ldh{background:var(--accent-soft);border-radius:10px}
+[data-tkw].s-snz .tx::after{content:"（已延后）";color:var(--accent);font-size:11px}
+.tgb .tgnote-opt{flex:1 1 100%;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);cursor:pointer;margin-top:2px;user-select:none}
+.tgb .tgnote-opt input{accent-color:var(--accent);width:14px;height:14px;margin:0;cursor:pointer}
+.tgb .t-snz{border-style:dashed;color:var(--accent)}
+.tgb .t-snz.on{background:var(--accent);border-style:solid;color:#fff}
 [data-tkw].ls-sched .vtag{background:var(--accent-soft)}
 .dt li[data-tkw].s-done,.dt li[data-tkw].s-drop,.dt li[data-tkw].ls-done,.dt li[data-tkw].ls-drop{opacity:.58}
 /* 渐进式研判卡片（彻底终结文字墙：默认只展示徽标 + 1 句核心建议，依据/理由/还剩折叠在 details 里） */
@@ -571,6 +577,33 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 .led-more>summary{cursor:pointer;font-size:12.5px;font-weight:700;color:var(--accent);list-style:none;text-align:center;padding:4px 0}
 .led-more>summary::-webkit-details-marker{display:none}
 .jb-ai{background:var(--accent-soft);color:var(--accent);border-color:transparent}.jb-send{background:var(--highlight-soft);color:var(--highlight);border-color:transparent}
+.jb-stale{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.jb-today{background:var(--bg2);color:var(--ink3);border-color:var(--line)}
+.jb-snz{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.act-bar{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:14px 0 6px}
+.act-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink2);font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;line-height:1.35;transition:border-color .14s,color .14s,background .14s;-webkit-tap-highlight-color:transparent}
+.act-pill:hover{border-color:var(--accent);color:var(--accent)}
+.act-pill .n{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bg2);color:var(--ink2);font-size:11px;font-weight:800;font-variant-numeric:tabular-nums}
+.act-pill.is-hi{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.act-pill.is-hi .n{background:var(--accent);color:#fff}
+.act-pill.is-warn{border-color:var(--warn);color:var(--warn)}
+.act-pill.is-warn .n{background:var(--warn-soft);color:var(--warn)}
+details.sec-fold{margin:10px 0 0;border:var(--cbw) solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
+details.sec-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 15px;user-select:none;-webkit-tap-highlight-color:transparent}
+details.sec-fold>summary::-webkit-details-marker{display:none}
+details.sec-fold>summary:hover{background:var(--bg2)}
+details.sec-fold>summary .sf-t{font-size:14.5px;font-weight:800;color:var(--ink);line-height:1.35}
+details.sec-fold>summary .sf-s{font-size:12px;color:var(--ink3);font-weight:500;flex:1 1 auto;min-width:0}
+details.sec-fold>summary .sf-chev{font-size:12px;color:var(--ink3);transition:transform .16s;flex:0 0 auto;margin-left:auto}
+details.sec-fold[open]>summary{border-bottom:1px solid var(--line)}
+details.sec-fold[open]>summary .sf-chev{transform:rotate(90deg);color:var(--accent)}
+details.sec-fold>.ledc{border:0;border-radius:0;box-shadow:none;background:transparent}
+.batch-btn{display:inline-flex;align-items:center;justify-content:center;padding:3px 11px;border:1px solid var(--accent);border-radius:999px;background:var(--accent-soft);color:var(--accent);font:inherit;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.45;transition:background .14s,color .14s}
+.batch-btn:hover{background:var(--accent);color:#fff}
+.batch-btn:disabled{opacity:.45;cursor:default}
+.batch-btn.is-warn{border-color:var(--warn);background:var(--warn-soft);color:var(--warn)}
+.batch-btn.is-warn:hover{background:var(--warn);color:#fff}
+.ldi[data-stale="1"]{opacity:.88}
 .ai-d{margin:4px 0 0;font-size:12.5px;line-height:1.6;color:var(--ink2);word-break:break-word}
 .aitx{margin:6px 0 0}
 .aitx-btn{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:var(--bg2);color:var(--ink);font:inherit;font-size:12px;font-weight:700;cursor:pointer;line-height:1.35;transition:background .15s,border-color .15s,transform .08s;-webkit-tap-highlight-color:transparent}
@@ -686,6 +719,8 @@ html.air-lock,html.air-lock body{overflow:hidden}
  h2.sec{flex-wrap:wrap;gap:0 8px}h2.sec small{flex:1 1 100%}
  .detail{padding:12px}.cores{grid-template-columns:1fr}.ledc{padding:4px 12px 6px}
  .tgb button{min-height:36px;padding:5px 12px;font-size:12.5px}
+ .batch-btn{min-height:34px;padding:4px 12px;font-size:12px}
+ .act-pill{min-height:34px}
  .jd-v button,.tgb .v-agree,.tgb .v-dis{min-height:40px;padding:6px 14px;font-size:13px}
  .lg{white-space:normal;max-width:100%}
 }
@@ -917,8 +952,11 @@ function sameSet(a,b){if(a.size!==b.size)return false;var ok=true;a.forEach(func
 
 /* ---------- 待办旁边的标签按钮和条目上的状态徽标（反馈框、「我的反馈」小条、状态接口都在 TLFB，tl/fbkit.py；要通过 tl/serve.py 的网址打开才能提交，file:// 直接打开只显示提示，别的照常） ---------- */
 var CAN=TLFB.CAN, WEBB=(P.web&&P.web.base)||"", FB=TLFB.state, toast=TLFB.toast, postJ=TLFB.postJ;
-var TDS=[], TDBUSY={}, TDEDIT={}, MIS=[];
+var TDS=[], TDBUSY={}, TDEDIT={}, MIS=[], SHOWN_LIDS={}, BATCH_CLOSE=[], BATCH_STALE=[];
 var TDTAG=[["已办","t-done"],["不用做了","t-drop"],["还在等","t-wait"],["写一句","t-note"]];
+function todayStr(){var d=new Date();return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2);}
+function addDays(day,n){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day||""));if(!m)return "";var d=new Date(+m[1],+m[2]-1,+m[3]+(+n||0));return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2);}
+function lidAge(lid,day){var m=/^LW?(\d{4})(\d{2})(\d{2})/.exec(String(lid||"")),dm=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day||""));if(!m||!dm)return -1;var a=Date.UTC(+m[1],+m[2]-1,+m[3]),b=Date.UTC(+dm[1],+dm[2]-1,+dm[3]);return Math.floor((b-a)/86400000);}
 function normT(s){return String(s==null?"":s).replace(/[\s!-\/:-@\[-`{-~ -⁯　-〿＀-＠［-｀｛-･]+/g,"").toLowerCase();}
 function hkey(s){var t=normT(s),h=5381,i;for(i=0;i<t.length;i++)h=((h<<5)+h+t.charCodeAt(i))|0;return "k"+(h>>>0).toString(36);}
 function bgm(s){var t=normT(s),o={},i;for(i=0;i<t.length-1;i++)o[t.substr(i,2)]=1;return o;}
@@ -1014,9 +1052,10 @@ function renderTd(i){
   var t=TDS[i],w=document.querySelector('[data-tkw="'+i+'"]');if(!w)return;
   var c=w.querySelector(".tgb");if(!c)return;
   if(!CAN){c.innerHTML="";return;}
-  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",busy=!!TDBUSY[i],old=c.querySelector(".tgnote input"),keep=old?old.value:"";
+  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",snz=s.snooze||"",busy=!!TDBUSY[i],old=c.querySelector(".tgnote input"),keep=old?old.value:"";
+  var oldRule=c.querySelector(".tg-rule"),keepRule=!!(oldRule&&oldRule.checked);
   var oldMore=c.querySelector(".tgb-more"),keepMore=!!(oldMore&&oldMore.open);
-  w.classList.toggle("s-done",tag==="已办");w.classList.toggle("s-drop",tag==="不用做了");w.classList.toggle("s-wait",tag==="还在等");
+  w.classList.toggle("s-done",tag==="已办");w.classList.toggle("s-drop",tag==="不用做了");w.classList.toggle("s-wait",tag==="还在等");w.classList.toggle("s-snz",!!snz&&!tag);
   var vm=voteOf(t,s),pri=[],sec=[];
   if(t.adv){
     VOTES.forEach(function(b){
@@ -1029,6 +1068,9 @@ function renderTd(i){
     if(b[0]==="已办"||(!t.adv&&b[0]==="还在等"))pri.push(btn);
     else sec.push({btn:btn,on:on});
   });
+  var tmBase=todayStr(),tm1=addDays(tmBase,1),tm7=addDays(tmBase,7);
+  if(tm1)sec.push({btn:'<button type="button" class="t-snz'+(snz===tm1?" on":"")+'" data-tg="延后" data-days="1"'+(busy?" disabled":"")+'>延后明天</button>',on:snz===tm1});
+  if(tm7)sec.push({btn:'<button type="button" class="t-snz'+(snz===tm7?" on":"")+'" data-tg="延后" data-days="7"'+(busy?" disabled":"")+'>延后7天</button>',on:snz===tm7});
   if(s.can_undo)pri.push('<button type="button" class="undo" data-tg="撤销"'+(busy?" disabled":"")+'>'+esc(s.undo_label||"撤销")+'</button>');
   var h=pri.join("");
   if(sec.length){
@@ -1037,10 +1079,11 @@ function renderTd(i){
   }
   var meta=[];
   if(vm&&s.vote_at)meta.push("你对这条建议点了「"+(vm==="同意建议"?"同意":"不同意")+"」 "+String(s.vote_at).slice(5));
+  if(snz)meta.push("已延后到 "+snz.slice(5)+" 再提醒");
   if(tag&&s.tag_at)meta.push("已标「"+tag+"」 "+String(s.tag_at).slice(5));
   if(note)meta.push("你写的："+note);
   if(meta.length)h+='<div class="nt">'+meta.map(esc).join("<br>")+'</div>';
-  if(TDEDIT[i])h+='<div class="tgnote"><input type="text" maxlength="300" placeholder="写一句，比如：已经跟他说了，等回复" autocomplete="off"><button type="button" data-tg="保存"'+(busy?" disabled":"")+'>存</button></div>';
+  if(TDEDIT[i])h+='<div class="tgnote"><input type="text" maxlength="300" placeholder="写一句，比如：已经跟他说了，等回复" autocomplete="off"><button type="button" data-tg="保存"'+(busy?" disabled":"")+'>存</button><label class="tgnote-opt"><input type="checkbox" class="tg-rule"'+(keepRule?" checked":"")+'>记住成长期规矩（以后这类都这样）</label></div>';
   c.innerHTML=h;
   if(TDEDIT[i]){var inp=c.querySelector(".tgnote input");if(inp){inp.value=keep||note;if(!old)inp.focus();}}
 }
@@ -1243,7 +1286,39 @@ function noteTodo(){      /* 这页有反馈还没被整理读过：没法知道
   var d=document.createElement("div");d.id="fbpg";d.className="fbpg";d.textContent=t;
   host.insertBefore(d,host.children[1]||null);
 }
-function onStatus(){renderAllTd();renderMarks();noteTodo();onRun();}
+function onStatus(){refreshBatchBtns();renderAllTd();renderMarks();noteTodo();onRun();}
+function openFoldTarget(id){var t=$(id);if(!t)return;if(t.tagName==="DETAILS")t.open=true;t.scrollIntoView({block:"start",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}
+function batchRemain(list){
+  return (list||[]).filter(function(x){
+    var s=(x.ledger_id&&FB.tags[x.ledger_id])||stOf({text:x.text,ledger_id:x.ledger_id});
+    return !(s&&(s.tag==="已办"||s.tag==="不用做了"||s.status==="done"||s.status==="dropped"));
+  });
+}
+function refreshBatchBtns(){
+  var cb=document.querySelector('button[data-batch="close-all"]');
+  if(cb){var cr=batchRemain(BATCH_CLOSE);cb.hidden=!cr.length;cb.textContent="全部确认普通项 ("+cr.length+")";}
+  var sb=document.querySelector('button[data-batch="drop-stale"]');
+  if(sb){var sr=batchRemain(BATCH_STALE);sb.hidden=!sr.length;sb.textContent="归档停滞旧账 ("+sr.length+")";}
+}
+function doBatch(kind,btn){
+  var list=kind==="close-all"?batchRemain(BATCH_CLOSE):batchRemain(BATCH_STALE);
+  if(!list.length){toast("没有需要批量处理的条目");refreshBatchBtns();return;}
+  var msg=kind==="close-all"
+    ?("确认把这 "+list.length+" 件普通事全部标为「已办」？（钱、承诺、账号类不会包含在内，后续可逐条撤销）")
+    :("确认把这 "+list.length+" 件停滞≥7 天的旧账全部归档标为「不用做了」？（后续可逐条撤销）");
+  if(!window.confirm(msg))return;
+  if(btn)btn.disabled=true;
+  var body={day:DAY,tag:kind==="close-all"?"已办":"不用做了",note:kind==="close-all"?"一键批量确认已办":"停滞超7天一键归档",
+    items:list.map(function(x){return {ledger_id:x.ledger_id||"",text:x.text||"",who:x.who||""};}),page:TLFB.pageInfo()};
+  postJ("/api/tag-batch",body,function(err,j){
+    if(btn)btn.disabled=false;
+    if(err){toast("批量处理失败："+err,true);return;}
+    (j.results||[]).forEach(function(r){if(r&&r.ledger_id&&r.summary)FB.tags[r.ledger_id]=r.summary;});
+    renderAllTd();refreshBatchBtns();
+    toast("已批量处理 "+(j.count||list.length)+" 条");
+    TLFB.load();
+  });
+}
 /* 交反馈时一起记下的页面上下文：地址里的 #片段、展开了哪些块、当时看到哪一块（"th-T6" 是竖向时间图里的某件事，"hr-9" 是展开的小时） */
 function pageCtx(){
   var open=[],i,els=document.querySelectorAll(".vp details[open]"),view="";
@@ -1253,10 +1328,13 @@ function pageCtx(){
   for(i=0;i<vps.length;i++){var r=vps[i].getBoundingClientRect();if(r.bottom>80){view=vps[i].id;break;}}
   return {open:open,view:view};
 }
-function doTag(i,tag,note){
+function doTag(i,tag,note,extra){
   var t=TDS[i],s=stOf(t)||{};
+  extra=extra||{};
   TDBUSY[i]=true;renderTd(i);
   var body={day:DAY,tag:tag,note:note||"",ledger_id:t.ledger_id||s.ledger_id||"",text:t.text,who:t.who,key:hkey(t.text),page:TLFB.pageInfo()};
+  if(extra.remind_on)body.remind_on=extra.remind_on;
+  if(extra.as_rule)body.as_rule=true;
   var isVote=tag==="同意建议"||tag==="不同意建议";
   if(isVote&&t.adv)body.advice={"do":t.adv["do"],verdict:t.adv.verdict,stage:t.adv.stage,judge_id:t.adv.judge_id};      /* 同意 / 不同意的是哪一条建议 */
   postJ("/api/tag",body,function(err,j){
@@ -1264,21 +1342,27 @@ function doTag(i,tag,note){
     if(err){renderTd(i);toast("没标上："+err,true);return;}
     FB.tags[j.ledger_id]=j.summary;
     if(tag==="写一句")TDEDIT[i]=false;
-    renderAllTd();
-    toast(tag==="撤销"?"已撤销":(tag==="写一句"?"已记下这一句":(isVote?"已记下：你"+(tag==="同意建议"?"同意":"不同意")+"这条建议":"已标为「"+tag+"」")));
+    renderAllTd();refreshBatchBtns();
+    var okMsg=tag==="撤销"?"已撤销":(tag==="延后"?"已延后到 "+String(extra.remind_on||"").slice(5)+" 再提醒":(tag==="写一句"?(extra.as_rule?"已记下并标为长期规矩":"已记下这一句"):(isVote?"已记下：你"+(tag==="同意建议"?"同意":"不同意")+"这条建议":"已标为「"+tag+"」")));
+    toast(okMsg);
     TLFB.load();
   });
 }
 function tdClick(ev){
   var ab=ev.target.closest?ev.target.closest("button[data-aitx]"):null;
   if(ab){ev.preventDefault();openAiReader(+ab.getAttribute("data-aitx"));return;}
+  var pl=ev.target.closest?ev.target.closest(".act-pill[data-jump]"):null;
+  if(pl){ev.preventDefault();openFoldTarget(pl.getAttribute("data-jump"));return;}
+  var bb=ev.target.closest?ev.target.closest("button[data-batch]"):null;
+  if(bb){ev.preventDefault();ev.stopPropagation();doBatch(bb.getAttribute("data-batch"),bb);return;}
   var b=ev.target.closest?ev.target.closest(".tgb button[data-tg]"):null;if(!b)return;
   var w=b.closest("[data-tkw]");if(!w)return;
   var i=+w.getAttribute("data-tkw"),a=b.getAttribute("data-tg");
   if(TDBUSY[i])return;
   if((a==="同意建议"||a==="不同意建议")&&voteOf(TDS[i],stOf(TDS[i]))===a){toast("已经记过「"+(a==="同意建议"?"同意":"不同意")+"」了；要改点另一个，要取消点撤销");return;}
+  if(a==="延后"){var dd=+b.getAttribute("data-days")||1;doTag(i,"延后","",{remind_on:addDays(todayStr(),dd)});return;}
   if(a==="写一句"){TDEDIT[i]=!TDEDIT[i];renderTd(i);return;}
-  if(a==="保存"){var inp=w.querySelector(".tgnote input"),v=inp?inp.value.trim():"";if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v);return;}
+  if(a==="保存"){var inp=w.querySelector(".tgnote input"),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
   doTag(i,a,"");
 }
 function bindTd(){
@@ -1485,6 +1569,7 @@ function bindNavUX(){
     Array.prototype.forEach.call(qn.querySelectorAll("a[data-sec]"),function(a){
       var id=a.getAttribute("data-sec"),t=$(id);
       if(!t||!t.innerHTML.trim())a.style.display="none";
+      else a.addEventListener("click",function(ev){if(t.tagName==="DETAILS"){ev.preventDefault();openFoldTarget(id);}});
     });
   }
   function onScroll(){
@@ -1540,19 +1625,24 @@ function aiDetail(a){      /* 一行说清 AI 要做什么：对外发消息的�
 function aiHtml(){
   var arr=(Array.isArray(D.agent)?D.agent:[]).filter(function(x){return x&&typeof x==="object"&&jstr(x.text)&&x.action&&typeof x.action==="object"&&!Array.isArray(x.action);});
   if(!arr.length)return "";
+  var outN=0;
   var rows=arr.map(function(x,i){
     var a=x.action,k=jstr(a.kind),out=AIK[k]==="发消息",who=x.who&&x.who!=="本人"?'<span class="who">'+esc(x.who)+'：</span>':"";
+    if(out)outN++;
     var x2={text:x.text,who:x.who,ledger_id:x.ledger_id,judge:x.judge||{}};
     var head='<div class="ldh"><span class="jb '+(out?'jb-send':'jb-ai')+'">'+esc(AIK[k]||k)+'</span><span class="tx">'+who+esc(x.text)+'</span>'+rfBtn({kind:"待办",short:x.text,text:x.text,thread:"AI 替你办",n:i+1})+'</div>';
     return '<div class="ldi">'+tdW(x2,head,aiDetail(a)+jdHtml(x2,{noBadge:true}))+'</div>';
   }).join("");
-  return '<h2 class="sec" id="s-ai">AI 替你办 <small>共 '+arr.length+' 件；不对外的 AI 直接办，对外发出去的要你点「同意建议」才发</small></h2><div class="card ledc">'+rows+'</div>';
+  var sum='AI 替你办 · 共 '+arr.length+' 件'+(outN?'（'+outN+' 件对外待你同意）':'（不对外的 AI 直接办）');
+  return '<details class="sec-fold" id="s-ai"'+(outN?' open':'')+'><summary><span class="sf-t">AI 替你办</span><span class="sf-s">'+esc(sum)+'</span>'+(outN?'<span class="jb jb-send">'+outN+' 待同意</span>':'')+'<span class="sf-chev">▸</span></summary><div class="card ledc">'+rows+'</div></details>';
 }
 /* ---------- 我看已经办完了（待确认关账，开关 close_review；事件文件有 close_review 才画）：等你确认的，和这一轮自动关了的（点「撤销」走原来的撤销，改回来） ---------- */
 function closeHtml(){
+  BATCH_CLOSE=[];
   var C=D.close_review;if(!C||typeof C!=="object")return "";
   var rows=Array.isArray(C.rows)?C.rows:[],auto=Array.isArray(C.auto)?C.auto:[];
   if(!rows.length&&!auto.length)return "";
+  BATCH_CLOSE=rows.filter(function(x){return x&&!x.kind_zh;}).map(function(x){return {ledger_id:String(x.ledger_id||""),text:String(x.text||""),who:String(x.who||"")};});
   var basis=function(t){return '<div class="jd jd-done"><div class="jd-l"><b>依据：</b>'+esc(t)+'</div></div>';};
   var rh=rows.map(function(x){
     var who=x.who&&x.who!=="本人"?'<span class="who">'+esc(x.who)+'：</span>':"";
@@ -1563,7 +1653,9 @@ function closeHtml(){
     var head='<div class="ldh"><span class="jb jb-done">自动关了</span><span class="tx">'+esc(x.text)+'</span>'+rfBtn({kind:"挂着的事",short:x.text,text:x.text,lid:x.ledger_id})+'</div>';
     return '<div class="ldi">'+tdW({text:x.text,who:"",ledger_id:x.ledger_id},head,basis((x.basis||x.how||"")+(x.how&&x.how!=="直接证据"&&x.basis?"（"+x.how+"）":"")),true)+'</div>';
   }).join("");
-  return '<h2 class="sec" id="s-close">我看已经办完了 <small>等你确认 '+rows.length+' 件'+(auto.length?'；自动关了 '+auto.length+' 件，点「撤销」能改回来':'')+'；普通事连续两晚都在这里、你没说「还没」就自动关，钱、承诺、账号类不自动关</small></h2><div class="card ledc">'+rh+ah+'</div>';
+  var bbtn=(CAN&&BATCH_CLOSE.length)?'<button type="button" class="batch-btn" data-batch="close-all">全部确认普通项 ('+BATCH_CLOSE.length+')</button>':"";
+  var desc='等你确认 '+rows.length+' 件'+(auto.length?'；自动关了 '+auto.length+' 件，点「撤销」能改回来':'');
+  return '<details class="sec-fold" id="s-close"'+(rows.length?' open':'')+'><summary><span class="sf-t">我看已经办完了</span><span class="sf-s">'+esc(desc)+'</span>'+bbtn+'<span class="sf-chev">▸</span></summary><div class="card ledc">'+rh+ah+'</div></details>';
 }
 function waitHtml(list){      /* 在等别人：放出的、研判说球在对方手里的待办 */
   var arr=list.filter(function(x){return aiGroup(x)==="对方";});
@@ -1573,25 +1665,59 @@ function waitHtml(list){      /* 在等别人：放出的、研判说球在对�
     var head='<div class="ldh"><span class="jb jb-wait">等对方</span><span class="tx">'+who+esc(x.text)+'</span>'+rfBtn({kind:"待办",short:(x.who&&x.who!=="本人"?x.who+"：":"")+x.text,text:x.text,thread:"在等别人",n:i+1})+'</div>';
     return '<div class="ldi">'+tdW(x,head,jdHtml(x,{noBadge:true}))+'</div>';
   }).join("");
-  return '<h2 class="sec" id="s-wait">在等别人 <small>共 '+arr.length+' 件；球在对方手里，你现在不用动</small></h2><div class="card ledc">'+rows+'</div>';
+  return '<details class="sec-fold" id="s-wait"><summary><span class="sf-t">在等别人</span><span class="sf-s">共 '+arr.length+' 件；球在对方手里，你现在不用动</span><span class="sf-chev">▸</span></summary><div class="card ledc">'+rows+'</div></details>';
 }
 /* ---------- 挂着的事（账本里被研判过的事项；events 文件 ledger 里有 judge 的才嵌进页面，一条都没有就不出这一块）：还剩、等对方的在前，了结、该关的在后 ---------- */
 var LD_ORD={"还剩":0,"等对方":1,"该关":2,"本人已回复":3,"已了结":4};
 function ledgerHtml(){
+  BATCH_STALE=[];
   var arr=(Array.isArray(D.ledger)?D.ledger:[]).filter(function(x){return x&&typeof x==="object"&&jstr(x.text)&&judgeOf(x);});
   if(!arr.length)return "";
   var ord=function(x){var o=LD_ORD[jstr(x.judge.stage)];return o==null?5:o;};
-  arr=arr.map(function(x,i){return {x:x,i:i};}).sort(function(a,b){return ord(a.x)-ord(b.x)||a.i-b.i;}).map(function(o){return o.x;});
+  var lidOf=function(x){return String(x.ledger_id||x.judge.id||"");};
+  var isDup=function(x){var l=lidOf(x);return !!(l&&SHOWN_LIDS&&SHOWN_LIDS[l]);};
+  arr=arr.map(function(x,i){return {x:x,i:i};}).sort(function(a,b){
+    var oa=ord(a.x),ob=ord(b.x);
+    if(oa!==ob)return oa-ob;
+    var da=isDup(a.x)?1:0,db=isDup(b.x)?1:0;
+    if(da!==db)return da-db;
+    return a.i-b.i;
+  }).map(function(o){return o.x;});
   var open=arr.filter(function(x){return ord(x)<=1;}).length;
+  var staleN=0;
   var rows=arr.map(function(x){
     var j=x.judge,stage=jstr(j.stage),sc=STGC[stage]||"";
     var who=x.who&&x.who!=="本人"?'<span class="who">'+esc(x.who)+'：</span>':"";
-    var lid=String(x.ledger_id||j.id||"");
-    var head='<div class="ldh">'+(stage?'<span class="jb'+(sc?' jb-'+sc:'')+'">'+esc(stage)+'</span>':'')+'<span class="tx">'+who+esc(x.text)+'</span>'+rfBtn({kind:"挂着的事",short:x.text,text:(x.who&&x.who!=="本人"?x.who+"：":"")+x.text,lid:lid})+'</div>';
-    return '<div class="ldi">'+tdW({text:x.text,who:x.who,ledger_id:lid,judge:j},head,jdHtml(x,{noBadge:true}),true)+'</div>';
+    var lid=lidOf(x),age=lidAge(lid,DAY),isStale=(age>=7&&ord(x)<=1),dup=isDup(x);
+    if(isStale){staleN++;BATCH_STALE.push({ledger_id:lid,text:String(x.text||""),who:String(x.who||"")});}
+    var badges=(stage?'<span class="jb'+(sc?' jb-'+sc:'')+'">'+esc(stage)+'</span>':'')
+      +(isStale?'<span class="jb jb-stale">停滞 '+age+' 天 · 建议归档</span>':'')
+      +(dup?'<span class="jb jb-today">今日已列</span>':'');
+    var head='<div class="ldh">'+badges+'<span class="tx">'+who+esc(x.text)+'</span>'+rfBtn({kind:"挂着的事",short:x.text,text:(x.who&&x.who!=="本人"?x.who+"：":"")+x.text,lid:lid})+'</div>';
+    return '<div class="ldi"'+(isStale?' data-stale="1"':'')+'>'+tdW({text:x.text,who:x.who,ledger_id:lid,judge:j},head,jdHtml(x,{noBadge:true}),true)+'</div>';
   });
   var body=rows.length>5?(rows.slice(0,5).join("")+'<details class="led-more"><summary>展开其余 '+(rows.length-5)+' 件挂着的事 ▾</summary>'+rows.slice(5).join("")+'</details>'):rows.join("");
-  return '<h2 class="sec" id="s-led">挂着的事 <small>共 '+arr.length+' 件，还剩或在等的 '+open+' 件排在前面</small></h2><div class="card ledc">'+body+'</div>';
+  var bbtn=(CAN&&staleN)?'<button type="button" class="batch-btn is-warn" data-batch="drop-stale">归档停滞旧账 ('+staleN+')</button>':"";
+  var desc='共 '+arr.length+' 件，还剩或在等 '+open+' 件'+(staleN?' · 停滞≥7天 '+staleN+' 件':'');
+  return '<details class="sec-fold" id="s-led"><summary><span class="sf-t">挂着的事</span><span class="sf-s">'+esc(desc)+'</span>'+bbtn+'<span class="sf-chev">▸</span></summary><div class="card ledc">'+body+'</div></details>';
+}
+function actBarHtml(aiArr,waitList,closeObj,ledArr){
+  var pills=[];
+  if(aiArr.length){
+    var outN=aiArr.filter(function(x){return x&&x.action&&AIK[jstr(x.action.kind)]==="发消息";}).length;
+    pills.push('<button type="button" class="act-pill'+(outN?' is-hi':'')+'" data-jump="s-ai">AI 代办<span class="n">'+aiArr.length+'</span></button>');
+  }
+  if(waitList.length)pills.push('<button type="button" class="act-pill" data-jump="s-wait">等对方<span class="n">'+waitList.length+'</span></button>');
+  if(closeObj){
+    var cr=(Array.isArray(closeObj.rows)?closeObj.rows:[]).length;
+    var ca=(Array.isArray(closeObj.auto)?closeObj.auto:[]).length;
+    if(cr||ca)pills.push('<button type="button" class="act-pill'+(cr?' is-hi':'')+'" data-jump="s-close">待关账<span class="n">'+(cr||ca)+'</span></button>');
+  }
+  if(ledArr.length){
+    var stN=ledArr.filter(function(x){var o=LD_ORD[jstr(x.judge.stage)];return (o==null?5:o)<=1&&lidAge(String(x.ledger_id||x.judge.id||""),DAY)>=7;}).length;
+    pills.push('<button type="button" class="act-pill'+(stN?' is-warn':'')+'" data-jump="s-led">挂账<span class="n">'+ledArr.length+'</span></button>');
+  }
+  return pills.length?'<div class="act-bar" aria-label="后台事项快跳">'+pills.join("")+'</div>':"";
 }
 function buildVT(){
   var TH=Array.isArray(D.threads)?D.threads.filter(function(t){return t&&typeof t==="object"&&t.title;}):[];
@@ -1633,7 +1759,13 @@ function buildVT(){
       '<div class="vh"><b>'+esc(t.title)+'</b>'+thH+'</div>'+(meta?'<div class="vm">'+esc(meta)+'</div>':'')+(t.result?'<p class="vr">'+esc(t.result)+'</p>':'')+
       (dH||tH||qH?'<div class="vtags">'+dH+tH+qH+'</div>':'')+moreH+'</div></div>';
   }).join("");
-  el.innerHTML='<h2 class="sec">今天的事 <small>实心点是重点，空心点是次要的事，灰字是日常</small></h2><div class="card vtc">'+head+'<div class="vt">'+pts+'</div></div>'+aiHtml()+waitHtml(st)+closeHtml()+ledgerHtml();
+  SHOWN_LIDS={};
+  st.forEach(function(x){if(!aiGroup(x)&&x.ledger_id)SHOWN_LIDS[String(x.ledger_id)]=1;});
+  var aiArr=(Array.isArray(D.agent)?D.agent:[]).filter(function(x){return x&&typeof x==="object"&&jstr(x.text)&&x.action&&typeof x.action==="object"&&!Array.isArray(x.action);});
+  var wtArr=st.filter(function(x){return aiGroup(x)==="对方";});
+  var ledArr=(Array.isArray(D.ledger)?D.ledger:[]).filter(function(x){return x&&typeof x==="object"&&jstr(x.text)&&judgeOf(x);});
+  var bar=actBarHtml(aiArr,wtArr,D.close_review,ledArr);
+  el.innerHTML='<h2 class="sec">今天的事 <small>实心点是重点，空心点是次要的事，灰字是日常</small></h2><div class="card vtc">'+head+'<div class="vt">'+pts+'</div></div>'+bar+aiHtml()+waitHtml(st)+closeHtml()+ledgerHtml();
   return true;
 }
 /* ---------- 决定和待办（最先看） ---------- */

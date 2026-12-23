@@ -263,12 +263,14 @@ def summarize(groups, ledger):
         act = g["active"]
         st = next((r for r in reversed(act) if r["tag"] in L.WEB_TAGS), None)
         vt = next((r for r in reversed(act) if r["tag"] in L.WEB_VOTES), None)        # 最近一条有效的态度（同意建议 | 不同意建议）
+        sn = next((r for r in reversed(act) if r["tag"] == "延后"), None)
         nt = next((r for r in reversed(act) if r.get("note")), None)
         item = by_id.get(lid)
         out[lid] = {"ledger_id": lid, "tag": st["tag"] if st else "", "tag_at": st["at"] if st else "",
                     "vote": vt["tag"] if vt else "", "vote_at": vt["at"] if vt else "", "vote_do": str((vt.get("advice") or {}).get("do") or "")[:ADV_DO_MAX] if vt and isinstance(vt.get("advice"), dict) else "",
+                    "snooze": sn.get("remind_on", "") if sn else "", "snooze_at": sn.get("at", "") if sn else "",
                     "note": nt["note"] if nt else "", "note_at": nt["at"] if nt else "", "can_undo": bool(act),
-                    "undo_label": ("撤销「" + act[-1]["tag"] + "」") if act and (act[-1]["tag"] in L.WEB_TAGS or act[-1]["tag"] in L.WEB_VOTES) else ("撤销这一句" if act else ""),
+                    "undo_label": ("撤销「" + act[-1]["tag"] + "」") if act and (act[-1]["tag"] in L.WEB_TAGS or act[-1]["tag"] in L.WEB_VOTES or act[-1]["tag"] == "延后") else ("撤销这一句" if act else ""),
                     "keys": g["keys"][-6:], "texts": [t[:200] for t in g["texts"][-4:]],
                     "text": (item or {}).get("text", "")[:200], "status": (item or {}).get("status", "")}
     return out
@@ -290,7 +292,7 @@ def resolve_group(groups, ledger, ledger_id, key, text):
     return (item["id"], item) if item else ("", None)
 
 
-def tag_sentence(tag, todo_text, note, advice=None, undo_tag=""):
+def tag_sentence(tag, todo_text, note, advice=None, undo_tag="", remind_on="", as_rule=False):
     t = todo_text
     adv_do = str((advice or {}).get("do") or "") if isinstance(advice, dict) else ""
     if tag == "已办":
@@ -299,12 +301,16 @@ def tag_sentence(tag, todo_text, note, advice=None, undo_tag=""):
         s = f"【网页标签】本人在网页上把待办「{t}」标为「不用做了」（不用再做，也不用再提醒；账本已当场改成 dropped）"
     elif tag == "还在等":
         s = f"【网页标签】本人在网页上把待办「{t}」标为「还在等」（事还没完，在等对方或时机；账本已当场改成 waiting）"
+    elif tag == "延后":
+        s = f"【网页标签】本人在网页上把待办「{t}」延后到 {remind_on} 再提醒（到那天前不再打扰；账本 remind_on 已当场更新）"
     elif tag == "写一句":
-        s = f"【网页标签】本人在网页上给待办「{t}」写了一句"
+        s = f"【网页标签·立规矩】本人在网页上针对待办「{t}」定了一条长期整理规矩" if as_rule else f"【网页标签】本人在网页上给待办「{t}」写了一句"
     elif tag in L.WEB_VOTES:      # 对研判建议的态度：账本状态不变
         s = f"【网页标签】本人在网页上对待办「{t}」的建议" + (f"「{adv_do}」" if adv_do else "") + f"点了「{'同意' if tag == '同意建议' else '不同意'}」（这是本人对建议的态度；账本状态不变）"
     elif undo_tag in L.WEB_VOTES:
         s = f"【网页标签】本人在网页上撤销了对待办「{t}」的建议态度「{undo_tag}」（账本状态不变）"
+    elif undo_tag == "延后":
+        s = f"【网页标签】本人在网页上撤销了对待办「{t}」的延后提醒（remind_on 已恢复）"
     else:
         s = f"【网页标签】本人在网页上撤销了对待办「{t}」的上一个标签（账本已恢复）"
     return s + (f"：{note}" if note else "")
@@ -373,6 +379,19 @@ def submit_tag(body):
     who = clean_text(body.get("who"), 40, "who", required=False)
     page = clean_page(body.get("page"), day)[1] if isinstance(body.get("page"), dict) else None      # 在哪个页面标的（缺了就不记）
     advice = clean_advice(body.get("advice")) if tag in L.WEB_VOTES else None      # 同意 / 不同意的是哪一条建议；别的标签带了也不存
+    remind_on = ""
+    if tag == "延后":
+        remind_on = clean_text(body.get("remind_on"), 10, "延后日期")
+        if not DAY_RE.match(remind_on):
+            raise BadRequest("延后日期要是 YYYY-MM-DD")
+        try:
+            rd = dt.date.fromisoformat(remind_on)
+        except ValueError:
+            raise BadRequest("延后日期不是有效日期")
+        today = dt.date.today()
+        if rd <= today or rd > today + dt.timedelta(days=365):
+            raise BadRequest("延后日期要大于今天且在一年内")
+    as_rule = bool(body.get("as_rule")) if tag == "写一句" else False
     if not (text or ledger_id or key):
         raise BadRequest("要给 ledger_id 或待办原文")
     with LOCK, L.file_lock():
@@ -390,6 +409,8 @@ def submit_tag(body):
             popped = g["active"][-1]
             rec = {"id": rid, "at": at, "day": day, "tag": "撤销", "ledger_id": lid, "key": key, "text": text or popped.get("text", ""),
                    "undo_of": popped["id"], "undo_tag": popped["tag"], "restore_status": popped.get("prev_status") if popped["tag"] in L.WEB_TAGS else None}
+            if popped["tag"] == "延后":
+                rec["restore_remind_on"] = str(popped.get("prev_remind_on") or "")
         else:
             if not lid:
                 if not text:
@@ -402,6 +423,11 @@ def submit_tag(body):
                 created = True
             rec = {"id": rid, "at": at, "day": day, "tag": tag, "ledger_id": lid, "key": key, "text": text or (item or {}).get("text", ""),
                    "who": who, "note": note, "created": created, "prev_status": "open" if created else (item or {}).get("status", "open")}
+            if tag == "延后":
+                rec["remind_on"] = remind_on
+                rec["prev_remind_on"] = str((item or {}).get("remind_on") or "")
+            if as_rule:
+                rec["as_rule"] = True
             if advice:
                 rec["advice"] = advice
         # 先记 tags.jsonl（重放的依据），再改账本，最后写 answers.jsonl；中途死了 publish 前 reapply_web 能补账本
@@ -411,10 +437,14 @@ def submit_tag(body):
         groups = build_groups(tag_records())
         summ = summarize({lid: groups[lid]}, ledger)[lid]
         todo_text = rec["text"] or summ["text"]
-        ans = {"day": day, "time": at, "message_id": rid, "text": tag_sentence(tag, todo_text, note if tag != "撤销" else "", advice, rec.get("undo_tag", "") if tag == "撤销" else ""),
+        ans = {"day": day, "time": at, "message_id": rid, "text": tag_sentence(tag, todo_text, note if tag != "撤销" else "", advice, rec.get("undo_tag", "") if tag == "撤销" else "", remind_on=remind_on, as_rule=as_rule),
                "source": "web", "kind": "tag", "tag": tag, "ledger_id": lid, "applied": True}
         if note and tag != "撤销":
             ans["note"] = note
+        if remind_on:
+            ans["remind_on"] = remind_on
+        if as_rule:
+            ans["as_rule"] = True
         if advice:
             ans["advice"] = advice
         if page:
@@ -424,6 +454,38 @@ def submit_tag(body):
     if tag == "同意建议":
         maybe_fast_send(day, advice)
     return {"ok": True, "id": rid, "ledger_id": lid, "created": created, "summary": summ}
+
+
+BATCH_TAGS = ("已办", "不用做了", "还在等", "延后")
+MAX_BATCH = 30
+
+
+def submit_tag_batch(body):
+    day = check_day(body.get("day"))
+    tag = body.get("tag")
+    if tag not in BATCH_TAGS:
+        raise BadRequest("批量 tag 要是：" + "、".join(BATCH_TAGS))
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise BadRequest("items 不能为空")
+    if len(items) > MAX_BATCH:
+        raise BadRequest(f"单次批量最多 {MAX_BATCH} 条", 413)
+    note = clean_text(body.get("note"), MAX_NOTE, "备注", required=False)
+    remind_on = body.get("remind_on") if tag == "延后" else ""
+    page = body.get("page") if isinstance(body.get("page"), dict) else None
+    results = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise BadRequest("items 每项要是 JSON 对象")
+        single = {"day": day, "tag": tag, "note": raw.get("note") if raw.get("note") is not None else note,
+                  "ledger_id": raw.get("ledger_id") or "", "text": raw.get("text") or "",
+                  "who": raw.get("who") or "", "key": raw.get("key") or ""}
+        if remind_on:
+            single["remind_on"] = remind_on
+        if page:
+            single["page"] = page
+        results.append(submit_tag(single))
+    return {"ok": True, "count": len(results), "results": results}
 
 
 def view_feedback(day):
@@ -775,7 +837,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             u = urlsplit(self.path)
-            if u.path not in ("/api/feedback", "/api/tag"):
+            if u.path not in ("/api/feedback", "/api/tag", "/api/tag-batch"):
                 self.close_connection = True
                 return self._json(404, {"ok": False, "error": "没有这个接口"})
             if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
@@ -802,7 +864,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"ok": False, "error": "请求体要是 JSON 对象"})
             if core.disk_ok():
                 return self._json(503, {"ok": False, "error": "数据目录不可用（外接硬盘没插？），暂时存不了"})
-            res = submit_feedback(body) if u.path == "/api/feedback" else submit_tag(body)
+            if u.path == "/api/feedback":
+                res = submit_feedback(body)
+            elif u.path == "/api/tag-batch":
+                res = submit_tag_batch(body)
+            else:
+                res = submit_tag(body)
             self._json(200, res)
         except BadRequest as e:
             self._json(e.code, {"ok": False, "error": str(e)})
