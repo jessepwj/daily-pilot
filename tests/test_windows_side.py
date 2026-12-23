@@ -67,6 +67,20 @@ def test_the_hub_goes_into_the_startup_list_and_out_again(windows, monkeypatch):
     assert gone["ok"] and not gone["autostart"] and "note" not in gone and not windows and not keeper.exists()
 
 
+def test_a_trial_with_a_home_of_its_own_does_not_take_the_place_of_the_hub(windows, tmp_path, monkeypatch):
+    up = {"on": False}
+    monkeypatch.setattr(daemon, "_port_open", lambda port: up["on"])
+    monkeypatch.setattr(daemon, "_local_ping", lambda port: {"ok": True})
+    monkeypatch.setattr(daemon.subprocess, "Popen", lambda cmd, **k: up.update(on=True))
+    assert daemon.start_hub()["ok"]
+    before = dict(windows)
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "a trial"))
+    got = daemon.install_service()
+    assert got["code"] == "other_home" and str(tmp_path / "home") in got["error"] and windows == before
+    daemon.stop_hub(for_good=True)
+    assert daemon.install_service()["ok"] and "a trial" in windows["DailyPilotHub"]
+
+
 def test_a_hub_that_ends_is_started_again(windows, monkeypatch):
     runs: list[list[str]] = []
 

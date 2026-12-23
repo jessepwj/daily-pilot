@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tarfile
@@ -129,6 +130,37 @@ def test_stopping_the_hub_for_now_and_for_good(launchd):
     assert got["ok"] and got["autostart"] and "uninstall-service" in got["note"] and f.exists()
     got = daemon.stop_hub(for_good=True)
     assert got["ok"] and not got["autostart"] and "note" not in got and not f.exists()
+
+
+def test_another_copy_of_the_program_leaves_the_hub_that_starts_at_login_alone(launchd, tmp_path, monkeypatch):
+    """Somebody tried something with a home of its own: the phone was cut off, and the entry pointed to the trial from then on."""
+    monkeypatch.setattr(daemon, "_wait_started", lambda port, method, extra=None: {"ok": True, **(extra or {})})
+    monkeypatch.setattr(daemon, "permissions", lambda ask=False: {})
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "first"))
+    assert daemon.start_hub()["ok"]
+    before = daemon._plist_path().read_bytes()
+    assert plistlib.loads(before)["EnvironmentVariables"]["DAILY_PILOT_HOME"] == str(tmp_path / "first")  # not only while this shell is open
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "trial"))
+    monkeypatch.setattr(daemon, "_port_open", lambda port: True)
+    launchd["calls"].clear()
+    got = daemon.start_hub()
+    assert not got["ok"] and got["code"] == "other_home" and str(tmp_path / "first") in got["error"]
+    assert str(tmp_path / "first") in daemon.stop_hub()["note"]
+    assert daemon._plist_path().read_bytes() == before and not any("bootout" in c for c in launchd["calls"])
+    daemon.stop_hub(for_good=True)
+    assert daemon.start_hub()["ok"] and str(tmp_path / "trial") in daemon._plist_path().read_text(encoding="utf-8")
+
+
+def test_the_python_that_was_given_the_permissions_stays(launchd, tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_wait_started", lambda port, method, extra=None: {"ok": True, **(extra or {})})
+    monkeypatch.setattr(daemon, "permissions", lambda ask=False: {})
+    monkeypatch.setattr(daemon.sys, "executable", "/first/python3")
+    assert daemon.start_hub()["ok"]
+    monkeypatch.setattr(daemon.sys, "executable", "/second/python3")
+    assert daemon.start_hub()["ok"] and plistlib.loads(daemon._plist_path().read_bytes())["ProgramArguments"][0] == "/first/python3"
+    ctl = daemon.subprocess.run
+    monkeypatch.setattr(daemon.subprocess, "run", lambda cmd, **k: ctl(cmd, **k) if cmd[0] != "/first/python3" else subprocess.CompletedProcess(cmd, 1))
+    assert daemon.start_hub()["ok"] and plistlib.loads(daemon._plist_path().read_bytes())["ProgramArguments"][0] == "/second/python3"  # it is no longer there
 
 
 def test_what_macos_does_not_allow_is_told_by_the_hub_itself(monkeypatch):

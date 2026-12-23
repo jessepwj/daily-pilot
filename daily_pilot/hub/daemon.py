@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import signal
 import socket
 import subprocess
@@ -180,12 +181,39 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _entry() -> dict[str, Any]:
+    """What starts at login now: whose settings it uses ("home") and which Python. Empty when there is nothing."""
+    with contextlib.suppress(OSError, ValueError, KeyError, IndexError, plistlib.InvalidFileException):
+        if not _WINDOWS:
+            had = plistlib.loads(_plist_path().read_bytes())
+            return {"home": Path(had["StandardErrorPath"]).parent.parent, "python": str(had["ProgramArguments"][0])}
+        if m := re.search(r'(?:"([^"]+)"|(\S+))\s*$', _run_entry()):
+            return {"home": Path(m[1] or m[2]).parent.parent, "python": ""}
+    return {}
+
+
+def _their_home() -> str:
+    """The settings of another copy of this program, when that is the one that starts at login. Taking its place would end
+    the Hub the phone is connected to, only because somebody tried something with DAILY_PILOT_HOME set."""
+    home = _entry().get("home")
+    return str(home) if home is not None and (home / "secrets.env").is_file() and home.resolve() != home_dir().resolve() else ""
+
+
 def _resolve_python() -> str:
+    """macOS gives its permissions to one Python, by its path. The one the Hub has run with so far keeps its job as long as
+    it is there, whichever is asked to start it now."""
+    had = _entry().get("python") if platform.system() == "Darwin" else ""
+    if had and had != sys.executable:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            if subprocess.run([had, "-c", "import sys; sys.exit(sys.version_info < (3, 10))"], capture_output=True, timeout=10).returncode == 0:
+                return str(had)
     return sys.executable or "python3"
 
 
 def install_service(port: int | None = None) -> dict[str, Any]:
     """Start the Hub, now and at every login, and again whenever it ends."""
+    if other := _their_home():
+        return {"ok": False, "code": "other_home", "error": f"这台电脑登录时已经会启动一份 AI Hub，用的是 {other} 里的设置，没有动它。真要换成 {home_dir()} 这一份，先运行 `daily-pilot pc hub uninstall-service`"}
     get_or_create_hub_token()
     p = int(port or hub_port())
     if _WINDOWS:
@@ -207,6 +235,7 @@ def install_service(port: int | None = None) -> dict[str, Any]:
         "PYTHONPATH": repo,
         "LANG": "en_US.UTF-8",
         "PYTHONUNBUFFERED": "1",
+        **({"DAILY_PILOT_HOME": str(home_dir())} if os.environ.get("DAILY_PILOT_HOME") else {}),
     }
     plist_data = {
         "Label": LAUNCH_AGENT_LABEL,
@@ -257,7 +286,8 @@ def _install_on_windows(port: int) -> dict[str, Any]:
     keeper.parent.mkdir(parents=True, exist_ok=True)
     keeper.write_text(
         "# Daily Pilot wrote this. It runs at login and keeps the AI Hub going; `daily-pilot pc hub uninstall-service` ends that.\n"
-        f"import sys\nsys.path.insert(0, {str(_repo_root())!r})\n"
+        + (f"import os\nos.environ['DAILY_PILOT_HOME'] = {str(home_dir())!r}\n" if os.environ.get("DAILY_PILOT_HOME") else "")
+        + f"import sys\nsys.path.insert(0, {str(_repo_root())!r})\n"
         f"from daily_pilot.hub.daemon import keep_running\nkeep_running({port})\n", encoding="utf-8")
     exe = Path(sys.executable)
     quiet = exe.with_name("pythonw.exe")
@@ -400,8 +430,8 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
 
 def stop_hub(for_good: bool = False) -> dict[str, Any]:
     """for_good: nor will it start at the next login."""
-    port = hub_port()
-    if platform.system() == "Darwin" and _plist_path().is_file():
+    port, theirs = hub_port(), _their_home()
+    if platform.system() == "Darwin" and _plist_path().is_file() and (for_good or not theirs):
         uid = os.getuid()
         subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(_plist_path())], capture_output=True, timeout=8)
     pid = _read_pid()
@@ -431,4 +461,4 @@ def stop_hub(for_good: bool = False) -> dict[str, Any]:
     time.sleep(0.2)
     on = _autostart()
     return {"ok": not _port_open(port), "running": _port_open(port), "port": port, "autostart": on,
-            **({"note": "下次登录电脑它还会自己启动；不想要就运行 `daily-pilot pc hub uninstall-service`"} if on else {})}
+            **({"note": f"登录时启动的那份用的是 {theirs} 里的设置，没有动它" if theirs else "下次登录电脑它还会自己启动；不想要就运行 `daily-pilot pc hub uninstall-service`"} if on else {})}
