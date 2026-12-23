@@ -760,11 +760,17 @@ def pair_with_phone(serial: str | None = None, host_name: str | None = None, por
                 parts.append(f"无线桥接：{b_err}")
             if a_err:
                 parts.append(f"ADB：{a_err}")
+            from daily_pilot.pc.link import ASK_USER, pc_link
+
+            made = pc_link(open_page=False, start=False)
+            scan = {k: made[k] for k in ("link", "page", "expires_in_s") if made.get("ok")}
             return {
                 "ok": False,
                 "error": "；".join(parts) if parts else "无法连接手机端完成配对",
                 **{k: ctl_res[k] for k in ("title", "user_action") if ctl_res.get(k)},  # what the user has to do on the phone
                 "payload": redact_pair_payload(payload),
+                **scan,
+                "next": f"不插线也能连：运行 `daily-pilot pc link`，电脑上会打开二维码，对用户说「{ASK_USER}」" + ("；或者把 link 单独发给他本人，粘贴到手机的同一页里" if scan else ""),
             }
 
     # Read back host list to verify persistence on phone
@@ -826,4 +832,5 @@ def setup_pc_remote(
         "pair": pair,
         "status": st,
         "hints": hints,
+        **({"next": pair["next"]} if pair.get("next") else {}),
     }

@@ -35,7 +35,7 @@ from typing import Any
 
 from daily_pilot import REPO_ROOT, __version__
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert, ui_bridge, uimap
+from daily_pilot.hub import apps, ax_bridge, focus, images, invite, screen, selfcert, ui_bridge, uimap
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type, uploads_dir
@@ -369,6 +369,7 @@ class HubService:
         self._peek_probe_cache: tuple[float, bool] = (0.0, False)
         self.auth_limiter = _AuthRateLimiter()
         self.cert_sha256: str = ""
+        self.pairing = invite.Pairing(self)
 
     def note(self, do: str, body: dict[str, Any], res: dict[str, Any], started: float) -> None:
         """One line per action and nothing of its content: enough to see later what was pressed where and how it went."""
@@ -644,7 +645,7 @@ class HubService:
         except Exception:
             pass
         while not self._stop_evt.wait(8.0):
-            if self._updated() and not self._inflight_sends and time.monotonic() - self._last_client_ts > 60.0:
+            if self._updated() and not self._inflight_sends and not self.pairing.waiting() and time.monotonic() - self._last_client_ts > 60.0:
                 os._exit(0)
             for ad in [*self.adapters.values(), *self._windows.values()]:
                 if _generic(ad):
@@ -2011,7 +2012,7 @@ def make_handler(service: HubService):
             return True
 
         def do_GET(self) -> None:  # noqa: N802
-            if not self._authorize():
+            if service.pairing.get(self) or not self._authorize():
                 return
             service.touch_activity()
             parsed = urllib.parse.urlparse(self.path)
@@ -2158,7 +2159,7 @@ def make_handler(service: HubService):
                 self._send_json(500, {"ok": False, "error": str(exc)[:240]})
 
         def do_POST(self) -> None:  # noqa: N802
-            if not self._authorize():
+            if service.pairing.post(self) or not self._authorize():
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path

@@ -57,6 +57,10 @@ def _port_open(port: int) -> bool:
         return False
 
 
+def hub_running(port: int) -> bool:
+    return _port_open(port) and bool(_local_ping(port))
+
+
 def _local_ping(port: int) -> dict[str, Any] | None:
     return _ask(port, "/hub/ping")
 
@@ -169,7 +173,7 @@ def rotate_token() -> dict[str, Any]:
         rotate_hub_token()
     elif not (_ask(port, "/hub/rotate_token", b"{}") or {}).get("ok"):
         return {"ok": False, "error": "运行中的 AI Hub 没有换成，旧令牌还有效。先 `daily-pilot pc hub stop`，换完再 start"}
-    return {"ok": True, "rotated": True, "next": "旧令牌已经失效，手机要重新配对：`daily-pilot pc pair`"}
+    return {"ok": True, "rotated": True, "next": "旧令牌已经失效，手机要重新配对：`daily-pilot pc pair`，或者 `daily-pilot pc link` 让用户扫一下"}
 
 
 def _repo_root() -> Path:
@@ -362,7 +366,7 @@ def _wait_started(port: int, method: str, extra: dict[str, Any] | None = None) -
 def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, Any]:
     get_or_create_hub_token()
     p = int(port or hub_port())
-    if _port_open(p) and _local_ping(p):
+    if hub_running(p):
         return {"ok": True, "running": True, "already_running": True, "port": p}
 
     why = ""

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>用手机连这台电脑 · Daily Pilot</title>
+<style>
+:root{--bg:#FAFAFA;--card:#FFF;--ink:#0F1115;--sub:#5E6470;--dim:#8A909C;--line:#E6E8EE;--soft:#F3F4F6;--accent:#1D4ED8;--on:#FFF;--warn:#C2410C;--ok:#15803D;--shadow:0 1px 2px rgba(15,17,21,.04),0 24px 60px -28px rgba(15,23,42,.22);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0B1020;--card:#141B30;--ink:#F3F6FF;--sub:#AEB8D2;--dim:#7D88A6;--line:#27314D;--soft:#1C2540;--accent:#7FB2FF;--on:#07142B;--warn:#FFB454;--ok:#5EF2B6;--shadow:0 30px 70px -30px rgba(0,0,0,.7)}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;display:grid;place-items:center;padding:32px 20px;-webkit-font-smoothing:antialiased}
+h1,p,ol{margin:0;padding:0}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+main{width:100%;max-width:840px}
+header{display:flex;align-items:center;gap:10px;margin:0 4px 18px;color:var(--sub);font-size:14px;font-weight:600}
+header svg{width:34px;height:34px;border-radius:10px;flex:none}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:38px 40px}
+.two{display:grid;grid-template-columns:300px 1fr;gap:44px;align-items:center}
+.code{position:relative;background:#FFF;border:1px solid var(--line);border-radius:16px;padding:20px;aspect-ratio:1}
+.code svg{display:block;width:100%;height:100%;transition:opacity .2s,filter .2s}
+.code.off svg{opacity:.12;filter:blur(3px)}
+.over{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;color:#0F1115;font-weight:700}
+.go{height:42px;padding:0 20px;border-radius:12px;background:#1D4ED8;color:#FFF;font-weight:700}
+.left{margin-top:12px;text-align:center;font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums}
+.txt{color:var(--accent);font-weight:700}
+h1{font-size:27px;line-height:1.3;font-weight:800;letter-spacing:-.015em}
+ol{list-style:none;margin:22px 0 24px;display:grid;gap:13px;counter-reset:n}
+li{display:flex;gap:12px;align-items:baseline;counter-increment:n}
+li::before{content:counter(n);flex:none;width:24px;height:24px;border-radius:50%;background:var(--soft);color:var(--sub);font-size:13px;font-weight:700;display:grid;place-items:center}
+.alt{border-top:1px solid var(--line);padding-top:18px}
+.alt p{font-size:13.5px;color:var(--sub);margin-bottom:9px}
+.link{display:flex;gap:8px}
+.link input{flex:1;min-width:0;height:40px;border:1px solid var(--line);border-radius:11px;background:var(--soft);color:var(--sub);padding:0 12px;font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis}
+.link button{flex:none;height:40px;min-width:76px;padding:0 14px;border-radius:11px;background:var(--accent);color:var(--on);font-weight:700;font-size:14px}
+.link button:disabled{opacity:.35;cursor:default}
+.note{margin:16px 6px 0;font-size:13px;color:var(--dim)}
+.note.is-warn{color:var(--warn)}
+.done{text-align:center;padding:26px 0 18px}
+.done svg{width:68px;height:68px;color:var(--ok)}
+.done h1{margin:14px 0 8px}
+.done p{color:var(--sub)}
+.done .again{margin-top:26px;font-size:13px;color:var(--dim)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:720px){.card{padding:26px 22px}.two{grid-template-columns:1fr;gap:26px}.code{width:100%;max-width:300px;margin:0 auto}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 108 108" aria-hidden="true"><defs><linearGradient id="g" x1="24" y1="84" x2="84" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFB454"/><stop offset=".45" stop-color="#62E6FF"/><stop offset="1" stop-color="#2A8BFF"/></linearGradient><radialGradient id="b" cx="41" cy="28" r="102" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#16408F"/><stop offset=".55" stop-color="#0A1F4D"/><stop offset="1" stop-color="#050D24"/></radialGradient></defs><path fill="url(#b)" d="M0 0h108v108H0z"/><path d="M71.6 34.6A25 25 0 1 0 77.2 45.6" fill="none" stroke="url(#g)" stroke-width="5.2" stroke-linecap="round"/><circle cx="33.3" cy="67.4" r="4.6" fill="#FFB454"/><path fill="#FFF" d="M84 24 40 44.5 56.5 53z"/><path fill="#CFEFFF" d="M84 24 56.5 53 63 69.5z"/><path fill="#8FD8F5" d="M56.5 53l1.7 9.6 5-4.6z"/></svg>
+    <span>Daily Pilot</span>
+  </header>
+
+  <section class="card" id="ask" hidden>
+    <div class="two">
+      <div>
+        <div class="code" id="code">
+          <svg id="qr" role="img" aria-label="连接二维码" shape-rendering="crispEdges"><path id="dark" fill="#0F1115"/></svg>
+          <div class="over" id="over" hidden><span>二维码失效了</span><button type="button" class="go" id="fresh">换一个</button></div>
+        </div>
+        <p class="left" id="left"></p>
+      </div>
+      <div>
+        <h1>用手机扫一下，<br>连上<span id="name">这台电脑</span></h1>
+        <ol>
+          <li><span>打开手机上的 <b>Daily Pilot</b>，点最下面的「<b>电脑</b>」</span></li>
+          <li><span>点「<b>扫一扫</b>」，对准这个二维码</span></li>
+        </ol>
+        <div class="alt">
+          <p>不方便扫？把这条链接发到手机上，粘贴进去也一样</p>
+          <div class="link"><input id="link" readonly aria-label="连接用的链接"><button type="button" id="copy">复制</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="done" hidden>
+    <div class="done">
+      <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="20.5"/><path d="M15 25l6.5 6.5L34 18"/></svg>
+      <h1>已连上：<span id="phone"></span></h1>
+      <p>手机「电脑」页上已经能用这台电脑了，这一页可以关掉。</p>
+      <p class="again">手机上没连上，或者要再连一部？<button type="button" class="txt" id="more">换一个二维码</button></p>
+    </div>
+  </section>
+
+  <section class="card" id="shut" hidden>
+    <div class="done">
+      <h1>这一页已经失效了</h1>
+      <p id="why">对电脑上的 AI 说「给我连接手机的二维码」，会重新打开一页。</p>
+    </div>
+  </section>
+
+  <p class="note" id="note"></p>
+</main>
+<script>
+(function () {
+  var ticket = new URLSearchParams(location.search).get('t') || '';
+  var ends = 0, shown = '', timer = 0, misses = 0, busy = false;
+  function $(id) { return document.getElementById(id); }
+  function only(id) { ['ask', 'done', 'shut'].forEach(function (x) { $(x).hidden = x !== id; }); $('note').hidden = id !== 'ask'; }
+  function tick() {
+    var s = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+    if (!$('over').hidden) return;
+    $('left').textContent = Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2) + ' 内有效，只能用一次';
+  }
+  function show(r) {
+    misses = 0;
+    if (r.code === 'closed') { only('shut'); return false; }
+    if (!r.ok) { // a new one could not be made
+      $('left').textContent = r.error || '没换成，再点一次试试';
+      return true;
+    }
+    if (r.host_name) $('name').textContent = '「' + r.host_name + '」';
+    if (r.state === 'used') {
+      $('phone').textContent = r.phone;
+      document.title = '已连上 · Daily Pilot';
+      only('done');
+      return true;
+    }
+    only('ask');
+    document.title = '用手机连这台电脑 · Daily Pilot';
+    var off = r.state !== 'open';
+    $('code').className = off ? 'code off' : 'code';
+    $('over').hidden = !off;
+    $('link').disabled = $('copy').disabled = off;
+    if (off) { $('left').textContent = ''; $('link').value = ''; }
+    else {
+      ends = Date.now() + r.expires_in_s * 1000;
+      if (shown !== r.link) {
+        shown = r.link;
+        $('qr').setAttribute('viewBox', '0 0 ' + r.qr.size + ' ' + r.qr.size);
+        $('dark').setAttribute('d', r.qr.path);
+      }
+      $('link').value = r.link;
+      tick();
+    }
+    $('note').className = r.firewall_open ? 'note' : 'note is-warn';
+    $('note').textContent = r.firewall_open
+      ? '手机和电脑要连着同一个 Wi-Fi，或者两边都开着 Tailscale。不要把二维码和链接发给别人：连上的手机可以指挥这台电脑里的 AI。'
+      : 'Windows 防火墙还没放行，手机多半连不上。对电脑上的 AI 说「放行 Daily Pilot 的防火墙」，弹出的窗口点「是」，然后再扫。';
+    return true;
+  }
+  function gone() {
+    if (++misses >= 4) { $('why').textContent = '电脑上的 Daily Pilot 没有回应。对电脑上的 AI 说「给我连接手机的二维码」，会重新打开一页。'; only('shut'); }
+    return true; // it may be starting again
+  }
+  function look() {
+    clearTimeout(timer);
+    fetch('/pair/state?t=' + encodeURIComponent(ticket), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(show).catch(gone)
+      .then(function (on) { if (on) timer = setTimeout(look, $('ask').hidden ? 5000 : 1500); });
+  }
+  function another() {
+    if (busy) return;
+    busy = true;
+    clearTimeout(timer);
+    fetch('/pair/new', { method: 'POST', body: JSON.stringify({ t: ticket }) }).then(function (r) { return r.json(); }).then(show).catch(gone)
+      .then(function (on) { busy = false; if (on) timer = setTimeout(look, 1500); });
+  }
+  $('fresh').onclick = $('more').onclick = another;
+  $('link').onfocus = function () { this.select(); };
+  $('copy').onclick = function () {
+    var b = this, said = function (t) { b.textContent = t; setTimeout(function () { b.textContent = '复制'; }, 1800); };
+    $('link').select();
+    if (navigator.clipboard) navigator.clipboard.writeText($('link').value).then(function () { said('已复制'); }, function () { said(document.execCommand('copy') ? '已复制' : '按 ⌘C'); });
+    else said(document.execCommand('copy') ? '已复制' : '按 Ctrl+C');
+  };
+  setInterval(tick, 500);
+  look();
+})();
+</script>
+</body>
+</html>

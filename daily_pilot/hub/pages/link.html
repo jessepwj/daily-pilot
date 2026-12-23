@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>连接电脑 · Daily Pilot</title>
+<style>
+:root{--bg:#FAFAFA;--ink:#0F1115;--sub:#5E6470;--line:#E6E8EE;--card:#FFF;--accent:#1D4ED8;--on:#FFF;--hi:#C2410C;--hi-bg:#FFEDD5;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0B1020;--ink:#F3F6FF;--sub:#AEB8D2;--line:#27314D;--card:#141B30;--accent:#7FB2FF;--on:#07142B;--hi:#FFD9A0;--hi-bg:#3A2A12}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","MiSans",sans-serif;display:grid;align-content:center;justify-items:center;padding:28px 22px;text-align:center}
+svg.logo{width:76px;height:76px;border-radius:22px}
+h1{margin:20px 0 6px;font-size:23px;line-height:1.35;font-weight:800}
+p{margin:0;color:var(--sub);font-size:14.5px;max-width:330px}
+a.go{display:flex;align-items:center;justify-content:center;width:100%;max-width:330px;height:54px;margin:26px 0 16px;border-radius:15px;background:var(--accent);color:var(--on);font-size:17px;font-weight:700;text-decoration:none}
+.wx{margin:24px 0 16px;padding:14px 16px;border-radius:14px;background:var(--hi-bg);color:var(--hi);font-weight:700;font-size:15.5px}
+.help{margin-top:20px;padding-top:18px;border-top:1px solid var(--line);font-size:13.5px}
+</style>
+</head>
+<body>
+<svg class="logo" viewBox="0 0 108 108" aria-hidden="true"><defs><linearGradient id="g" x1="24" y1="84" x2="84" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFB454"/><stop offset=".45" stop-color="#62E6FF"/><stop offset="1" stop-color="#2A8BFF"/></linearGradient><radialGradient id="b" cx="41" cy="28" r="102" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#16408F"/><stop offset=".55" stop-color="#0A1F4D"/><stop offset="1" stop-color="#050D24"/></radialGradient></defs><path fill="url(#b)" d="M0 0h108v108H0z"/><path d="M71.6 34.6A25 25 0 1 0 77.2 45.6" fill="none" stroke="url(#g)" stroke-width="5.2" stroke-linecap="round"/><circle cx="33.3" cy="67.4" r="4.6" fill="#FFB454"/><path fill="#FFF" d="M84 24 40 44.5 56.5 53z"/><path fill="#CFEFFF" d="M84 24 56.5 53 63 69.5z"/><path fill="#8FD8F5" d="M56.5 53l1.7 9.6 5-4.6z"/></svg>
+<h1 id="title">还差一步，连上电脑</h1>
+<p id="lead">点下面的按钮，会打开手机上的 Daily Pilot。</p>
+<p class="wx" id="wx" hidden>点右上角的「…」，选「在浏览器打开」，再点那里的按钮</p>
+<a class="go" id="go" href="#">打开日知连接</a>
+<p class="help" id="help">点了没反应？手机上还没装 Daily Pilot（日知），或者版本太旧。对电脑上的 AI 说「给我的手机装 Daily Pilot」，装好再扫一次。</p>
+<script>
+(function () {
+  var ua = navigator.userAgent, say = function (id, t) { document.getElementById(id).textContent = t; }, hide = function (id) { document.getElementById(id).hidden = true; };
+  var ok = /[#&]k=[\w-]{16,}/.test(location.hash);
+  if (!ok) {
+    say('title', '这条链接不完整');
+    say('lead', '在电脑上重新复制一次，或者直接扫电脑上的二维码。');
+    hide('go');
+    hide('help');
+  } else if (/iPhone|iPad|iPod/.test(ua)) {
+    say('lead', 'Daily Pilot 现在只有安卓手机的版本，这部手机还连不了。');
+    hide('go');
+    hide('help');
+  } else {
+    if (/MicroMessenger|\bQQ\/|DingTalk|Feishu|Lark/i.test(ua)) { // these do not hand a link on to another app
+      document.getElementById('wx').hidden = false;
+      hide('lead');
+      if (/MicroMessenger/i.test(ua)) hide('go');
+    }
+    document.getElementById('go').href = 'dailypilot://c' + location.hash + '&p=' + (location.port || '80');
+  }
+})();
+</script>
+</body>
+</html>

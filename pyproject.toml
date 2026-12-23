@@ -43,6 +43,7 @@ daily_pilot = [
     "hub/*.json",
     "hub/*.swift",
     "hub/*.cs",
+    "hub/pages/*.html",
     "hub/agents/*.json",
     "phone/*.ps1",
     "phone/*.swift",

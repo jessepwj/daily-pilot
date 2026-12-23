@@ -587,6 +587,10 @@ def build_parser() -> argparse.ArgumentParser:
     pc_pair.add_argument("--name", default=None)
     pc_pair.add_argument("--port", type=int, default=39481)
     pc_pair.add_argument("--serial", default=None)
+    pc_link = pc_sub.add_parser("link", help="电脑上打开一个二维码，手机扫一下就连上（也给一条可以粘贴的链接）")
+    pc_link.add_argument("--no-open", action="store_true", help="不打开浏览器，只给出链接和页面地址")
+    pc_link.add_argument("--text", action="store_true", help="在终端里画出二维码")
+    pc_link.add_argument("--check", action="store_true", help="看上一个二维码有没有手机连上")
     pc_hub = pc_sub.add_parser("hub", help="管理 AI 指挥台轻量化文本枢纽服务（默认端口 18766）")
     hub_sub = pc_hub.add_subparsers(dest="hub_cmd", required=False)
     hub_sub.add_parser("status", help="查看 AI Hub 状态与检测到的桌面 AI")
@@ -1053,6 +1057,19 @@ def _main(argv: list[str] | None = None) -> int:
             return _emit(stop_openuu_host(), as_json)
         if pcmd == "pair":
             return _emit(pair_with_phone(serial=args.serial, host_name=args.name, port=args.port), as_json)
+        if pcmd == "link":
+            from daily_pilot.pc.link import pc_link, pc_link_check, print_code
+
+            if args.check:
+                return _emit(pc_link_check(), as_json)
+            made = pc_link(open_page=not (args.no_open or args.text))
+            if args.text and made.get("ok") and not as_json:
+                print_code(made["link"])
+            elif args.text and made.get("ok"):
+                from daily_pilot.hub.invite import qr_text
+
+                made["qr_text"] = qr_text(made["link"]).split("\n")
+            return _emit(made, as_json)
         if pcmd == "hub":
             from daily_pilot.hub.daemon import hub_port, hub_status, install_service, rotate_token, start_hub, stop_hub
             from daily_pilot.hub.server import run_server_forever
