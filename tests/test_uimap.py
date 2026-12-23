@@ -182,3 +182,21 @@ def test_the_time_beside_a_message_is_not_part_of_it():
     p.add(lone, "AXStaticText", value="14:32", box=(300, 340, 40, 14))
     p.composer("输入消息")
     assert [(m.role, m.markdown) for m in p.read().messages] == [("user", "几点开会"), ("assistant", "14:30"), ("user", "要多久"), ("assistant", "两小时")]
+
+
+@pytest.mark.parametrize("below, status", [
+    ("正在回复…", "running"), ("正在思考中", "running"), ("Generating response...", "running"), ("正在运行 3 个任务", "running"),
+    ("运行中 · 12s", "running"), ("3 小时前 · 运行中", "running"), ("Running tests 3/5", "running"),
+    ("等待确认", "waiting_user"), ("Waiting for approval", "waiting_user"), ("需要你确认：删除文件", "waiting_user"),
+    ("执行失败", "error"), ("Failed 3m ago", "error"), ("失败 2 次", "error"),
+    ("失败的原因有 3", ""), ("error on line 12", ""), ("出错了，见第 3", ""), ("思考 3 分钟", ""), ("完成了 12:30", ""), ("正在运行的程序太多了", ""), ("3 小时前 · 失败的原因", ""),
+])
+def test_the_line_below_a_title_tells_the_state_or_is_a_preview(below, status):
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(0, 0, 260, 800))
+    for k, name in enumerate(("预算怎么排", "给猫取名字", "杭州两天")):
+        e = p.add(side, "AXLink", box=(10, 90 + 60 * k, 230, 54), cls="chat-item", flags=FOCUSABLE)
+        p.add(e, "AXStaticText", value=name, box=(20, 95 + 60 * k, 200, 18))
+        p.add(e, "AXStaticText", value=below if k == 1 else "昨天说到这里", box=(20, 118 + 60 * k, 200, 16))
+    p.composer("输入消息")
+    assert [(r.title, r.status) for r in p.read().rows] == [("预算怎么排", ""), ("给猫取名字", status), ("杭州两天", "")]

@@ -97,6 +97,10 @@ class Words:
                 return 1
         return 0
 
+    def after(self, kind: str, label: str) -> str:
+        """What follows the word a label begins with."""
+        s = norm(label)
+        return min((s[len(w) :] for w in self._t.get(kind, ()) if s.startswith(w)), key=len, default=s)
 
     def other(self, label: str, *but: str) -> bool:
         """Does the label say something else than these kinds?"""
@@ -378,6 +382,14 @@ _AGE = re.compile(
     re.I,
 )
 _TIMED = re.compile(r"[\d.:]+\s*(?:s|sec|m|min|h|ms|秒|分|分钟|小时)?\s*$", re.I)
+_TIME_ONLY = re.compile(r"[\s:：(（·-]*\d[\d.:]*\s*(?:s|sec|m|min|h|秒|分|分钟|小时|次|x)?\s*(?:ago|前)?[)）]?", re.I)
+# "正在回复…", "正在思考中", "正在运行 3 个任务", "Generating response...": something that is going on, not a sentence about it.
+_GOING_ON = re.compile(
+    r"正在(?:思考|回复|回答|运行|执行|生成|处理|工作|输入|搜索|阅读|读取|分析|规划|整理|调用|连接|加载)"
+    r"(?:[^\s，。,.;；!?！？]{0,6}(?:…|\.{2,3}|中)|\s*\d+\s*个\S{0,4})"
+    r"|(?:thinking|working|generating|running|responding|typing|writing|searching|reading)\b[^.,;!?]{0,20}(?:…|\.{2,3})",
+    re.I,
+)
 _MODEL = re.compile(
     r"\b(?:gpt|claude|gemini|sonnet|opus|haiku|fable|llama|qwen|deepseek|glm|kimi|minimax|grok|mistral|doubao|hunyuan|ernie|codex|phi|gemma|command|nova|o[1-9])\b"
     r"|模型|\bmodel\b",
@@ -489,11 +501,22 @@ def _row_label(n: Node, words: Words) -> tuple[str, str, bool]:
     texts = [t.text.strip() for t in n.below("text") if t.text.strip()] or [n.label.strip()]
     spoken = squash(n.name)
 
+    def said(k: str, t: str) -> bool:
+        """Is the state all this says? A time or a count may stand after it, and after "needs you" also what for."""
+        hit = words(k, t)
+        rest = words.after(k, t) if hit == 1 else ""
+        return hit == 2 or (hit == 1 and (
+            k == "unread" or (k == "running" and bool(_TIMED.search(rest))) or bool(_TIME_ONLY.fullmatch(rest)) or (k == "waiting" and rest[:1] in (":", "："))
+        )) or (k == "running" and bool(_GOING_ON.fullmatch(t.strip())))
+
     def state(i: int, t: str) -> str:
         """The state a line gives. A title may be called "Working with pandas", and a preview begin with "failed": so it has
-        to be all there is to the line, or, below the title, to be followed by a time."""
-        kinds = ((k, words(k, t)) for k in ("running", "waiting", "failed", "unread"))
-        return next((k for k, hit in kinds if hit == 2 or (hit and (i >= len(texts) or (i and (k == "unread" or _TIMED.search(norm(t))))))), "")
+        to be all there is to the line. Below the title it may stand beside a time: "3 小时前 · 运行中"."""
+        kinds = ("running", "waiting", "failed", "unread")
+        if not i or i >= len(texts):
+            return next((k for k in kinds if words(k, t) == 2 or (i and words(k, t))), "")
+        parts = [t, *(re.split(r"\s*[·•|｜]\s*", t) if len(t) <= 40 else ())]
+        return next((k for part in parts for k in kinds if said(k, part)), "")
 
     lines = [(t, state(i, t)) for i, t in enumerate([*texts, *(k.name for k in n.below("image") if k.name)])]
     aside = [bool(_AGE.match(norm(t)) or re.fullmatch(r"\d+\s*(?:条对话|条消息|条|messages?|chats?)?", norm(t))) for t in texts]

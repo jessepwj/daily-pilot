@@ -247,8 +247,9 @@ public class MainActivity extends Activity {
         ui.bars(ui.bg, ui.tabBg);
         try {
             Intent in = getIntent();
-            // 从「最近任务」回来带的还是当初那条通知：那次已经去过了，这里回到离开时的那一页
-            if (tabInit && in != null && (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) in = null;
+            // 页面重开（选图时被系统收掉、换外观、从「最近任务」回来）带的还是当初那条通知：那次已经去过了，这里回到离开时的那一页。
+            // 新点的通知不走这里，系统接着会调 onNewIntent
+            if (b != null || (tabInit && in != null && (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)) in = null;
             String want = in == null ? null : in.getStringExtra("tab");
             if ("status".equals(want)) lastTab = T_STATUS;
             else if ("pc".equals(want)) {
@@ -265,7 +266,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) { }
         if (lastTab == T_TL && !tlOn) lastTab = T_STORY;
         applyTab(lastTab, false);
-        askMic(getIntent());
+        if (b == null) askMic(getIntent());
 
         TextView t = ui.tv("读取中…", 16, ui.sub, Ui.W_REG);
         t.setPadding(ui.dp(4), ui.dp(24), 0, 0);

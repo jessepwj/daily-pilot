@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gzip
 import socket
-import struct
 import subprocess
 import threading
 from pathlib import Path
