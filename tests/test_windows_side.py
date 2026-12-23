@@ -194,6 +194,17 @@ for line in sys.stdin:
         h.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="takes the C# compiler that is part of Windows")
+def test_the_helper_is_built_from_its_source_and_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_bridge, "home_dir", lambda: tmp_path)
+    monkeypatch.setattr(ui_bridge, "_HELPERS", {})
+    got = ui_bridge.run("ui-tree", "--bundle", "no-such-program")
+    for h in ui_bridge._HELPERS.values():
+        h.proc.kill()
+        h.close()
+    assert got.get("code") == "app_not_running", got
+
+
 def test_one_helper_answers_many_questions_and_each_app_has_its_own(helper):
     a, b = ui_bridge.run("ui-tree", "--bundle", "A"), ui_bridge.run("ui-tree", "--bundle", "A")
     c = ui_bridge.run("ui-tree", "--bundle", "B", "--find", "你好")

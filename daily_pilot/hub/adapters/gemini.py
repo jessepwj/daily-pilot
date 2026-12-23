@@ -25,6 +25,7 @@ from daily_pilot.hub.models import (
     now_ms,
     slice_messages,
 )
+from daily_pilot.hub.uimap import squash
 
 
 def _strip_gemini_win_title(raw: str) -> str:
@@ -241,6 +242,8 @@ class GeminiAdapter:
                 thinking = str(m.get("thinking") or "")
                 if not txt and not steps and not thinking:
                     continue
+                if role == "user" and status == STATUS_RUNNING and messages and messages[-1]["role"] == "user":
+                    role, txt, thinking = "assistant", "", txt  # "Thinking": a headline and nothing else, which is how a question looks
                 messages.append(make_message(seq=seq, role=role, markdown=txt, steps=steps, thinking=thinking))
 
             model = str(data.get("currentModel") or "").replace("，选择模型", "").strip()
@@ -418,7 +421,14 @@ class GeminiAdapter:
         want = session_id if session_id and session_id != self.SESSION_ID else title.strip()
         with self._lock:
             self._invalidate_read_cache()
-            return ax_bridge.gemini_stop(title="" if want in ("Gemini", "当前对话") else want)
+            res = ax_bridge.gemini_stop(title="" if want in ("Gemini", "当前对话") else want)
+            # It puts the question back into its text box and leaves it in the conversation, too. Then it was not taken back.
+            back = squash(res.get("withdrawn") or "")
+            if back:
+                asked = [str(m.get("markdown") or "") for m in ax_bridge.gemini_read().get("messages") or [] if m.get("role") == "user"]
+                if asked and back in squash(asked[-1]):
+                    res = {k: v for k, v in res.items() if k != "withdrawn"}
+            return res
 
     def list_models(self, live: bool = False) -> dict[str, Any]:
         cur = ""

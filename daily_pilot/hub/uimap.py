@@ -51,20 +51,23 @@ _EDITOR = re.compile(r"(?:^|\s)(?:ql-editor|ProseMirror|public-DraftEditor-conte
 _EMPTY_BOX = re.compile(r"(?:^|\s)(?:is-(?:editor-)?empty|ql-blank|cm-placeholder|\S*(?:editor|input|slate)-?placeholder\S*|placeholder)(?:\s|$)", re.I)
 _PRESSABLE = {"button", "menubutton", "link", "row", "item", "tab", "cell", "menuitem", "check"}
 _WORDS_FILE = Path(__file__).with_name("ui_words.json")
+# The same mark in its wide and its narrow shape: Claude lists a new conversation as it was typed ("只回复：好") and later as "只回复:好".
+_NARROW = {0x3000: " ", **{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}}
 
 
 @lru_cache(maxsize=1)
 def _word_table() -> dict[str, tuple[str, ...]]:
     data = json.loads(_WORDS_FILE.read_text(encoding="utf-8"))
-    return {k: tuple(str(w).lower() for w in v) for k, v in data.items() if isinstance(v, list)}
+    return {k: tuple(str(w).translate(_NARROW).lower() for w in v) for k, v in data.items() if isinstance(v, list)}
 
 
 def norm(text: str) -> str:
-    """A label the way the word table is written: no shortcut in brackets, no icons, lower case."""
-    s = re.sub(r"[（(][^（()）]*(?:⌘|⌥|⇧|⌃|ctrl|cmd|enter|↵|f\d)[^（()）]*[)）]", " ", str(text or ""), flags=re.I)
-    s = re.sub(r"[,，]?\s*(?:[⌘⌥⇧⌃]|\b(?:ctrl|cmd)\s*\+).{0,14}$", "", s, flags=re.I)
+    """A label the way the word table is written: no shortcut in brackets, no icons, narrow marks, lower case."""
+    s = str(text or "").translate(_NARROW)
+    s = re.sub(r"\([^()]*(?:⌘|⌥|⇧|⌃|ctrl|cmd|enter|↵|f\d)[^()]*\)", " ", s, flags=re.I)
+    s = re.sub(r",?\s*(?:[⌘⌥⇧⌃]|\b(?:ctrl|cmd)\s*\+).{0,14}$", "", s, flags=re.I)
     s = re.sub(r"[\ue000-\uf8ff\ufffc\u200b-\u200d\ufeff]", "", s)
-    return re.sub(r"\s+", " ", s).strip(" \t\n…。.:：，,!！").lower()
+    return re.sub(r"\s+", " ", s).strip(" \t\n…。.:,!").lower()
 
 
 def squash(text: str) -> str:
@@ -82,7 +85,7 @@ class Words:
         self._t = dict(_word_table())
         for k, v in (extra or {}).items():
             if isinstance(v, list):
-                self._t[k] = tuple(str(w).lower() for w in v) + self._t.get(k, ())
+                self._t[k] = tuple(str(w).translate(_NARROW).lower() for w in v) + self._t.get(k, ())
 
     def __call__(self, kind: str, label: str) -> int:
         """2: the label is one of the words. 1: it starts with one ("停止生成 (Esc)", "Search chats..."). 0: no."""

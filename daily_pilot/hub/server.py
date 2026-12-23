@@ -289,7 +289,7 @@ def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
 _NEEDS_LOOK = {
     "submit_unconfirmed", "session_not_in_app", "session_not_in_sidebar", "session_not_found", "not_displayed",
     "invalid_session_id", "invalid_attachment", "missing_session", "unknown_tool", "empty_text", "image_failed",
-    "wrong_conversation", "draft_files",
+    "wrong_conversation", "draft_files", "signed_out",
 }
 # The bridge broke off somewhere in the middle: the message may or may not be there, so it never goes out again by itself.
 _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
@@ -852,7 +852,7 @@ class HubService:
         `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
         fails, the message goes back to waiting. Whatever happens, the conversation is free again afterwards.
         """
-        k, started = (item["tool"], item["session_id"]), time.monotonic()
+        k, started, why = (item["tool"], item["session_id"]), time.monotonic(), item.get("code")
         with self._queue_lock:
             if self._on(self._now(*k), self._inflight_sends) or not any(x is item for x in self._queue):
                 return None
@@ -879,6 +879,9 @@ class HubService:
             elif res.get("ok"):
                 self._queue = [x for x in self._queue if x is not item]
                 self._just_out.append((time.monotonic(), item))
+                for x in self._queue:  # what was in its way is out of the way of those behind it, too
+                    if why and why not in ("stale", "submit_unconfirmed") and x.get("code") == why and self._waits_for_user(x) and self._now(x["tool"], x["session_id"]) == self._now(*k):
+                        x.update(state="waiting", tries=0, next_try=0.0)
             elif code in focus.HOLD_REASONS:
                 item["tries"] = 0
                 self._hold(item, code, focus.HOLD_REASONS[code], retry_in=focus.RETRY_S[code])
@@ -1406,7 +1409,7 @@ class HubService:
             window = self._by_window(tool, code)
             there = self._in_window(tool, session_id, title) if window is not None else {}
             if there.get("title"):
-                again = window.stop_session(session_id, **there)
+                again = window.stop_session(session_id, ended=lambda: not self._is_busy(adapter, session_id), **there)
                 res = again if again.get("ok") or again.get("code") == "wrong_conversation" or code in _NO_OWN_WAY else res
             if res.get("ok"):
                 self._last_stop[k] = (time.monotonic(), res)

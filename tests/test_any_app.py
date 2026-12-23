@@ -244,6 +244,21 @@ def test_a_name_that_changed_while_nobody_looked_is_found_by_its_messages(start,
     assert again.read_session("周报怎么写")["code"] == "not_listed"
 
 
+def test_wide_and_narrow_marks_make_the_same_title(start):
+    app, ad = start()
+    app.chats[1]["title"] = "只回复：好，别的（先）不用！"  # as it was typed; the app's own file has it with narrow marks
+    assert ad.driver.deliver("再来一次", key="c-1", title="只回复:好,别的(先)不用!")["ok"]
+    assert app.sent == [("只回复：好，别的（先）不用！", "再来一次", 0)]
+
+
+def test_a_sign_in_page_is_called_one(start):
+    """Not "the button was not recognized, let an AI put it right"."""
+    app, ad = start(signed_out=True)
+    for got in (ad.create_session("你好"), ad.send_message("周报怎么写", "你好"), ad.send_message(ad.CURRENT, "你好")):
+        assert got["code"] == "signed_out" and "登录" in got["error"] and "AI" not in got["error"], got
+    assert ad.problems(ad.driver.look())[0]["part"] == "login" and not app.sent and not app.did
+
+
 @pytest.mark.parametrize("marks", [True, False])
 def test_every_new_conversation_is_called_the_same_at_first(start, marks):
     app, ad = start(marks=marks, heads=not marks)
@@ -568,12 +583,30 @@ def test_stopping_with_a_draft_in_the_box(start, wipes_late):
     assert ad.stop_session(sid)["code"] == "not_generating" and app.box == "写了一半"
 
 
-def test_a_message_that_comes_back_on_stopping_goes_to_the_phone(start):
-    app, ad = start(takes_back=True)
+def test_an_app_with_a_record_of_its_own_has_stopped_when_that_says_so(start):
+    app, ad = start()
+    sid = ids(ad)["写一个排序函数"]
+    app.slow = 0.01  # to read the window takes a while, as it does
+    took = []
+    for ended in (None, lambda: not app.running, lambda: False):  # the last one has a record that says nothing of it
+        ad.send_message(sid, "从一数到一百")
+        for part in ("一、二、", "三、四、"):
+            app.answer(part, more=True)
+            ad.driver.look()
+        then = app.now
+        assert ad.stop_session(sid, ended=ended)["ok"] and not app.running
+        took.append(app.now - then)
+        app.sleep(9)
+    assert took[1] < 1.6 < 2.0 < took[0] < took[2] < 4.0, took  # else one waits for what it may still write
+
+
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_message_that_comes_back_on_stopping_goes_to_the_phone(start, stays):
+    app, ad = start(takes_back="copy" if stays else True)
     sid = ids(ad)["写一个排序函数"]
     ad.send_message(sid, "先别答")
     res = ad.stop_session(sid)
-    assert res["ok"] and res["withdrawn"] == "先别答" and app.box == ""
+    assert res["ok"] and res.get("withdrawn") == (None if stays else "先别答") and app.box == ""
 
 
 def test_pictures_go_with_the_text(start):

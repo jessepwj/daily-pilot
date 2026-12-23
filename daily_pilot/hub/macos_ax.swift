@@ -981,13 +981,19 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     }
 
     let prefix = String(originalText.prefix(min(10, originalText.count)))
-    var answered = false
+    var answers = 0
     for _ in 0..<18 {
         usleep(100_000)
-        // After a stop Codex asks whether to drop what is still queued; its dialog hides the rest of the page.
-        if !answered && findElectronComposer(win) == nil, let yes = findByDescExact(win, ["发送消息", "Send message"], requirePress: false) {
-            answered = true
-            if !press(yes) && allowForeground { clickCenter(yes) }
+        // After a stop Codex asks whether to drop what is still queued; its dialog hides the rest of the page. The buttons
+        // take nothing but the mouse, so the window has to be in front, and a click may come before the dialog is ready.
+        if answers < 4 && findElectronComposer(win) == nil, let yes = findByDescExact(win, ["发送消息", "Send message"], requirePress: false) {
+            answers += 1
+            if !press(yes) && allowForeground, let app = NSRunningApplication(processIdentifier: pid) {
+                bringUp(app, win)
+                usleep(120_000)
+                clickCenter(yes)
+            }
+            usleep(200_000)
             continue
         }
         if !hadStopBefore && hasStopButton(win) {
@@ -1152,7 +1158,7 @@ func runCodexStatus() {
     guard let win = primaryWindow(app) else {
         finish(["ok": false, "code": "no_window", "error": "Codex 主窗口未打开", "running": true], 2)
     }
-    let wTitle = copyString(win, kAXTitleAttribute) ?? ""
+    let wTitle = shownTitle(win)
     let minimized = copyBool(win, kAXMinimizedAttribute) ?? false
     let comp = findElectronComposer(win)
     let val = comp != nil ? (copyString(comp!, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -1194,6 +1200,19 @@ func shownSessionId(_ win: AXUIElement) -> String {
         }
     }
     return ""
+}
+
+/// The conversation on screen, for an app that has no address for it. Its page says so; the window did as well, until the
+/// Codex of December 2026 began to name it after the app.
+func shownTitle(_ win: AXUIElement) -> String {
+    var page = ""
+    walkBFS(win, maxNodes: 400, maxDepth: 14) { el, _ in
+        if (copyString(el, kAXRoleAttribute) ?? "") == "AXWebArea" {
+            page = (copyString(el, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return page.isEmpty
+    }
+    return page.isEmpty ? copyString(win, kAXTitleAttribute) ?? "" : page
 }
 
 func sameTitle(_ a: String, _ b: String) -> Bool {
@@ -1557,7 +1576,7 @@ func runCodexSend() {
     let (app, appEl, win) = openWindow(codexBundleId, label: "Codex", manualAX: true)
     requireLiveWindow(app, win, label: "Codex")
     // Codex shows no conversation id; only the very conversation on screen, by exact title, is safe.
-    guard sameTitle(copyString(win, kAXTitleAttribute) ?? "", title) else {
+    guard sameTitle(shownTitle(win), title) else {
         finish(["ok": false, "code": "not_displayed", "error": "电脑上的 Codex 没显示这个会话，请先打开它"], 4)
     }
     let d = deliver(app, appEl, win, label: "Codex", composer: findElectronComposer, text: text, images: images, forceClear: hasFlag("--force-clear"))
@@ -1589,7 +1608,7 @@ func runStop(bundleId: String, label: String, transport: String, manualAX: Bool,
     if !id.isEmpty {
         showSession(app, win, label: label, id: id, title: title)
     } else if !title.isEmpty {
-        var shown = copyString(win, kAXTitleAttribute) ?? ""
+        var shown = manualAX ? shownTitle(win) : copyString(win, kAXTitleAttribute) ?? ""
         for p in ["Gemini - ", "Gemini — ", "Gemini – "] where shown.hasPrefix(p) { shown = String(shown.dropFirst(p.count)) }
         if !sameTitle(shown, title) {
             finish(["ok": false, "code": "not_displayed", "error": "电脑上的 \(label) 显示的不是这个会话，没有停止"], 4)

@@ -292,6 +292,12 @@ class Driver:
             m = self.look()
         return m
 
+    def _lacks(self, m: UIMap, code: str, why: str) -> Trouble:
+        """Why something is not there: nobody has signed in at the computer, or it was not recognized."""
+        if any(p["part"] == "login" for p in m.problems):
+            return Trouble("signed_out", f"电脑上的 {self.app.name} 停在登录页，先在电脑上登录")
+        return Trouble(code, f"{self.app.name} {why}")
+
     def _without_log(self) -> UIMap | None:
         """The window but for the messages, when these are many and still where they were."""
         path, role, x, w = self._log
@@ -598,7 +604,7 @@ class Driver:
         if twins and not search:
             raise Trouble("wrong_conversation", self._which(title))
         if row is None and not twins:
-            raise Trouble("not_listed", f"{self.app.name} 的列表里找不到这个对话，先在电脑上点开它一次")
+            raise self._lacks(m, "not_listed", "的列表里找不到这个对话，先在电脑上点开它一次")
         p = ui_bridge.presence()
         if (p.get("frontmost") or {}).get("bundleId") == self.app.bundle and float(p.get("idleSeconds") or 0.0) < _HANDS_ON_S:
             raise Trouble("user_active", focus.HOLD_REASONS["user_active"])  # what is typed there would go on in another conversation
@@ -803,7 +809,7 @@ class Driver:
                 raise Trouble("still_running", "它还在回复，等这轮结束再发")
             m = self._until(m, lambda m: m.composer)
             if m.composer is None:
-                raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
+                raise self._lacks(m, "no_composer", f"的输入框{_LOOK_AGAIN}")
             if not self.knows_box(m):
                 raise Trouble("unsure_composer", f"不确定 {self.app.name} 的哪个框是用来发消息的，为免打错地方没有发。{_LOOK_AGAIN}")
             if m.attached or self._tags(m):  # also when it is wanted now: they would go along or be lost, and nobody can put that right
@@ -899,7 +905,7 @@ class Driver:
         that they went in."""
         m = self.look(messages=False)
         if m.composer is None:
-            raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
+            raise self._lacks(m, "no_composer", f"的输入框{_LOOK_AGAIN}")
         self._still_there(before, m)
         if not self._act("images", m.composer, images=images, timeout=20.0).get("ok"):
             raise Trouble("image_failed", f"图片没能贴进 {self.app.name}")
@@ -1132,7 +1138,8 @@ class Driver:
             raise Trouble("submit_unconfirmed", _UNSURE) from t
         raise Trouble("submit_unconfirmed", _UNSURE)
 
-    def stop(self, key: str = "", title: str = "", known: Seen | None = None) -> dict[str, Any]:
+    def stop(self, key: str = "", title: str = "", known: Seen | None = None, ended: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """ended: whether the app's own record says that the answer is over, for one that keeps a record."""
         with self.lock:
             m = self._check(self._alive(self.show(key, title, known)), key, known, sure=False)
             draft, aside = self.draft(m), False
@@ -1147,28 +1154,34 @@ class Driver:
                         break
                     time.sleep(0.15)
             try:
-                return self._press_stop(m, had_draft=bool(draft) and not aside)
+                return self._press_stop(m, bool(draft) and not aside, ended)
             finally:
                 if aside:
                     self._put_back(draft, False, m)
 
-    def _press_stop(self, m: UIMap, had_draft: bool) -> dict[str, Any]:
+    def _press_stop(self, m: UIMap, had_draft: bool, ended: Callable[[], bool] | None) -> dict[str, Any]:
         if m.stop is None:
             return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
         for op in ("press", "press", "click"):
             if m.stop is None:
                 break
             self._act(op, m.stop)  # a page that is just being redrawn may lose a press
-            deadline = time.monotonic() + 1.4
+            pressed = time.monotonic()
+            deadline = pressed + 1.4
             while time.monotonic() < deadline + (0.0 if m.stop else 3.0 + 3.0 * self._took):  # what it had ready may still be written
                 time.sleep(0.2)
                 m = self.look(messages=False)
                 back = self.draft(m)
                 if back and not had_draft and squash(back) in [squash(x) for x in self.sent]:
-                    # Stopped before any answer, some apps put the message back into the box; it belongs on the phone.
+                    # Stopped before any answer, some apps put the message back into the box; it belongs on the phone, unless
+                    # the conversation goes on showing it.
                     self._act("fill", m.composer, text="", front=False)
-                    return {"ok": True, "stopped": True, "withdrawn": back}
-                if m.stop is None and not self.busy(m):  # and not just caught between two drawings
+                    asked = [x.markdown for x in self.look().messages if x.role == "user"]
+                    return {"ok": True, "stopped": True, **({} if asked and squash(back) in squash(asked[-1]) else {"withdrawn": back})}
+                # Over, or just caught between two drawings? To tell from the window takes a second or two, so the record is
+                # asked first. Even then: a message that comes back takes a moment to be there.
+                t = time.monotonic() - pressed
+                if m.stop is None and (t > 0.8 if ended and ended() else (ended is None or t > 1.4) and not self.busy(m)):
                     self._tail = (self._tail[0], -1e9)
                     return {"ok": True, "stopped": True}
         return {"ok": False, "code": "stop_failed", "error": "点了停止，它还在回复"}
@@ -1179,7 +1192,7 @@ class Driver:
         with self.lock:
             m = self._until(self._alive(self.look()), lambda m: m.new)
             if m.new is None:
-                raise Trouble("no_new", f"{self.app.name} 的「新建对话」按钮{_LOOK_AGAIN}")
+                raise self._lacks(m, "no_new", f"的「新建对话」按钮{_LOOK_AGAIN}")
             self._was = ("", Seen([]), set())
             return self._arrived(self._empty_page(m))
 
@@ -1767,10 +1780,10 @@ class AnyAppAdapter:
         there = Driver.shows(m, key, self._title_of(key)) if key else visit == self.driver.visit
         return there and self._mine(m.messages, text) > n
 
-    def stop_session(self, session_id: str, title: str = "", record: dict[str, Any] | None = None) -> dict[str, Any]:
+    def stop_session(self, session_id: str, title: str = "", record: dict[str, Any] | None = None, ended: Callable[[], bool] | None = None) -> dict[str, Any]:
         key = self._key(session_id)
         try:
-            return self.driver.stop(key, title or self._title_of(key), self._known(session_id, record))
+            return self.driver.stop(key, title or self._title_of(key), self._known(session_id, record), ended)
         except Trouble as t:
             return t.answer()
 

@@ -24,13 +24,14 @@ class FakeApp:
         self.return_sends = True
         self.hides_stop = False  # with text in the box: "send" where "stop" would be
         self.wipes_late = False  # empties the box a moment after stopping
-        self.takes_back = False  # stopped before any answer: the message returns to the box
+        self.takes_back: bool | str = False  # stopped before any answer: the message returns to the box ("copy": and stays where it was)
         self.names_after_answer = ""  # what the open conversation is called once it was answered
         self.heads = False  # is the name of the open conversation printed above its messages?
         self.list_lags = 0.0  # seconds until a new name is in the list as well
         self.minimized = False
         self.blank = 0  # how many looks find an empty page: it slept minimized for hours
         self.bare = 0  # how many looks find no more than the frame: a menu, buttons to close it
+        self.signed_out = False  # nobody has signed in at this computer
         self.plain = False  # nothing on the page tells who said what
         self.thinks = False  # "thought for 3 seconds" stands above each answer, its time and cost below
         self.lit = ""  # a class name of its own for the open conversation
@@ -142,6 +143,12 @@ class FakeApp:
             for k, name in enumerate(("最小化", "还原", "关闭")):
                 add(page, "AXButton", name, (1060 + 46 * k, 0, 46, 30), flags=FOCUSABLE)
             return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": self.minimized, "rows": rows}
+        if self.signed_out:
+            page = add(win, "AXWebArea", self.name, (0, 0, 1200, 800))
+            add(page, "AXHeading", f"Sign in to {self.name}", (450, 300, 300, 36))
+            for k, name in enumerate(("Continue to sign in", "Sign in another way", "Sign up")):
+                add(page, "AXButton", name, (430, 370 + 60 * k, 340, 48), flags=FOCUSABLE)
+            return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": self.minimized, "rows": rows}
         side = add(win, "AXGroup", box=(0, 0, 260, 800), cls="sidebar")
         add(side, "AXButton", "新建对话", (10, 40, 240, 32), flags=FOCUSABLE, do=("new", None))
         listed = add(side, "AXList", box=(0, 90, 260, 600), cls="history")
@@ -226,7 +233,7 @@ class FakeApp:
             if self.wipes_late:
                 self.after(0.5, lambda: setattr(self, "box", ""))
             if self.takes_back and self.open and self.open["said"][-1][0] == "user":
-                self.box = self.open["said"].pop()[1]
+                self.box = self.open["said"][-1][1] if self.takes_back == "copy" else self.open["said"].pop()[1]
         elif what == "drop":
             self.files.remove(arg)
         return {"ok": True, "how": op}

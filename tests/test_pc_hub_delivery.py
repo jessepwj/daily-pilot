@@ -974,6 +974,21 @@ def test_files_left_in_the_box_wait_for_somebody(hub):
     assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
 
 
+@pytest.mark.parametrize("code, sent", [("draft_files", ["一", "二", "一", "二"]), ("submit_unconfirmed", ["一", "二", "一"])])
+def test_what_held_one_message_holds_the_next_no_longer(hub, code, sent):
+    """Both waited for the same thing: one tap is enough. But whether the other one went out as well, only a look tells."""
+    no = {"ok": False, "code": code, "error": "先看一眼"}
+    fake = Fake(no, no, {"ok": True}, {"ok": True})
+    svc = hub(fake)
+    svc.send_message(msg("一", mode="queue"))
+    svc.send_message(msg("二", mode="queue"))
+    svc.start_worker()
+    assert until(lambda: [q["held"] for q in svc.list_queued("codex", "s1")] == ["先看一眼"] * 2)
+    assert svc.queue_action({"queue_id": svc.list_queued("codex", "s1")[0]["id"], "action": "send_now"})["ok"]
+    until(lambda: len(fake.sent) == 4, 2.0)
+    assert fake.sent == sent
+
+
 SHELL = pytest.mark.skipif(os.name == "nt", reason="a shell script stands in for the Mac's helper")
 
 
@@ -1241,6 +1256,24 @@ def test_an_answer_that_cannot_be_copied_is_left_alone_for_a_while(tmp_path, mon
     for _ in range(20):
         assert ad._full_answer("t", 2, "\ufffc 正文", True)
     assert tried == [2]  # each try borrows somebody's clipboard
+
+
+@pytest.mark.parametrize("generating", [True, False])
+def test_what_gemini_shows_while_it_thinks_is_not_what_i_said(monkeypatch, generating):
+    monkeypatch.setattr("daily_pilot.hub.adapters.gemini.platform.system", lambda: "Darwin")
+    rows = [("user", "写一篇文章"), ("user", "正在深入思考")]
+    monkeypatch.setattr(ax_bridge, "gemini_read", lambda: {"ok": True, "windowTitle": "Gemini - 文章", "generating": generating, "messages": [{"role": r, "markdown": t} for r, t in rows]})
+    said = [(m["role"], m["markdown"], m.get("thinking") or "") for m in GeminiAdapter().read_session("active")["messages"]]
+    assert said == [("user", "写一篇文章", ""), ("assistant", "", "正在深入思考") if generating else ("user", "正在深入思考", "")]
+
+
+@pytest.mark.parametrize("asked, back", [("@my-rules 写一篇文章\u00a0两千字", None), ("上一句", "写一篇文章 两千字")])
+def test_gemini_gives_a_stopped_question_back_and_keeps_it_as_well(monkeypatch, asked, back):
+    """Into its text box, that is. What the conversation still shows is not written once more on the phone, or sent twice."""
+    monkeypatch.setattr(ax_bridge, "gemini_stop", lambda title="": {"ok": True, "stopped": True, "withdrawn": "写一篇文章 两千字"})
+    monkeypatch.setattr(ax_bridge, "gemini_read", lambda: {"ok": True, "messages": [{"role": "user", "markdown": asked}, {"role": "assistant", "markdown": "你已让系统停止回答"}]})
+    res = GeminiAdapter().stop_session("active")
+    assert res["ok"] and res.get("withdrawn") == back
 
 
 @SHELL

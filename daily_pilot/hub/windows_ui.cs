@@ -151,7 +151,16 @@ static class Program
     // ---- A window that others cover altogether. Chromium apps put their page away then, as if they were minimized: two such
     // apps, both maximized, are enough. It need not stay in sight, though: they only find out when some window moves.
 
-    static bool PageAway(IntPtr h) { return IsWebApp(h) && !IsIconic(h) && PageWindow(h) == IntPtr.Zero; }
+    // Some have two pages, one inside the other: the inner one is put away, the frame stays, and its controls go on saying
+    // what was there at that moment. How many pages a window has is known once its tree was read (Tree).
+
+    static readonly Dictionary<IntPtr, int> pagesOf = new Dictionary<IntPtr, int>();
+
+    static bool PageAway(IntPtr h)
+    {
+        int all;
+        return IsWebApp(h) && !IsIconic(h) && PageWindows(h) < (pagesOf.TryGetValue(h, out all) ? Math.Max(1, all) : 1);
+    }
 
     static bool Covered(IntPtr h)
     {
@@ -189,12 +198,13 @@ static class Program
         }
         SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0013);  // above all others, and then no longer: the only way without focus
         SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0013);
-        for (int i = 0; i < 150 && PageWindow(h) == IntPtr.Zero; i++)
+        for (int i = 0; i < 150 && PageAway(h); i++)
         {
             if (i % 20 == 0) SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0033);  // "the frame has changed": that is when they look
             Thread.Sleep(10);
         }
         if (above != IntPtr.Zero) SetWindowPos(h, above, 0, 0, 0, 0, 0x0013);
+        if (PageAway(h) && PageWindows(h) > 0) pagesOf[h] = PageWindows(h);  // the other one is not shown at all: not to be waited for again
     }
 
     // Its page is to be there. may: whether the window may be shown for a moment, should it be covered.
@@ -421,10 +431,15 @@ static class Program
     // by one, about 80 ms per control. Asking MSAA directly takes a fraction of a millisecond, as long as .NET stays out of
     // it: its wrappers ask the app several things about every control before handing it over, 2.5 ms each.
 
-    static IntPtr PageWindow(IntPtr top)
+    static IntPtr PageWindow(IntPtr top) { int n; return PageWindow(top, out n); }
+
+    static int PageWindows(IntPtr top) { int n; PageWindow(top, out n); return n; }
+
+    static IntPtr PageWindow(IntPtr top, out int count)
     {
         IntPtr best = IntPtr.Zero;
         long area = 0;
+        int n = 0;
         EnumChildWindows(top, delegate(IntPtr h, IntPtr l)
         {
             var sb = new StringBuilder(64);
@@ -433,9 +448,11 @@ static class Program
             RECT r;
             GetWindowRect(h, out r);
             long a = (long)(r.R - r.L) * (r.B - r.T);
+            if (a > 90000) n++;
             if (a > area) { area = a; best = h; }
             return true;
         }, IntPtr.Zero);
+        count = best == IntPtr.Zero ? 0 : Math.Max(1, n);
         return best;
     }
 
@@ -1243,6 +1260,20 @@ static class Program
         return rows;
     }
 
+    // The pages among these controls, and how many of them have been put away: theirs is a window that cannot be used.
+    static int PagesIn(List<object> rows, out int asleep)
+    {
+        int all = 0;
+        asleep = 0;
+        foreach (object[] r in rows)
+        {
+            if ((string)r[4] != "Chrome Legacy Window" || (long)(int)r[15] * (int)r[16] <= 90000) continue;
+            all++;
+            if (((int)r[17] & 1) != 0) asleep++;
+        }
+        return all;
+    }
+
     static void Tree()
     {
         var sw = Stopwatch.StartNew();
@@ -1270,6 +1301,20 @@ static class Program
         {
             AwaitPage(h, root);
             rows = UiaWalk(root, max, sw, out truncated);
+        }
+        int asleep, known, all = PagesIn(rows, out asleep);
+        if (asleep == 0 && all > 0) pagesOf[h] = all;
+        else if (asleep > 0 && !Has("--as-is") && !(pagesOf.TryGetValue(h, out known) && known < all))
+        {
+            pagesOf[h] = all;
+            Reveal(h, Has("--uncover"));
+            for (int i = 0; i < 6 && asleep > 0 && !PageAway(h); i++)  // it is back, and catches up
+            {
+                Thread.Sleep(200);
+                sw.Restart();
+                rows = UiaWalk(root, max, sw, out truncated);
+                PagesIn(rows, out asleep);
+            }
         }
         uint pid;
         GetWindowThreadProcessId(h, out pid);
