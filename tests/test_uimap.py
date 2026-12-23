@@ -200,3 +200,18 @@ def test_the_line_below_a_title_tells_the_state_or_is_a_preview(below, status):
         p.add(e, "AXStaticText", value=below if k == 1 else "昨天说到这里", box=(20, 118 + 60 * k, 200, 16))
     p.composer("输入消息")
     assert [(r.title, r.status) for r in p.read().rows] == [("预算怎么排", ""), ("给猫取名字", status), ("杭州两天", "")]
+
+
+@pytest.mark.parametrize("lines, draft", [
+    ([("is-empty is-editor-empty", "回复 Chatter…")], ""),
+    ([("", "写了一段")], "写了一段"),
+    ([("", "写了一段"), ("is-empty", "按 / 选命令")], "写了一段按 / 选命令"),  # the cursor stands on an empty line below it
+])
+def test_the_hint_of_an_empty_line_does_not_make_the_box_empty(lines, draft):
+    p = Page()
+    p.said("你好", "你好，有什么可以帮你")
+    box = p.add(p.win, "AXTextArea", box=(300, 700, 800, 64), value="".join(t for _, t in lines), cls="tiptap ProseMirror", flags=FOCUSABLE)
+    for k, (cls, text) in enumerate(lines):
+        line = p.add(box, "AXGroup", box=(300, 700 + 20 * k, 800, 20), cls=cls)
+        p.add(line, "AXStaticText", value=text, box=(300, 700 + 20 * k, 200, 20))
+    assert p.read().draft == draft

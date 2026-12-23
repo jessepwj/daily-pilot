@@ -343,6 +343,7 @@ func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
     stay()
     lastWord = obj
     lentNow?.giveBack()
+    inBox = nil  // what stands there from now on is theirs
     let draftFile = putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
         returnTo = nil

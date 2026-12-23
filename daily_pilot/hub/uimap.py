@@ -279,8 +279,9 @@ class UIMap:
         c = self.composer
         if c is None or not squash(c.value) or norm(c.value) in (norm(c.hint), norm(c.desc), norm(c.title)):
             return ""
-        if any(_EMPTY_BOX.search(n.cls) for n in [c, *c.below()]):
-            return ""  # the text is the hint of an empty box
+        hints = [n for n in [c, *c.below()] if _EMPTY_BOX.search(n.cls)]
+        if hints and (c in hints or not any(squash(t.text) and not any(t is h or t.within(h) for h in hints) for t in c.below("text"))):
+            return ""  # the text is the hint of an empty box, not merely that of an empty line in it
         return c.value.strip()
 
     def current(self) -> Row | None:

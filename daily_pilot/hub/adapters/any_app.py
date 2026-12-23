@@ -141,9 +141,10 @@ def _same_chat(old: Seen, new: list[tuple[str, str]], up: bool = False) -> bool 
 
     In between, the last answer may have grown, more may have followed, and what is far up may be gone. What the user said
     is not enough: a task that runs every day, or an app that names a conversation by its first words, makes many that
-    begin alike. So the answers have to agree as well, but for one that was still being written, which may have been drawn
-    anew. Where nothing speaks against it, two words the user said prove little ("hi", "go on"), unless the end is the
-    same too. up: the page is scrolled up, so its end may be out of sight."""
+    begin alike. So the answers have to agree as well. One that was still being written may have been drawn anew when it was
+    done, and then it takes an earlier answer to tell this from a conversation that only begins alike. Where nothing speaks
+    against it, two words the user said prove little ("hi", "go on"), unless the end is the same too. up: the page is
+    scrolled up, so its end may be out of sight."""
     if not old.said:
         return False
     if not new:
@@ -154,19 +155,24 @@ def _same_chat(old: Seen, new: list[tuple[str, str]], up: bool = False) -> bool 
         a, b = ([(t, []) for _, t in x] for x in (old.said, new))
     unsure = False
     for d in range(len(a) - 1, -len(b), -1):  # b[j] is a[j + d]
-        same_end = False
+        same_end = anew = False
+        vouch = 0  # texts of some length that are the same and not merely what the user asked
         for j in range(max(0, -d), min(len(b), len(a) - d)):
             (x, was), (y, now) = a[j + d], b[j]
             last = j + d == len(a) - 1
+            p, q = "".join(was), "".join(now)
+            if last and old.writing:
+                anew = not (y.startswith(x) if alone else p.startswith(q) or q.startswith(p))
+            elif not (p.startswith(q) or q.startswith(p) or was[-1] == now[-1]):
+                break  # (the last words alone are the same when the steps before them were folded away)
             if x != y and not (alone and last and (old.writing or y.startswith(x))):
                 break
-            p, q = "".join(was), "".join(now)
-            if not (p.startswith(q) or q.startswith(p) or was[-1] == now[-1]) and not (last and old.writing):
-                break  # (the last words alone are the same when the steps before them were folded away)
+            vouch += not last and len(x if alone else min(p, q, key=len)) >= 12
             same_end = last and not alone and (not p or (q != "" and not (old.writing and not q.startswith(p))))
         else:
             if (up or len(b) >= len(a) - d) and (same_end or sum(len(a[j + d][0]) for j in range(max(0, -d), min(len(b), len(a) - d))) >= 12):
-                return True
+                if not anew or vouch >= (2 if alone else 1):  # (alone: one of them may be the question)
+                    return True
             unsure = True
     return None if unsure else False
 
@@ -201,10 +207,11 @@ class Driver:
         self._moved = False  # show() had to change the conversation on screen
         self._was: tuple[str, Seen, set[str]] = ("", Seen([]), set())  # the conversation on screen when it was last known, and the list
         self.visit = 1  # how many conversations have come on screen so far, see _follow
-        self._on: tuple[str, Seen, set[str]] = ("", Seen([]), set())  # the one there now, as of the last look, and the list
+        self._on: tuple[str, Seen] = ("", Seen([]))  # the one there now, as of the last look
         self._empty_at = 0.0  # since when nothing is said there any more
         self._put = ""  # my last message
         self._left = ""  # one of mine that did not go out and could not be taken back out of the box
+        self._stood = ""  # what was in the box before my message; perhaps only its hint
         self.renamed: dict[str, str] = {}  # many apps name a conversation after its first answer
         self.on_rename: Callable[[str, str], None] = lambda old, new: None
         self._stop_missed = 0
@@ -447,18 +454,22 @@ class Driver:
         wait goes by this in an app that does not say which conversation is open."""
         cur = m.current()
         key, keys = cur.key if cur else "", {r.key for r in m.rows}
-        before, was, listed = self._on
+        before, was = self._on
         if was.said and not now.said:
             self._empty_at = self._empty_at or time.monotonic()
             if time.monotonic() - self._empty_at < 1.5:
                 return  # perhaps only between two drawings
         self._empty_at = 0.0
-        if was.said and now.said:
-            same = _same_chat(was, now.said, m.scrolled_up) is not False and not (before and key and key != before and key in listed and before in keys)
+        if before and key and key != before and before in keys:
+            same: bool | None = False  # its list says so, whatever there is to read
+        elif was.said and now.said:
+            same = _same_chat(was, now.said, m.scrolled_up)
+            if same is None:
+                same = key != "" and key == before and _twins(key, keys) < 2
         else:
             same = was.said == now.said or (not was.said and bool(self._put) and now.said[0][1] == self._put)
         self.visit += not same
-        self._on = (key, now, keys)
+        self._on = (key, now)
 
     def rename(self, old: str, new: str) -> None:
         self.renamed[old] = new
@@ -603,8 +614,11 @@ class Driver:
         return self._on[1]._replace(visit=self.visit)
 
     def still_shows(self, known: Seen | None) -> bool:
-        """It never left the screen since it was read, whatever its name and its place in the list may be by now."""
-        return known is not None and known.visit == self.visit and not self._empty_at
+        """It never left the screen since it was read, whatever its name and its place in the list may be by now. Where there
+        was nothing to read, that is known only of an app that otherwise shows its messages."""
+        if known is None or known.visit != self.visit or self._empty_at:
+            return False
+        return bool(known.said) or (not self._on[0] and bool(self.learned.get("reads")))
 
     def _which(self, title: str) -> str:
         return f"{self.app.name} 里有几个都叫「{title}」，分不清是哪个，没有动。先在电脑上给它改个名"
@@ -716,7 +730,7 @@ class Driver:
         """Another conversation is on screen because I went there, however much it looks like the one before."""
         cur = m.current()
         self.visit += 1
-        self._on, self._empty_at = (cur.key if cur else "", Seen(_said(m.messages), m.stop is not None or m.working), {r.key for r in m.rows}), 0.0
+        self._on, self._empty_at = (cur.key if cur else "", Seen(_said(m.messages), m.stop is not None or m.working)), 0.0
         return m
 
     def _learn_mark(self, m: UIMap, row: uimap.Row, looks: list[str]) -> None:
@@ -780,6 +794,7 @@ class Driver:
             if ready is not None:
                 ready(m)
             before = m
+            self._stood = squash(m.composer.value)
             warnings: list[str] = []
             used = False  # did the box take my words in place of what stood there?
             pics, was = Counter(), None  # what came with the pictures, and what was there before them
@@ -789,20 +804,22 @@ class Driver:
                     used = bool(text)
                 if images:
                     was = self._around(self.look(messages=False), text)
-                    pics = self._attach(images, text, was)
+                    pics = self._attach(images, text, was, before)
                 self._put = _said([Message("user", text)])[0][1] if text.strip() else ""
                 how = self._submit(before, text, pics)
             except Trouble as t:
-                if t.code != "submit_unconfirmed":
-                    warnings.append(self._clear(text, was))
+                if t.code == "switched":
+                    t.code, self._left = "wrong_conversation", squash(text)  # it may still stand there, and is no draft of theirs
+                elif t.code != "submit_unconfirmed":
+                    warnings.append(self._clear(text, was, draft))
                 if draft:
-                    warnings.append(self._put_back(draft, used))
+                    warnings.append(self._put_back(draft, used, before))
                 t.more["warning"] = "；".join(w for w in warnings if w)
                 raise
             if images:
                 warnings.append(self._went_along(pics))
             if draft:
-                warnings.append(self._put_back(draft, used))
+                warnings.append(self._put_back(draft, used, before))
             self.sent.append(text)
             warning = "；".join(w for w in warnings if w)
             return {"ok": True, "transport": "any_app", "how": how, "queued": False, "status": STATUS_RUNNING, **({"warning": warning} if warning else {})}
@@ -811,6 +828,28 @@ class Driver:
         res = self._act("fill", box, text=text)
         if not res.get("ok") and not (res.get("code") == "fill_failed" and _same_text(text, str(res.get("value") or ""))):
             raise Trouble(str(res.get("code") or "fill_failed"), str(res.get("error") or "文字没有填进输入框"))
+
+    def _holds(self, m: UIMap, text: str, pics: Counter | None = None) -> bool:
+        """Do my words stand in the text box, and none but these? pics: what came with the pictures, perhaps a tag among them.
+        What stood there before is gone by now, unless it was the hint of an empty box: some show it on every empty line."""
+        if m.composer is None:
+            return False
+        mine, got = squash(text), squash(m.composer.value)
+        for other in (*(name for _, name, *_ in pics or ()), self._stood):
+            if other and other not in mine:
+                got = got.replace(other, "")
+        probe = _bare(text[:400])[:24]
+        return _same_text(text, got) or (len(probe) == 24 and probe in _bare(got[:400]))
+
+    def _still_there(self, before: UIMap, now: UIMap) -> None:
+        """Somebody may open another conversation while a message is being put in, and must not find it there."""
+        a, b = before.current(), now.current()
+        if a is not None and b is not None:
+            gone = a.key != b.key and any(r.key == a.key for r in now.rows)
+        else:
+            gone = bool(before.title and now.title) and norm(before.title) != norm(now.title) and any(norm(r.title) == norm(now.title) for r in now.rows)
+        if gone:
+            raise Trouble("switched", f"正要发的时候，电脑上的 {self.app.name} 换到了别的对话，没有发。原来那个对话的输入框里可能还留着这句话")
 
     @staticmethod
     def _around(m: UIMap, text: str = "") -> Counter:
@@ -827,31 +866,34 @@ class Driver:
 
         return Counter((n.kind, says(n), n.w, n.h) for n in [area, *area.below()])
 
-    def _attach(self, images: list[str], text: str, was: Counter) -> Counter:
+    def _attach(self, images: list[str], text: str, was: Counter, before: UIMap) -> Counter:
         """Paste pictures into the text box, behind the words: in some apps a picture is a tag among them, and filling in a
         text would take it out again. was: what there was before. Returns what can be seen of them there; nothing else tells
         that they went in."""
         m = self.look(messages=False)
         if m.composer is None:
             raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
+        self._still_there(before, m)
         if not self._act("images", m.composer, images=images, timeout=20.0).get("ok"):
             raise Trouble("image_failed", f"图片没能贴进 {self.app.name}")
         end, last, again = time.monotonic() + 6.0, Counter(), bool(text)
         while True:
             time.sleep(0.4)
             m = self.look(messages=False)
+            self._still_there(before, m)
             new = self._around(m, text) - was
             late = time.monotonic() > end
             if new and (new == last or late):
-                if again and not late and m.composer is not None and squash(text)[:24] not in squash(m.composer.value):
-                    self._fill(m.composer, text)  # it put the picture in the place of the words
-                    again, new = False, Counter()
-                else:
+                if not text or self._holds(m, text, new):
                     if not self._pictures(new) and sum(h for *_, h in new) - sum(h for *_, h in was - self._around(m, text)) < 16:
                         new[_UNSEEN] = 1  # something has changed there, and that is all one can say
                     return new
+                if not again or late or m.composer is None:
+                    raise Trouble("image_failed", f"图片贴进 {self.app.name} 以后，文字不见了，没有发")
+                self._fill(m.composer, text)  # it put the picture in the place of the words
+                again, new = False, Counter()
             elif late:
-                raise Trouble("image_failed", f"图片没能贴进 {self.app.name}")
+                raise Trouble("image_failed", f"没看到图片出现在 {self.app.name} 的输入框里，没有发。它可能还在那里，到电脑上看一眼")
             last = new
 
     @staticmethod
@@ -873,14 +915,18 @@ class Driver:
             return f"文字发出去了，图片好像还留在电脑的 {self.app.name} 输入框里，看一眼"
         return "没看清图片有没有一起发出去，看一眼对话里有没有图" if _UNSEEN in pics else ""
 
-    def _clear(self, text: str, was: Counter | None) -> str:
+    def _clear(self, text: str, was: Counter | None, draft: str = "") -> str:
         """Nothing was sent: do not leave my text or pictures behind in somebody's text box. was: what there was before the
-        pictures, if any were pasted. Returns what to tell the user when that did not work, else ""."""
+        pictures, if any were pasted. draft: the words that stood there, and perhaps still do. Returns what to tell the user
+        when that did not work, else ""."""
         probe, pics = squash(text)[:24], Counter()
 
         def mine(m: UIMap) -> bool:
             c = m.composer
-            return c is not None and ((probe != "" and probe in squash(c.value)) or any(self._of_picture(n, pics) for n in c.below("button", "link", "image")))
+            if c is None:
+                return False
+            words = squash(c.value)
+            return (probe != "" and probe in words and words != squash(draft)) or any(self._of_picture(n, pics) for n in c.below("button", "link", "image"))
 
         try:
             if was is not None:
@@ -907,13 +953,17 @@ class Driver:
             pass
         return ""
 
-    def _put_back(self, draft: str, used: bool) -> str:
+    def _put_back(self, draft: str, used: bool, before: UIMap) -> str:
         """Give the box its text back. used: my words had taken its place. Returns what to tell the user when that did not
         work, else ""."""
         mine = False
         for _ in range(6):
             try:
                 m = self.look(messages=False)
+                try:
+                    self._still_there(before, m)
+                except Trouble:
+                    break  # this is the box of another conversation
                 there = squash(m.composer.value) if m.composer is not None else None
                 if there == squash(draft):
                     if used and not mine:  # it is back without my doing: that was no draft but the hint of an empty box
@@ -931,7 +981,7 @@ class Driver:
     def _gone(self, text: str, before: UIMap, wait_s: float, pics: Counter) -> bool | None:
         """True: the text box let go of the message. False: it is still in there. None: cannot tell. pics: what was seen of
         the pictures in the box; without a text they are what has to go."""
-        probe = squash(text)[:24]
+        probe = squash(text)
         held = self._pictures(pics) or pics
         deadline = time.monotonic() + wait_s
         last: bool | None = None
@@ -939,7 +989,7 @@ class Driver:
             m = self.look(messages=False)
             if m.composer is None:
                 last = None
-            elif probe and probe not in squash(m.composer.value):
+            elif probe and not self._holds(m, text, pics):
                 return True
             elif not probe and held and not held & self._around(m):
                 return True
@@ -995,13 +1045,16 @@ class Driver:
         now = self.look(messages=False)
         deadline = time.monotonic() + (12.0 if pics else 1.2)
         button = self._send_button(before, now, pics)
-        while button is None or button.flags & uimap.DISABLED:
+        while button is None or button.flags & uimap.DISABLED or (text and not self._holds(now, text, pics)):
             # Uploads finish and buttons wake up a moment after the text is in.
             if time.monotonic() > deadline:
                 break
             time.sleep(0.2)
             now = self.look(messages=False)
             button = self._send_button(before, now, pics)
+        self._still_there(before, now)
+        if now.composer is not None and text and not self._holds(now, text, pics):
+            raise Trouble("fill_failed", f"刚填进 {self.app.name} 输入框的文字不见了，没有发")
         ways = ["button", "return", "mod+return", "click"]
         if button is None or button.kind not in ("button", "menubutton"):
             ways = ["return", "mod+return", "button", "click"]  # a bare box with an arrow in it rarely answers a press
@@ -1011,6 +1064,7 @@ class Driver:
         try:
             for way in ways:
                 now = self.look(messages=False)
+                self._still_there(before, now)
                 button = self._send_button(before, now, pics)
                 if button is None and now.composer is not None and way in ("button", "click"):
                     button = self._last_button(now, pics)
@@ -1060,7 +1114,7 @@ class Driver:
                 return self._press_stop(m, had_draft=bool(draft) and not aside)
             finally:
                 if aside:
-                    self._put_back(draft, False)
+                    self._put_back(draft, False, m)
 
     def _press_stop(self, m: UIMap, had_draft: bool) -> dict[str, Any]:
         if m.stop is None:
@@ -1566,9 +1620,11 @@ class AnyAppAdapter:
     def follow(self, session_id: str, seen: dict[str, Any]) -> dict[str, Any]:
         """The same, brought up to date while that conversation is on screen."""
         with self.driver.lock, contextlib.suppress(Trouble):
-            up = self.driver.look(0.6).scrolled_up
+            m, key = self.driver.look(0.6), self._key(session_id)
+            if m.current() is not None and any(r.key == key for r in m.rows) and not Driver.shows(m, key, self._title_of(key)):
+                return seen  # it is another one, however much it looks like it
             was, now = self._known(session_id, seen=seen), self.driver.on_screen
-            if was is not None and (self.driver.still_shows(was) or _same_chat(was, now.said, up)):
+            if was is not None and (self.driver.still_shows(was) or _same_chat(was, now.said, m.scrolled_up)):
                 return {"said": [list(x) for x in now.said[-12:]], "writing": now.writing, "visit": now.visit, "run": _RUN}
         return seen
 

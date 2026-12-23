@@ -4342,7 +4342,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var mWrap = document.getElementById('newAutoMentionsWrap');
     var mLbl = document.getElementById('newAutoMentionsLabel');
     if (!wrap) return;
-    if (activeTool === 'gemini') {
+    if (newFor.tool === 'gemini') {
       wrap.style.display = 'block';
       wrap.querySelectorAll('.seg-pill').forEach(function (p) {
         p.classList.toggle('on', p.getAttribute('data-mode') === newSelectedMode);
@@ -4417,7 +4417,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var url = '/hub/models?tool=' + encodeURIComponent(tool) + (live ? '&live=1' : ''), host = activeHostId;
     var res = await callHub('GET', url, null);
     if (btn && myM === modelReqEpoch) { btn.disabled = false; btn.textContent = '刷新'; }
-    if (myM !== modelReqEpoch || activeTool !== tool || host !== activeHostId) return;
+    if (myM !== modelReqEpoch || newFor.tool !== tool || newFor.host !== host) return;
     if (res && res.ok) {
       if (tool === 'gemini' && Array.isArray(res.task_mentions)) {
         geminiTaskMentions = res.task_mentions;
@@ -4458,7 +4458,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   document.getElementById('newPrompt').oninput = saveNewDraft;
   document.getElementById('newTitle').oninput = saveNewDraft;
-  document.getElementById('btnReloadModels').onclick = function () { loadModelsForNew(activeTool, true); };
+  document.getElementById('btnReloadModels').onclick = function () { loadModelsForNew(newFor.tool, true); };
   document.querySelectorAll('#newModePills .seg-pill').forEach(function (p) {
     p.onclick = function () {
       newSelectedMode = p.getAttribute('data-mode') || 'task';

@@ -365,6 +365,10 @@ def test_the_dialog_for_a_new_conversation_stays_with_its_app(phone):
     mac.away = False
     p.shows("没有打开 Claude", seconds=20)
     assert "Claude" in p.js("document.getElementById('newModalTitle').textContent")
+    p.asked.clear()
+    p.tap("#btnReloadModels")
+    p.until("document.getElementById('btnReloadModels').textContent === '刷新'")
+    assert [path for _, path, _ in p.asked if path.startswith("/hub/models")] == ["/hub/models?tool=claude&live=1"]
     p.tap("#btnNewSubmit")
     p.until_sent(1, "/hub/new")
     assert p.sent("/hub/new")[0][1]["tool"] == "claude"

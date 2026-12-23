@@ -1074,13 +1074,14 @@ def test_a_message_asked_about_again_after_a_restart(hub):
     again._load_queue()
     assert again.send_message(msg("一次", mode="queue", client_msg_id="m1"))["ok"] and again.queued_count("codex", "s1") == 1
 
-    fake = Fake()
-    direct = hub(fake)
-    body = msg("直接发", sid="s2", client_msg_id="m2")
-    direct.note("send", body, direct.send_message(body), time.monotonic())
-    later = hub(fake)
-    later._load_queue()
-    assert later.send_message(dict(body))["ok"] and fake.sent == ["直接发"]
+    for how in ({"ok": True}, {"ok": True, "transport": "codex_native", "queued": True}):  # the second: waiting in Codex itself
+        fake = Fake(how)
+        direct = hub(fake)
+        body = msg("直接发", sid="s2", client_msg_id=f"m2{len(how)}")
+        direct.note("send", body, direct.send_message(body), time.monotonic())
+        later = hub(fake)
+        later._load_queue()
+        assert later.send_message(dict(body))["ok"] and fake.sent == ["直接发"]
 
 
 def test_trying_again_goes_on_after_a_restart(hub):

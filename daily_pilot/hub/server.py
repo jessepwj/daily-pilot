@@ -276,6 +276,14 @@ def _generic(adapter: Any) -> bool:
     return getattr(adapter, "generic", False) is True
 
 
+def _ask_again(res: dict[str, Any], what: str) -> dict[str, Any]:
+    """HOLD_REASONS promise a message that it goes out later by itself. What is not kept in the queue has to be asked for again."""
+    code = res.get("code")
+    if code not in focus.HOLD_REASONS:
+        return res
+    return {**res, "error": f"电脑锁着屏，{what}" if code == "screen_locked" else f"电脑正有人在用，{what}，过几秒再点一次"}
+
+
 def _unsure(res: dict[str, Any]) -> dict[str, Any]:
     return {**_UNSURE, **({"warning": res["warning"]} if res.get("warning") else {})}
 
@@ -524,8 +532,8 @@ class HubService:
             with contextlib.suppress(ValueError, TypeError, AttributeError, OverflowError):
                 r = json.loads(line)
                 do = {"queued_send": "send"}.get(r.get("do"), r.get("do"))
-                if r.get("queued") or not r.get("ok"):
-                    continue  # it only got into the queue, whose file tells what became of it
+                if str(r.get("transport") or "").endswith("_queued") or not r.get("ok"):
+                    continue  # it only got into the queue of the Hub, whose file tells what became of it
                 if r.get("id") and do in ("send", "new") and time.time() - time.mktime(time.strptime(r["at"], "%Y-%m-%d %H:%M:%S")) < _REMEMBER_S:
                     self._is_done((do, r["tool"], r["id"]), {"ok": True, "transport": "sent_before"})
 
@@ -1619,7 +1627,7 @@ class HubService:
         res = act_fn(session_id, label, title=title)
         if res.get("ok"):
             self.invalidate_sessions(tool)
-        return res
+        return _ask_again(res, "没点成")
 
     def list_models(self, tool: str, live: bool = False) -> dict[str, Any]:
         t = (tool or "").strip().lower()
@@ -1690,7 +1698,7 @@ class HubService:
             self.invalidate_sessions(tool)
             if not res.get("session_id"):
                 res["session_id"] = self._made(tool, text, started_ms)
-        return res
+        return _ask_again(res, "新对话没建成")
 
     def _made(self, tool: str, text: str, started_ms: int, wait_s: float = 5.0) -> str:
         """The number of a conversation just made, out of the app's own records: the new one my text stands in. Without
@@ -1722,9 +1730,7 @@ class HubService:
         res = self._stop(adapter, session_id, title)
         if res.get("ok"):
             self.invalidate_sessions(tool)
-        elif res.get("code") in focus.HOLD_REASONS:
-            res = {**res, "error": "电脑锁屏了，停不了" if res["code"] == "screen_locked" else "电脑正在有人操作，过几秒再点一次停止"}
-        return res
+        return _ask_again(res, "没停成")
 
     def watch_wait(self, body: dict[str, Any], wait_s: float, phone: str = "") -> dict[str, Any]:
         """watch_check, answered only when something is done or the time is up: a phone in a pocket then sleeps instead

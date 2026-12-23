@@ -17,6 +17,7 @@ class FakeApp:
         self.names = True  # do its buttons have names?
         self.hint = "输入消息，回车发送"
         self.hint_as_value = False  # the hint of the empty box reads like its text
+        self.hint_in_lines = False  # and so does that of every empty line of a longer text
         self.attach = True  # a button to attach something, by the text box
         self.deaf: dict[str, int] = {}  # control -> how many presses it ignores
         self.presses_send = True  # does the send button answer a press?
@@ -167,6 +168,7 @@ class FakeApp:
         form = add(main, "AXGroup", box=(260, 640, 940, 140), cls="bottom")
         tags = [os.path.basename(f) for f in self.files] if self.inline else []
         shown = "\n".join([self.box, *tags]).strip() or (self.hint if self.hint_as_value else "")
+        shown = shown.replace("\n\n", self.hint) if self.hint_in_lines else shown
         field = add(form, "AXTextArea", box=(280, 650, 860, 60), value=shown, hint="" if self.hint_as_value else self.hint, flags=FOCUSABLE, do=("box", None))
         for k, tag in enumerate(tags):
             add(field, "AXButton", tag, (280 + 110 * k, 653, 103, 24), flags=FOCUSABLE)

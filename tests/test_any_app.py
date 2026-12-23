@@ -345,7 +345,10 @@ def test_conversations_with_one_name_are_not_mixed_up(start):
     [
         ("u:你好 a:好的", "u:你好 a:好的，马上", True),
         ("w u:你好 a:思考中", "u:你好 a:这里有三点", None),  # w: read while it was being written. So little said: could be either
-        ("w u:请帮我把这份周报改得更清楚 a:思考中", "u:请帮我把这份周报改得更清楚 a:这里有三点", True),
+        ("w u:请帮我把这份周报改得更清楚 a:正在看原文", "u:请帮我把这份周报改得更清楚 a:正在看原文，一共三页", True),
+        ("w u:请帮我把这份周报改得更清楚 a:正在看原文", "u:请帮我把这份周报改得更清楚 a:这里有三点", None),  # drawn anew, or the one of last week
+        ("w u:请帮我把这份周报改得更清楚 a:好的，先说说原来那份的问题 u:继续 a:正在看", "u:请帮我把这份周报改得更清楚 a:好的，先说说原来那份的问题 u:继续 a:这里有三点", True),
+        ("w a:请帮我把这份周报改得更清楚 a:正在看", "a:请帮我把这份周报改得更清楚 a:这里有三点", None),  # nothing tells who said what
         ("u:检查一下所有网站的状态 a:昨天全部正常", "u:检查一下所有网站的状态 a:今天官网打不开", False),  # every day the same task
         ("u:检查一下所有网站的状态 a:全部正常", "u:检查一下所有网站的状态 a:全部正常 u:好 a:嗯", True),
         ("u:检查一下所有网站的状态 a:先看看 a:全部正常", "u:检查一下所有网站的状态 a:全部正常", True),  # its steps were folded away
@@ -1156,3 +1159,197 @@ def test_an_answer_may_be_a_time(start, answer):
     app, ad = start(thinks=True)  # with the time of the answer below it
     app.chats[0]["said"] = [("user", "要多久，几点"), ("assistant", answer)]
     assert said(ad, ids(ad)["写一个排序函数"])[-1] == ("assistant", answer)
+
+
+# ---- looks like it, and is not
+
+DAILY = "帮我整理今天的新闻并写成一份日报"
+
+
+@pytest.mark.parametrize("marks", [True, False])
+@pytest.mark.parametrize("names", [("12-23 日报", "12-22 日报"), (DAILY[:9], DAILY[:9])])
+def test_a_queued_message_does_not_follow_somebody_into_one_that_begins_alike(start, tmp_path, marks, names):
+    app, ad = start(marks=marks)
+    today, before = ({"title": n, "said": [("user", DAILY), ("assistant", a)]} for n, a in zip(names, ("正在看今天的", "昨天的日报：一、二、三")))
+    app.chats, app.open, app.running = [today, before, app.chats[2]], today, True
+    hub = _hub(ad, tmp_path)
+    sid = ad.list_sessions()[0]["id"]
+    ad.read_session(sid)
+    item = _wait_in_line(hub, sid, "再加上体育新闻")
+    for _ in range(3):
+        app.sleep(1)
+        hub._send_by_itself(item)
+    app.open, app.running = before, False
+    for _ in range(400):  # out of sight, today's is taken to go on for some minutes
+        if hub._queue and not hub._waits_for_user(item):
+            app.sleep(1)
+            hub._send_by_itself(item)
+    assert len(before["said"]) == 2 and (app.sent == [(names[0], "再加上体育新闻", 0)] or item["code"] == "wrong_conversation")
+
+
+@pytest.mark.parametrize("writing", [True, False])
+def test_two_of_one_name_changed_places_in_the_list(start, writing):
+    app, ad = start()
+    a, b = ({"title": "日报", "said": [("user", DAILY), ("assistant", x)]} for x in ("正在看今天的", "昨天的：一二三"))
+    app.chats, app.open, app.running = [a, b, app.chats[2]], a, writing
+    sid = ad.list_sessions()[0]["id"]
+    ad.read_session(sid)
+    a["said"][-1] = ("assistant", "正在看今天的" + "新闻，写完了" * writing)
+    b["said"] += [("user", "再补两条"), ("assistant", "补好了")]
+    app.chats, app.open, app.running = [b, a, app.chats[2]], app.chats[2], False
+    app.sleep(60)
+    ad.send_message(sid, "再加体育")
+    assert ("user", "再加体育") not in b["said"]
+
+
+def test_a_short_greeting_is_no_proof(start):
+    app, ad = start(marks=False)
+    a, b = ({"title": n, "said": [("user", "你好"), ("assistant", x)]} for n, x in (("聊聊一", "你好！我"), ("聊聊二", "在的，请说")))
+    app.chats, app.open, app.running = [a, b], a, True
+    ad.read_session("active")
+    app.sleep(1)
+    app.open, app.running = b, False
+    app.sleep(1)
+    assert ad.send_message("active", "删掉第三段")["code"] == "wrong_conversation" and app.sent == []
+
+
+def _mute(app: FakeApp) -> None:
+    """Its messages are drawn as a picture: there is nothing to read. Its list still shows which conversation is open."""
+    real = app.tree
+
+    def tree(*a, **k):
+        t = real(*a, **k)
+        rows = t.get("rows") or []
+        log = next((i for i, r in enumerate(rows) if r[10] == "messages"), len(rows))
+        for i, r in enumerate(rows[log + 1 :], start=log + 1):
+            up = r[0]
+            while up > log:
+                up = rows[up][0]
+            if up == log:
+                r[2], r[4], r[6] = "AXGroup", "", ""
+        return t
+
+    app.tree = tree
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_an_app_whose_messages_cannot_be_read(start, tmp_path, marks):
+    app, ad = start(marks=marks)
+    _mute(app)
+    sid = ids(ad)["周报怎么写"]
+    ad.read_session(sid)
+    app.sleep(5)
+    app.open, app.running = app.chats[2], True  # somebody at the computer goes elsewhere
+    ad.read_shown(sid)
+    app.sleep(5)
+    ad.stop_session(sid)
+    assert app.chats[2] is not app.open or app.running
+    app.open, app.running = app.chats[2], False
+    ad.read_shown(sid)
+    app.sleep(5)
+    res = ad.send_message(sid, "把第二段删掉")
+    assert (res["ok"], [s[0] for s in app.sent]) == ((True, ["周报怎么写"]) if marks else (False, []))
+
+
+# ---- somebody opens another conversation while a message is being put in
+
+@pytest.mark.parametrize("marks", [True, False])
+@pytest.mark.parametrize("box", ["另一个对话里打了一半的草稿", ""])
+@pytest.mark.parametrize("pics", [["/tmp/a.png"], None])
+def test_a_message_is_not_left_in_another_conversation(start, pics, box, marks):
+    app, ad = start(marks=marks, heads=not marks)
+    sid = ids(ad)["写一个排序函数"]
+    ad.read_session(sid)
+    app.box = "这边也写了一半"
+    act, armed = app.act, [True]
+
+    def acts(bundle, op, ref, **kw):
+        res = act(bundle, op, ref, **kw)
+        if armed and op == ("images" if pics else "fill"):
+            armed.clear()
+            app.open, app.box, app.files = app.chats[1], box, []
+        return res
+
+    app.act = acts
+    res = ad.send_message(sid, "看看这里哪里不对", attachments=pics)
+    assert res["code"] == "wrong_conversation" and app.sent == [] and app.box == box
+    assert "这边也写了一半" in (tmp := res["warning"]) or "草稿" in tmp
+
+
+@pytest.mark.parametrize("why", ["user_active", "fill_failed"])
+def test_a_draft_that_begins_like_my_message_is_not_mine(start, why):
+    app, ad = start()
+    sid = ids(ad)["写一个排序函数"]
+    draft = app.box = "继续写第二部分，要点是一二三"
+    act = app.act
+    app.act = lambda bundle, op, ref, **kw: {"ok": False, "code": why, "error": ""} if op == "fill" else act(bundle, op, ref, **kw)
+    assert ad.send_message(sid, "继续")["code"] == why and app.box == draft
+    app.act = act
+    app.sleep(5)
+    assert ad.send_message(sid, "继续")["ok"] and app.box == draft and app.sent == [("写一个排序函数", "继续", 0)]
+
+
+@pytest.mark.parametrize("text", ["好\n\n行", "第一行：带 `代码` 和 <标签>\n第二行：- 不是列表\n\n第四行 https://example.com/a?b=1 完"])
+def test_the_hint_of_an_empty_line_is_not_part_of_the_text(start, text):
+    app, ad = start(hint_as_value=True, hint_in_lines=True)
+    assert ad.send_message(ids(ad)["周报怎么写"], text)["ok"] and app.sent == [("周报怎么写", text, 0)] and app.box == ""
+
+
+def test_a_picture_that_takes_long_and_the_place_of_the_words(start):
+    app, ad = start(loses="words")
+    tree, since = app.tree, []
+
+    def looks(*a, **k):
+        t = tree(*a, **k)
+        if app.files:
+            since.append(app.now)
+            done = int((app.now - since[0]) * 10)
+            for r in t["rows"]:
+                if r[4] == IMAGE and done < 99:
+                    r[4] = f"上传中 {done}% a.png"
+        return t
+
+    app.tree = looks
+    res = ad.send_message(ids(ad)["写一个排序函数"], "看看哪里不对", attachments=["/tmp/a.png"])
+    assert (res["ok"], app.sent) == (True, [("写一个排序函数", "看看哪里不对", 1)]) or (res["code"], app.sent) == ("image_failed", [])
+
+
+def test_a_picture_nobody_can_see_may_still_be_there(start):
+    app, ad = start()
+    tree = app.tree
+
+    def looks(*a, **k):
+        files, app.files = app.files, []
+        try:
+            return tree(*a, **k)
+        finally:
+            app.files = files
+
+    app.tree = looks
+    res = ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])
+    assert res["code"] == "image_failed" and "到电脑上看一眼" in res["error"] and app.sent == []
+
+
+# ---- the window is hidden, and somebody is working in front of it
+
+def test_a_covered_window_is_waited_for(start, tmp_path):
+    app, ad = start()
+    hub = _hub(ad, tmp_path)
+    sid = ids(ad)["写一个排序函数"]
+    app.sleep(20)
+    tree, app.tree = app.tree, lambda *a, **k: {"ok": False, "code": "window_covered"}
+    res = hub.send_message({"tool": "chatter", "session_id": sid, "text": "再快一点", "queue_if_busy": True})
+    assert res["queued"] and "盖住" in res["held"]
+    item = hub._queue[0]
+    for _ in range(6):
+        app.sleep(20)
+        hub._send_by_itself(item)
+    assert item["code"] == "window_covered" and not hub._waits_for_user(item)
+    app.tree = tree
+    app.sleep(20)
+    hub._send_by_itself(item)
+    assert app.sent == [("写一个排序函数", "再快一点", 0)] and hub._queue == []
+    app.tree = lambda *a, **k: {"ok": False, "code": "window_covered"}
+    app.sleep(20)
+    for res in (hub.desktop_action({"tool": "chatter", "session_id": sid, "label": "允许"}), hub.create_session({"tool": "chatter", "text": "新的一件事"})):
+        assert res["code"] == "window_covered" and "再点一次" in res["error"] and "自动" not in res["error"]
