@@ -2682,6 +2682,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var canPatch = stream.getAttribute('data-session-key') === sessionKey && !stream.querySelector('.skel-wrap, .center-state');
     if (!canPatch) {
       copyStore = {};
+      fillKey = '';
       stream.setAttribute('data-session-key', sessionKey);
       var allHtml = loadMoreHtml;
       for (var fi = 0; fi < rows.length; fi++) allHtml += buildRowHtml(rows[fi], m);

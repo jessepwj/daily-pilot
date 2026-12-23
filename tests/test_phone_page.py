@@ -327,6 +327,38 @@ def test_one_tap_on_earlier_brings_something_to_read(phone):
     assert seen[-1] == "最早的一问" and len(seen) <= 5, seen
 
 
+def test_the_first_screen_is_filled_each_time_a_conversation_is_opened(phone):
+    """Folded, forty messages can be three lines. The second time it was opened it stayed at those."""
+    mac = computer()
+    said = mac.talks["m1"]["messages"]
+    for i in range(12):
+        says(mac, "m1", f"再问 {i}")
+        says(mac, "m1", f"再答 {i}", role="assistant")
+    says(mac, "m1", "去做一件大事")
+    for i in range(60):
+        says(mac, "m1", "", role="assistant")
+        said[-1].update(steps=[{"tool": "Bash", "summary": f"第 {i} 步", "kind": "cmd"}], end=False)
+    says(mac, "m1", "大事做完了", role="assistant")
+
+    def paged(method, path, body):
+        q = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+        if q.get("id") != "m1" or "limit" not in q:
+            return None
+        part, meta = slice_messages(said, limit=int(q["limit"]), before_seq=int(q.get("before_seq", 0)), from_seq=int(q.get("from_seq", 0)))
+        detail = {**mac._talk("m1"), "messages": part, **meta}
+        return detail if path.startswith("/hub/session") else {"ok": True, "sessions": mac.rows["claude"], "active_id": "m1", "detail": detail, "agents": mac.agents}
+
+    mac.instead = paged
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    for _ in range(3):
+        p.shows("大事做完了")
+        p.until("document.getElementById('stream').scrollHeight > document.getElementById('stream').clientHeight + 60 && document.getElementById('stream').innerText.indexOf('再答 11') >= 0")
+        p.tab("codex")
+        p.until("document.getElementById('stream').innerText.indexOf('大事做完了') < 0")
+        p.tab("claude")
+
+
 def test_details_that_come_late_stay_with_their_conversation(phone):
     mac = computer()
     for sid, w in (("m1", "甲"), ("m2", "乙")):
