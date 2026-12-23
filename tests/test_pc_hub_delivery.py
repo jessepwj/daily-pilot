@@ -518,6 +518,17 @@ def test_answers_and_what_the_app_says_in_my_place_are_marked(tmp_path, monkeypa
     ]
 
 
+def test_a_run_on_the_command_line_is_named_after_its_first_words(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    monkeypatch.setattr(ax_bridge, "window_status", lambda *a, **k: {"ok": False})
+    say, _, ad = _record(tmp_path)
+    ad._load_registry = lambda: {}
+    say("user", "检查一下\n权限，" + "然后告诉我结果" * 10)
+    assert say("assistant", "好" * 2000)["session"]["title"] == ("检查一下 权限，" + "然后告诉我结果" * 10)[:40]
+    [row] = ad.list_sessions()
+    assert row["title"].startswith("检查一下 权限")
+
+
 def test_claude_state_follows_the_record_and_the_app_log(tmp_path, monkeypatch):
     monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
     closed = "[CCD CycleHealth] healthy cycle for local_one (12s, hadFirstResponse=true)"

@@ -333,6 +333,7 @@ class ClaudeAdapter:
         self._file_index: dict[str, Path] = {}
         self._read_cache: dict[str, dict[str, Any]] = {}
         self._tail_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._openings: dict[Path, str] = {}
 
     def _load_registry(self, ttl: float = 15.0) -> dict[str, dict[str, Any]]:
         now = time.monotonic()
@@ -486,6 +487,26 @@ class ClaudeAdapter:
             self._tail_cache[ck] = res_tail
         return {**res_tail, "status": _status(turn, age_s, self._over(app_id))}
 
+    def _opening(self, path: Path) -> str:
+        """The name of a conversation that has none (a run on the command line): what it began with."""
+        if path in self._openings:
+            return self._openings[path]
+        with contextlib.suppress(OSError), open(path, "rb") as f:
+            for line in f.read(262_144).splitlines():
+                try:
+                    obj = json.loads(line)
+                    if obj.get("type") != "user" or obj.get("isMeta"):
+                        continue
+                    said, tag = _format_user_content(_extract_claude_blocks((obj.get("message") or {}).get("content"))[0])
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if said and not tag:
+                    if len(self._openings) >= 512:
+                        self._openings.clear()
+                    self._openings[path] = " ".join(said.split())[:40]
+                    return self._openings[path]
+        return f"Claude 会话 {path.stem[:8]}"
+
     @property
     def installed(self) -> bool:
         return self.projects_dir.is_dir() or any(d.is_dir() for d in self.app_session_dirs)
@@ -528,8 +549,7 @@ class ClaudeAdapter:
             title = (r or {}).get("title") or tail["title"] or ""
             if not title and p.stat().st_size < 4096:
                 continue
-            if not title:
-                title = f"Claude 会话 {cid[:8]}"
+            title = title or self._opening(p)
             status = tail["status"]
             unread = False
 
@@ -623,7 +643,7 @@ class ClaudeAdapter:
             "session": make_session(
                 tool=self.tool,
                 session_id=session_id,
-                title=title or f"Claude 会话 {session_id[:8]}",
+                title=title or self._opening(path),
                 project=proj,
                 model=model,
                 mode=mode,
