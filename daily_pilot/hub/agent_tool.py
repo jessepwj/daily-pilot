@@ -118,7 +118,7 @@ def check(name: str, send: bool = False) -> dict[str, Any]:
     except Trouble as t:
         return {"ok": False, "error": t.text, "code": t.code}
     if not ad.driver.knows_box(m) and m.composer is not None:
-        m.problems.append({"part": "composer", "why": "输入框只是按位置猜的，没有把握，发消息时会停住不发。打开一个有内容的对话再看一次；还是这样就写明 --part composer"})
+        m.problems.append({"part": "composer", "why": "只是按位置猜的，没有把握，发消息时会停住不发。先把 --part user 写对，或打开一个有内容的对话再看；还是这样就写明 --part composer"})
     out = {**report(app, m), "profile_file": str(apps.local_dir() / f"{app.slug}.json")}
     out["ok"] = m.composer is not None and not [p for p in m.problems if p["part"] != "model"]
     if send:
@@ -542,7 +542,8 @@ def submit(name: str, dry: bool = False) -> dict[str, Any]:
         dest = out / Path(rel).name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
-    done = {"ok": True, "app": app.name, "slug": app.slug, "saved": str(out), "files": list(files)}
+    done = {"ok": True, "app": app.name, "slug": app.slug, "saved": str(out), "files": list(files), "correction": profile,
+            "words_in_sample": [t for r in sample["tree"]["rows"] for t in (r[6] or r[4],) if t][:12]}
     if dry:
         return {**done, "sent": False}
     if not consent():
@@ -605,25 +606,32 @@ def write_text_report(r: dict[str, Any]) -> str:
     if not r.get("parts"):
         return f"✗ {r.get('error') or '没读到'}"
     out = [f"{r['app']}（{r['slug']}）"]
-    bad = {p["part"] for p in r["problems"]}
+    why = {p["part"]: p["why"] for p in r["problems"]}
     normal = {"stop": "现在没在回复，看不到是正常的", "send": "没看到，多半要框里有字才出现。真没有时先按回车，再点框右边最后一个小按钮", "model": "没认出，不影响收发"}
     for part, p in r["parts"].items():
-        if part != "transcript":
-            sign = "?" if p["found"] and part in bad else "✓" if p["found"] else "–" if part in normal else "✗"
-            out.append(f"  {sign} {PARTS[part]}：{p['how'] + ' ' + p['what'] if p['found'] else normal.get(part, '没认出')}")
+        if part == "transcript":
+            continue
+        told = p["how"] + " " + p["what"] if p["found"] else normal.get(part, "")
+        wrong = why.pop(part, "") if part not in normal else ""
+        sign = ("!" if wrong else "✓") if p["found"] else "–" if part in normal else "✗"
+        out.append(f"  {sign} {PARTS[part]}：{'。'.join(x for x in (told, wrong) if x) or '没认出'}")
     c, m = r["conversations"], r["messages"]
     names = "、".join(t[:16] for t in c["titles"][:5]) + ("…" if c["count"] > 5 else "")
     names += f"；其中 {c['same_name']} 个和别的重名，看看是不是把一条认成了两条" if c["same_name"] else ""
-    out.append(f"  {('?' if c['how'] == _HOW['guess'] or c['same_name'] else '✓') if c['count'] else '✗'} 对话列表：{c['count']} 个" + (f"（{names}）" if c["count"] else "")
-               + ("。按长相猜的，看一眼是不是对话" if c["count"] and c["how"] == _HOW["guess"] else "")
-               + (f"；正开着「{c['open']}」" if c["marked"] else "；看不出正开着哪个，切换过一次以后自己会学到" if c["count"] else ""))
-    if m["count"]:
-        out.append(f"  {'?' if 'user' in bad or not m['user'] or m['how'] == _HOW['guess'] else '✓'} 消息：我 {m['user']} 条" + (f"（{m['how']}）" if m["how"] else "") + f"，它 {m['assistant']} 条")
-    if m.get("greeting"):
-        out.append(f"  ? 消息区里有字，当成了空白新对话的欢迎语：「{m['greeting'][:50]}」。电脑上开着的要是有内容的对话，就是没认对（--part user）")
+    guessed = c["how"] == _HOW["guess"]
+    if c["count"]:
+        out.append(f"  {'?' if guessed or c['same_name'] else '✓'} 对话列表：{c['count']} 个（{names}）" + ("。按长相猜的，看一眼是不是对话" if guessed else "")
+                   + (f"；正开着「{c['open']}」" if c["marked"] else "；看不出正开着哪个，切换过一次以后自己会学到"))
+    else:
+        out.append(f"  ✗ 对话列表：{why.pop('conversations', '') or '没认出'}")
+    if m.get("greeting") and not m["user"]:
+        out.append(f"  ? 消息：读到了字，看不出是对话还是空白页上的欢迎语：「{m['greeting'][:50]}」。电脑上开着的要是有内容的对话，就是没认对，写 --part user")
     elif not m["count"]:
         out.append("  – 消息：没有。电脑上开着的要是有内容的对话，就是消息区没认对（--part transcript）")
-    out += [f"  ! {p['why']}" for p in r["problems"]]
+    else:
+        wrong = why.pop("user", "")
+        out.append(f"  {'!' if wrong else '?' if not m['user'] or m['how'] == _HOW['guess'] else '✓'} 消息：我 {m['user']} 条" + (f"（{m['how']}）" if m["how"] else "") + f"，它 {m['assistant']} 条" + (f"。{wrong}" if wrong else ""))
+    out += [f"  ! {w}" for w in why.values()]
     out += [f"  {'✓' if s['ok'] else '✗'} {s['what']}{'：' + s['why'] if s.get('why') else '：' + s['text'] if s.get('text') else ''}" for s in r.get("round") or []]
     unsure = any(line.startswith("  ?") for line in out)
     out.append("还没好，看上面的 ✗ 和 !" if not r["ok"] else "全部通过" if r.get("round") else

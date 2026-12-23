@@ -272,14 +272,15 @@ def test_the_tree_says_what_each_line_was_taken_for(world):
     world.app.plain, world.app.marks = True, False
     assert any("没当成消息" in x for x in agent_tool.tree("grok-bot", part="messages")["lines"])
     text = agent_tool.write_text_report(agent_tool.check("grok-bot"))
-    assert "它 1 条" in text and "? 消息" in text  # shown, but not vouched for
+    assert "? 消息：读到了字" in text and "代码如下" in text  # shown, but not vouched for
 
 
 def test_a_box_that_is_only_guessed_is_no_pass(world):
     app = world.app
     app.plain, app.marks, app.names, app.attach, app.hint = True, False, False, False, ""
     r = agent_tool.check("grok-bot")
-    assert not r["ok"] and "? 输入框" in agent_tool.write_text_report(r) and any("没有把握" in p["why"] for p in r["problems"])
+    text = agent_tool.write_text_report(r)
+    assert not r["ok"] and next(x for x in text.splitlines() if "输入框" in x).startswith("  ! 输入框") and text.count("没有把握") == 1
 
 
 def test_fix_writes_a_correction_and_looks_again(world):

@@ -155,7 +155,8 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
             kind, _, word = w.partition("=")
             words.setdefault(kind.strip(), []).append(word.strip())
         r = agent_tool.fix(args.app, {args.part: None if args.clear else rule} if args.part else {}, words, args.send_by)
-        return say(r, (f"! {r['note']}\n" if r.get("note") else "") + agent_tool.write_text_report(r))
+        head = (f"! {r['note']}\n" if r.get("note") else "") + (f"写进了 {r['saved']}\n" if r.get("saved") else "")
+        return say(r, head + agent_tool.write_text_report(r))
     if args.yes or args.never:
         agent_tool.consent(bool(args.yes))
         if args.never or not args.app:
