@@ -377,7 +377,7 @@ class AntigravityAdapter:
                 continue
             typ = obj.get("type")
             if error is None and typ in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"):
-                error = _error_words(str(obj.get("error"))) if _is_error(obj) else ""
+                error = _error_words(str(obj.get("error") or "")) if _is_error(obj) else ""
             if typ == "PLANNER_RESPONSE" and obj.get("model"):
                 m_str = str(obj["model"])
                 if not model:

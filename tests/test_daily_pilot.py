@@ -273,7 +273,7 @@ def test_cli_subprocess_smoke(isolated_home: Path) -> None:
         [sys.executable, "-m", "daily_pilot", "--json", "doctor"],
         [sys.executable, "-m", "daily_pilot", "doctor", "--json"],
     ):
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=20)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)  # a home that is new: on a Mac it builds its helper first
         data = json.loads(p.stdout)
         assert data["version"] == __version__
         assert isinstance(data["checks"], list) and len(data["checks"]) >= 6

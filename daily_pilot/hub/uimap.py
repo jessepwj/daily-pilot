@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, Sequence
 
 DISABLED, SELECTED, FOCUSED, EXPANDED, CURRENT, READONLY, FOCUSABLE, EDITABLE = 1, 2, 4, 8, 16, 32, 64, 128
 
@@ -892,15 +892,19 @@ def _older_than_its_box(a: Node, b: Node, before: Node | None) -> bool:
     return room - wide - narrow > 2.5 * em + 0.05 * wide + 0.3 * narrow + 1.5 * em * (lines - 1)
 
 
-def _in_one_piece(texts: list[Node]) -> list[Node]:
+def _in_one_piece(texts: list[Node], kids: Sequence[Node] = ()) -> list[Node]:
     """An app that lets words fade in one by one puts them together again while it is being read: some are there twice then,
-    in the text before them on the same line, and some are gone. The next look has it all; up to there it is sure."""
+    in the text before them on the same line, and some are gone. The next look has it all; up to there it is sure.
+    kids: all there is on these lines. Where code or a link stands between two texts, nothing is missing there."""
     out: list[Node] = []
     for i, b in enumerate(texts):
         if len(b.text.strip()) <= 3 and any(3 < a.h <= 1.5 * b.h and abs(a.y - b.y) <= 4 and a.x < b.x < a.right - 3 and b.text in a.text for a in texts[max(0, i - 12) : i]):
             continue
         a = out[-1] if out else None
         if a is not None and b.jumpy and b.h > 3 and len(texts) - i > 1 and all(len(t.text.strip()) <= 3 for t in texts[i:]):
+            if any(a.order < k.order < b.order and k.kind != "text" and k.w > 0 for k in kids):
+                out.append(b)
+                continue
             if abs(a.y - b.y) <= 4 and b.x - a.right > 2 * b.h:
                 break
             if len(a.text.strip()) > 3 and a.h >= 0.8 * b.h and _older_than_its_box(a, b, out[-2] if len(out) > 1 else None):
@@ -989,7 +993,7 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
     para = bool(texts) and all(_is_inline(k) or k.kind == "image" or (k.kind in ("button", "menubutton") and not _action(k, words)) for k in kids)
     if para and app and norm(texts[0].text) == norm(app) and any(_STATUS_LINE.match(t.text.strip()) for t in texts[1:]):
         para = False  # its name, "working for 7 s" and the words below: lines of their own, read while they were being moved
-    if len(sure := _in_one_piece(texts)) < len(texts):
+    if len(sure := _in_one_piece(texts, kids)) < len(texts):
         kids, texts = [k for k in kids if k.kind != "text" or any(k is t for t in sure)], sure
     if para and (styled or any(k.text in ("\n", "\r\n") for k in texts) or (len(kids) > len(texts) and not _stacked(texts, n.box()[2]))):
         body = "".join(_inline(k) for k in kids).strip()

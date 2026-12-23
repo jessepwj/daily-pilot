@@ -202,6 +202,34 @@ def test_antigravity_while_it_tries_again_says_so(tmp_path, monkeypatch):
     assert r["status"] == "running" and r["messages"][-1]["role"] == "assistant" and r["messages"][-1]["steps"][-1]["summary"].endswith("它在自己重试")
 
 
+def test_going_on_after_an_error_is_not_told_as_that_error_again(tmp_path, monkeypatch):
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    monkeypatch.setattr(ad, "discover_daemon", lambda: {"http_port": 1})
+    monkeypatch.setattr(ax_bridge, "antigravity_status", lambda **k: {})
+    ag_log(tmp_path, {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>画图</USER_REQUEST>"}, NO_NET)
+    svc = HubService(adapters={"antigravity": ad}, queue_path=tmp_path / "q.json")
+    monkeypatch.setattr(ad, "_rpc", lambda *a, **k: {"state": {"runState": "RUN_STATE_IDLE"}})
+    last = ad.read_session("c1")["messages"][-1]
+    w = {"watch_id": "w", "tool": "antigravity", "session_id": "c1", "sent_at_ms": int(time.time() * 1000), "baseline_seq": last["seq"], "baseline_user_seq": 1, "saw_running": False}
+
+    def busy(*a, **k):
+        raise TimeoutError("busy")
+
+    for rpc in (lambda *a, **k: {"state": {"runState": "RUN_STATE_RUNNING"}}, busy):  # at it again; then one question without an answer, before what I wrote is in the record
+        monkeypatch.setattr(ad, "_rpc", rpc)
+        ad._conv_cache.clear()
+        [r] = svc.watch_check({"items": [w]})["results"]
+        assert not r["done"]
+        w["saw_running"] = r["saw_running"]
+
+
+def test_an_error_without_words_does_not_say_none(tmp_path, monkeypatch):
+    ad = AntigravityAdapter(base_dir=tmp_path)
+    monkeypatch.setattr(ad, "discover_daemon", lambda: None)
+    ag_log(tmp_path, {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>画图</USER_REQUEST>"}, {"type": "PLANNER_RESPONSE", "status": "ERROR"})
+    assert "None" not in ad._tail_transcript_meta("c1")[2]
+
+
 def test_antigravity_that_never_began_is_not_an_empty_page(tmp_path, monkeypatch):
     """It keeps no transcript then: what was written and why nothing came of it are asked for."""
     ad = AntigravityAdapter(base_dir=tmp_path)

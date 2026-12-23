@@ -28,6 +28,7 @@ _SAID = {
     14: "防火墙没放行",
     15: "服务没装上或没启动",
     16: "正在用的那份停不下来或删不掉，没换成新的",
+    17: "新的放好了，但还被别的程序占着（多半是杀毒软件在检查它），过一两分钟再装一次",
     20: "服务没启动",
     21: "服务没停下来",
     90: "没拿到管理员权限：弹出的窗口要点「是」（需要管理员密码的电脑，请管理员来点）",
@@ -96,7 +97,11 @@ try {{
     try {{ Get-ChildItem -LiteralPath $root -Directory | Where-Object {{ $_.Name -ne 'new' }} | Remove-Item -Recurse -Force; break }}
     catch {{ if ($i -ge 10) {{ throw }}; Start-Sleep -Milliseconds 500 }}
   }}
-  Rename-Item -LiteralPath $new -NewName {_quoted(version)}
+  $step = 17
+  for ($i = 0; ; $i++) {{  # something that checks new files for viruses may still have them open
+    try {{ Rename-Item -LiteralPath $new -NewName {_quoted(version)}; break }}
+    catch {{ if ($i -ge 60) {{ throw }}; Start-Sleep -Milliseconds 500 }}
+  }}
   $exe = Join-Path (Join-Path $root {_quoted(version)}) 'OpenUU.exe'
   $step = 13
   $pin = (Get-Content -Encoding UTF8 -LiteralPath {_quoted(secrets)} | Where-Object {{ $_ -like '{pin_key}=*' }} | Select-Object -First 1).Split('=', 2)[1].Trim()

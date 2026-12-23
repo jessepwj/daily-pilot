@@ -94,7 +94,7 @@ def _cleanup_old_uploads(max_age_s: float = 7 * 86400.0, max_files: int = 100, m
 
 def _same_answer(text: str, before: str) -> bool:
     """before: the answer the phone had when it sent something, line breaks gone and cut after 100 or 120 characters."""
-    a, b = (re.sub(r"\W+", "", x) for x in (text, before))
+    a, b = (re.sub(r"(?:\s|[^\w\u2190-\ud7ff\ue000-\U0010ffff])+", "", x) for x in (text, before))  # signs like ✅ and ❌ are words here
     return a.startswith(b) if len(before) > 90 else a == b
 
 
@@ -633,11 +633,12 @@ class HubService:
         many times slower, or did not get here at all: every answer tells it."""
         if 0 <= time.time() - self._addresses_at < 60.0:  # by the clock: the other one stands still while a laptop sleeps
             return
-        self._addresses_at = time.time()
         from daily_pilot.pc.host import detect_network_ips
 
+        now = ""
         with contextlib.suppress(Exception):
-            self.addresses = ",".join(invite.addresses(detect_network_ips()))
+            now = ",".join(invite.addresses(detect_network_ips()))
+        self.addresses, self._addresses_at = now, time.time()  # only now: while it looks, those it has are still the old ones
 
     def _warmer_loop(self) -> None:
         # Initial warm pass so the phone's first open hits RAM immediately
@@ -1935,7 +1936,8 @@ class HubService:
                     if not preview:
                         preview = "等待你确认或回复"
             elif status == "error":
-                if is_new_turn or has_new_user or saw_running or (baseline_seq == 0 and baseline_user_seq == 0):
+                known = latest_asst_any and latest_asst_any.get("role") == "error" and 0 < latest_seq <= baseline_seq  # the one the phone went on after
+                if is_new_turn or has_new_user or saw_running and not known or (baseline_seq == 0 and baseline_user_seq == 0):
                     done = True
                     kind = "error"
                     if not preview:

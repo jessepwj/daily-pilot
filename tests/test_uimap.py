@@ -509,3 +509,29 @@ def test_an_answer_that_begins_right_of_the_frame_of_the_button_above_it_is_no_t
     p.composer("输入消息")
     m = p.read()
     assert [x.markdown for x in m.messages if x.role == "assistant"] == ["回答在这里。"] * 2 and not any(x.thinking for x in m.messages)
+
+
+def answered(first: str, *rest: tuple[str, bool], w: int = 0, lines: int = 1, at: int = 0) -> str:
+    """One paragraph: a text, then pieces of code (True) and of text on its last line."""
+    p = Moving()
+    a = p.turn("怎么改", "已处理 5s")
+    h = 21 + 26 * (lines - 1)
+    line = p.box(a, y=300, h=h + 8)
+    p.put(line, first, 600, 304, w, h)
+    x, y = 600 + (at or 15 * len(first)), 304 + h - 21
+    for t, code in rest:
+        wide = (9 if code else 15) * len(t)
+        p.put(p.add(line, "Group", box=(x, y, wide, 21)) if code else line, t, x, y, wide)
+        x += wide
+    p.under(a, 500)
+    return told(p.read())[-1][1]
+
+
+@pytest.mark.parametrize(("first", "rest", "more"), [
+    ("把 ", [("config.py", True), (" 改成 ", False), ("settings.py", True), ("。", False)], {}),
+    ("最后用到的是 ", [("config.toml", True), (" 而非 ", False), ("settings.json", True), ("。", False)], {}),
+    ("这一段比较长，在窗口里折成了两行，后面跟着命令，中间只有很短的字，写完以后不会再变，读到的就是最后的样子，请照着下面这一条做：先运行",
+     [("pnpm install --frozen-lockfile", True), ("再", False), ("pnpm test", True), ("。", False)], {"w": 960, "lines": 2, "at": 63}),
+])
+def test_short_words_between_code_are_not_taken_for_missing_ones(first, rest, more):
+    assert answered(first, *rest, **more).replace(" ", "") == (first + "".join(t for t, _ in rest)).replace(" ", "")

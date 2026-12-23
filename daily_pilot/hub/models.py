@@ -26,7 +26,7 @@ TOOL_LABELS: dict[str, str] = {
 }
 
 # What marks a text up, not what belongs to it: made_by_test.txt, C#, ~/dev, *.py and a > b stay as they are.
-_MARKS_RE = re.compile(r"^[ \t]*(?:#{1,6}(?=[ \t])|>+|[*+](?=[ \t])|\|?[ \t]*:?-{3,}[-:| \t]*$)|`+|(?<!/)\*\*+(?!/)|~~+", re.M)
+_MARKS_RE = re.compile(r"^[ \t]{0,40}(?:#{1,6}(?=[ \t])|>+|[*+](?=[ \t])|(?=[^\n]{0,400}$)\|?[ \t]*:?-{3,}[-:| \t]*$)|`+|(?<!/)\*\*+(?!/)|~~+", re.M)
 _TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*$", re.M)
 _MULTI_WS_RE = re.compile(r"\s+")
 _XML_BLOCK_RE = re.compile(

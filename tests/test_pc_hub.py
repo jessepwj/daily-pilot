@@ -22,7 +22,7 @@ from daily_pilot.hub.models import (
     sort_sessions,
     unified_diff_text,
 )
-from daily_pilot.hub.server import create_server, is_private_or_tailscale
+from daily_pilot.hub.server import HubService, _same_answer, create_server, is_private_or_tailscale
 from daily_pilot.pc.host import redact_pair_payload
 
 
@@ -48,6 +48,10 @@ def test_clean_preview_and_native_sort_sessions():
     # Only what marks a text up goes; names of files, paths and signs of their own stay.
     raw = "## 结果\n> 引一句\n改好了 `made_by_test.txt`，__init__.py 和 ~/dev/*.py 没动；**C# 部分** a > b，2*3，~~旧的~~\n* 第一条\n- 第二条\n\n| 名字 | 数 |\n|---|:--:|\n| x_y | 1 |\n---\n完"
     assert clean_preview(raw, 500) == "结果 引一句 改好了 made_by_test.txt，__init__.py 和 ~/dev/*.py 没动；C# 部分 a > b，2*3，旧的 第一条 - 第二条 名字 数 x_y 1 完"
+
+    began = time.perf_counter()
+    clean_preview("a\n" + " " * 20000 + "x\n" + "-" * 20000 + "x")  # a log somebody pasted
+    assert time.perf_counter() - began < 0.3
 
     # Native recency order with pinned first (no task-triage reshuffling)
     rows = [
@@ -1949,3 +1953,21 @@ def test_models_list_live_clean_and_codex_filters_hidden(tmp_path: Path, monkeyp
     assert "Codex Auto Review" not in xm["models"]
 
 
+def test_the_same_answer_is_known_again_and_another_is_not():
+    text = "结果如下：　**好了** 👍\n\n" + "一段话，" * 21 + "abcde" + "👍" * 40
+    flat = re.sub(r"\s+", " ", text).encode("utf-16-le")
+    for n in (99, 100, 119, 120):  # cut as the page does it, maybe through a sign
+        cut = flat[: 2 * n].decode("utf-16-le", "surrogatepass")
+        assert _same_answer(text, cut) and not _same_answer("另一段" + text, cut)
+    assert not _same_answer("✅ 通过", "❌ 通过")
+
+
+def test_addresses_of_yesterday_are_not_told_while_it_looks_for_todays(tmp_path, monkeypatch):
+    from daily_pilot.pc import host
+
+    svc = HubService(adapters={}, queue_path=tmp_path / "q.json")
+    svc.addresses, svc._addresses_at = "192.168.1.5", time.time() - 9 * 3600
+    told = []
+    monkeypatch.setattr(host, "detect_network_ips", lambda: told.append(time.time() - svc._addresses_at < 90.0) or {"lan_ips": ["192.168.1.9"], "tailscale_ip": ""})
+    svc._find_addresses()
+    assert told == [False] and svc.addresses.startswith("192.168.1.9")
