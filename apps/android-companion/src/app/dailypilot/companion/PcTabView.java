@@ -76,9 +76,11 @@ final class PcTabView {
     private volatile boolean visible;
     private volatile boolean jsCanGoBack = false;
     private String lastPeersJson = "[]";
+    private String curHost = "";
     private String curTool = "";
     private String curSessionId = "";
-    private String pendingOpenJson = "";
+    private volatile String pendingOpenJson = "";  // what the page has not been told yet: it is still loading, or not there
+    private volatile String pendingPicked = "";
 
     private final Runnable pollPeers = new Runnable() {
         @Override public void run() {
@@ -125,7 +127,7 @@ final class PcTabView {
 
     void onShow() {
         visible = true;
-        AiReplyWatch.setForeground(true, curTool, curSessionId);
+        AiReplyWatch.setForeground(true, curHost, curTool, curSessionId);
         try {
             if (web == null) {
                 web = new WebView(act);
@@ -201,7 +203,7 @@ final class PcTabView {
 
     void onHide() {
         visible = false;
-        AiReplyWatch.setForeground(false, curTool, curSessionId);
+        AiReplyWatch.setForeground(false, curHost, curTool, curSessionId);
         main.removeCallbacks(pollPeers);
         stopDiscovery();
         evalJs("window.dpPcVisible&&window.dpPcVisible(false)");
@@ -217,17 +219,27 @@ final class PcTabView {
         String sid = sessionId == null ? "" : sessionId.trim();
         String ttl = title == null ? "" : title.trim();
         String hid = hostId == null ? "" : hostId.trim();
+        curHost = hid;
         curTool = t;
         curSessionId = sid;
-        AiReplyNotifier.cancelForSession(act.getApplicationContext(), t, sid);
+        AiReplyNotifier.cancelForSession(act.getApplicationContext(), hid, t, sid);
         try {
-            JSONObject o = new JSONObject().put("tool", t).put("session_id", sid).put("title", ttl).put("host_id", hid);
-            pendingOpenJson = o.toString();
-            if (web != null) {
-                evalJs("window.dpPcOpenSession&&window.dpPcOpenSession("
-                        + JSONObject.quote(t) + "," + JSONObject.quote(sid) + "," + JSONObject.quote(ttl) + "," + JSONObject.quote(hid) + ")");
-            }
+            String json = new JSONObject().put("tool", t).put("session_id", sid).put("title", ttl).put("host_id", hid).toString();
+            pendingOpenJson = json;
+            tellPage("dpPcOpenSession", JSONObject.quote(t) + "," + JSONObject.quote(sid) + "," + JSONObject.quote(ttl) + "," + JSONObject.quote(hid),
+                    () -> { if (json.equals(pendingOpenJson)) pendingOpenJson = ""; });  // been there: a page built again later must not go back to it
         } catch (Throwable ignored) { }
+    }
+
+    /** Call a function of the page. told runs only if there was one: a page still loading asks by itself for what it missed. */
+    private void tellPage(final String fn, final String args, final Runnable told) {
+        main.post(() -> {
+            try {
+                if (web == null) return;
+                web.evaluateJavascript("(function(){if(!window." + fn + ")return false;window." + fn + "(" + args + ");return true})()",
+                        done -> { if ("true".equals(done)) told.run(); });
+            } catch (Throwable ignored) { }
+        });
     }
 
     boolean back() {
@@ -266,8 +278,9 @@ final class PcTabView {
                 }
             }
             if (items.length() > 0) {
-                final String quoted = JSONObject.quote(items.toString());
-                evalJs("window.__dpPickedImages&&window.__dpPickedImages(" + quoted + ")");
+                final String json = items.toString();
+                pendingPicked = json;
+                tellPage("__dpPickedImages", JSONObject.quote(json), () -> { if (json.equals(pendingPicked)) pendingPicked = ""; });
             } else {
                 main.post(() -> Toast.makeText(act, "读取图片失败，请换一张重试", Toast.LENGTH_SHORT).show());
             }
@@ -513,12 +526,13 @@ final class PcTabView {
             });
         }
 
-        @JavascriptInterface public void setActiveSession(final String tool, final String sessionId) {
+        @JavascriptInterface public void setActiveSession(final String tool, final String sessionId, final String hostId) {
+            curHost = hostId == null ? "" : hostId.trim();
             curTool = tool == null ? "" : tool.trim().toLowerCase();
             curSessionId = sessionId == null ? "" : sessionId.trim();
-            AiReplyWatch.setForeground(visible, curTool, curSessionId);
+            AiReplyWatch.setForeground(visible, curHost, curTool, curSessionId);
             if (visible && !curTool.isEmpty() && !curSessionId.isEmpty()) {
-                AiReplyNotifier.cancelForSession(act.getApplicationContext(), curTool, curSessionId);
+                AiReplyNotifier.cancelForSession(act.getApplicationContext(), curHost, curTool, curSessionId);
             }
         }
 
@@ -539,13 +553,20 @@ final class PcTabView {
             } catch (Throwable ignored) { }
         }
 
-        @JavascriptInterface public void unwatchSession(final String tool, final String sessionId) {
-            AiReplyWatch.untrack(act.getApplicationContext(), tool, sessionId);
+        @JavascriptInterface public void unwatchSession(final String tool, final String sessionId, final String hostId) {
+            AiReplyWatch.untrack(act.getApplicationContext(), hostId, tool, sessionId);
         }
 
         @JavascriptInterface public String consumePendingOpen() {
             String out = pendingOpenJson;
             pendingOpenJson = "";
+            return out == null ? "" : out;
+        }
+
+        /** Pictures chosen while there was no page to take them (the system had closed the App meanwhile). */
+        @JavascriptInterface public String consumePicked() {
+            String out = pendingPicked;
+            pendingPicked = "";
             return out == null ? "" : out;
         }
 

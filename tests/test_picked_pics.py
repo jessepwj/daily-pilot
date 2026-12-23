@@ -23,5 +23,5 @@ def test_the_picture_outlives_the_offer_to_send_it_again():
     import re
     hours = int(re.search(r"currentTimeMillis\(\) - (\d+)L \* 3600_000L", (SRC / "PcTabView.java").read_text(encoding="utf-8")).group(1))
     page = (ROOT / "apps/android-companion/assets/ui/pc.html").read_text(encoding="utf-8")
-    offered = int(re.search(r"Date\.now\(\) - \(o\.ts_ms \|\| 0\) < (\d+)", page).group(1)) / 3_600_000
+    offered = int(re.search(r"Date\.now\(\) - \(o\.ts_ms \|\| 0\) >= (\d+)", page).group(1)) / 3_600_000
     assert hours > offered

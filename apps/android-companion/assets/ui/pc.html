@@ -281,7 +281,8 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .to-bottom.on{display:inline-flex}
 
 /* Queued messages & desktop action pills above composer */
-.queue-bar{flex:none;display:none;flex-direction:column;gap:5px;padding:6px 10px 4px;background:var(--bar);border-top:1px solid var(--line)}
+.queue-bar{flex:none;display:none;flex-direction:column;gap:5px;padding:6px 10px 4px;background:var(--bar);border-top:1px solid var(--line);max-height:36vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.queue-bar>*{flex:none}
 .queue-bar.on{display:flex}
 .q-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
 .q-tag{flex:none;font-size:10px;font-weight:800;padding:1.5px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
@@ -325,6 +326,7 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .att-strip.on{display:flex}
 .att-chip{position:relative;flex:none;width:54px;height:54px;border-radius:11px;overflow:visible;border:1px solid var(--line);background:var(--card)}
 .att-chip img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}
+.att-ph{width:100%;height:100%;display:grid;place-items:center;font-size:11px;color:var(--dim)}
 .att-del{position:absolute;top:-5px;right:-5px;width:19px;height:19px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:11px;font-weight:800;display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.22)}
 .att-meta{font-size:11px;color:var(--dim);white-space:nowrap;flex:none;padding-right:6px}
 .msg-imgs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:5px;justify-content:flex-end;max-width:88%}
@@ -445,7 +447,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .toast{position:fixed;left:16px;right:16px;bottom:68px;max-width:360px;margin:0 auto;padding:9px 13px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:12.5px;font-weight:600;text-align:center;display:none;z-index:80}
 .toast.on{display:block}
 /* sideways: more room for the conversation, and with the keyboard open the text box is what has to stay in sight */
-@media (max-height:300px){.topbar{padding-top:2px;padding-bottom:2px}.metabar{padding-top:0;padding-bottom:3px}.stream{padding-top:6px;padding-bottom:10px;gap:9px}}
+@media (max-height:440px){.queue-bar{max-height:76px}.att-chip{width:38px;height:38px}.composer textarea{max-height:64px}}
+@media (max-height:300px){.queue-bar{max-height:40px}.att-chip{width:30px;height:30px}.att-strip{padding-top:5px}.composer{padding-top:4px;padding-bottom:5px}.composer textarea{max-height:46px}.topbar{padding-top:2px;padding-bottom:2px}.metabar{padding-top:0;padding-bottom:3px}.stream{padding-top:6px;padding-bottom:10px;gap:9px}}
 @media (max-height:170px){.topbar,.metabar{display:none!important}}
 </style>
 </head>
@@ -734,8 +737,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   try { activeSessionIdByTool = JSON.parse(safeGet('dp_ai_last_sid', '{}')) || {}; } catch (e) { }
   var sidsByHost = {};
   try { sidsByHost = JSON.parse(safeGet('dp_ai_sids_by_host', '{}')) || {}; } catch (e) { }
-  var draftsByKey = {};
-  try { draftsByKey = JSON.parse(safeGet('dp_ai_drafts_v1', '{}')) || {}; } catch (e) { draftsByKey = {}; }
+  // What is kept for a conversation is kept for the one on that computer: another may have one of the same name.
+  function hk(tool, sid, host) { return (host || activeHostId) + '|' + tool + ':' + sid; }
+  var draftsByKey = {}; // key: hk()
+  try { draftsByKey = JSON.parse(safeGet('dp_ai_drafts_v2', '{}')) || {}; } catch (e) { draftsByKey = {}; }
   var attsKey = '', attsByKey = {}; // pictures chosen but not sent belong to one conversation, like its draft
   var pendingAtts = []; // [{local_id, name, bytes, thumb, width, height}]
   var currentDetail = null;
@@ -760,11 +765,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var lastLinkLabel = '';
   var lastRttMs = 0;
   var loadingMore = false;
-  var optimisticByKey = {}; // key: tool + ':' + sid -> [{_optId, markdown, images, ts_ms, state, errText, attLocalIds, isInterrupt}]
-  var sentThumbsBySeq = {}; // key: tool + ':' + sid + ':' + seq -> [dataUrl, ...]
+  var optimisticByKey = {}; // key: hk() -> [{_optId, markdown, images, ts_ms, state, errText, attLocalIds, isInterrupt, queue}]
+  var sentThumbsBySeq = {}; // key: hk() + ':' + seq -> [dataUrl, ...]
+  var queuePics = {}; // tmpId or queue_id -> {ids, thumbs}: the pictures of a waiting message, for when it is taken back
+  var againById = {}; // key: hk() -> {sig, cid}: a message that may have arrived, taken back to be looked at
   var optSeq = 1;
   var tmpQSeq = 1;
-  var cancelledTmpIds = {};
+  var lastSendAt = 0;
+  var opening = ''; // the conversation on its way to the screen: what is written meanwhile is for it
+  var goal = null; // {id, title} asked for by a notification: no other one is shown in its place
+  var openedWith = ''; // the text box as it was when that began
+  var loadingApp = 0; // the loadEpoch whose first answer is still awaited
+  var emptyTries = 0;
+  var cancelledTmpIds = {}; // tmpId -> 'edit' or 'cancel'
   var sendNowTmpIds = {}; // tmpId -> optObj when user tapped "立即发送" before server returned real queue_id
   var pendingRemovedQids = {}; // qid -> timestamp ms; suppresses stale polls bouncing deleted/edited/steered items back
   var failStreak = 0;
@@ -796,6 +809,18 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function newMsgId() {
     return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
   }
+  function sameSig(text, localIds) { return JSON.stringify([String(text || '').trim(), localIds || []]); }
+  function writtenNow() { return document.getElementById('chatInput').value + '|' + pendingAtts.length; }
+  function keepPics(id, ids, thumbs) {
+    if (!id || !ids || !ids.length) return;
+    queuePics[id] = { ids: ids, thumbs: thumbs };
+    var ks = Object.keys(queuePics);
+    if (ks.length > 20) delete queuePics[ks[0]];
+  }
+  // The computer looked and could not tell, or the answer got lost on the way.
+  function mayHaveArrived(res) {
+    return !!res && (res.code === 'submit_unconfirmed' || res.code === 'write_unconfirmed' || res.code === 'in_progress');
+  }
   // The last thing I said, not the last message: what is sent into a running answer may end up before parts of it.
   function lastSaidSeq(d) {
     var n = 0;
@@ -810,7 +835,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var rows = (optimisticByKey[k] || []).filter(function (o) { return (o.markdown || (o.attLocalIds || []).length) && !o.isInterrupt && o.state !== 'sent'; });
       if (rows.length) out[k] = rows.map(function (o) {
         var pics = (o.attLocalIds || []).map(function (id, i) { return { id: id, up: uploadedAs[id] || '', thumb: small((o.images || [])[i]) }; });
-        return { cid: o.cid, host: o.host, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, err: o.state === 'failed' && !o.maybeSent ? o.errText : '', pics: pics };
+        return { cid: o.cid, host: o.host, markdown: o.markdown, ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, queue: !!o.queue, err: o.state === 'failed' && !o.maybeSent ? o.errText : '', pics: pics };
       });
     });
     safeSet('dp_ai_unsent_v1', JSON.stringify(out));
@@ -819,32 +844,40 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var saved = {};
     try { saved = JSON.parse(safeGet('dp_ai_unsent_v1', '{}')) || {}; } catch (e) { return; }
     Object.keys(saved).forEach(function (k) {
-      optimisticByKey[k] = (saved[k] || []).filter(function (o) {
-        return o && (o.markdown || (o.pics || []).length) && Date.now() - (o.ts_ms || 0) < 86400000;
-      }).map(function (o) {
-        var pics = o.pics || [];
+      (saved[k] || []).forEach(function (o) {
+        if (!o || !(o.markdown || (o.pics || []).length) || Date.now() - (o.ts_ms || 0) >= 86400000) return;
+        var pics = o.pics || [], host = o.host || activeHostId;
+        var key = k.indexOf(host + '|') === 0 ? k : host + '|' + k; // written before the computer was part of it
         pics.forEach(function (p) { if (p.up) uploadedAs[p.id] = p.up; });
-        return { _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), host: o.host, markdown: o.markdown || '', ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0,
+        (optimisticByKey[key] = optimisticByKey[key] || []).push({ _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), host: host, markdown: o.markdown || '',
+          ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, queue: !!o.queue,
           images: pics.map(function (p) { return p.thumb; }).filter(Boolean), attLocalIds: pics.map(function (p) { return p.id; }),
-          state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认' };
+          state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认' });
       });
     });
   }
-  function getOptList(tool, sid) {
-    var k = tool + ':' + sid;
+  function getOptList(tool, sid, host) {
+    var k = hk(tool, sid, host);
     if (!optimisticByKey[k]) optimisticByKey[k] = [];
     return optimisticByKey[k];
   }
-  // Two computers may each have a conversation of the same name in the same app.
-  function elsewhere(op) { return !!op.host && op.host !== activeHostId; }
+  function dropOpt(tool, sid, host, one) {
+    optimisticByKey[hk(tool, sid, host)] = getOptList(tool, sid, host).filter(function (x) { return x !== one && x._optId !== one._optId; });
+  }
+  // A message whose answer got lost turns out to be waiting on the computer: its card says so, the bubble goes.
+  function pruneQueued(tool, sid, queued) {
+    var there = (queued || []).map(function (q) { return q && q.client_msg_id; }).filter(Boolean), list = optimisticByKey[hk(tool, sid)];
+    if (!there.length || !list || !list.length) return;
+    optimisticByKey[hk(tool, sid)] = list.filter(function (op) { return !(op.maybeSent && there.indexOf(op.cid) >= 0); });
+    if (optimisticByKey[hk(tool, sid)].length !== list.length) saveUnsent();
+  }
   function pruneMatchedOptimistic(tool, sid, serverMsgs) {
-    var k = tool + ':' + sid;
+    var k = hk(tool, sid);
     var list = optimisticByKey[k];
     if (!list || !list.length || !Array.isArray(serverMsgs)) return;
     var mine = serverMsgs.filter(function (m) { return m.role === 'user'; }).slice(-10);
     var past = 0; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
     optimisticByKey[k] = list.filter(function (op) {
-      if (elsewhere(op)) return true;
       op.afterSeq = Math.max(op.afterSeq || 0, past);
       // "没收到确认" may still have arrived; a definite failure stays until the user deals with it.
       if (op.state === 'failed' && !op.maybeSent) return true;
@@ -869,7 +902,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return d;
   }
   function mergeOptimisticMsgs(tool, sid, serverMsgs) {
-    var k = tool + ':' + sid;
+    var k = hk(tool, sid);
     var base = Array.isArray(serverMsgs) ? serverMsgs.slice() : [];
     pruneMatchedOptimistic(tool, sid, base);
     for (var i = 0; i < base.length; i++) {
@@ -885,7 +918,6 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     var opts = optimisticByKey[k] || [];
     opts.forEach(function (op) {
-      if (elsewhere(op)) return;
       base.push({
         seq: 900000 + (op.ts_ms % 90000),
         role: 'user',
@@ -1220,7 +1252,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     pendingAtts.forEach(function (a, i) {
       totalB += (a.bytes || 0);
       html += '<div class="att-chip">'
-        + '<img src="' + esc(a.thumb || '') + '" alt="图片" data-att-view="' + i + '">'
+        + (a.thumb ? '<img src="' + esc(a.thumb) + '" alt="图片" data-att-view="' + i + '">' : '<span class="att-ph">图片</span>')
         + '<button type="button" class="att-del" data-att-del="' + i + '" aria-label="移除">×</button>'
         + '</div>';
     });
@@ -1261,8 +1293,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     renderAttStrip();
   }
   // A message that did not go: its pictures come back to the text box of the conversation they were meant for.
-  function putBackPictures(tool, sid, localIds, thumbs) {
-    var key = tool + ':' + sid;
+  function putBackPictures(tool, sid, localIds, thumbs, host) {
+    if (!localIds || !localIds.length) return;
+    var key = hk(tool, sid, host);
     var strip = attsKey === key ? pendingAtts : (attsByKey[key] = attsByKey[key] || []);
     (localIds || []).forEach(function (id, i) {
       if (strip.some(function (a) { return a.local_id === id; })) return;
@@ -1359,7 +1392,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   };
   function notifyActiveSession(tool, sid) {
     if (HAS && window.DP_PC.setActiveSession) {
-      try { window.DP_PC.setActiveSession(tool || activeTool || '', sid || ''); } catch (e) { }
+      try { window.DP_PC.setActiveSession(tool || activeTool || '', sid || '', activeHostId || ''); } catch (e) { }
     }
   }
   function clearSessionEtags(tool, sid) {
@@ -1412,9 +1445,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }));
     } catch (e) { }
   }
-  function unwatchReply(tool, sid) {
+  function unwatchReply(tool, sid, host) {
     if (!HAS || !window.DP_PC.unwatchSession || !tool) return;
-    try { window.DP_PC.unwatchSession(tool, sid || ''); } catch (e) { }
+    try { window.DP_PC.unwatchSession(tool, sid || '', host || activeHostId); } catch (e) { }
   }
   window.dpPcOpenSession = function (tool, sid, title, host) {
     if (!tool) return;
@@ -1430,7 +1463,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
     }
     delete bootstrapEtag[tool];
-    switchApp(tool);
+    switchApp(tool, false, sid ? { id: sid, title: title || labelOf(tool) } : null);
   };
 
   // The one blink of the page (html.tk): two repaints a second at most, none while nothing runs or nobody looks.
@@ -1453,7 +1486,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     syncTick();
     if (!visible) { saveDraft(); writeSnapshotNow(); clearTimeout(pollTimer); cancelActivePoll(); }
     else if (loadLocalState()) switchApp(activeTool);
-    else { applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); schedulePoll(150); }
+    else { applyTheme(); notifyActiveSession(activeTool, currentDetail ? currentDetail.id : ''); lookNow(150); }
   };
   document.addEventListener('visibilitychange', function () {
     syncTick();
@@ -1461,15 +1494,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       writeSnapshotNow();
       clearTimeout(pollTimer);
       cancelActivePoll();
-    } else if (visible && currentDetail) {
-      schedulePoll(350);
-    }
+    } else if (visible) lookNow(350);
   });
   window.dpPcRefresh = function () {
     if (loadLocalState()) { switchApp(activeTool); return; }
     applyTheme();
     if (currentDetail) refreshCurrent(true);
+    else lookNow();
   };
+  // Back on the page, or the network is: go on with the conversation, or look again where there was nothing to show.
+  function lookNow(ms) {
+    if (currentDetail) schedulePoll(ms);
+    else if (activeHostId && loadingApp !== loadEpoch) switchApp(activeTool, true);
+  }
   window.dpPcIme = function (open) {
     document.getElementById('btnPeekHandle').classList.toggle('hide', !!open);
     if (open) setTimeout(function () {
@@ -1499,6 +1536,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     shownHost = activeHostId;
     if (before === activeHostId) { drawLink(); return false; }
     if (before) forgetHost(before);
+    adoptOldDrafts();
     hydrateAgents();
     if (before) hydrateSnapshot();
     drawLink();
@@ -1508,9 +1546,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function forgetHost(id) {
     cancelActivePoll();
     ++loadEpoch;
-    saveDraft();
+    saveDraft(id);
     document.getElementById('chatInput').value = ''; // what is written there belongs to a conversation over there
     showPictures('');
+    opening = '';
+    goal = null;
     sidsByHost[id] = activeSessionIdByTool;
     activeSessionIdByTool = sidsByHost[activeHostId] || {};
     safeSet('dp_ai_sids_by_host', JSON.stringify(sidsByHost));
@@ -1556,15 +1596,23 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (keys.length > 40) keys = keys.slice(keys.length - 40);
     keys.forEach(function (k) { clean[k] = String(draftsByKey[k]); });
     draftsByKey = clean;
-    safeSet('dp_ai_drafts_v1', JSON.stringify(clean));
+    safeSet('dp_ai_drafts_v2', JSON.stringify(clean));
   }
-  function saveDraft() {
+  function adoptOldDrafts() { // from before the computer was part of the key: they were written for the one in use
+    var old = {};
+    try { old = JSON.parse(safeGet('dp_ai_drafts_v1', '{}')) || {}; } catch (e) { }
+    if (!activeHostId || !Object.keys(old).length) return;
+    Object.keys(old).forEach(function (k) { if (!draftsByKey[activeHostId + '|' + k]) draftsByKey[activeHostId + '|' + k] = old[k]; });
+    safeSet('dp_ai_drafts_v1', '{}');
+    persistDrafts();
+  }
+  function saveDraft(host) {
     var inp = document.getElementById('chatInput');
     if (!inp) return;
     var val = inp.value || '';
     var key = (currentDetail && currentDetail.tool && currentDetail.id)
-      ? (currentDetail.tool + ':' + currentDetail.id)
-      : (activeTool + ':_pending');
+      ? hk(currentDetail.tool, currentDetail.id, host)
+      : hk(activeTool, opening || '_pending', host);
     if ((draftsByKey[key] || '') === val) return;
     if (val) draftsByKey[key] = val;
     else delete draftsByKey[key];
@@ -1582,17 +1630,21 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   function restoreDraft(tool, id) {
     var inp = document.getElementById('chatInput');
-    var key = tool + ':' + id;
+    var key = hk(tool, id), loose = hk(tool, '_pending');
     showPictures(key);
-    var pendingKey = tool + ':_pending';
-    var val = draftsByKey[key];
-    if (!val && draftsByKey[pendingKey]) {
-      val = draftsByKey[pendingKey];
-      draftsByKey[key] = val;
-      delete draftsByKey[pendingKey];
-      persistDrafts();
+    if (key !== loose) { // written and chosen before it was known which conversation would come up
+      if (draftsByKey[loose]) {
+        draftsByKey[key] = [draftsByKey[key], draftsByKey[loose]].filter(Boolean).join('\n');
+        delete draftsByKey[loose];
+        persistDrafts();
+      }
+      if (attsByKey[loose]) {
+        pendingAtts = pendingAtts.concat(attsByKey[loose]).slice(0, 4);
+        delete attsByKey[loose];
+        renderAttStrip();
+      }
     }
-    inp.value = val || '';
+    inp.value = draftsByKey[key] || '';
     autoGrow(inp);
     syncSendBtn();
   }
@@ -1693,13 +1745,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       qb.querySelectorAll('[data-dact]').forEach(function (b) {
         b.onclick = function () { handleDesktopAction(b.getAttribute('data-dact')); };
       });
-      var ph = document.getElementById('btnPeekHandle');
-      if (ph) ph.style.bottom = Math.min(340, (qb.offsetHeight || 56) + 124) + 'px';
     } else {
       qb.className = 'queue-bar';
       qb.innerHTML = '';
-      var ph2 = document.getElementById('btnPeekHandle');
-      if (ph2) ph2.style.bottom = '124px';
     }
   }
 
@@ -1711,7 +1759,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     renderBusyAndQueueBars();
     var res = await callHub('POST', '/hub/queue/action', { tool: tool, session_id: sid, title: currentDetail.title, queue_id: wid, action: action });
     if (res && res.ok) {
-      if (action === 'cancel') restoreQueuedText(tool, sid, res.cancelled_text || '');
+      if (action === 'cancel') restoreQueuedText(tool, sid, res.cancelled_text || '', host);
       else toast('已让它现在看');
     } else {
       delete pendingRemovedQids[wid];
@@ -1746,7 +1794,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
 
     if (action === 'edit') {
-      var before = '', after = '';
+      var before = '', after = '', pics = queuePics[qid];
       if (targetItem) {
         var inp = document.getElementById('chatInput');
         before = inp.value;
@@ -1757,8 +1805,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         inp.focus();
       }
       if (isTmp) {
-        cancelledTmpIds[qid] = true;
-        if (nothingLeft()) unwatchReply(tool, sid);
+        cancelledTmpIds[qid] = 'edit';
+        if (pics) putBackPictures(tool, sid, pics.ids, pics.thumbs, host);
+        if (nothingLeft()) unwatchReply(tool, sid, host);
         syncSendBtn();
         return;
       }
@@ -1767,7 +1816,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resEdit && resEdit.ok) {
-        if (nothingLeft()) unwatchReply(tool, sid);
+        delete queuePics[qid];
+        if (!pics) { // sent before this page was opened: the pictures are on the computer, under these names
+          pics = { ids: (resEdit.attachment_ids || []).map(function (a) { uploadedAs['up_' + a] = a; return 'up_' + a; }) };
+        }
+        putBackPictures(tool, sid, pics.ids, pics.thumbs, host);
+        if (nothingLeft()) unwatchReply(tool, sid, host);
       } else {
         var inpE = document.getElementById('chatInput');
         if (here() && inpE.value === after) { inpE.value = before; saveDraft(); autoGrow(inpE); syncSendBtn(); }
@@ -1781,8 +1835,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
     if (action === 'cancel') {
       if (isTmp) {
-        cancelledTmpIds[qid] = true;
-        if (nothingLeft()) unwatchReply(tool, sid);
+        cancelledTmpIds[qid] = 'cancel';
+        if (nothingLeft()) unwatchReply(tool, sid, host);
         syncSendBtn();
         return;
       }
@@ -1791,7 +1845,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         tool: tool, session_id: sid, title: title, queue_id: qid, action: 'cancel'
       });
       if (resCan && resCan.ok) {
-        if (nothingLeft()) unwatchReply(tool, sid);
+        delete queuePics[qid];
+        if (nothingLeft()) unwatchReply(tool, sid, host);
       } else if (resCan && resCan.code === 'queue_item_not_found') {
         toast('该消息刚刚已发出');
         clearSessionEtags(tool, sid);
@@ -1810,7 +1865,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var optObj = null;
       if (targetItem) {
         optObj = { _optId: optId, host: host, markdown: targetItem.text || '', images: [], ts_ms: Date.now(), afterSeq: lastSaidSeq(currentDetail), state: 'sending', errText: '', isInterrupt: true };
-        getOptList(tool, sid).push(optObj);
+        getOptList(tool, sid, host).push(optObj);
         currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
         clearSessionEtags(tool, sid);
         stickToBottom = true;
@@ -1838,8 +1893,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       } else {
         delete pendingRemovedQids[qid];
         if (optObj) {
-          var ol = getOptList(tool, sid);
-          optimisticByKey[tool + ':' + sid] = ol.filter(function (x) { return x._optId !== optId; });
+          dropOpt(tool, sid, host, optObj);
           if (here()) {
             currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
           }
@@ -1865,13 +1919,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       title: currentDetail.title,
       label: label
     });
-    if (res && res.ok && currentDetail && actionEpoch === loadEpoch) {
-      toast('已执行「' + label + '」');
-      clearSessionEtags(currentDetail.tool, currentDetail.id);
-      setTimeout(function () { if (actionEpoch === loadEpoch) refreshCurrent(true); }, 650);
-    } else {
-      toast((res && res.error) || '执行桌面按钮失败');
-    }
+    if (!res || !res.ok) { toast((res && res.error) || '执行桌面按钮失败'); return; }
+    toast('已执行「' + label + '」');
+    if (!currentDetail || actionEpoch !== loadEpoch) return; // pressed all the same: the user has gone to another conversation
+    clearSessionEtags(currentDetail.tool, currentDetail.id);
+    setTimeout(function () { if (actionEpoch === loadEpoch) refreshCurrent(true); }, 650);
   }
 
   /* Skeleton loading view */
@@ -1885,7 +1937,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function renderMd(raw) {
     if (!raw) return '';
     var blocks = [];
-    var text = String(raw).replace(/```([\w+-]*)\n?([\s\S]*?)```/g, function (_, lang, code) {
+    // The two characters below mark places of its own; in a message they are nothing anybody could see.
+    var text = String(raw).replace(/[\u0000\u0001]/g, '').replace(/```([\w+-]*)\n?([\s\S]*?)```/g, function (_, lang, code) {
       var idx = blocks.length;
       blocks.push({ lang: lang || 'code', code: code.replace(/\n$/, '') });
       return '\n\u0000B' + idx + '\u0000\n';
@@ -1991,7 +2044,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var icSvg = st.kind === 'cmd' ? SVG.cmd : (st.kind === 'diff' ? SVG.diff : (st.kind === 'read' ? SVG.read : (st.kind === 'search' ? SVG.search : SVG.tool)));
     var badge = '';
     if (st.kind === 'diff' && (st.added || st.removed)) {
-      badge = '<span class="tool-badge add">+' + (st.added || 0) + '</span><span class="tool-badge del">-' + (st.removed || 0) + '</span>';
+      badge = '<span class="tool-badge add">+' + (Number(st.added) || 0) + '</span><span class="tool-badge del">-' + (Number(st.removed) || 0) + '</span>';
     } else if (typeof st.exit_code === 'number') {
       badge = '<span class="tool-badge' + (st.exit_code !== 0 ? ' del' : '') + '">exit ' + st.exit_code + '</span>';
     }
@@ -2158,7 +2211,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       (p.msg.steps || []).forEach(function (st) {
         f.steps++;
         f.last = st;
-        if (st.kind === 'diff') { f.files[st.file_path || st.summary] = 1; f.add += st.added || 0; f.del += st.removed || 0; }
+        if (st.kind === 'diff') { f.files[st.file_path || st.summary] = 1; f.add += Number(st.added) || 0; f.del += Number(st.removed) || 0; }
       });
     });
     var n = Object.keys(f.files).length;
@@ -2352,6 +2405,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var seq = parseInt(seqStr, 10);
     if (!seq) return;
     box.setAttribute('data-loading', '1');
+    // Every conversation counts from 1: what comes back belongs to this one, not to the one looked at by then.
+    var asked = hk(currentDetail.tool, currentDetail.id);
     var url = '/hub/step?tool=' + encodeURIComponent(currentDetail.tool)
       + '&id=' + encodeURIComponent(currentDetail.id)
       + '&seq=' + seq
@@ -2359,7 +2414,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (kind === 'step' && stepStr !== '') url += '&step=' + encodeURIComponent(stepStr);
     callHub('GET', url, null).then(function (r) {
       box.removeAttribute('data-loading');
-      if (!r || !r.ok || !currentDetail) {
+      if (!currentDetail || hk(currentDetail.tool, currentDetail.id) !== asked) return;
+      if (!r || !r.ok) {
         if (r && r.error) toast(r.error);
         return;
       }
@@ -2410,16 +2466,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (eb) {
         if (!currentDetail) return;
         var oid = eb.getAttribute('data-opt-edit') || eb.getAttribute('data-opt-drop');
-        var list = getOptList(currentDetail.tool, currentDetail.id);
-        var hit = list.find(function (x) { return x._optId === oid; });
+        var hit = getOptList(currentDetail.tool, currentDetail.id).find(function (x) { return x._optId === oid; });
         if (hit) {
           if (eb.hasAttribute('data-opt-edit')) {
             var inp = document.getElementById('chatInput');
             inp.value = inp.value ? (hit.markdown + '\n' + inp.value) : (hit.markdown || '');
             saveDraft(); autoGrow(inp); inp.focus();
             putBackPictures(currentDetail.tool, currentDetail.id, hit.attLocalIds, hit.images);
+            // Sent again word for word it is the same message: should the first one have arrived, there are not two.
+            if (hit.maybeSent) againById[hk(currentDetail.tool, currentDetail.id)] = { sig: sameSig(hit.markdown, hit.attLocalIds), cid: hit.cid };
           } else dropPictures(hit.attLocalIds);
-          optimisticByKey[currentDetail.tool + ':' + currentDetail.id] = list.filter(function (x) { return x._optId !== oid; });
+          dropOpt(currentDetail.tool, currentDetail.id, activeHostId, hit);
           saveUnsent();
           currentDetail.messages = currentDetail.messages.filter(function (x) { return x._optId !== oid; });
           renderStream(true, false);
@@ -2634,12 +2691,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function saveSeenDebounced() {
     if (seenSaveTimer) return;
-    seenSaveTimer = setTimeout(function () {
+    seenSaveTimer = setTimeout(function () { // the conversation on the screen is marked again with every line that comes in
       seenSaveTimer = null;
+      var ks = Object.keys(seenBySession);
+      if (ks.length > 600) { // the oldest go; whatever is older than them counts as seen
+        ks.sort(function (a, b) { return seenBySession[b] - seenBySession[a]; }).slice(400).forEach(function (k) {
+          seenSeedMs = Math.max(seenSeedMs, Number(seenBySession[k]) || 0);
+          delete seenBySession[k];
+        });
+      }
       safeSet('dp_ai_seen_v1', JSON.stringify(seenBySession));
       if (seenSeedMs > 0) safeSet('dp_ai_seen_seed_ms', String(seenSeedMs));
-    }, 350);
+    }, 3000);
   }
+  function seenAt(tool, sid) { return Number(seenBySession[hk(tool, sid)] || seenBySession[tool + ':' + sid] || 0); } // the second: from before the computer was part of it
 
   function seedSeenIfNeeded(tool, list) {
     if (!Array.isArray(list) || !list.length) return;
@@ -2650,9 +2715,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       changed = true;
     }
     list.forEach(function (s) {
-      var k = tool + ':' + s.id;
-      if (seenBySession[k] == null && s.updated_ms && s.updated_ms <= seenSeedMs && s.status !== 'running') {
-        seenBySession[k] = s.updated_ms;
+      if (!seenAt(tool, s.id) && s.updated_ms && s.updated_ms <= seenSeedMs && s.status !== 'running') {
+        seenBySession[hk(tool, s.id)] = s.updated_ms;
         changed = true;
       }
     });
@@ -2661,10 +2725,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function markSessionSeen(tool, sid, updatedMs) {
     if (!tool || !sid) return;
-    var k = tool + ':' + sid;
     var ts = Math.max(updatedMs || 0, Date.now());
-    if ((seenBySession[k] || 0) >= ts) return;
-    seenBySession[k] = ts;
+    if (seenAt(tool, sid) >= ts) return;
+    seenBySession[hk(tool, sid)] = ts;
     saveSeenDebounced();
   }
 
@@ -2673,8 +2736,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (currentDetail && currentDetail.tool === tool && currentDetail.id === s.id) return false;
     var upd = Number(s.updated_ms || 0);
     if (!upd) return false;
-    var k = tool + ':' + s.id;
-    var seen = Number(seenBySession[k] || 0);
+    var seen = seenAt(tool, s.id);
     if (seen > 0) return upd > seen;
     return seenSeedMs > 0 && upd > seenSeedMs;
   }
@@ -2979,20 +3041,45 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
 
-  async function switchApp(tool) {
+  // Nothing to show, and why. It looks again by itself while somebody is watching.
+  function drawEmpty(title, html) {
+    document.getElementById('metaTitle').textContent = title;
+    document.getElementById('metaModel').style.display = 'none';
+    document.getElementById('metaMode').style.display = 'none';
+    var box = document.getElementById('stream'), there = box.querySelector('.center-state');
+    if (!there || there.dpOf !== html) { // the same once more would take the button away from under a finger
+      box.innerHTML = '<div class="center-state">' + html + '</div>';
+      box.firstElementChild.dpOf = html;
+    }
+    function on(id, fn) { var b = document.getElementById(id); if (b) b.onclick = fn; }
+    on('btnRetry', function () { switchApp(activeTool, false, goal); });
+    on('btnOther', openHostsModal);
+    on('btnNewest', function () { delete activeSessionIdByTool[activeTool]; switchApp(activeTool); });
+    drawFixBar();
+    renderBusyAndQueueBars();
+    notifyActiveSession(activeTool, '');
+  }
+
+  // quiet: the page looks again by itself, nobody asked. to: the conversation of a notification, {id, title}: the list here
+  // may not have it yet, and another one in its place would get the answer meant for it.
+  async function switchApp(tool, quiet, to) {
     saveDraft();
     cancelActivePoll();
+    if (!quiet) { goal = to || null; emptyTries = 0; }
+    var want = goal;
     activeTool = tool;
     safeSet('dp_ai_tool', tool);
     openKeys = {};
     stickToBottom = true;
     msgLimit = 18;
     syncSidebarBadge();
-    sidebarQuery = '';
-    var sInp = document.getElementById('ldSearch');
-    var sClr = document.getElementById('ldSearchClr');
-    if (sInp) sInp.value = '';
-    if (sClr) sClr.classList.remove('on');
+    if (!quiet) {
+      sidebarQuery = '';
+      var sInp = document.getElementById('ldSearch');
+      var sClr = document.getElementById('ldSearchClr');
+      if (sInp) sInp.value = '';
+      if (sClr) sClr.classList.remove('on');
+    }
     applyTheme();
     var myEpoch = ++loadEpoch;
 
@@ -3017,7 +3104,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
     // 0ms SWR Instant Render: if cache has sessions/detail, paint immediately without skeleton flash
     var cachedRows = sessionsByTool[tool] || [];
-    var cachedTarget = pickDefaultRow(tool, cachedRows);
+    var cachedTarget = want || pickDefaultRow(tool, cachedRows);
     var cachedKey = cachedTarget ? (tool + ':' + cachedTarget.id) : '';
     var cachedDetail = cachedKey ? detailCache[cachedKey] : null;
     var hadCache = !!cachedDetail;
@@ -3032,14 +3119,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     } else {
       currentDetail = null;
       lastEtag = '';
-      document.getElementById('metaTitle').textContent = '加载 ' + labelOf(tool) + '…';
-      drawFixBar();
-      document.getElementById('metaModel').style.display = 'none';
-      document.getElementById('metaMode').style.display = 'none';
-      if (cachedRows.length) renderSidebar();
-      var guessId = activeSessionIdByTool[tool] || (cachedTarget ? cachedTarget.id : '');
-      if (guessId) restoreDraft(tool, guessId);
-      showSkeleton();
+      opening = activeSessionIdByTool[tool] || (cachedTarget ? cachedTarget.id : '');
+      if (!quiet) {
+        document.getElementById('metaTitle').textContent = want ? want.title : '加载 ' + labelOf(tool) + '…';
+        drawFixBar();
+        document.getElementById('metaModel').style.display = 'none';
+        document.getElementById('metaMode').style.display = 'none';
+        if (cachedRows.length) renderSidebar();
+        restoreDraft(tool, opening || '_pending');
+        openedWith = writtenNow();
+        showSkeleton();
+      }
     }
 
     // Single round-trip bootstrap replaces sequential /hub/sessions -> /hub/session
@@ -3049,13 +3139,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       + '&limit=' + msgLimit + '&compact=1';
     if (hadCache && requestedSid === cachedDetail.id && !cachedDetail._snapshot && bootstrapEtag[tool]) bUrl += '&_inm=' + encodeURIComponent(bootstrapEtag[tool]);
 
+    loadingApp = myEpoch;
     var bRes = await callHub('GET', bUrl, null);
-    if ((!bRes || !bRes.ok) && myEpoch === loadEpoch) {
+    if ((!bRes || !(bRes.ok || bRes._link)) && myEpoch === loadEpoch && !quiet) {
       // One quiet auto-retry for transient 5G / DERP hiccups before showing offline state
       await new Promise(function (r) { setTimeout(r, 900); });
       if (myEpoch === loadEpoch) bRes = await callHub('GET', bUrl, null);
     }
     if (myEpoch !== loadEpoch) return;
+    loadingApp = 0;
     if (bRes && bRes.ok) {
       markNetOk();
       if (bRes._etag) bootstrapEtag[tool] = bRes._etag;
@@ -3071,7 +3163,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         }
         takeAgents(bRes.agents);
         if (bRes.tools_status) updateTabDotsFromStatus(bRes.tools_status);
-        if (!bRes.active_id && !hadCache && agents.length && !agentOf(tool)) { switchApp(agents[0].tool); return; } // not on this computer
+        if (!bRes.active_id && !hadCache && !want && agents.length && !agentOf(tool)) { switchApp(agents[0].tool); return; } // not on this computer
+        if (want && bRes.active_id !== want.id && !bRes.trouble && agentOf(tool)) { // not among the newest: asked for by its own name
+          renderSidebar();
+          selectSession(tool, want.id, want.title);
+          return;
+        }
         var updatedDetail = (bRes.detail && bRes.detail.ok && bRes.active_id)
           ? cacheDetailPayload(tool, bRes.active_id, bRes.detail)
           : null;
@@ -3079,6 +3176,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         if (myEpoch === loadEpoch) {
           renderSidebar();
           if (updatedDetail) {
+            goal = null;
+            // The one expected is not there any more: what was written just now goes on with the one that is.
+            if (!hadCache && opening && opening !== updatedDetail.id && writtenNow() !== openedWith) { saveDraft(); moveSession(tool, opening, updatedDetail.id); }
+            pruneQueued(tool, updatedDetail.id, updatedDetail.queued_items);
             updatedDetail.messages = mergeOptimisticMsgs(tool, updatedDetail.id, updatedDetail.messages);
             var changed = !hadCache || !currentDetail || currentDetail._snapshot || detailSummarySig(updatedDetail) !== detailSummarySig(currentDetail);
             currentDetail = updatedDetail;
@@ -3095,14 +3196,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
               syncSendBtn();
             }
           } else if (!hadCache) {
-            document.getElementById('metaTitle').textContent = labelOf(tool);
-            document.getElementById('stream').innerHTML = !agents.length
-              ? '<div class="center-state"><h2>电脑上没看到 AI 软件</h2><p>在电脑上打开一个，这里就会出现。认不出来的，点左上角菜单里的「管理软件」加进来。</p></div>'
-              : bRes.trouble
-                ? '<div class="center-state"><h2>' + esc(labelOf(tool)) + '</h2><p>' + esc(bRes.trouble) + '</p><button type="button" class="btn pri" id="btnRetry">重试</button></div>'
-                : '<div class="center-state"><h2>暂无对话</h2><p>点右上角「＋」在电脑端新建对话。</p></div>';
-            var again = document.getElementById('btnRetry');
-            if (again) again.onclick = function () { switchApp(tool); };
+            var wrong = bRes.trouble || (bRes.active_id && bRes.detail && bRes.detail.error) || '';
+            document.getElementById('liveDot').className = 'live-dot ok';
+            drawLink();
+            drawEmpty(want ? want.title : labelOf(tool), !agents.length
+              ? '<h2>电脑上没看到 AI 软件</h2><p>在电脑上打开一个，这里就会出现。认不出来的，点左上角菜单里的「管理软件」加进来。</p>'
+              : wrong
+                ? '<h2>' + esc(labelOf(tool)) + '</h2><p>' + esc(wrong) + '</p><button type="button" class="btn pri" id="btnRetry">重试</button>'
+                : '<h2>暂无对话</h2><p>点右上角「＋」在电脑端新建对话。</p>');
           }
           schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
           if (!prefetchedOnce) setTimeout(runPrefetchOnce, 450);
@@ -3111,6 +3212,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       // 304 Not Modified on cached switch
       if (myEpoch === loadEpoch) {
+        goal = null;
         drawLink();
         document.getElementById('liveDot').className = 'live-dot ' + (currentDetail && currentDetail.status === 'running' ? 'run' : 'ok');
         schedulePoll(currentDetail && currentDetail.status === 'running' ? 2000 : 9000);
@@ -3120,22 +3222,30 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
 
     if (myEpoch !== loadEpoch) return;
+    if (bRes && bRes._link) { // the computer did answer, only not with what was asked for
+      markNetOk();
+      lastLinkLabel = bRes._link;
+      if (hadCache) { schedulePoll(3000); return; }
+      document.getElementById('liveDot').className = 'live-dot off';
+      drawLink();
+      drawEmpty(want ? want.title : labelOf(tool), '<h2>' + esc(labelOf(tool)) + '</h2><p>' + esc(bRes.error || '电脑上没读到') + '</p><button type="button" class="btn pri" id="btnRetry">重试</button>');
+      schedulePoll();
+      return;
+    }
     markNetFail(hadCache);
     if (hadCache) {
       schedulePoll(3000);
       return;
     }
-    document.getElementById('metaTitle').textContent = labelOf(tool);
-    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>暂时连不上' + (hostList().length > 1 ? '「' + esc(hostName(activeHostId)) + '」' : '电脑') + '</h2><p>' + esc((bRes && bRes.error) || '网络波动，稍后将自动重试') + '</p><code>daily-pilot pc hub start</code><div style="margin-top:12px;display:flex;gap:8px;justify-content:center"><button type="button" class="btn pri" id="btnRetry">重试</button>'
-      + (hostList().length > 1 ? '<button type="button" class="btn soft" id="btnOther">换一台电脑</button>' : '') + '</div></div>';
-    var rb = document.getElementById('btnRetry'), ob = document.getElementById('btnOther');
-    if (rb) rb.onclick = function () { switchApp(activeTool); };
-    if (ob) ob.onclick = openHostsModal;
+    drawEmpty(want ? want.title : labelOf(tool), '<h2>暂时连不上' + (hostList().length > 1 ? '「' + esc(hostName(activeHostId)) + '」' : '电脑') + '</h2><p>' + esc((bRes && bRes.error) || '网络波动') + '，会自己再试</p><code>daily-pilot pc hub start</code><div style="margin-top:12px;display:flex;gap:8px;justify-content:center"><button type="button" class="btn pri" id="btnRetry">重试</button>'
+      + (hostList().length > 1 ? '<button type="button" class="btn soft" id="btnOther">换一台电脑</button>' : '') + '</div>');
+    schedulePoll();
   }
 
   async function selectSession(tool, sid, title) {
     saveDraft();
     cancelActivePoll();
+    goal = null;
     var myEpoch = ++loadEpoch;
     activeSessionIdByTool[tool] = sid;
     safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
@@ -3326,6 +3436,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         moveSession(currentDetail.tool, currentDetail.id, s.id);
         cKey = currentDetail.tool + ':' + currentDetail.id;
       }
+      pruneQueued(currentDetail.tool, currentDetail.id, res.queued_items);
       var nextBaseMsgs = mergeIncomingMessages(currentDetail.messages, res.messages || [], !!res.incremental, Number(res.after_seq || 0));
       var mergedMsgs = mergeOptimisticMsgs(currentDetail.tool, currentDetail.id, nextBaseMsgs);
       var nextQ = filterPendingRemoved(res.queued_items);
@@ -3376,6 +3487,18 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         syncSendBtn();
       }
       return { usedLongPoll: usedLongPoll, ok: true };
+    } else if (res && res._link) { // the computer is there; it is the conversation that cannot be read
+      markNetOk();
+      var why = res.error || '读不到这个对话';
+      lastLinkLabel = res._link;
+      document.getElementById('liveDot').className = 'live-dot off';
+      drawLink(res.code === 'app_not_running' ? '软件没打开' : '读不到');
+      if (!currentDetail.messages.length) {
+        var was = currentDetail;
+        drawEmpty(was.title || labelOf(was.tool), '<h2>打不开这个对话</h2><p>' + esc(why) + '</p><button type="button" class="btn pri" id="btnNewest">看最近的对话</button>');
+        notifyActiveSession(was.tool, was.id);
+      } else if (!silent) toast(why);
+      return { usedLongPoll: false, ok: false };
     } else {
       markNetFail(silent);
       return { usedLongPoll: usedLongPoll, ok: false };
@@ -3385,14 +3508,21 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   // Many apps name a conversation after its first answer, and the name is all there is to tell it by: it goes on under the
   // new one, with everything the phone keeps for it.
   function moveSession(tool, from, to) {
-    var a = tool + ':' + from, b = tool + ':' + to;
-    [draftsByKey, attsByKey, optimisticByKey, detailCache, hasMoreByKey, etagCache, deltaEtagCache].forEach(function (map) {
-      if (map[a] !== undefined && map[b] === undefined) map[b] = map[a];
-      delete map[a];
-    });
-    if (attsKey === a) attsKey = b;
+    var a = tool + ':' + from, b = tool + ':' + to, ha = hk(tool, from), hb = hk(tool, to);
+    function move(map, x, y) {
+      if (map[x] !== undefined && map[y] === undefined) map[y] = map[x];
+      delete map[x];
+    }
+    [detailCache, hasMoreByKey, etagCache, deltaEtagCache].forEach(function (m) { move(m, a, b); });
+    [attsByKey, optimisticByKey, againById].forEach(function (m) { move(m, ha, hb); });
+    if (draftsByKey[ha]) {
+      draftsByKey[hb] = [draftsByKey[hb], draftsByKey[ha]].filter(Boolean).join('\n');
+      delete draftsByKey[ha];
+      persistDrafts();
+    }
+    if (attsKey === ha) attsKey = hb;
     Object.keys(sentThumbsBySeq).forEach(function (k) {
-      if (k.indexOf(a + ':') === 0) { sentThumbsBySeq[b + k.slice(a.length)] = sentThumbsBySeq[k]; delete sentThumbsBySeq[k]; }
+      if (k.indexOf(ha + ':') === 0) { sentThumbsBySeq[hb + k.slice(ha.length)] = sentThumbsBySeq[k]; delete sentThumbsBySeq[k]; }
     });
     if (activeSessionIdByTool[tool] === from) {
       activeSessionIdByTool[tool] = to;
@@ -3403,8 +3533,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function schedulePoll(ms) {
     clearTimeout(pollTimer);
-    if (!visible || document.visibilityState === 'hidden' || !currentDetail) return;
+    if (!visible || document.visibilityState === 'hidden') return;
     var myEpoch = loadEpoch;
+    if (!currentDetail) { // nothing came up: the computer may be back, or the app open by then
+      if (HAS && activeHostId) pollTimer = setTimeout(function () { if (myEpoch === loadEpoch && !currentDetail) lookNow(); }, 4000 * Math.min(3, ++emptyTries));
+      return;
+    }
+    emptyTries = 0;
     pollTimer = setTimeout(function () {
       if (!visible || document.visibilityState === 'hidden' || !currentDetail || myEpoch !== loadEpoch) return;
       pollOtherSessionsIfDue();
@@ -3434,7 +3569,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     cancelActivePoll();
     sending = true; syncSendBtn();
     var stopEpoch = loadEpoch;
-    var stopTool = currentDetail.tool, stopSid = currentDetail.id;
+    var stopTool = currentDetail.tool, stopSid = currentDetail.id, stopHost = activeHostId;
     stopping = stopTool + ':' + stopSid;
     renderStream(true, false);
     var sr = await callHub('POST', '/hub/stop', {
@@ -3446,14 +3581,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!sr || !sr.ok) renderStream(true, false);
     // Stopped before any reply: the app took the message back, so it returns to the input box here.
     if (sr && sr.withdrawn) {
-      var stopKey = stopTool + ':' + stopSid;
-      optimisticByKey[stopKey] = getOptList(stopTool, stopSid).filter(function (x) { return normMatch(x.markdown) !== normMatch(sr.withdrawn); });
+      optimisticByKey[hk(stopTool, stopSid, stopHost)] = getOptList(stopTool, stopSid, stopHost).filter(function (x) { return normMatch(x.markdown) !== normMatch(sr.withdrawn); });
       saveUnsent();
-      if (currentDetail && currentDetail.tool === stopTool && currentDetail.id === stopSid) {
+      if (stopHost === activeHostId && currentDetail && currentDetail.tool === stopTool && currentDetail.id === stopSid) {
         currentDetail.messages = mergeOptimisticMsgs(stopTool, stopSid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
         renderStream(true, false);
       }
-      restoreQueuedText(stopTool, stopSid, sr.withdrawn);
+      restoreQueuedText(stopTool, stopSid, sr.withdrawn, stopHost);
     }
     if (stopEpoch !== loadEpoch || !currentDetail) return;
     if (sr && sr.ok) {
@@ -3487,11 +3621,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     function up(id) { return callUpload(id, host); }
     function here() { return host === activeHostId && currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
     function failed(res) {
-      var list = getOptList(tool, sid);
+      var list = getOptList(tool, sid, host);
       optObj.state = 'failed';
       optObj.errText = (res && res.error) || '发送失败';
-      // The computer looked and could not tell, or the answer got lost on the way.
-      optObj.maybeSent = !!res && (res.code === 'submit_unconfirmed' || res.code === 'write_unconfirmed' || res.code === 'in_progress');
+      optObj.maybeSent = mayHaveArrived(res);
       // After a definite answer a retry is a new message; after a lost answer it must stay the same one.
       if (res && res.code === 'submit_unconfirmed') optObj.cid = newMsgId();
       if (res && res.code === 'invalid_attachment') forgetUploads(attLocalIds);
@@ -3525,14 +3658,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       title: title,
       text: optObj.markdown,
       attachment_ids: uploadedIds,
-      mode: 'auto',
-      queue_if_busy: false,
+      mode: optObj.queue ? 'queue' : 'auto',
+      queue_if_busy: !!optObj.queue,
       client_msg_id: optObj.cid
     }, null, host);
     if (res && res.ok && res.queued && Array.isArray(res.queued_items)) {
       // It could not go right now and waits on the computer: show it in the queue bar with the reason.
       markNetOk();
-      optimisticByKey[tool + ':' + sid] = getOptList(tool, sid).filter(function (x) { return x !== optObj; });
+      dropOpt(tool, sid, host, optObj);
+      keepPics(res.queue_id, attLocalIds, optObj.images);
       saveUnsent();
       clearSessionEtags(tool, sid);
       watchReply(tool, sid, title, replyBase, host);
@@ -3562,7 +3696,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     } else {
       failed(res);
       if (here()) {
-        var stillSending = getOptList(tool, sid).some(function (x) { return x.state === 'sending' || x.state === 'uploading'; });
+        var stillSending = getOptList(tool, sid, host).some(function (x) { return x.state === 'sending' || x.state === 'uploading'; });
         if (!stillSending && (!currentDetail.queued_items || !currentDetail.queued_items.length)) {
           currentDetail.status = 'idle';
         }
@@ -3573,10 +3707,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
   }
 
-  function restoreQueuedText(tool, sid, text) {
+  function restoreQueuedText(tool, sid, text, host) {
     if (!text) return;
-    var key = tool + ':' + sid;
-    var here = currentDetail && currentDetail.tool === tool && currentDetail.id === sid;
+    var key = hk(tool, sid, host);
+    var here = (!host || host === activeHostId) && currentDetail && currentDetail.tool === tool && currentDetail.id === sid;
     var inp = document.getElementById('chatInput');
     var rest = here ? inp.value : draftsByKey[key];
     draftsByKey[key] = rest ? text + '\n' + rest : text;
@@ -3589,15 +3723,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   async function onSendOrStop() {
-    if (!currentDetail) return;
     var inp = document.getElementById('chatInput');
     var txt = inp.value.trim();
     var atts = pendingAtts.slice();
+    if (!currentDetail) {
+      if (txt || atts.length) toast('还没连上，写的字先留着');
+      return;
+    }
     if (!txt && !atts.length && currentDetail.status === 'running') {
+      if (Date.now() - lastSendAt < 700) return; // the second tap of a quick double: the button was "send" a moment ago
       await triggerStopCurrent();
       return;
     }
     if (!txt && !atts.length) return;
+    lastSendAt = Date.now();
 
     var tool = currentDetail.tool;
     var sid = currentDetail.id;
@@ -3607,16 +3746,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var previewThumbs = atts.map(function (a) { return a.thumb; }).filter(Boolean);
     var attLocalIds = atts.map(function (a) { return a.local_id; }).filter(Boolean);
     var isRunning = currentDetail.status === 'running';
+    var sinceSeq = lastSaidSeq(currentDetail);
     var replyBase = getBaselineAssistant(currentDetail);
     // Cancel any in-flight wait=10 long-poll so its stale idle response cannot overwrite 'running'
     cancelActivePoll();
 
     schedulePoll(3000); // Resume even after a failed upload or cancelled queue action.
 
+    // Taken back to be looked at and sent again as it was: the same message, not a second one.
+    var again = againById[hk(tool, sid)], cid = again && again.sig === sameSig(txt, attLocalIds) ? again.cid : newMsgId();
+    delete againById[hk(tool, sid)];
+
     // 0ms instant clear input & drafts so user can immediately type next message
     inp.value = '';
-    delete draftsByKey[tool + ':' + sid];
-    delete draftsByKey[tool + ':_pending'];
+    delete draftsByKey[hk(tool, sid)];
     persistDrafts();
     pendingAtts = [];
     renderAttStrip();
@@ -3628,6 +3771,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var tmpId = 'tmp_' + (tmpQSeq++);
       var tmpCard = { id: tmpId, text: txt, attachment_count: attLocalIds.length, queued_at: Date.now() };
       currentDetail.queued_items = (currentDetail.queued_items || []).concat([tmpCard]);
+      keepPics(tmpId, attLocalIds, previewThumbs);
       renderBusyAndQueueBars();
       syncSendBtn();
 
@@ -3640,20 +3784,27 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
             renderBusyAndQueueBars();
           }
-          if (!cancelledTmpIds[tmpId]) { restoreQueuedText(tool, sid, txt); putBackPictures(tool, sid, attLocalIds, previewThumbs); }
-          else dropPictures(attLocalIds);
+          if (!cancelledTmpIds[tmpId]) { restoreQueuedText(tool, sid, txt, host); putBackPictures(tool, sid, attLocalIds, previewThumbs, host); }
+          else if (cancelledTmpIds[tmpId] === 'cancel') dropPictures(attLocalIds); // else they are back in the text box
+          if (sendNowTmpIds[tmpId]) dropOpt(tool, sid, host, sendNowTmpIds[tmpId]);
           delete cancelledTmpIds[tmpId];
           delete sendNowTmpIds[tmpId];
+          delete queuePics[tmpId];
           toast((up && up.error) || '图片上传失败');
           return;
         }
         uploadedIds.push(up.attachment_id);
       }
 
-      var qRes = await callHub('POST', '/hub/send', {
+      var qBody = {
         tool: tool, session_id: sid, title: title, text: txt,
-        attachment_ids: uploadedIds, mode: 'queue', queue_if_busy: true, client_msg_id: newMsgId()
-      }, null, host);
+        attachment_ids: uploadedIds, mode: 'queue', queue_if_busy: true, client_msg_id: cid
+      };
+      var qRes = await callHub('POST', '/hub/send', qBody, null, host);
+      // Taken back meanwhile, and nobody knows whether it arrived: asked again it is the same one, and then it can be cancelled.
+      if (cancelledTmpIds[tmpId] && mayHaveArrived(qRes)) qRes = await callHub('POST', '/hub/send', qBody, null, host);
+      if (qRes) keepPics(qRes.queue_id, attLocalIds, previewThumbs);
+      delete queuePics[tmpId];
       if (qRes && qRes.ok) {
         markNetOk();
         if (cancelledTmpIds[tmpId] && qRes.queue_id) {
@@ -3661,7 +3812,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           delete cancelledTmpIds[tmpId];
           callHub('POST', '/hub/queue/action', {
             tool: tool, session_id: sid, title: title, queue_id: qRes.queue_id, action: 'cancel'
-          }, null, host);
+          }, null, host).then(function (r) { if (!r || !r.ok) toast('没撤回来，那条还在电脑上排着'); });
           return;
         }
         if (sendNowTmpIds[tmpId] && qRes.queue_id) {
@@ -3685,10 +3836,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
               }
             } else {
               delete pendingRemovedQids[realQid];
-              if (pendingOpt && pendingOpt._optId) {
-                var ol2 = getOptList(tool, sid);
-                optimisticByKey[tool + ':' + sid] = ol2.filter(function (x) { return x._optId !== pendingOpt._optId; });
-              }
+              if (pendingOpt && pendingOpt._optId) dropOpt(tool, sid, host, pendingOpt);
               if (here()) {
                 currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
                 currentDetail.queued_items = filterPendingRemoved(snRes && snRes.queued_items ? snRes.queued_items : (currentDetail.queued_items || []));
@@ -3717,8 +3865,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           var failedOpt = sendNowTmpIds[tmpId];
           delete sendNowTmpIds[tmpId];
           if (failedOpt && failedOpt._optId) {
-            var ol3 = getOptList(tool, sid);
-            optimisticByKey[tool + ':' + sid] = ol3.filter(function (x) { return x._optId !== failedOpt._optId; });
+            dropOpt(tool, sid, host, failedOpt);
             if (here()) {
               currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
               renderStream(true, false);
@@ -3729,10 +3876,26 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           currentDetail.queued_items = (currentDetail.queued_items || []).filter(function (q) { return q.id !== tmpId; });
           renderBusyAndQueueBars();
         }
-        if (!cancelledTmpIds[tmpId]) {
-          restoreQueuedText(tool, sid, txt);
+        if (cancelledTmpIds[tmpId]) {
+          if (mayHaveArrived(qRes)) toast('没收到电脑确认，那条可能还排着，看一眼排队条');
+        } else if (mayHaveArrived(qRes)) {
+          // It may be waiting there by now. Put back into the text box it would be sent twice: it stays a message of its own,
+          // which goes when the computer shows it.
+          getOptList(tool, sid, host).push({
+            _optId: 'opt_' + (optSeq++), cid: qRes.code === 'submit_unconfirmed' ? newMsgId() : cid, host: host, markdown: txt, images: previewThumbs, ts_ms: Date.now(),
+            afterSeq: sinceSeq, state: 'failed', maybeSent: true, errText: qRes.error || '没收到电脑确认', attLocalIds: attLocalIds, queue: true
+          });
+          saveUnsent();
+          if (here()) {
+            clearSessionEtags(tool, sid);
+            currentDetail.messages = mergeOptimisticMsgs(tool, sid, (currentDetail.messages || []).filter(function (m) { return !m._optId; }));
+            renderStream(true, false);
+            schedulePoll(1500);
+          }
+        } else {
+          restoreQueuedText(tool, sid, txt, host);
           if (qRes && qRes.code === 'invalid_attachment') forgetUploads(attLocalIds);
-          putBackPictures(tool, sid, attLocalIds, previewThumbs);
+          putBackPictures(tool, sid, attLocalIds, previewThumbs, host);
           toast((qRes && qRes.error) || '入队失败，已放回输入框');
         }
         delete cancelledTmpIds[tmpId];
@@ -3744,17 +3907,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     // 0ms optimistic user bubble straight into chat stream
     var optObj = {
       _optId: 'opt_' + (optSeq++),
-      cid: newMsgId(),
+      cid: cid,
       host: host,
       markdown: txt,
       images: previewThumbs,
       ts_ms: Date.now(),
-      afterSeq: lastSaidSeq(currentDetail),
+      afterSeq: sinceSeq,
       state: attLocalIds.length ? 'uploading' : 'sending',
       errText: '',
       attLocalIds: attLocalIds
     };
-    getOptList(tool, sid).push(optObj);
+    getOptList(tool, sid, host).push(optObj);
     // Flip to running at 0ms so rapid follow-up sends automatically enter the queue bar
     currentDetail.status = 'running';
     currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
@@ -3957,6 +4120,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         openHostsModal();
         delete sidsByHost[gone];
         delete agentsByHost[gone];
+        [draftsByKey, attsByKey, optimisticByKey, sentThumbsBySeq, againById, seenBySession].forEach(function (m) {
+          Object.keys(m).forEach(function (k) { if (k.indexOf(gone + '|') === 0) delete m[k]; });
+        });
+        persistDrafts();
+        saveUnsent();
+        saveSeenDebounced();
         safeSet('dp_ai_sids_by_host', JSON.stringify(sidsByHost));
         safeSet('dp_ai_agents_v1', JSON.stringify(agentsByHost));
         safeSet('dp_ai_snap_v1:' + gone, '');
@@ -4065,9 +4234,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('imgFull').onclick = function () { this.classList.toggle('zoomed'); };
 
   document.getElementById('btnRefresh').onclick = function () {
-    if (currentDetail) clearSessionEtags(currentDetail.tool, currentDetail.id);
-    else lastEtag = '';
     delete bootstrapEtag[activeTool];
+    if (!currentDetail) { switchApp(activeTool, false, goal); return; }
+    clearSessionEtags(currentDetail.tool, currentDetail.id);
     refreshCurrent(false);
   };
   document.getElementById('btnPickImg').onclick = function () {
@@ -4085,8 +4254,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   btnSendEl.onclick = onSendOrStop;
   var inpEl = document.getElementById('chatInput');
   inpEl.oninput = function () { autoGrow(inpEl); saveDraft(); syncSendBtn(); };
-  inpEl.onchange = saveDraft;
-  inpEl.onblur = saveDraft;
+  inpEl.onchange = inpEl.onblur = function () { saveDraft(); };
 
   var streamEl = document.getElementById('stream');
   // The keyboard or a bar took part of the height: nobody scrolled, so who was at the end stays there.
@@ -4098,7 +4266,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     streamEl.scrollTop = streamEl.scrollHeight;
     return true;
   }
-  if (window.ResizeObserver) new ResizeObserver(followEnd).observe(streamEl);
+  // What floats over the conversation keeps clear of everything below it, however much that is.
+  function placeFloating() {
+    var under = window.innerHeight - streamEl.getBoundingClientRect().bottom;
+    document.getElementById('btnToBottom').style.bottom = Math.round(under + 14) + 'px';
+    document.getElementById('btnPeekHandle').style.bottom = Math.round(Math.min(340, under + 68)) + 'px';
+  }
+  if (window.ResizeObserver) new ResizeObserver(function () { placeFloating(); followEnd(); }).observe(streamEl);
+  placeFloating();
   streamEl.onscroll = function () {
     if (followEnd()) return;
     var dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
@@ -4252,7 +4427,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('btnLdNew').onclick = function () { closeLeft(); openNew(); };
   document.getElementById('btnNewCancel').onclick = function () { closeModal('newModal'); };
   document.getElementById('btnNewCancel2').onclick = function () { closeModal('newModal'); };
-  var newChatId = '', newChatText = '';
+  var newChatId = '', newChatSig = '';
   document.getElementById('btnNewSubmit').onclick = async function () {
     var txt = document.getElementById('newPrompt').value.trim();
     if (!txt) { toast('请输入内容'); return; }
@@ -4265,10 +4440,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var chkM = document.getElementById('newAutoMentions');
       payload.auto_mentions = chkM ? !!chkM.checked : true;
     }
-    // Same text again after a lost answer is the same conversation, not a second one.
-    if (!newChatId || newChatText !== txt) { newChatId = newMsgId(); newChatText = txt; }
+    // The same again after a lost answer is the same conversation, not a second one. Another app or model is another one.
+    var tool = activeTool, host = activeHostId, sig = JSON.stringify([host, payload]);
+    if (!newChatId || newChatSig !== sig) { newChatId = newMsgId(); newChatSig = sig; }
     payload.client_msg_id = newChatId;
-    var tool = activeTool, host = activeHostId;
     var btn = this; btn.disabled = true; btn.textContent = '发送中…';
     var res = await callHub('POST', '/hub/new', payload);
     if (res && (res.ok || res.code === 'submit_unconfirmed')) newChatId = '';
@@ -4298,6 +4473,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   loadLocalState();
   loadUnsent();
   hydrateSnapshot();
+  var first = null;
   if (HAS && window.DP_PC.consumePendingOpen) {
     try {
       var poRaw = window.DP_PC.consumePendingOpen();
@@ -4310,12 +4486,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             activeSessionIdByTool[po.tool] = po.session_id;
             safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
             delete bootstrapEtag[po.tool];
+            first = { id: po.session_id, title: po.title || labelOf(po.tool) };
           }
         }
       }
     } catch (e) { }
   }
-  switchApp(activeTool);
+  switchApp(activeTool, false, first);
+  if (HAS && window.DP_PC.consumePicked) { // chosen while this page was not there
+    var chosen = window.DP_PC.consumePicked();
+    if (chosen) window.__dpPickedImages(chosen);
+  }
   syncTick();
 })();
 </script>

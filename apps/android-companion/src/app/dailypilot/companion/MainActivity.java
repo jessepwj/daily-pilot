@@ -259,11 +259,13 @@ public class MainActivity extends Activity {
             }
             else if ("timeline".equals(want) && tlOn) lastTab = T_TL;
             else if ("story".equals(want)) lastTab = T_STORY;
+            else if (!tabInit && b != null) lastTab = Math.max(0, Math.min(TABS - 1, b.getInt("tab", T_STORY)));   // 离开时被系统收掉了：回到原来那一页
             else if (!tabInit) lastTab = (!StoryView.hasAny(this) && tlOn) ? T_TL : T_STORY;   // 有连环画就先看连环画；还没有、但配了时间线的人先看时间线
             tabInit = true;
         } catch (Throwable ignored) { }
         if (lastTab == T_TL && !tlOn) lastTab = T_STORY;
         applyTab(lastTab, false);
+        askMic(getIntent());
 
         TextView t = ui.tv("读取中…", 16, ui.sub, Ui.W_REG);
         t.setPadding(ui.dp(4), ui.dp(24), 0, 0);
@@ -278,9 +280,30 @@ public class MainActivity extends Activity {
         super.onBackPressed();
     }
 
+    private static final int MIC_REQ = 21;
+
+    /** 从「没有麦克风权限」那条提醒点进来的：直接要权限。 */
+    private void askMic(Intent in) {
+        if (in == null || !in.getBooleanExtra("ask_mic", false)) return;
+        in.removeExtra("ask_mic");
+        if (Rec.noMic(this)) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQ);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] what, int[] got) {
+        super.onRequestPermissionsResult(code, what, got);
+        if (code != MIC_REQ || got.length == 0) return;   // 空的：被另一次询问挤掉了，没有问到
+        if (!Rec.noMic(this)) { Rec.watch(getApplicationContext(), "mic_granted"); return; }
+        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) return;   // 这次点了不允许：听他的
+        try {   // 系统不再弹框了，只能去设置里开
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())));
+            android.widget.Toast.makeText(this, "在「权限」里允许麦克风", android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) { }
+    }
+
     @Override protected void onNewIntent(Intent in) {
         super.onNewIntent(in);
         setIntent(in);
+        askMic(in);
         String want = in == null ? null : in.getStringExtra("tab");
         if ("status".equals(want)) applyTab(T_STATUS, true);
         else if ("pc".equals(want)) {
@@ -318,6 +341,11 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         h.removeCallbacks(rest);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", tab);
     }
 
     @Override protected void onStop() {

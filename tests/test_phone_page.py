@@ -1,0 +1,398 @@
+"""The phone's PC page, used the way a person does: `phone_page.py` opens the real page in a browser without a window.
+
+Each of these went wrong once on a real phone or in a review. They need Chrome or Chromium and run wherever releases are
+made; a shared CI machine is too uneven for them."""
+
+import json
+import os
+import sys
+import time
+
+import phone_page
+import pytest
+from phone_page import LOST, OWN, Computer, Phone, row, talk
+
+pytestmark = pytest.mark.skipif(bool(os.environ.get("CI")) or sys.platform == "win32" or not phone_page.browser(), reason="needs Chrome, not on CI")
+
+
+@pytest.fixture
+def phone():
+    made = []
+
+    def start(**kw):
+        made.append(Phone(**kw))
+        return made[-1]
+
+    yield start
+    for p in made:
+        errors = p.js("window.errors || []")
+        p.close()
+        assert not errors
+
+
+def computer(**more):
+    c = Computer(claude=[row("claude", "m1", "对话甲"), row("claude", "m2", "对话乙")], codex=[row("codex", "c1", "代码")], **more)
+    c.talks = {"m1": talk("claude", "对话甲", "甲"), "m2": talk("claude", "对话乙", "乙"), "c1": talk("codex", "代码", "码")}
+    return c
+
+
+def says(c, sid, *words, role="user"):
+    rows = c.talks[sid]["messages"]
+    for w in words:
+        rows.append({"seq": rows[-1]["seq"] + 1, "role": role, "markdown": w, "ts_ms": int(time.time() * 1000), "end": role == "assistant"})
+
+
+# ---- sending
+
+
+def test_a_message_that_arrived_after_all_is_not_shown_as_failed(phone):
+    mac = computer()
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+
+    def lost(method, path, body):
+        if path == "/hub/send":
+            says(mac, "m1", body["text"])
+            says(mac, "m1", "删好了", role="assistant")
+            return dict(LOST)
+
+    mac.instead = lost
+    p.send("帮我把这个文件删掉")
+    p.shows("删好了")
+    p.until("!document.querySelector('[data-opt-retry]')")
+    assert p.stream.count("帮我把这个文件删掉") == 1
+
+
+def test_taken_back_and_sent_again_unchanged_it_is_the_same_message(phone):
+    mac = computer()
+    mac.instead = lambda method, path, body: dict(LOST) if path == "/hub/send" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.send("第二句")
+    p.tap("[data-opt-edit]")
+    assert p.text == "第二句"
+    p.send()
+    p.until_sent(2)
+    p.tap("[data-opt-edit]")
+    p.send("第二句改过")
+    first, again, other = p.until_sent(3)
+    assert first["client_msg_id"] == again["client_msg_id"] != other["client_msg_id"]
+
+
+def test_a_queued_message_without_an_answer_stays_one_message(phone):
+    """Put back into the text box it was sent a second time under another id, and the computer had two."""
+    mac = computer()
+    mac.talks["m1"]["status"] = "running"
+    mac.instead = lambda method, path, body: dict(LOST) if path == "/hub/send" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.send("再跑一遍测试")
+    p.shows("没收到电脑确认", "重发")
+    assert p.text == ""
+    p.tap("[data-opt-retry]")
+    first, again = p.until_sent(2)
+    assert first["client_msg_id"] == again["client_msg_id"] and again["mode"] == "queue"
+    mac.talks["m1"]["queued"] = [{"id": "q1", "text": "再跑一遍测试", "attachment_count": 0, "client_msg_id": first["client_msg_id"]}]
+    p.until("!document.querySelector('[data-opt-retry]') && document.getElementById('queueBar').innerText.indexOf('再跑一遍测试') >= 0")
+
+
+def test_a_queued_message_that_surely_did_not_go_is_back_in_the_box(phone):
+    mac = computer()
+    mac.talks["m1"]["status"] = "running"
+    mac.instead = lambda method, path, body: dict(phone_page.OFFLINE) if path == "/hub/send" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.send("第三句")
+    p.until("document.getElementById('chatInput').value === '第三句'")
+
+
+def test_a_quick_double_tap_does_not_stop_what_was_just_sent(phone):
+    mac = computer()
+    mac.slow = {"/hub/send": 0.3}
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.write("第一条")
+    p.js("new Promise(done => { const b = document.getElementById('btnSend'); b.click(); setTimeout(() => { b.click(); setTimeout(done, 300); }, 180); })")
+    assert [b["text"] for b in p.until_sent(1)] == ["第一条"] and not p.sent("/hub/stop")
+    time.sleep(0.6)
+    p.send()  # a tap of its own is meant
+    p.until_sent(1, "/hub/stop")
+
+
+def test_a_new_conversation_for_another_app_is_another_one(phone):
+    mac = computer()
+    mac.instead = lambda method, path, body: dict(LOST) if path == "/hub/new" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+
+    def new():
+        p.tap("#btnNew")
+        p.js("(() => { const e = document.getElementById('newPrompt'); if (!e.value) e.value = '写个周报'; e.oninput(); })()")
+        p.tap("#btnNewSubmit")
+
+    new()
+    p.until_sent(1, "/hub/new")
+    p.until("!document.getElementById('btnNewSubmit').disabled")
+    p.tap("#btnNewSubmit")  # the same once more: the computer must see that it is the same
+    p.until_sent(2, "/hub/new")
+    p.until("!document.getElementById('btnNewSubmit').disabled")
+    p.tap("#btnNewCancel")
+    p.tab("codex")
+    p.shows("答：码")
+    new()
+    first, same, other = p.until_sent(3, "/hub/new")
+    assert first["client_msg_id"] == same["client_msg_id"] != other["client_msg_id"]
+    assert [b["tool"] for b in (first, same, other)] == ["claude", "claude", "codex"]
+
+
+def test_pictures_come_back_with_a_queued_message(phone):
+    mac = computer()
+    mac.talks["m1"]["status"] = "running"
+    queue = mac.talks["m1"]["queued"] = []
+
+    def answer(method, path, body):
+        if path == "/hub/send":
+            queue.append({"id": f"q{len(p.sent())}", "text": body["text"], "attachment_count": len(body["attachment_ids"]), "client_msg_id": body["client_msg_id"]})
+            return {"ok": True, "queued": True, "queue_id": queue[-1]["id"], "queued_items": list(queue)}
+        if path == "/hub/queue/action":
+            queue.clear()
+            return {"ok": True, "cancelled_text": "看图", "attachment_ids": ["on-the-computer.jpg"], "queued_items": []}
+
+    mac.instead = answer
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.js("window.upMs = 700")
+    p.pick("pic1")
+    p.send("看图")
+    p.tap("[data-qact=edit]")  # still on its way up
+    assert (p.text, p.pics) == ("看图", 1)
+    p.until_sent(1, "/hub/queue/action")
+    p.send()
+    assert p.until_sent(2)[1]["attachment_ids"] == ["mac-pic1"]
+    p.load()  # the page was closed meanwhile
+    p.tap("[data-qact=edit]")
+    p.until("document.querySelectorAll('.att-chip').length === 1")
+    assert p.text == "看图"
+    p.send()
+    assert p.until_sent(3)[2]["attachment_ids"] == ["on-the-computer.jpg"]
+
+
+# ---- the right conversation, on the right computer
+
+
+def two():
+    mac, win = computer(), Computer(claude=[row("claude", "w1", "那台的")], workbuddy=[row("workbuddy", "新对话", "新对话")])
+    mac.rows["workbuddy"], mac.talks["新对话"] = [row("workbuddy", "新对话", "新对话")], talk("workbuddy", "新对话", "这台")
+    win.talks = {"w1": talk("claude", "那台的", "那台"), "新对话": talk("workbuddy", "新对话", "那台的新对话")}
+    return {"mac": mac, "win": win}
+
+
+def test_the_same_name_on_two_computers_is_two_conversations(phone):
+    p = phone(**two()).load()
+    p.js("localStorage.setItem('dp_ai_drafts_v1', JSON.stringify({'workbuddy:新对话': '以前写的'}))")
+    p.load("workbuddy")
+    p.shows("答：这台")
+    p.until("document.getElementById('chatInput').value === '以前写的'")  # from before there was more than one
+    p.write("只给这台的半句")
+    p.pick("pic1")
+    p.go("workbuddy", "新对话", "新对话", "win")
+    p.shows("答：那台的新对话")
+    assert (p.text, p.pics) == ("", 0)
+    p.send("给那台的")
+    p.until_sent(1)
+    assert [(host, b["text"], b["attachment_ids"]) for host, b in p.sent()] == [("win", "给那台的", [])]
+    assert p.js("told.setActiveSession.slice(-1)[0]") == ["workbuddy", "新对话", "win"]
+    p.go("workbuddy", "新对话", "新对话", "mac")
+    p.shows("答：这台")
+    assert (p.text, p.pics) == ("只给这台的半句", 1)
+
+
+def test_details_that_come_late_stay_with_their_conversation(phone):
+    mac = computer()
+    for sid, w in (("m1", "甲"), ("m2", "乙")):
+        mac.talks[sid]["messages"][1]["steps"] = [{"tool": "Bash", "summary": f"跑命令-{w}", "kind": "cmd", "lazy": True}]
+
+    def step(method, path, body):
+        if path.startswith("/hub/step"):
+            time.sleep(0.8 if "id=m1" in path else 0)
+            return {"ok": True, "detail": "x", "output": "甲的输出" if "id=m1" in path else "乙的输出"}
+
+    mac.instead = step
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.tap("[data-fold]")
+    p.tap(".tool-card [data-toggle]")
+    p.go("claude", "m2", "对话乙")
+    p.shows("答：乙")
+    time.sleep(1.0)
+    assert "甲的输出" not in p.stream
+    p.tap("[data-fold]")
+    p.tap(".tool-card [data-toggle]")
+    p.shows("乙的输出")
+
+
+def test_a_notification_opens_its_conversation_and_no_other(phone):
+    mac = computer()
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.tab("codex")
+    p.shows("答：码")
+    mac.rows["claude"].insert(0, row("claude", "new9", "刚回复的"))
+    mac.talks["new9"] = talk("claude", "刚回复的", "九")
+    mac.away = True
+    p.go("claude", "new9", "刚回复的")
+    p.shows("暂时连不上")
+    assert p.title == "刚回复的" and "甲" not in p.stream
+    p.send("好，就这么办")
+    assert p.text == "好，就这么办" and not p.sent()
+    mac.away = False
+    p.shows("答：九")
+    p.send()
+    assert [b["session_id"] for b in p.until_sent(1)] == ["new9"]
+
+
+def test_a_conversation_the_list_does_not_have_is_asked_for_by_name(phone):
+    mac = computer()
+    mac.talks["old7"] = talk("claude", "很久以前的", "七")
+    p = phone(mac=mac).load()
+    p.tab("codex")
+    p.shows("答：码")
+    p.go("claude", "old7", "很久以前的")
+    p.shows("答：七")
+    p.tab("codex")
+    p.go("claude", "gone", "删掉了的")
+    p.shows("打不开这个对话", "未找到会话记录")
+    p.tap("#btnNewest")
+    p.shows("答：甲")
+
+
+def test_what_is_written_while_it_loads_is_kept_where_it_belongs(phone):
+    mac = computer()
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.write("旧草稿")
+    mac.slow = {"/hub/bootstrap": 0.8}
+    p.load("claude", forget=True)
+    p.until("document.getElementById('chatInput').value === '旧草稿'")
+    p.write("旧草稿，又补了一段")
+    p.shows("答：甲")
+    assert p.text == "旧草稿，又补了一段"
+    p.go("claude", "m2", "对话乙")
+    p.shows("答：乙")
+    assert p.text == ""
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    mac.rows["claude"] = [row("claude", "m2", "对话乙")]  # gone from the list since
+    p.load("claude", forget=True)
+    p.shows("答：乙")
+    assert p.text == ""  # an old draft does not turn up in another conversation
+
+
+# ---- the computer or the app is not there
+
+
+def test_an_empty_page_looks_again_by_itself(phone):
+    mac = computer()
+    mac.away = True
+    p = phone(mac=mac).load()
+    p.shows("暂时连不上")
+    mac.away = False
+    p.shows("答：甲", seconds=7)
+    mac.away = True
+    p.load("claude", forget=True)
+    p.shows("暂时连不上")
+    mac.away = False
+    p.tap("#btnRefresh")
+    p.shows("答：甲", seconds=2)
+    mac.away = True
+    p.load("claude", forget=True)
+    p.shows("暂时连不上")
+    mac.away = False
+    p.js("dpPcVisible(false); dpPcVisible(true)")
+    p.shows("答：甲", seconds=2)
+
+
+def test_an_app_that_is_not_open_is_not_a_computer_that_is_away(phone):
+    c = two()["mac"]
+    p = phone(mac=c).load()
+    p.go("workbuddy", "新对话", "新对话")
+    p.shows("答：这台")
+    c.agents = OWN
+    not_open = {"ok": False, "code": "app_not_running", "error": "电脑上没有打开这个软件"}
+
+    def closed(method, path, body):
+        if "tool=workbuddy" in path:
+            return dict(not_open) if "/hub/session?" in path else {"ok": True, "tool": "workbuddy", "trouble": not_open["error"], "agents": OWN, "sessions": [], "active_id": "", "detail": None}
+
+    c.instead = closed
+    p.js("dpPcRefresh()")
+    p.until("document.getElementById('metaLink').textContent.indexOf('软件没打开') >= 0")
+    assert "答：这台" in p.stream  # what was read stays
+    p.load("workbuddy", forget=True)
+    p.shows("答：甲")  # on to one that is open
+
+
+# ---- what is on the screen
+
+
+@pytest.mark.parametrize("skin", ["swiss", "aurora"])
+def test_finished_work_is_one_line_and_the_last_answer(phone, skin):
+    mac = computer()
+    steps = [{"tool": "Bash", "summary": f"步骤{i}", "kind": "cmd", "lazy": True} for i in range(3)]
+    now = int(time.time() * 1000)
+    said = [("user", "改一下登录页", []), ("assistant", "我先看看。", steps), ("assistant", "找到了，写死在样式里。", steps), ("assistant", "登录页改好了。", steps)]
+    mac.talks["m1"]["messages"] = [{"seq": i + 1, "role": r, "markdown": w, "steps": s, "ts_ms": now + i * 1000} for i, (r, w, s) in enumerate(said)]
+    p = phone(skin=skin, mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("登录页改好了。")
+    assert "我先看看" not in p.stream and "做了 9 步" in p.stream and "步骤1" not in p.stream
+    p.tap("[data-fold]")
+    p.shows("我先看看。", "找到了")
+    p.tap("[data-fold]")
+    p.until("document.getElementById('stream').innerText.indexOf('找到了') < 0")
+
+
+def test_what_an_answer_contains_is_only_text(phone):
+    mac = computer()
+    bad = ["<img src=x onerror=window.ran=1>", "`<svg onload=window.ran=2>`", '```"><img src=x onerror=window.ran=3>\ncode\n```', "| <img src=x onerror=window.ran=4> | b |\n|---|---|\n| 1 | 2 |", "[a](javascript:window.ran=5)", "\0B9\0 \1C9\1"]
+    says(mac, "m1", *bad, role="assistant")
+    mac.talks["m1"]["messages"][-1]["steps"] = [{"tool": "Edit", "summary": "a", "kind": "diff", "added": "<img src=x onerror=window.ran=6>", "removed": 1, "diff": "+a"}]
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("B9")
+    time.sleep(0.3)
+    assert p.js("window.ran || 0") == 0 and p.js("document.querySelectorAll('#stream img, #stream script').length") == 0
+
+
+@pytest.mark.parametrize("size", [(780, 360), (360, 380), (780, 170), (320, 568), (412, 892)])
+def test_the_send_button_can_always_be_reached(phone, size):
+    mac = computer()
+    mac.talks["m1"].update(
+        status="waiting_user",
+        queued=[{"id": f"q{i}", "text": "排着的一条" * 6, "attachment_count": 1} for i in range(3)],
+        actions=[{"label": n, "kind": "confirm"} for n in ("Allow", "Allow for this session", "Deny")],
+    )
+    says(mac, "m1", *["很长的回答。" * 60] * 4, role="assistant")
+    p = phone(size=size, mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.until("document.getElementById('queueBar').innerText.indexOf('Deny') >= 0")
+    p.pick("pic1")
+    p.write("一行\n两行\n三行\n四行")
+    time.sleep(0.2)  # the text box has grown, and the conversation has moved up with it
+    p.js("document.getElementById('stream').scrollTop = 0")
+    p.until("document.getElementById('btnToBottom').classList.contains('on')")
+    time.sleep(0.2)
+    box = json.loads(p.js("""(() => { const at = id => { const r = document.getElementById(id).getBoundingClientRect(); return {top: r.top, bottom: r.bottom}; };
+      const b = document.getElementById('btnSend').getBoundingClientRect(), hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+      return JSON.stringify({send: at('btnSend'), bar: at('queueBar'), down: at('btnToBottom'), hit: hit && hit.closest('#btnSend') ? 1 : 0, wide: document.documentElement.scrollWidth - innerWidth}); })()"""))
+    assert box["hit"] == 1 and box["send"]["bottom"] <= size[1] and box["wide"] <= 0, box
+    assert box["down"]["bottom"] <= box["bar"]["top"], box  # "back to the newest" is not on top of the buttons

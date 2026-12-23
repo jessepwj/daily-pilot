@@ -36,7 +36,7 @@ vm.runInNewContext(source.slice(0,cut) + `
     forget() {optimisticByKey = {}; uploadedAs = {};}, strip: () => pendingAtts, at(d) {currentDetail = d;},
     view: () => ({currentDetail, sessionsByTool, etagCache, bootstrapEtag, detailCache, pending,
                   activePollReqId, pollTimer, draftsByKey}),
-    loadLocalState, useHost, hostName, elsewhere, host: () => activeHostId, sids: () => activeSessionIdByTool,
+    loadLocalState, useHost, hostName, host: () => activeHostId, sids: () => activeSessionIdByTool,
     switchTool(t) {activeTool = t; ++loadEpoch;},
     show(k) {currentDetail = detailCache[k];},
     clear() {detailCache = {};},
@@ -189,14 +189,14 @@ function whateverIsOpen() {
   assert.deepEqual(Object.keys(JSON.parse(store.get('dp_ai_agents_v1'))), ['local']); // remembered per computer
   // a new conversation gets its name after the first answer: draft, unsent message and place go along
   const v = app.view();
-  v.draftsByKey['grok-bot:新对话'] = '写了一半';
+  v.draftsByKey['local|grok-bot:新对话'] = '写了一半';
   v.detailCache['grok-bot:新对话'] = {tool:'grok-bot', id:'新对话'};
   app.getOptList('grok-bot','新对话').push({_optId:'o9', markdown:'在路上'});
   app.moveSession('grok-bot','新对话','周报提纲');
-  assert.deepEqual([v.draftsByKey['grok-bot:周报提纲'], v.draftsByKey['grok-bot:新对话']], ['写了一半', undefined]);
+  assert.deepEqual([v.draftsByKey['local|grok-bot:周报提纲'], v.draftsByKey['local|grok-bot:新对话']], ['写了一半', undefined]);
   assert.equal(app.getOptList('grok-bot','周报提纲')[0].markdown, '在路上');
   assert.ok(v.detailCache['grok-bot:周报提纲']);
-  app.forget(); delete v.draftsByKey['grok-bot:周报提纲']; app.clear();
+  app.forget(); delete v.draftsByKey['local|grok-bot:周报提纲']; app.clear();
   store.delete('dp_ai_agents_v1'); app.takeAgents(four.map(t => ({tool:t, label:app.labelOf(t)})));
 }
 async function twoComputers() {
@@ -213,7 +213,7 @@ async function twoComputers() {
   assert.equal(last(uploads).host, 'local');
   assert.equal(app.useHost('office'), true);
   assert.deepEqual([app.host(), hosts[1].default_host, app.view().currentDetail, get('chatInput').value], ['office', true, null, '']);
-  assert.deepEqual([plain(app.sids()), app.view().draftsByKey['claude:a1']], [{}, '写了一半']);
+  assert.deepEqual([plain(app.sids()), app.view().draftsByKey['local|claude:a1']], [{}, '写了一半']);
   assert.equal(Object.keys(app.view().detailCache).length, 0);
   assert.match(get('metaLink').innerHTML, /<b>办公室<\/b>/);
   reply(last(uploads).id, {ok:true, attachment_id:'H1.jpg'}); await tick();
@@ -270,7 +270,7 @@ async function main() {
   get('chatInput').value='kept';
   app.restoreQueuedText('codex','another','recovered');
   assert.equal(get('chatInput').value,'kept');
-  assert.equal(app.view().draftsByKey['codex:another'],'recovered');
+  assert.equal(app.view().draftsByKey['local|codex:another'],'recovered');
   app.restoreQueuedText('claude','first','before');
   assert.equal(get('chatInput').value,'before\nkept');
 

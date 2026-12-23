@@ -137,6 +137,24 @@ def test_the_conversation_itself_settles_a_lost_answer(hub):
     assert svc.send_message(msg("到了"))["transport"] == "confirmed_by_record"
 
 
+def test_a_queued_message_can_be_told_by_its_id_and_sent_again_once_taken_back(hub):
+    fake = Fake(busy=True)
+    svc = hub(fake)
+    body = msg("排着", client_msg_id="c1", mode="queue")
+    svc.send_message(body)  # say the answer got lost: the phone sees in the queue that it is there
+    [waiting] = svc.list_queued("codex", "s1")
+    assert (waiting["client_msg_id"], svc.send_message(body)["queue_id"]) == ("c1", waiting["id"])
+    assert len(svc.list_queued("codex", "s1")) == 1
+    assert svc.queue_action({"tool": "codex", "session_id": "s1", "queue_id": waiting["id"], "action": "cancel"})["ok"]
+    svc.send_message(body)  # not "already there" any more
+    assert [q["text"] for q in svc.list_queued("codex", "s1")] == ["排着"]
+
+
+def test_an_app_nobody_has_opened_is_named_as_such(hub):
+    svc = hub(Fake())
+    assert svc.read_session("workbuddy", "x")["code"] == "app_not_running"
+
+
 def test_adapter_type_error_is_not_answered_with_a_second_call(hub):
     fake = Fake(TypeError("inside the adapter"))
     assert not hub(fake).send_message(msg("x"))["ok"]

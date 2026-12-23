@@ -868,6 +868,7 @@ class HubService:
                     "text": x["text"],
                     "attachment_count": int(x.get("attachment_count") or len(x.get("attachments") or [])),
                     "queued_at": int(x.get("queued_at") or 0),
+                    "client_msg_id": str(x.get("client_id") or ""),  # the phone may not know that it arrived
                     "sending": x.get("state") == "sending",
                     "held": str(x.get("reason") or "") if x.get("state") == "held" else "",
                 }
@@ -1020,7 +1021,7 @@ class HubService:
             return self.read_session(tool, session_id, limit=limit, compact=compact)
         adapter = self._adapter(tool)
         if not adapter:
-            return {"ok": False, "error": f"未知的 AI 工具：{tool}"}
+            return {"ok": False, "code": "app_not_running", "error": "电脑上没有打开这个软件"}
         eff_limit = max(1, min(300, limit))
         eff_after = max(0, after_seq)
         eff_from = max(0, from_seq)
@@ -1544,6 +1545,8 @@ class HubService:
         if item.get("state") == "sending":  # asked for now, and on its way already; if it fails it is back in the list
             return {"ok": True, "action": "send_now", "on_its_way": True, "queued_items": self.list_queued(t, sid)}
         if action == "cancel":
+            with self._done_lock:  # taken back: sent once more it is meant, whatever its id
+                self._done.pop(("send", t, str(item.get("client_id") or "")), None)
             qitems = self.list_queued(t, sid)
             return {
                 "ok": True,

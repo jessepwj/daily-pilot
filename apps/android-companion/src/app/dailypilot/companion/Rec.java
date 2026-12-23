@@ -182,12 +182,16 @@ final class Rec implements Mod {
      * 先在主线程加一个 1×1 不可触摸的悬浮窗（需要 SYSTEM_ALERT_WINDOW appop allow），等约 1 秒，再 startForegroundService，
      * 服务里 startForeground(microphone) 就被允许了。启动成功后悬浮窗移除（keep_overlay=true 才留着）。
      */
+    static boolean noMic(Context c) {
+        return c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     static void requestStart(final Context c, final String why) {
         // 装机后 HyperOS 几秒内会收走运行时权限，deploy.sh 重新授权之前开麦必被拒（SecurityException），而且这次失败会占掉亮屏退避、
         // 把运行记录改成 error（10-16 复盘：6 次各多等约 1 分钟，2 次灭屏装机各多等约 3 分钟）。没授权就 3 秒后再看，最多等 90 秒；
-        // 90 秒后还没有就照旧往下走（会失败、记日志、自检报红，不无限空转）。
+        // 90 秒后还没有，就是用户不给：亮多少次屏也录不了，停下来等（Care 会发一条提醒）；每次巡检看一眼，给了就接着录。
         try {
-            if (c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (noMic(c)) {
                 long t0 = System.currentTimeMillis();
                 if (permWaitSince == 0) permWaitSince = t0;
                 if (t0 - permWaitSince < 90_000L) {
@@ -195,7 +199,11 @@ final class Rec implements Mod {
                     armWatch(c, 3_000);
                     return;
                 }
-            } else permWaitSince = 0;
+                if (!"没有麦克风权限".equals(lastStartError)) Store.log(c, "rec 没有麦克风权限，停下等授权 why=" + why);
+                lastStartError = "没有麦克风权限";
+                return;
+            }
+            permWaitSince = 0;
         } catch (Throwable ignored) { }
         startingSince = System.currentTimeMillis();
         long pre = 0;

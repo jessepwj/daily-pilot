@@ -71,7 +71,7 @@ final class PcHubClient {
                     @Override public void onAvailable(Network network) {
                         invalidateLocalIps();
                         PcHosts.clearLastHubRouteCache();
-                        AiReplyWatch.askAgain();  // a question kept over the old network is never answered
+                        AiReplyWatch.askAgain(null);  // a question kept over the old network is never answered
                     }
                     @Override public void onLost(Network network) {
                         invalidateLocalIps();
@@ -356,6 +356,7 @@ final class PcHubClient {
         String pinHex = normalizePin(host.hubCertSha256);
         String lastErr = "无法连接电脑 AI Hub";
         String resolvedId = host.id;
+        boolean mayHaveArrived = false;  // on any road: that the next one is closed says nothing about the one before
         for (Candidate c : cands) {
             int maxAttempts = 2;
             for (int attempt = 0; attempt < maxAttempts; attempt++) {
@@ -446,6 +447,7 @@ final class PcHubClient {
                     }
                     // A lost acknowledgement is not proof the desktop failed to act.
                     // Changing routes here would send, create or interrupt twice.
+                    mayHaveArrived |= writeStarted;
                     if (writeStarted && !isSafeRetryPost) {
                         return errObj("write_unconfirmed", "未收到电脑确认，请先查看会话状态再决定是否重试");
                     }
@@ -470,6 +472,7 @@ final class PcHubClient {
         // Query parameters can include conversation identifiers or titles.
         int queryAt = rawPath.indexOf('?');
         logOfflineThrottled(ctx, (queryAt < 0 ? rawPath : rawPath.substring(0, queryAt)) + " -> offline (" + lastErr + ")");
+        if (mayHaveArrived) return errObj("write_unconfirmed", "没收到电脑确认，可能已经送到了");
         return errObj("hub_offline", "暂时连不上电脑");
     }
 

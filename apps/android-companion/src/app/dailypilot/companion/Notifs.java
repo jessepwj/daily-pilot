@@ -95,11 +95,15 @@ final class Notifs {
 
     /** 发一条提醒；id 相同会覆盖上一条。返回是否真的发了（静默时段且不 urgent 返回 false，调用方不要标记已发）。 */
     static boolean remind(Context c, int id, String title, String text, boolean urgent) {
+        return remind(c, id, title, text, urgent, new Intent(c, MainActivity.class));
+    }
+
+    static boolean remind(Context c, int id, String title, String text, boolean urgent, Intent to) {
         try {
             long now = System.currentTimeMillis();
             if (!urgent && quietNow(c, now)) return false;
             ensure(c);
-            PendingIntent open = PendingIntent.getActivity(c, 3, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent open = PendingIntent.getActivity(c, 100 + id, to, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(c, CH_REMIND).setContentTitle(title).setContentText(text)
                     .setStyle(new Notification.BigTextStyle().bigText(text)).setSmallIcon(statIcon(c))
                     .setAutoCancel(true).setContentIntent(open).setShowWhen(true).setWhen(now).build();

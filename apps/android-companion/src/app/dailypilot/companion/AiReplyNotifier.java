@@ -24,13 +24,13 @@ import android.os.VibratorManager;
 final class AiReplyNotifier {
     static final String CH_AI_REPLY = "dp_ai_reply";
     static final String CH_AI_REPLY_QUIET = "dp_ai_reply_quiet";
-    private static final int NID_BASE = 7600;
+    private static final int NID = 7600;
 
     private AiReplyNotifier() { }
 
-    private static int notifIdFor(String tool, String sessionId) {
-        int h = ((tool == null ? "" : tool) + ":" + (sessionId == null ? "" : sessionId)).hashCode();
-        return NID_BASE + ((h & 0x7FFFFFFF) % 900);
+    /** One notice per conversation of one computer: two computers may have one of the same name in the same app. */
+    private static String tagFor(String hostId, String tool, String sessionId) {
+        return (hostId == null ? "" : hostId.trim()) + "|" + (tool == null ? "" : tool.trim().toLowerCase()) + ":" + (sessionId == null ? "" : sessionId.trim());
     }
 
     private static void ensureChannel(NotificationManager nm) {
@@ -65,10 +65,10 @@ final class AiReplyNotifier {
         return in;
     }
 
-    static void cancelForSession(Context ctx, String tool, String sessionId) {
+    static void cancelForSession(Context ctx, String hostId, String tool, String sessionId) {
         try {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-            if (nm != null) nm.cancel(notifIdFor(tool, sessionId));
+            if (nm != null) nm.cancel(tagFor(hostId, tool, sessionId), NID);
         } catch (Throwable ignored) { }
     }
 
@@ -118,7 +118,8 @@ final class AiReplyNotifier {
         String nTitle = AiReplyBanner.heading(app, p);
         String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : ("error".equals(p.kind) ? "[出错] " : "");
         String nBody = nPrefix + (p.preview.isEmpty() ? "会话已结束，点击查看回复" : p.preview);
-        int nid = notifIdFor(p.tool, p.sessionId);
+        String tag = tagFor(p.hostId, p.tool, p.sessionId);
+        int code = tag.hashCode();  // what a tap opens is told apart by this number only
 
         boolean interactive = true;
         boolean locked = false;
@@ -132,7 +133,7 @@ final class AiReplyNotifier {
         vibrateWeChat(app);
 
         Intent openIntent = buildOpenIntent(app, p.hostId, p.tool, p.sessionId, p.title);
-        PendingIntent openPi = PendingIntent.getActivity(app, nid, openIntent,
+        PendingIntent openPi = PendingIntent.getActivity(app, code, openIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         Intent popupIntent = new Intent(app, AiLockPopupActivity.class);
@@ -143,7 +144,7 @@ final class AiReplyNotifier {
         popupIntent.putExtra("ai_title", p.title);
         popupIntent.putExtra("ai_preview", p.preview);
         popupIntent.putExtra("ai_kind", p.kind);
-        PendingIntent fullPi = PendingIntent.getActivity(app, nid + 100, popupIntent,
+        PendingIntent fullPi = PendingIntent.getActivity(app, code, popupIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         boolean popupOk = false;
@@ -157,7 +158,7 @@ final class AiReplyNotifier {
             }
         } else {
             popupOk = AiReplyBanner.showOverlay(app, p, () -> {
-                cancelForSession(app, p.tool, p.sessionId);
+                cancelForSession(app, p.hostId, p.tool, p.sessionId);
                 try { app.startActivity(openIntent); } catch (Throwable ignored) { }
             });
         }
@@ -184,7 +185,7 @@ final class AiReplyNotifier {
                 if ((!interactive || locked) && !popupOk) {
                     b.setFullScreenIntent(fullPi, true);
                 }
-                nm.notify(nid, b.build());
+                nm.notify(tag, NID, b.build());
             }
         } catch (Throwable t) {
             Store.log(app, "AiReplyNotifier 通知失败: " + t.getMessage());

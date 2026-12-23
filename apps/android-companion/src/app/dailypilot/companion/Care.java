@@ -597,8 +597,9 @@ final class Care implements Mod {
         recState = state;
         recDownMs = down;
 
-        // 自愈：该录、停了超过 3 分钟 → 调一次 start；同一次中断 5 分钟内最多一次
-        if (should && down > 180_000L && now - recHealAt >= 300_000L) {
+        // 自愈：该录、停了超过 3 分钟 → 调一次 start；同一次中断 5 分钟内最多一次。没有麦克风权限时起多少次都没用，等人来给
+        boolean noMic = should && Rec.noMic(app);
+        if (should && !noMic && down > 180_000L && now - recHealAt >= 300_000L) {
             recHealAt = now;
             recHeals++;
             sp.edit().putLong("rec_heal_at", now).apply();
@@ -623,10 +624,12 @@ final class Care implements Mod {
                 recRed = true;
                 Timeline.add(app, "care", "rec_red", jo("down_s", down / 1000, "state", state, "reason", reason));
             }
-            // 通知：第一次尽快发（静默时段 remind 返回 false，不记已发，白天再补）；之后红着时每小时最多提醒一次
-            if (now - recRemindAt >= 3_600_000L || recRemindAt == 0) {
+            // 通知：第一次尽快发（静默时段 remind 返回 false，不记已发，白天再补）；之后红着时每小时最多提醒一次。权限是人收走的，半天提一次
+            if (now - recRemindAt >= (noMic ? 12 * 3_600_000L : 3_600_000L) || recRemindAt == 0) {
                 String why = reason.isEmpty() ? "录音服务没在跑" : reason;
-                if (Notifs.remind(app, REC_NOTIF_ID, "录音停了", why + "，已超过 10 分钟没录上", false)) {
+                if (noMic ? Notifs.remind(app, REC_NOTIF_ID, "录音停了：没有麦克风权限", "点这里允许使用麦克风，马上接着录。不想录了，在 App 里关掉全天录音，就不再提醒。", false,
+                                new Intent(app, MainActivity.class).putExtra("ask_mic", true).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                        : Notifs.remind(app, REC_NOTIF_ID, "录音停了", why + "，已超过 10 分钟没录上", false)) {
                     recRemindAt = now;
                     sp.edit().putLong("rec_remind_at", now).apply();
                 }
