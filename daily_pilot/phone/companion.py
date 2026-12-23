@@ -55,13 +55,14 @@ def _version_key(text: str) -> tuple[int, ...]:
 def find_bundled_artifact(filename: str, dev_out_dir: str, state_version_key: str) -> tuple[Path, str] | None:
     """Locate a phone-side file without touching the network.
 
-    Order: a developer's fresh build, then whichever is newer of the copy shipped in `prebuilt/`
-    and the copy a previous `daily-pilot update` downloaded.
+    Order: a developer's fresh build (made after the copy in `prebuilt/`; an older one was left lying around), then
+    whichever is newer of the copy shipped in `prebuilt/` and the copy a previous `daily-pilot update` downloaded.
     """
-    for cand in (REPO_ROOT / "dist" / filename, REPO_ROOT / dev_out_dir / filename):
-        if cand.is_file():
-            return cand, "local_build"
     shipped = REPO_ROOT / "prebuilt" / filename
+    since = shipped.stat().st_mtime if shipped.is_file() else 0.0
+    for cand in (REPO_ROOT / "dist" / filename, REPO_ROOT / dev_out_dir / filename):
+        if cand.is_file() and cand.stat().st_mtime > since:
+            return cand, "local_build"
     fetched = bin_dir() / filename
     if shipped.is_file() and fetched.is_file():
         shipped_ver = (REPO_ROOT / "prebuilt" / "VERSION").read_text(encoding="utf-8").strip() if (REPO_ROOT / "prebuilt" / "VERSION").is_file() else __version__

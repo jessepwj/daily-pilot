@@ -222,11 +222,25 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             showStatus(false, "未找到电脑配置", "请返回「电脑」页面重新添加或配对", true);
         } else {
             showStatus(true, "正在连接 " + targetHost.optString("name", "电脑") + "…", "正在尝试局域网 / Tailscale 直连", false);
-            canvasHost.post(() -> {
-                pushCanvasSize();
-                if (initialWindowId > 0) engine.setPresetWindowId(initialWindowId);
-                engine.connectHost(targetHost, startFullDesktop, initialBundleId);
-            });
+            final Runnable go = new Runnable() {
+                boolean gone;
+                @Override public void run() {
+                    if (gone || engine == null) return;
+                    gone = true;
+                    pushCanvasSize();
+                    if (initialWindowId > 0) engine.setPresetWindowId(initialWindowId);
+                    engine.connectHost(targetHost, startFullDesktop, initialBundleId);
+                }
+            };
+            // Nobody is at the computer, so its display is mostly off, and an off display has no picture to send.
+            final String id = targetHost.optString("id", "");
+            if (!targetHost.optString("hub_token", "").isEmpty()) {
+                new Thread(() -> {
+                    PcHubClient.requestJson(getApplicationContext(), id, "POST", "/hub/wake", "{}");
+                    main.post(go);
+                }, "pc-wake").start();
+                main.postDelayed(go, 2500);
+            } else canvasHost.post(go);
         }
     }
 

@@ -145,6 +145,15 @@ def _dismiss_idle() -> None:
 def run(cmd: str, *args: str, timeout: float = 14.0) -> dict[str, Any]:
     if platform.system() != "Windows":
         return ax_bridge.run_ax(cmd, *args, timeout=timeout)
+    start = time.monotonic()
+    res = _run_on_windows(cmd, *args, timeout=timeout)
+    if "idleBefore" in res:  # it moved the mouse or pressed keys itself, and says how it was before
+        _PERSON.saw(start - float(res["idleBefore"]))
+        _PERSON.ours = time.monotonic()
+    return res
+
+
+def _run_on_windows(cmd: str, *args: str, timeout: float) -> dict[str, Any]:
     try:
         exe = _windows_binary()
     except Exception as exc:
@@ -198,15 +207,6 @@ def presence() -> dict[str, Any]:
     return p
 
 
-def _acting(*args: str, timeout: float) -> dict[str, Any]:
-    start = time.monotonic()
-    res = run("ui-act", *args, timeout=timeout)
-    if "idleBefore" in res:
-        _PERSON.saw(start - float(res["idleBefore"]))
-        _PERSON.ours = time.monotonic()
-    return res
-
-
 def _hold() -> str:
     """Why the screen cannot be borrowed right now, or ""."""
     if platform.system() != "Windows":
@@ -248,13 +248,13 @@ def act(bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, k
             args += ["--text-file", path]
             timeout += len(text) / 400.0
         with ax_bridge._PASTE_LOCK:
-            res = _acting(*args, timeout=timeout)
+            res = run("ui-act", *args, timeout=timeout)
             if res.get("ok") or res.get("code") != "needs_foreground" or not front:
                 return res
             hold = _hold()
             if hold:
                 return ax_bridge.held(hold)
-            return _acting(*args, "--allow-foreground", timeout=timeout + 8.0)
+            return run("ui-act", *args, "--allow-foreground", timeout=timeout + 8.0)
     finally:
         if path:
             with contextlib.suppress(OSError):

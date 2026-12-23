@@ -466,14 +466,13 @@ def current_app(serial: str | None = None) -> dict[str, Any]:
             return {"ok": True, "transport": "companion_bridge", "screen_on": v.get("screen_on", True), "tree_count": v.get("tree_count", 0)}
         return target
     dev_serial = target["serial"]
-    p = run_adb(["shell", "dumpsys", "window", "windows"], serial=dev_serial, timeout=10)
-    m = re.search(r"mCurrentFocus=Window\{[^\s]+\s+\S+\s+([^/\s\}]+)/([^\s\}]+)", p.stdout)
-    if not m:
-        p2 = run_adb(["shell", "dumpsys", "activity", "activities"], serial=dev_serial, timeout=10)
-        m = re.search(r"mResumedActivity:.*?\s([a-zA-Z0-9_.]+)/([a-zA-Z0-9_.$]+)", p2.stdout)
-    if m:
-        return {"ok": True, "transport": "adb", "serial": dev_serial, "package": m.group(1), "activity": m.group(2)}
-    return {"ok": True, "transport": "adb", "serial": dev_serial, "package": "", "activity": ""}
+    # A phone may have more than one display, each with its own line; those without anything in front say "null".
+    for what, line in ((("window",), r"mCurrentFocus=Window\{\S+\s+\S+\s+([^/\s}]+)/([^\s}]+)"),
+                       (("activity", "activities"), r"[rR]esumedActivity[:=]\s*ActivityRecord\{\S+\s+\S+\s+([^/\s}]+)/([^\s}]+)")):
+        m = re.search(line, run_adb(["shell", "dumpsys", *what], serial=dev_serial, timeout=10).stdout or "")
+        if m:
+            return {"ok": True, "transport": "adb", "serial": dev_serial, "package": m.group(1), "activity": m.group(2)}
+    return {"ok": False, "transport": "adb", "serial": dev_serial, "package": "", "activity": "", "error": "没看出现在是哪个 App（屏幕关着、锁着时就是这样）"}
 
 
 def read_sms_codes(limit: int = 5, serial: str | None = None) -> dict[str, Any]:

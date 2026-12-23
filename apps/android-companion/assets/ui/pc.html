@@ -2804,9 +2804,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       for (var i = 0; i < list.length; i++) {
         var s = list[i];
         if (!s) continue;
-        if (s.status === 'running') { st = 'running'; break; }
-        if (s.status === 'error') st = 'error';
-        else if (s.status === 'waiting_user' && st !== 'error') st = 'waiting_user';
+        if (s.status === 'waiting_user') { st = 'waiting_user'; break; }
+        if (s.status === 'running') st = 'running';
+        else if (s.status === 'error' && st === 'idle' && Date.now() - (s.updated_ms || Date.now()) < 43200000) st = 'error';
       }
       out[t] = st;
     });

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tarfile
 import threading
+import time
 import types
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +17,7 @@ import pytest
 
 from daily_pilot import cli, config, doctor, scheduler, updater
 from daily_pilot.hub import agent_tool, apps, daemon, server
-from daily_pilot.phone import adb, bridge, companion
+from daily_pilot.phone import bridge, companion, control
 from daily_pilot.record import organize
 from daily_pilot.wechat import exporter
 
@@ -277,3 +279,49 @@ def test_the_request_names_a_command_that_exists(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_tool, "REPO", tmp_path)
     monkeypatch.setattr(agent_tool.platform, "system", lambda: "Windows")
     assert "daily-pilot.cmd pc hub check cherry" in agent_tool.request_for(apps.App("cherry", "Cherry Studio", "x"), [])
+
+
+# ---- small things that said something else than what was so
+
+def test_a_tab_shows_what_needs_the_user_and_forgets_old_failures():
+    hub = server.HubService(adapters={"claude": object(), "codex": object(), "gemini": object()}, token="t")
+    now = int(time.time() * 1000)
+    states = hub._summarize_tool_states({
+        "claude": [{"status": "running"}, {"status": "waiting_user"}, {"status": "idle"}],
+        "codex": [{"status": "error", "updated_ms": now - 3 * 86400_000}, {"status": "idle"}],
+        "gemini": [{"status": "error", "updated_ms": now - 60_000}],
+    })
+    assert states == {"claude": "waiting_user", "codex": "idle", "gemini": "error"}
+
+
+@pytest.mark.parametrize("window, activity, found", [
+    ("  mCurrentFocus=null\n  mCurrentFocus=Window{e7 u0 app.demo/app.demo.MainActivity}", "", "app.demo"),
+    ("  mCurrentFocus=Window{e7 u0 NotificationShade}", "    topResumedActivity=ActivityRecord{16 u0 com.x/.Main t61}", "com.x"),
+    ("  mCurrentFocus=null", "  ResumedActivity: null", ""),
+])
+def test_the_app_in_front_is_found_on_phones_with_more_than_one_display(monkeypatch, window, activity, found):
+    monkeypatch.setattr(control, "resolve_target_serial", lambda s=None: {"ok": True, "serial": "p:5555"})
+    monkeypatch.setattr(control, "run_adb", lambda args, **k: subprocess.CompletedProcess(args, 0, window if args[2] == "window" else activity, ""))
+    got = control.current_app()
+    assert got["package"] == found and got["ok"] is bool(found)
+
+
+def test_an_old_build_left_lying_around_does_not_replace_the_shipped_app(tmp_path, monkeypatch):
+    monkeypatch.setattr(companion, "REPO_ROOT", tmp_path)
+    for d in ("dist", "prebuilt"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "a.apk").write_text(d)
+    os.utime(tmp_path / "dist" / "a.apk", (1000, 1000))
+    assert companion.find_bundled_artifact("a.apk", "out", "k")[1] == "bundled"
+    os.utime(tmp_path / "dist" / "a.apk", (time.time() + 60, time.time() + 60))
+    assert companion.find_bundled_artifact("a.apk", "out", "k")[1] == "local_build"
+
+
+def test_the_display_is_switched_on_when_the_phone_is_about_to_look(monkeypatch):
+    woke: list[int] = []
+    monkeypatch.setattr(server.screen, "wake", lambda: woke.append(1) or True)
+    hub = server.HubService(adapters={}, token="t")
+    monkeypatch.setattr(server.platform, "system", lambda: "Darwin")
+    assert hub.wake({})["ok"] and woke
+    monkeypatch.setattr(server.platform, "system", lambda: "Windows")
+    assert hub.wake({})["ok"] and len(woke) == 1

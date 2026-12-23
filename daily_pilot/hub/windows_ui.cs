@@ -86,6 +86,49 @@ static class Program
         return unchecked((uint)Environment.TickCount - li.dwTime) / 1000.0;
     }
 
+    // ---- The display. With it off, Chromium apps put their pages to sleep, minimized or not; and a computer nobody sits
+    // at switches it off after some minutes, which is just when it is used from the phone.
+    delegate uint PowerCallback(IntPtr context, uint type, IntPtr setting);
+    [StructLayout(LayoutKind.Sequential)] struct PowerSubscriber { public PowerCallback call; public IntPtr context; }
+    [DllImport("powrprof.dll")] static extern uint PowerSettingRegisterNotification(ref Guid setting, uint flags, ref PowerSubscriber who, out IntPtr handle);
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+    static volatile int display = -1;        // 0 off, 1 on, 2 dimmed; Windows says so at once when asked, and on every change
+    static PowerSubscriber told;
+    static bool keepOn = false;              // it stays on as long as this program is asked things, see Serve()
+
+    static bool DisplayOff()
+    {
+        if (display < 0)
+        {
+            var what = new Guid("2b84c20e-ad23-4ddf-93db-05ffbd7efca5");  // of this session, the one Chromium goes by
+            told.call = delegate(IntPtr c, uint type, IntPtr s) { if (type == 0x8013) display = Marshal.ReadInt32(s, 20); return 0; };
+            IntPtr h;
+            try { if (PowerSettingRegisterNotification(ref what, 2, ref told, out h) == 0) for (int i = 0; i < 30 && display < 0; i++) Thread.Sleep(10); }
+            catch (Exception) { }
+            if (display < 0) display = 1;
+        }
+        return display == 0;
+    }
+
+    static void WakeDisplay()
+    {
+        keepOn = true;
+        if (!DisplayOff()) return;
+        if (idleBefore < 0) idleBefore = IdleSeconds();
+        var move = new INPUT[1];
+        move[0].u.mi.flags = 1;
+        foreach (int dx in new[] { 1, -1 }) { move[0].u.mi.dx = dx; SendInput(1, move, Marshal.SizeOf(typeof(INPUT))); }
+        for (int i = 0; i < 40 && DisplayOff(); i++) Thread.Sleep(100);
+        Thread.Sleep(500);
+    }
+
+    static bool IsWebApp(IntPtr top)
+    {
+        var kind = new StringBuilder(64);
+        GetClassName(top, kind, 64);
+        return kind.ToString().StartsWith("Chrome_");
+    }
+
     // A minimized web window stops drawing and answers with an empty tree. Show it behind everything, without focus.
     static void MakeLive(IntPtr h)
     {
@@ -282,8 +325,7 @@ static class Program
     // by one, about 80 ms per control. Asking MSAA directly takes a fraction of a millisecond, as long as .NET stays out of
     // it: its wrappers ask the app several things about every control before handing it over, 2.5 ms each.
 
-    // The page's own window, when the page only speaks MSAA.
-    static IntPtr MsaaPage(IntPtr top)
+    static IntPtr PageWindow(IntPtr top)
     {
         IntPtr best = IntPtr.Zero;
         long area = 0;
@@ -298,6 +340,19 @@ static class Program
             if (a > area) { area = a; best = h; }
             return true;
         }, IntPtr.Zero);
+        return best;
+    }
+
+    // The page's own window, when the page only speaks MSAA.
+    static IntPtr MsaaPage(IntPtr top)
+    {
+        IntPtr best = PageWindow(top);
+        // Minimized for a while, an app takes its page's window away. It brings it back some time after being shown.
+        for (int i = 0; best == IntPtr.Zero && i < 40 && IsWebApp(top); i++)
+        {
+            Thread.Sleep(100);
+            best = PageWindow(top);
+        }
         if (best == IntPtr.Zero || Arg("--via") == "msaa") return best;
         // Chromium with its own provider names the page "RootWebArea", a moment after it was first asked. The caller
         // remembers the answer (--via), so this wait happens once per app.
@@ -307,7 +362,7 @@ static class Program
             try { if (AutomationElement.FromHandle(best).FindFirst(TreeScope.Element | TreeScope.Children, named) != null) return IntPtr.Zero; } catch (Exception) { }
             Thread.Sleep(120);
         }
-        return MsaaRootNow(best) != null ? best : IntPtr.Zero;
+        return MsaaRoot(best) != null ? best : IntPtr.Zero;
     }
 
     static readonly Dictionary<int, string> msaaRole = new Dictionary<int, string> {
@@ -831,6 +886,7 @@ static class Program
         string op = Arg("--op");
         idleBefore = IdleSeconds();
         IntPtr h = FindWindowOf(Arg("--bundle"));
+        WakeDisplay();
         MakeLive(h);
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         Ctl c;
@@ -907,7 +963,7 @@ static class Program
         IntPtr h = FindWindowOf(Arg("--bundle"));
         bool was = IsIconic(h);
         if (Arg("--op") == "off") { if (!was) ShowWindow(h, 7); }
-        else if (was) { MakeLive(h); liveWin = IntPtr.Zero; }
+        else { WakeDisplay(); if (was) MakeLive(h); liveWin = IntPtr.Zero; }
         Finish(new Dictionary<string, object> { { "ok", true }, { "wasMinimized", was } }, 0);
     }
 
@@ -922,6 +978,7 @@ static class Program
     static void Shot()
     {
         if (Locked()) Finish(Fail("screen_locked", "电脑锁着屏，看不到桌面"), 1);
+        WakeDisplay();
         var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         int w, q;
         if (!int.TryParse(Arg("--width"), out w) || w > b.Width) w = b.Width;
@@ -1006,9 +1063,14 @@ static class Program
         if (!int.TryParse(Arg("--max"), out max)) max = 9000;
         foreach (var part in (Arg("--leave") ?? "").Split('.')) { int k; if (int.TryParse(part, out k)) leave.Add(k); }
         bool wasMin = IsIconic(h);
-        if (!Has("--as-is")) MakeLive(h);
+        if (!Has("--as-is"))
+        {
+            if (IsWebApp(h) && PageWindow(h) == IntPtr.Zero) WakeDisplay();
+            MakeLive(h);
+        }
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
+        if (Arg("--via") == "msaa") Finish(Fail("empty_tree", "这个窗口里的网页还没醒过来"), 4);  // the slow interface has no more to say
         AutomationElement root = AutomationElement.FromHandle(h);
         bool truncated;
         AwaitPage(h, root);
@@ -1066,6 +1128,7 @@ static class Program
             t.SetApartmentState(ApartmentState.STA);
             t.Start();
             t.Join();
+            if (keepOn) SetThreadExecutionState(0x80000003);  // for as long as this thread lives
             GC.Collect();  // wrappers hold on to the app's controls until they are collected
         }
         var bye = new Thread(delegate() { MsaaNode.Keep(); });

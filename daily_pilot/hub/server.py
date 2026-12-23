@@ -40,14 +40,17 @@ from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
+    STATUS_ERROR,
+    STATUS_IDLE,
     STATUS_RUNNING,
+    STATUS_WAITING_USER,
     compact_messages,
     message_key,
     slice_messages,
     sort_sessions,
 )
 
-HUB_VERSION = "1.0.0"
+HUB_VERSION = __version__
 HUB_DEFAULT_PORT = 18766
 HUB_TOKEN_SECRET_KEY = "HUB_TOKEN"
 
@@ -847,6 +850,10 @@ class HubService:
             "uptime_s": int(time.time() - self.started_at),
         }
 
+    def wake(self, _body: dict[str, Any]) -> dict[str, Any]:
+        """Switch the display on: the phone is about to look at it, and nobody is at the computer to do so."""
+        return {"ok": platform.system() != "Darwin" or screen.wake()}
+
     def permissions(self, body: dict[str, Any]) -> dict[str, Any]:
         """What macOS lets this process do; a terminal would only learn about itself. ask: have macOS ask the user."""
         if platform.system() != "Darwin":
@@ -1065,19 +1072,15 @@ class HubService:
         return max(rows, key=lambda x: int(x.get("updated_ms") or 0))
 
     def _summarize_tool_states(self, rows_by_tool: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
-        states: dict[str, str] = {k: "idle" for k in self.adapters}
-        for t, rows in rows_by_tool.items():
-            if t not in states:
-                continue
-            for s in rows:
-                st = str(s.get("status") or "idle")
-                prev = states[t]
-                if st == STATUS_RUNNING:
-                    states[t] = "running"
-                elif st == "error" and prev != "running":
-                    states[t] = "error"
-                elif st == "waiting_user" and prev not in ("running", "error"):
-                    states[t] = "waiting_user"
+        """One word for each tab. An app waiting for the user comes first; a failure only counts while it is news."""
+        now = time.time() * 1000
+        rank = {STATUS_IDLE: 0, STATUS_ERROR: 1, STATUS_RUNNING: 2, STATUS_WAITING_USER: 3}
+        states: dict[str, str] = {k: STATUS_IDLE for k in self.adapters}
+        for t in states:
+            for r in rows_by_tool.get(t) or []:
+                st = str(r.get("status") or "")
+                if rank.get(st, 0) > rank[states[t]] and (st != STATUS_ERROR or now - int(r.get("updated_ms") or now) < 12 * 3600_000):
+                    states[t] = st
         return states
 
     def bootstrap(self, tool: str, session_id: str = "", limit: int = 18, fresh: bool = False, compact: bool = False) -> dict[str, Any]:
@@ -2085,6 +2088,7 @@ def make_handler(service: HubService):
                 "/hub/watch_check": (lambda b: service.watch_wait(b, wait_s, self.client_address[0])) if wait_s else service.watch_check,
                 "/hub/rotate_token": lambda _body: service.rotate_token(),
                 "/hub/permissions": service.permissions,
+                "/hub/wake": service.wake,
             }.get(path)
             if not do:
                 self._send_json(404, {"ok": False, "error": f"unknown route: {path}"})
