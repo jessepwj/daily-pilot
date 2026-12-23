@@ -519,6 +519,18 @@ def test_a_picture_keeps_its_own_small_one(phone):
     assert p.js(small) == "false,true"
 
 
+def test_a_picture_that_is_up_is_not_said_to_be_on_its_way_up(phone):
+    mac = computer()
+    mac.slow = {"/hub/send": 1.5}  # typing it into the app takes longer than the picture did
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.pick("new1")
+    p.send("看图")
+    p.shows("上传图片中")
+    p.until("document.querySelector('.opt-status').textContent === '发送中…'", 1.4)
+
+
 def test_a_turn_without_a_word_can_be_told_to_go_on(phone):
     mac = computer()
     rows = mac.talks["m1"]["messages"]

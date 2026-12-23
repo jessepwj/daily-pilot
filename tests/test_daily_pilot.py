@@ -1413,6 +1413,65 @@ def test_grant_permissions_autodetects_xiaomi_and_sets_uid_overlay(monkeypatch: 
     assert ["shell", "appops", "set", "--uid", "app.dailypilot.companion", "10021", "allow"] in calls
 
 
+def test_a_phone_that_falls_silent_during_an_install_keeps_its_microphone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """12-24: through a relay the phone went quiet for eight seconds in the middle of the granting. The install stopped
+    there with a traceback, and HyperOS had just taken the microphone back."""
+    import subprocess
+
+    from daily_pilot.phone import bridge, companion
+    from daily_pilot.record import retention
+
+    pkg, has, quiet = "app.dailypilot.companion", set(), {"dumpsys deviceidle": 1, "pm grant": 1}
+
+    def fake_adb(args: list[str], serial: str | None = None, timeout: float = 8):
+        line = " ".join(args[1:])
+        for k in quiet:
+            if line.startswith(k) and quiet[k]:
+                quiet[k] -= 1
+                raise subprocess.TimeoutExpired(args, timeout)
+        out = "Success"
+        if "ro.build.version.sdk" in line:
+            out = "34"
+        elif line.startswith("pm grant"):
+            has.add(args[-1])
+        elif line == f"dumpsys package {pkg}":
+            out = "    User 0: installed=true\n      runtime permissions:\n" + "".join(
+                f"        {p}: granted={str(p in has).lower()}, flags=[ X]\n" for p, _lo, _hi in companion.RUNTIME_PERMISSIONS)
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(companion, "resolve_target_serial", lambda s=None: {"ok": True, "serial": "S1"})
+    monkeypatch.setattr(companion, "probe_device_info", lambda s: {"brand_key": "generic"})
+    monkeypatch.setattr(companion, "find_or_download_apk", lambda p=None: {"ok": True, "path": "x.apk"})
+    monkeypatch.setattr(companion, "run_adb", fake_adb)
+    monkeypatch.setattr(companion, "load_config", lambda: {"phone": {"app_package": pkg}})
+    monkeypatch.setattr(companion, "load_state", dict)
+    monkeypatch.setattr(companion, "update_state", lambda **k: None)
+    monkeypatch.setattr(companion, "ctl_call", lambda *a, **k: {"ok": True, "data": {}})
+    monkeypatch.setattr(bridge, "pair_bridge_via_adb", lambda **k: {"ok": True})
+    monkeypatch.setattr(retention, "sync_phone_cleanup_config", lambda **k: {"ok": True})
+    res = companion.install_apk(serial="S1")
+    assert res["ok"] and "android.permission.RECORD_AUDIO" in has and "warning" not in res
+
+    # one the phone will not give back, however often it is asked: that is said, by its name
+    has.clear()
+    real = fake_adb
+    monkeypatch.setattr(companion, "run_adb", lambda args, **k: subprocess.CompletedProcess(args, 1, "", "SecurityException")
+                        if args[-1] == "android.permission.RECORD_AUDIO" else real(args, **k))
+    assert "RECORD_AUDIO" in companion.install_apk(serial="S1")["warning"]
+
+    # the file itself takes for ever: said in words, and what may have been installed all the same gets its permissions
+    has.clear()
+
+    def slow(args: list[str], **k):
+        if args[0] == "install":
+            raise subprocess.TimeoutExpired(args, 1)
+        return real(args, **k)
+
+    monkeypatch.setattr(companion, "run_adb", slow)
+    res = companion.install_apk(serial="S1")
+    assert not res["ok"] and res["code"] == "ERR_INSTALL_SLOW" and "android.permission.RECORD_AUDIO" in has
+
+
 def test_android_orientation_follows_system_and_guards_direction_lock() -> None:
     import xml.etree.ElementTree as ET
 

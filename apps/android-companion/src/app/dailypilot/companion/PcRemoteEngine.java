@@ -47,7 +47,7 @@ import ren.onekb.openuu.OpenUUNativeBridge;
  */
 final class PcRemoteEngine implements NativeCallbackListener {
     static final String FULL_DESKTOP_BUNDLE_ID = "__openuu_full_desktop__";
-    static final int FULL_DESKTOP_WINDOW_ID = 0x7FFF_FF00;
+    static final int FULL_DESKTOP_WINDOW_ID = PcWindowPick.FULL_DESKTOP;
     static final int DEFAULT_PORT = 39481;
 
     static final int MOUSE_MOVE = 0;
@@ -92,6 +92,8 @@ final class PcRemoteEngine implements NativeCallbackListener {
     static final int STATE_CONNECTING = 1;
     static final int STATE_CONNECTED = 2;
     static final int STATE_ERROR = 3;
+    /** It was connected and the line broke off by itself. */
+    static final int STATE_LOST = 4;
 
     static final class AppWindowBrief {
         final int windowId;
@@ -221,7 +223,15 @@ final class PcRemoteEngine implements NativeCallbackListener {
     private volatile int frameNomW;
     private volatile int frameNomH;
     private volatile long decodedFrames;
+    /** The whole desktop has been asked for and has not come yet. Over as soon as it is there: choosing it once more
+     *  starts the picture anew, and the computer answers every choice with its list of windows. A flag that stayed set
+     *  made the two go round 170 times a second: one picture a second, 470 KB/s on a screen where nothing moved. */
     private volatile boolean pendingFullDesktop;
+    /** An app that was not running has been asked for; its window is shown when it opens. */
+    private volatile boolean awaitingAppWindow;
+    private final Runnable askFullDesktopAgain = () -> {
+        if (pendingFullDesktop && state == STATE_CONNECTED) openFullDesktop();
+    };
     private volatile String pendingBundleId;
     private volatile int pendingWindowId;
     private volatile boolean autoSelectOnFirstWindow;
@@ -401,6 +411,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         hostName = host.optString("name", "电脑");
         hostOs = host.optString("os", "macos").toLowerCase(Locale.US);
         pendingFullDesktop = startFullDesktop;
+        awaitingAppWindow = false;
         pendingBundleId = initialBundleId;
         autoSelectOnFirstWindow = !startFullDesktop && (initialBundleId == null || initialBundleId.isEmpty());
 
@@ -563,6 +574,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         if (h == 0L || state != STATE_CONNECTED) return;
         boolean isFull = FULL_DESKTOP_BUNDLE_ID.equals(bundleId) || windowId == FULL_DESKTOP_WINDOW_ID;
         pendingFullDesktop = isFull;
+        awaitingAppWindow = !isFull && windowId == 0;
         if (!isFull && !hostId.isEmpty()) {
             PcHosts.recordRecentApp(app, hostId, bundleId, appName, iconPngB64);
         }
@@ -580,6 +592,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
             if (hasFull) {
                 selectWindow(FULL_DESKTOP_WINDOW_ID);
             } else {
+                if (selectedWindowId != FULL_DESKTOP_WINDOW_ID) startPictureAnew();
                 selectedWindowId = FULL_DESKTOP_WINDOW_ID;
                 lastViewportKey = "disabled:w=" + FULL_DESKTOP_WINDOW_ID;
                 try {
@@ -600,26 +613,32 @@ final class PcRemoteEngine implements NativeCallbackListener {
             syncMobileViewport(true, 0);
         }
         try { OpenUUNativeBridge.nativeStartRemoteSession(h, bundleId, windowId); } catch (Throwable ignored) { }
-        postNotice("正在打开 " + (appName == null ? bundleId : appName));
+        String what = appName == null || appName.isEmpty() ? bundleId : appName;
+        if (what != null && !what.isEmpty()) postNotice("正在打开 " + what);
     }
 
     void selectWindow(int windowId) {
         if (windowId == 0) return;
-        pendingFullDesktop = (windowId == FULL_DESKTOP_WINDOW_ID);
+        pendingFullDesktop = false;
+        awaitingAppWindow = false;
         int prev = selectedWindowId;
         if (prev != 0 && prev != windowId) {
             windowHistory.remove(prev);
             windowHistory.addLast(prev);
         }
-        dragTargetWindowId = 0;
         selectedWindowId = windowId;
+        startPictureAnew();
+        emitWindows();
+        syncMobileViewport(true, windowId);
+        videoDecoder.requestIfWaiting();
+    }
+
+    private void startPictureAnew() {
+        dragTargetWindowId = 0;
         decodedFrames = 0L;
         frameNomW = 0;
         frameNomH = 0;
         videoDecoder.resetStream();
-        emitWindows();
-        syncMobileViewport(true, windowId);
-        videoDecoder.requestIfWaiting();
     }
 
     void cycleWindow(int step) {
@@ -691,7 +710,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         try { patch.put("layout_mode", enabled ? "snug" : "preserve"); } catch (Throwable ignored) { }
         PcHosts.updatePrefs(app, patch);
         syncMobileViewport(true, selectedWindowId);
-        postNotice(enabled ? "已开启 Snug 手机自适应窗口" : "已切换为保持电脑原窗口尺寸");
+        postNotice(enabled ? "窗口会改成适合手机看的宽度" : "窗口保持电脑上原来的大小");
     }
 
     void forceRestoreAllHostWindows() {
@@ -1102,6 +1121,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
     }
 
     private void resetSession() {
+        main.removeCallbacks(askFullDesktopAgain);
         selectedWindowId = 0;
         dragTargetWindowId = 0;
         decodedFrames = 0L;
@@ -1208,8 +1228,9 @@ final class PcRemoteEngine implements NativeCallbackListener {
                     pendingWindowId = 0;
                     final int fw = presetWin;
                     main.post(() -> openRemoteApp("", "", fw, null));
-                } else if (pendingFullDesktop) {
-                    main.post(this::openFullDesktop);
+                } else if (pendingFullDesktop) {      // asked for when the line came up; once more only if nothing came of it
+                    main.removeCallbacks(askFullDesktopAgain);
+                    main.postDelayed(askFullDesktopAgain, 1500L);
                 }
             } else if ("window_topology".equals(type)) {
                 JSONArray arr = obj.optJSONArray("windows");
@@ -1236,14 +1257,12 @@ final class PcRemoteEngine implements NativeCallbackListener {
                         else normals.add(item);
                     }
                 }
-                List<WindowItem> newlyOpened = new ArrayList<>();
-                for (WindowItem w : normals) {
-                    if (!knownNormalIds.contains(w.windowId)) newlyOpened.add(w);
-                }
-                boolean hadPrior = hadPriorTopology && !knownNormalIds.isEmpty();
+                final Set<Integer> before = hadPriorTopology ? new HashSet<>(knownNormalIds) : null;
+                final int[] now = new int[normals.size()];
                 knownNormalIds.clear();
-                for (WindowItem w : normals) knownNormalIds.add(w.windowId);
-                if (!normals.isEmpty()) hadPriorTopology = true;
+                for (int i = 0; i < now.length; i++) knownNormalIds.add(now[i] = normals.get(i).windowId);
+                if (now.length > 0) hadPriorTopology = true;
+                final boolean full = knownNormalIds.contains(FULL_DESKTOP_WINDOW_ID);
 
                 allWindows.clear();
                 allWindows.addAll(all);
@@ -1252,37 +1271,15 @@ final class PcRemoteEngine implements NativeCallbackListener {
                 activePopovers.clear();
                 activePopovers.addAll(pops);
 
-                final int cur = selectedWindowId;
-                WindowItem fullItem = null;
-                for (WindowItem w : normals) {
-                    if (w.windowId == FULL_DESKTOP_WINDOW_ID) {
-                        fullItem = w;
-                        break;
-                    }
-                }
-                final WindowItem fi = fullItem;
                 main.post(() -> {
-                    if (pendingFullDesktop && fi != null) {
-                        pendingFullDesktop = false;
-                        selectWindow(fi.windowId);
-                        return;
-                    }
-                    if (hadPrior && !newlyOpened.isEmpty()) {
-                        WindowItem newest = newlyOpened.get(newlyOpened.size() - 1);
-                        selectWindow(newest.windowId);
-                        return;
-                    }
-                    if (cur == 0 && !normals.isEmpty() && autoSelectOnFirstWindow) {
+                    int go = PcWindowPick.next(selectedWindowId, now, before, pendingFullDesktop, awaitingAppWindow, autoSelectOnFirstWindow);
+                    if (full) pendingFullDesktop = false;
+                    if (go == 0) {
+                        emitWindows();
+                    } else {
                         autoSelectOnFirstWindow = false;
-                        WindowItem pick = null;
-                        for (WindowItem w : normals) {
-                            if (w.windowId != FULL_DESKTOP_WINDOW_ID) { pick = w; break; }
-                        }
-                        if (pick == null) pick = normals.get(0);
-                        selectWindow(pick.windowId);
-                        return;
+                        selectWindow(go);
                     }
-                    emitWindows();
                 });
             } else if ("clipboard_sync".equals(type) && clipboardSync && clipboard != null) {
                 int kind = obj.optInt("clip_kind", 0);
@@ -1316,6 +1313,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
             });
         }
         if (windowId == cur) {
+            if (windowId == FULL_DESKTOP_WINDOW_ID) pendingFullDesktop = false;
             videoDecoder.submitFrame(codec, flags, timestampUs, width, height, data);
         }
     }
@@ -1363,7 +1361,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
             } else if (msg.contains("disconnected")) {
                 if (state == STATE_CONNECTED) {
                     resetSession();
-                    emitState(STATE_IDLE, "连接已断开", false);
+                    emitState(STATE_LOST, "连接已断开", false);
                 }
             } else if (state == STATE_CONNECTING) {
                 emitState(STATE_CONNECTING, msg, false);

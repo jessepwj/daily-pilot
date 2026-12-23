@@ -549,6 +549,12 @@ class HubService:
             ad = self._windows[tool] = AnyAppAdapter(app)
         return ad
 
+    def _not_open(self, tool: str, res: dict[str, Any]) -> dict[str, Any]:
+        """No way of its own and no window either: the app is not open. Its own words would be about something else."""
+        if res.get("code") not in _NO_OWN_WAY or self._find_agents is None or not ui_bridge.is_supported():
+            return res
+        return {"ok": False, "code": "app_not_running", "error": f"电脑上没有打开 {apps.LABELS.get(tool, tool)}，先在电脑上打开它"}
+
     def _in_window(self, tool: str, session_id: str, title: str) -> dict[str, Any]:
         """What there is to find this conversation by in a window: what the app itself calls it now (the phone may have no
         name yet, or the one from before it was renamed) and, when others have the same name, what was said in it."""
@@ -750,6 +756,8 @@ class HubService:
                 return self._arrived(item, again)
             if again.get("code") in {"submit_unconfirmed", "wrong_conversation", "still_running", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
                 return again if again.get("code") not in _LOST_ANSWER else _unsure(again)
+        if window is None:
+            res = self._not_open(item["tool"], res)
         # Not in the record either; but some write a message down only when they get to it.
         return _unsure(res) if code in _LOST_ANSWER else res
 
@@ -1411,6 +1419,8 @@ class HubService:
             if there.get("title"):
                 again = window.stop_session(session_id, ended=lambda: not self._is_busy(adapter, session_id), **there)
                 res = again if again.get("ok") or again.get("code") == "wrong_conversation" or code in _NO_OWN_WAY else res
+            elif window is None:
+                res = self._not_open(tool, res)
             if res.get("ok"):
                 self._last_stop[k] = (time.monotonic(), res)
         return res
@@ -1733,6 +1743,8 @@ class HubService:
             again = window.create_session(text, attachments=attachments or None, model=model)
             if again.get("ok") or again.get("code") == "submit_unconfirmed" or code in _NO_OWN_WAY:
                 res = {**again, "session_id": ""}
+        else:
+            res = self._not_open(tool, res)
         if str(res.get("code") or "") in {"submit_unconfirmed", *_LOST_ANSWER}:  # its own record may tell
             made = "" if _generic(adapter) else self._made(tool, text, started_ms, 2.0)
             res = {"ok": True, "transport": "confirmed_by_record", "session_id": made} if made else {**_UNSURE, "error": "没确认新对话建没建成，先看一眼对话列表再决定要不要重发"}

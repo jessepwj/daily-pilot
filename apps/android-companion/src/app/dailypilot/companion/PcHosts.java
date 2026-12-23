@@ -420,6 +420,20 @@ final class PcHosts {
         }
     }
 
+    /** 这台电脑凭什么认，见 {@link PairLink#same}。 */
+    private static String[] known(JSONObject h) {
+        if (h == null) h = new JSONObject();
+        int hub = h.optInt("hub_port", 0);
+        return new String[]{h.optString("id", ""), h.optString("hub_token", ""), h.optString("hub_cert_sha256", ""), hub > 0 ? String.valueOf(hub) : "", h.optString("device_id", ""),
+                h.optString("device_code", ""), h.optString("tailscale_ip", ""), h.optString("name", "") + "\n" + h.optString("os", ""), joined(h.optJSONArray("lan_ips"))};
+    }
+
+    private static String joined(JSONArray a) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; a != null && i < a.length(); i++) b.append(a.optString(i, "").trim()).append(' ');
+        return b.toString().trim();
+    }
+
     static JSONObject upsertFromPair(Context ctx, JSONObject input) throws Exception {
         if (input == null) throw new IllegalArgumentException("empty pair payload");
         String name = input.optString("name", "").trim();
@@ -463,34 +477,10 @@ final class PcHosts {
             if (hosts == null) hosts = new JSONArray();
 
             String explicitId = input.optString("id", "").trim();
-            int matchIdx = -1;
-            for (int i = 0; i < hosts.length(); i++) {
-                JSONObject h = hosts.optJSONObject(i);
-                if (h == null) continue;
-                if (!explicitId.isEmpty() && explicitId.equals(h.optString("id", ""))) {
-                    matchIdx = i;
-                    break;
-                }
-                if (!deviceId.isEmpty() && deviceId.equals(h.optString("device_id", ""))) {
-                    matchIdx = i;
-                    break;
-                }
-                if (deviceCode.length() == 9 && deviceCode.equals(h.optString("device_code", ""))) {
-                    matchIdx = i;
-                    break;
-                }
-                if (!tailscaleIp.isEmpty() && tailscaleIp.equals(h.optString("tailscale_ip", ""))) {
-                    matchIdx = i;
-                    break;
-                }
-                // 没装远程桌面、也没有 Tailscale 的电脑只有这些可认；认不出来，重新配对一次就会多出一台
-                boolean sameHub = !hubToken.isEmpty() && hubToken.equals(h.optString("hub_token", ""))
-                        || !hubCertSha.isEmpty() && hubCertSha.equals(h.optString("hub_cert_sha256", ""));
-                if (sameHub || name.equals(h.optString("name", "")) && os.equals(h.optString("os", "")) && shareOne(lanIps, h.optJSONArray("lan_ips"))) {
-                    matchIdx = i;
-                    break;
-                }
-            }
+            String[][] had = new String[hosts.length()][];
+            for (int i = 0; i < had.length; i++) had[i] = known(hosts.optJSONObject(i));
+            int matchIdx = PairLink.same(had, new String[]{explicitId, hubToken, hubCertSha, hubPort > 0 ? String.valueOf(hubPort) : "", deviceId,
+                    deviceCode.length() == 9 ? deviceCode : "", tailscaleIp, name + "\n" + os, joined(lanIps)});
 
             JSONObject entry = matchIdx >= 0 ? hosts.optJSONObject(matchIdx) : new JSONObject();
             String id = entry.optString("id", "").trim();
@@ -829,11 +819,6 @@ final class PcHosts {
             } catch (Throwable ignored) { }
         }
         return out;
-    }
-
-    private static boolean shareOne(JSONArray a, JSONArray b) {
-        for (int i = 0; b != null && i < b.length(); i++) if (containsStr(a, b.optString(i, ""))) return true;
-        return false;
     }
 
     private static boolean containsStr(JSONArray arr, String value) {

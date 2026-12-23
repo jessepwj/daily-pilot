@@ -114,6 +114,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     private HorizontalScrollView shortcutScroll;
     private LinearLayout shortcutRow;
     private final List<TextView> modBtns = new ArrayList<>();
+    private String barFor = "";
 
     private FrameLayout statusOverlay;
     private ProgressBar statusSpinner;
@@ -124,6 +125,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
     private FrameLayout drawerMask;
     private LinearLayout drawerList;
+    private EditText drawerSearch;
     private TextView tabRunning;
     private TextView tabAll;
 
@@ -270,10 +272,13 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     @Override protected void onStart() {
         super.onStart();
         main.removeCallbacks(rest);
+        stopped = false;
+        if (lostUnseen) lineLost();
     }
 
     @Override protected void onStop() {
         super.onStop();
+        stopped = true;
         main.removeCallbacks(rest);
         main.postDelayed(rest, REST_MS);
     }
@@ -305,6 +310,18 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
                 pushCanvasSize();
             });
         }
+    }
+
+    /** What is typed on a keyboard of its own (Bluetooth, a tablet's cover) goes to the computer, also without the one on
+     *  the screen. Left to the views, the space bar pressed the "back" button. */
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        if ((e.isPrintingKey() || k == KeyEvent.KEYCODE_SPACE || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_DEL)
+                && !drawerOpen && !moreOpen && !fullScreenOverlay && imeInput != null && !imeInput.isFocused()) {
+            imeInput.resetToSentinel();
+            imeInput.requestFocus();
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     @Override public void onBackPressed() {
@@ -548,18 +565,26 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     }
 
     private void rebuildShortcutBar() {
+        boolean isWin = engine != null && "windows".equals(engine.getHostOs());
+        String bar = isWin ? "windows" : "macos";
+        if (bar.equals(barFor)) return;     // asked for with every word about the line: a key that is made anew under the finger is not pressed
+        barFor = bar;
         shortcutRow.removeAllViews();
         modBtns.clear();
-        boolean isWin = engine != null && "windows".equals(engine.getHostOs());
         int primaryMod = isWin ? PcRemoteEngine.MOD_CONTROL : PcRemoteEngine.MOD_COMMAND;
-        String primarySym = isWin ? "Ctrl" : "⌘";
 
         addModKey("Esc", () -> engine.sendKeyTap(PcRemoteEngine.KEY_ESCAPE, null, false));
         addModKey("Tab", () -> engine.sendKeyTap(PcRemoteEngine.KEY_TAB, null, false));
-        addStickyKey(primarySym, primaryMod);
-        addStickyKey("⌃", PcRemoteEngine.MOD_CONTROL);
-        addStickyKey("⌥", PcRemoteEngine.MOD_OPTION);
-        addStickyKey("⇧", PcRemoteEngine.MOD_SHIFT);
+        if (isWin) {
+            addStickyKey("Ctrl", PcRemoteEngine.MOD_CONTROL);
+            addStickyKey("Alt", PcRemoteEngine.MOD_OPTION);
+            addStickyKey("Shift", PcRemoteEngine.MOD_SHIFT);
+        } else {
+            addStickyKey("⌘", PcRemoteEngine.MOD_COMMAND);
+            addStickyKey("⌃", PcRemoteEngine.MOD_CONTROL);
+            addStickyKey("⌥", PcRemoteEngine.MOD_OPTION);
+            addStickyKey("⇧", PcRemoteEngine.MOD_SHIFT);
+        }
         addModKey("复制", () -> engine.sendKeyTap(PcRemoteEngine.KEY_C, primaryMod, false));
         addModKey("粘贴", () -> engine.sendKeyTap(PcRemoteEngine.KEY_V, primaryMod, false));
         addModKey("全选", () -> engine.sendKeyTap(PcRemoteEngine.KEY_A, primaryMod, false));
@@ -635,8 +660,10 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         retryBtn.setPadding(dp(20), 0, dp(20), 0);
         retryBtn.setOnClickListener(v -> {
             if (targetHost != null && engine != null) {
+                again = 0;
+                triedTwice = false;
                 showStatus(true, "正在重连 " + targetHost.optString("name", "电脑") + "…", "正在尝试可用地址", false);
-                engine.connectHost(targetHost, startFullDesktop, initialBundleId);
+                pickUp.run();
             }
         });
         statusBtns.addView(back, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40), 0, 0, 10, 0));
@@ -707,6 +734,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             }
             @Override public void afterTextChanged(Editable s) { }
         });
+        drawerSearch = search;
         sheet.addView(search, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 0, 10, 0, 10));
 
         // 整屏桌面突出入口
@@ -748,6 +776,13 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         sLp.rightMargin = dp(8);
         sLp.bottomMargin = dp(8);
         drawerMask.addView(sheet, sLp);
+        // With the keyboard up, or sideways, there is less room: a sheet that keeps its height loses its top, and the search box with it.
+        drawerMask.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int want = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.72f), b - t - dp(16));
+            if (want <= 0 || want == sLp.height) return;
+            sLp.height = want;
+            sheet.post(() -> sheet.setLayoutParams(sLp));
+        });
     }
 
     private void updateDrawerTabs() {
@@ -764,6 +799,11 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             if (engine != null) engine.requestAppList();
             updateDrawerTabs();
             renderDrawerList();
+        } else if (drawerSearch != null) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && drawerSearch.isFocused()) imm.hideSoftInputFromWindow(drawerSearch.getWindowToken(), 0);
+            drawerSearch.clearFocus();
+            if (!drawerQuery.isEmpty()) drawerSearch.setText("");
         }
     }
 
@@ -775,7 +815,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         for (PcRemoteEngine.RemoteApp a : apps) {
             if (PcRemoteEngine.FULL_DESKTOP_BUNDLE_ID.equals(a.bundleId)) continue;
             boolean isRunning = !a.installedOnly && (a.windowCount > 0 || a.pid > 0);
-            if (!drawerAllTab && !isRunning) continue;
+            if (!drawerAllTab && !isRunning && drawerQuery.isEmpty()) continue;     // who types a name means that app, open or not
             if (!drawerQuery.isEmpty()) {
                 String hay = (a.name + " " + a.englishName + " " + a.bundleId).toLowerCase(Locale.ROOT);
                 boolean winHit = false;
@@ -805,7 +845,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
             info.addView(tv(a.name, 14.5f, Color.WHITE, true));
-            String sub = isRunning ? (a.windows.isEmpty() ? "运行中（无窗口）" : a.windows.size() + " 个窗口") : "点击冷启动";
+            String sub = isRunning ? (a.windows.isEmpty() ? "运行中（无窗口）" : a.windows.size() + " 个窗口") : "没开着，点一下打开";
             info.addView(tv(sub, 11.5f, 0xFF9AA4B5, false));
             top.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -876,7 +916,9 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
         moreList = new LinearLayout(this);
         moreList.setOrientation(LinearLayout.VERTICAL);
-        sheet.addView(moreList);
+        ScrollView all = new ScrollView(this);      // sideways only half of it fits, and the way back to upright was in the other half
+        all.addView(moreList);
+        sheet.addView(all, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams sLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sLp.gravity = Gravity.BOTTOM;
@@ -895,6 +937,15 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     private void renderMoreSheet() {
         moreList.removeAllViews();
         if (engine == null) return;
+        boolean isLand = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        addMoreAction(isLand ? "切换为竖屏" : "切换为横屏", () -> {
+            int want = isLand
+                    ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            if (orientationGuard != null) orientationGuard.setManual(want);
+            else setRequestedOrientation(want);
+            setMoreOpen(false);
+        });
         moreList.addView(tv("画质预设", 12, 0xFF9AA4B5, true), lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 6));
         LinearLayout qRow = new LinearLayout(this);
         qRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -926,15 +977,6 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         });
         addMoreAction("还原电脑端全部窗口尺寸", () -> {
             engine.forceRestoreAllHostWindows();
-            setMoreOpen(false);
-        });
-        boolean isLand = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        addMoreAction(isLand ? "切换为竖屏" : "切换为横屏", () -> {
-            int want = isLand
-                    ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-            if (orientationGuard != null) orientationGuard.setManual(want);
-            else setRequestedOrientation(want);
             setMoreOpen(false);
         });
         addMoreAction(chromeVisible ? "隐藏工具栏（三指横滑恢复）" : "显示工具栏", () -> {
@@ -977,8 +1019,14 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
     private String modeLabel() {
         if (MODE_TRACKPAD.equals(touchMode)) return "触控板";
-        if (MODE_DIRECT.equals(touchMode)) return "直触";
-        return "Snug";
+        if (MODE_DIRECT.equals(touchMode)) return "按住拖";
+        return "触屏";
+    }
+
+    private String modeHint() {
+        if (MODE_TRACKPAD.equals(touchMode)) return "触控板：滑动是挪指针，轻点是左键，两指滑是滚动";
+        if (MODE_DIRECT.equals(touchMode)) return "按住拖：手指按下就是按住鼠标，适合拖文件、选文字";
+        return "触屏：点哪就点哪，滑动是滚动，长按是右键";
     }
 
     private void cycleTouchMode() {
@@ -990,7 +1038,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         try { p.put("touch_mode", touchMode); } catch (Throwable ignored) { }
         PcHosts.updatePrefs(this, p);
         overlayView.invalidate();
-        toast("触控模式：" + modeLabel());
+        toast(modeHint());
     }
 
     private void sendRightClickAtCursor() {
@@ -1182,6 +1230,8 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
                 }
 
                 if (isLongPressing) {
+                    // A finger that rests is never quite still. Taken for a drag at the first tremble, holding down did not bring up the menu.
+                    if (!isDragging && totalDist <= touchSlop) return true;
                     if (MODE_SNUG.equals(touchMode)) {
                         float[] n = toNorm(x, y);
                         cursorNx = n[0];
@@ -1515,16 +1565,54 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         }
     }
 
+    // ---------------- 断了自己接回来 ----------------
+
+    /** Away from home the line goes through a relay, which falls silent for some seconds now and then, and the picture
+     *  is gone with it. Nobody should have to press a button for that. Waits between the tries, in seconds. */
+    private static final int[] AGAIN_S = {0, 1, 2, 3, 5, 8, 8, 8};
+    private int again;                 // tries in a row since the last picture
+    private boolean triedTwice;        // a first try that fails may only have met such a silence
+    private boolean stopped;
+    private boolean lostUnseen;
+    private final Runnable pickUp = () -> {
+        if (engine == null || targetHost == null || isFinishing()) return;
+        int w = lastRenderedWindowId;
+        boolean full = w == 0 ? startFullDesktop : w == PcRemoteEngine.FULL_DESKTOP_WINDOW_ID;
+        if (!full) engine.setPresetWindowId(w);
+        engine.connectHost(targetHost, full, w == 0 ? initialBundleId : "");
+    };
+
+    private void lineLost() {
+        main.removeCallbacks(pickUp);
+        lostUnseen = stopped;           // nobody is looking: pick it up when they come back
+        if (again >= AGAIN_S.length) {
+            again = 0;
+            showStatus(false, "断开了，没能接回来", "看看手机的网络，或者电脑是不是关了、睡了", true);
+            return;
+        }
+        showStatus(true, "网络断了一下，正在接回来…", again == 0 ? "" : "第 " + (again + 1) + " 次", false);
+        if (!lostUnseen) main.postDelayed(pickUp, AGAIN_S[again++] * 1000L);
+    }
+
     // ---------------- PcRemoteEngine.Listener ----------------
 
     @Override public void onStateChanged(int state, String message, boolean authRejected) {
         if (isFinishing() || isDestroyed()) return;
         if (state == PcRemoteEngine.STATE_CONNECTING) {
-            showStatus(true, message, "支持局域网 / Tailscale / 设备码自动择优", false);
+            if (again == 0) showStatus(true, message, "支持局域网 / Tailscale / 设备码自动择优", false);
         } else if (state == PcRemoteEngine.STATE_CONNECTED) {
             showStatus(true, "已连接，等待画面…", message, false);
             rebuildShortcutBar();
+        } else if (state == PcRemoteEngine.STATE_LOST) {
+            lineLost();
         } else if (state == PcRemoteEngine.STATE_ERROR) {
+            if (again > 0 && !authRejected) { lineLost(); return; }
+            if (!triedTwice && !authRejected && targetHost != null) {
+                triedTwice = true;
+                showStatus(true, "没连上，再试一次…", "", false);
+                main.postDelayed(pickUp, 400L);
+                return;
+            }
             showStatus(false, authRejected ? "访问密码验证失败" : "连接失败", message, true);
         } else if (state == PcRemoteEngine.STATE_IDLE) {
             showStatus(false, message == null ? "已断开" : message, "", true);
@@ -1576,6 +1664,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     }
 
     @Override public void onFirstFrame(int nominalW, int nominalH, int actualW, int actualH) {
+        again = 0;
         if (nominalW > 0 && nominalH > 0) {
             videoW = nominalW;
             videoH = nominalH;

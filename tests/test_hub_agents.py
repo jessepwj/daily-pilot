@@ -175,6 +175,18 @@ def test_when_the_own_way_finds_nothing_the_window_is_used(world, monkeypatch):
     assert res["ok"] and app.sent[-1][1] == "新的一件事"
 
 
+def test_an_app_that_is_not_open_is_said_to_be_that(world, monkeypatch):
+    """Codex on Windows, closed: what came back was the list of everything its server does know."""
+    app = claude_window(world, monkeypatch)
+    app.running_app = False
+    monkeypatch.setattr("daily_pilot.hub.server.ui_bridge.is_supported", lambda: True)
+    no = {"ok": False, "code": "unsupported_os", "error": "unknown variant `thread/queue/add`, expected one of `initialize`"}
+    world.claude.plan.update(send=no, create=no, stop=no)
+    for res in (world.hub.create_session({"tool": "claude", "text": "新的一件事"}), world.hub.stop_session({"tool": "claude", "session_id": "abc"}),
+                world.hub.send_message({"tool": "claude", "session_id": "abc", "title": "旅行计划", "text": "再加一天"})):
+        assert res["code"] == "app_not_running" and "没有打开 Claude" in res["error"], res
+
+
 def test_a_conversation_made_through_the_window_is_found_in_the_apps_own_records(world, monkeypatch):
     app = claude_window(world, monkeypatch)
     claude = world.claude

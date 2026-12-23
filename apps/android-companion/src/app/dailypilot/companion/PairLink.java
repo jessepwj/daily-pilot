@@ -1,6 +1,8 @@
 package app.dailypilot.companion;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -79,6 +81,26 @@ final class PairLink {
         for (String ip : before) if (out.size() < 5 && !nets.contains(ip.substring(0, Math.max(0, ip.lastIndexOf('.'))))) out.add(ip);
         return out.toArray(new String[0]);
     }
+
+    /** Which of the computers in the phone this one is, -1 for a new one. Each is {id, token, certificate and port of its Hub, number and code for
+     *  remote control, Tailscale address, name and system, LAN addresses with a space between}; "" for what is not known. */
+    static int same(String[][] had, String[] it) {
+        for (int i = 0; i < had.length; i++) if (is(had[i], it, 0)) return i; // the one being edited, whatever was typed into it
+        for (int i = 0; i < had.length; i++) if (is(had[i], it, 1) || is(had[i], it, 2)) return i;
+        for (int i = 0; i < had.length; i++) {
+            String[] h = had[i];
+            // Two Hubs on one computer have the rest in common; the new one must not take the place of the other.
+            if (other(h, it, 2) && other(h, it, 3)) continue;
+            // Without remote control and Tailscale there is only the name and where it was; else to pair it again would make it two.
+            boolean near = is(h, it, 7) && !Collections.disjoint(Arrays.asList(h[8].split(" ")), Arrays.asList(it[8].split(" "))) && !it[8].isEmpty();
+            if (is(h, it, 4) || is(h, it, 5) || is(h, it, 6) || near) return i;
+        }
+        return -1;
+    }
+
+    private static boolean is(String[] h, String[] it, int k) { return !it[k].isEmpty() && it[k].equals(h[k]); }
+
+    private static boolean other(String[] h, String[] it, int k) { return !it[k].isEmpty() && !h[k].isEmpty() && !it[k].equals(h[k]); }
 
     static boolean isTailscale(String ip) {
         String[] p = ip.split("\\.");

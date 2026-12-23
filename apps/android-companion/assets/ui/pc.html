@@ -3769,6 +3769,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     optObj.state = 'sending';
     optObj.errText = '';
+    if (uploadedIds.length && here()) { // the pictures are up, typing them in takes the computer some seconds more
+      currentDetail.messages = mergeOptimisticMsgs(tool, sid, currentDetail.messages.filter(function (m) { return !m._optId; }));
+      renderStream(true, false);
+    }
     var res = await callHub('POST', '/hub/send', {
       tool: tool,
       session_id: sid,

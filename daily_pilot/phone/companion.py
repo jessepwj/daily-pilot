@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import subprocess
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -105,6 +106,17 @@ def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
         }
 
 
+def _ask(args: list[str], serial: str, timeout: float = 8.0) -> subprocess.CompletedProcess[Any]:
+    """`adb shell` to a phone that may be far away: through a relay it falls silent for some seconds now and then. It is
+    asked once more then, and after that the rest goes on, for an install left half way is an app without its microphone."""
+    for _ in range(2):
+        try:
+            return run_adb(["shell", *args], serial=serial, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+    return subprocess.CompletedProcess(args, 1, "", "手机没有回话（网络卡住了）")
+
+
 def installed_app_version(serial: str) -> str:
     """The companion app's versionName on the phone ("" when it is not installed or the phone does not answer)."""
     try:
@@ -173,14 +185,19 @@ def install_apk(
     default_on_if_fresh = recording_on_fresh and enable_recording is None
     app_was_there = app_on_phone(dev_serial) if default_on_if_fresh else None   # asked before `install -r` puts it there
 
-    proc = run_adb(["install", "-r", "-g", apk_res["path"]], serial=dev_serial, timeout=90)
-    combined = (proc.stdout + "\n" + proc.stderr).strip()
-    if proc.returncode != 0 or "success" not in combined.lower():
-        # Retry once without -g for ROMs that reject -g
-        proc2 = run_adb(["install", "-r", apk_res["path"]], serial=dev_serial, timeout=90)
-        combined2 = (proc2.stdout + "\n" + proc2.stderr).strip()
-        if proc2.returncode != 0 or "success" not in combined2.lower():
-            return {"ok": False, "device": info, **translate_adb_error(combined2 or combined, brand_key)}
+    try:
+        proc = run_adb(["install", "-r", "-g", apk_res["path"]], serial=dev_serial, timeout=240)
+        combined = (proc.stdout + "\n" + proc.stderr).strip()
+        if proc.returncode != 0 or "success" not in combined.lower():
+            # Retry once without -g for ROMs that reject -g
+            proc2 = run_adb(["install", "-r", apk_res["path"]], serial=dev_serial, timeout=240)
+            combined2 = (proc2.stdout + "\n" + proc2.stderr).strip()
+            if proc2.returncode != 0 or "success" not in combined2.lower():
+                return {"ok": False, "device": info, **translate_adb_error(combined2 or combined, brand_key)}
+    except subprocess.TimeoutExpired:
+        grant_permissions(serial=dev_serial, brand_key=brand_key)      # it may have been installed all the same, and then without them
+        return {"ok": False, "device": info, "code": "ERR_INSTALL_SLOW", "error": "往手机传安装包，传了四分钟还没传完。",
+                "fix": "把手机用数据线连上电脑，或者让手机和电脑连同一个 Wi-Fi，再运行一次同样的命令。"}
 
     chat_res: dict[str, Any] | None = None
     if chat_preview is not None:     # before the notification access is granted: nothing is kept that was not agreed to
@@ -194,9 +211,17 @@ def install_apk(
     from daily_pilot.phone.bridge import pair_bridge_via_adb
     from daily_pilot.record.retention import sync_phone_cleanup_config
 
+    warnings: list[str] = []
+    try:      # what the phone says it has, not what was sent to it
+        healed = heal_permissions(dev_serial)
+        missing = healed.get("still_missing") or ([] if healed.get("ok") else healed.get("lost")) or []
+    except (subprocess.TimeoutExpired, OSError):
+        missing = []
+    if missing:
+        warnings.append("App 装好了，但手机没让它拿回这些权限：" + "、".join(p.rsplit(".", 1)[-1] for p in missing)
+                        + "。在手机的「设置 → 应用 → Daily Pilot → 权限」里打开，再用 daily-pilot doctor 核对。")
     bridge_res = pair_bridge_via_adb(serial=dev_serial)
     cleanup_sync = sync_phone_cleanup_config(serial=dev_serial)
-    warnings: list[str] = []
     if default_on_if_fresh:
         if app_was_there is False:
             enable_recording = True
@@ -258,7 +283,7 @@ def grant_permissions(
     cfg = load_config().get("phone", {})
     pkg = cfg.get("app_package", APP_PACKAGE)
     want_sms = bool(cfg.get("allow_sms_read", False)) if include_sms is None else bool(include_sms)
-    sdk_out = run_adb(["shell", "getprop", "ro.build.version.sdk"], serial=dev_serial, timeout=8).stdout.strip()
+    sdk_out = _ask(["getprop", "ro.build.version.sdk"], dev_serial).stdout.strip()
     dev_sdk = int(sdk_out) if sdk_out.isdigit() else 34
     eff_brand = brand_key
     if not eff_brand or eff_brand == "generic":
@@ -281,31 +306,27 @@ def grant_permissions(
         granted.clear()
         failed.clear()
         for perm in perms_to_grant:
-            p = run_adb(["shell", "pm", "grant", pkg, perm], serial=dev_serial, timeout=8)
+            p = _ask(["pm", "grant", pkg, perm], dev_serial)
             if p.returncode == 0:
                 granted.append(perm)
             else:
                 failed.append(f"{perm}: {(p.stderr or p.stdout).strip()}")
 
         for op in APPOPS_ALLOW:
-            run_adb(["shell", "appops", "set", pkg, op, "allow"], serial=dev_serial, timeout=8)
+            _ask(["appops", "set", pkg, op, "allow"], dev_serial)
             if op == "SYSTEM_ALERT_WINDOW":
                 # Android 13+/14 HyperOS may evaluate Settings.canDrawOverlays() against the UID-scoped op.
-                run_adb(["shell", "appops", "set", "--uid", pkg, op, "allow"], serial=dev_serial, timeout=8)
+                _ask(["appops", "set", "--uid", pkg, op, "allow"], dev_serial)
 
         if dev_sdk >= 33:
-            run_adb(["shell", "appops", "set", pkg, "ACCESS_RESTRICTED_SETTINGS", "allow"], serial=dev_serial, timeout=8)
+            _ask(["appops", "set", pkg, "ACCESS_RESTRICTED_SETTINGS", "allow"], dev_serial)
 
         for mop in miui_ops:
-            run_adb(["shell", "appops", "set", pkg, mop, "allow"], serial=dev_serial, timeout=8)
-            run_adb(["shell", "appops", "set", "--uid", pkg, mop, "allow"], serial=dev_serial, timeout=8)
+            _ask(["appops", "set", pkg, mop, "allow"], dev_serial)
+            _ask(["appops", "set", "--uid", pkg, mop, "allow"], dev_serial)
 
-        run_adb(
-            ["shell", "cmd", "notification", "allow_listener", f"{pkg}/{pkg}.Notif"],
-            serial=dev_serial,
-            timeout=8,
-        )
-        run_adb(["shell", "dumpsys", "deviceidle", "whitelist", f"+{pkg}"], serial=dev_serial, timeout=8)
+        _ask(["cmd", "notification", "allow_listener", f"{pkg}/{pkg}.Notif"], dev_serial)
+        _ask(["dumpsys", "deviceidle", "whitelist", f"+{pkg}"], dev_serial)
 
     return {
         "ok": True,
@@ -413,7 +434,7 @@ def heal_permissions(serial: str | None = None) -> dict[str, Any]:
         return {"ok": False, "lost": lost, "skipped": "上次补授没成功，6 小时内不再试"}
     failed = []
     for perm in lost:
-        p = run_adb(["shell", "pm", "grant", pkg, perm], serial=dev_serial, timeout=8)
+        p = _ask(["pm", "grant", pkg, perm], dev_serial)
         if p.returncode != 0:
             failed.append(f"{perm}: {(p.stderr or p.stdout).strip()[:120]}")
     after = permission_state(dev_serial, pkg) or {"taken": lost}

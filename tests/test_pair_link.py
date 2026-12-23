@@ -325,7 +325,7 @@ def test_the_picture_on_the_page_is_that_code():
 
 def test_the_app_reads_a_link(app):
     said = app("PairTest")
-    assert "FAIL" not in said and said.count("ok ") == 20, said
+    assert "FAIL" not in said and said.count("ok ") == 27, said
 
 
 def test_the_app_hands_the_invitation_in(app, hub):
