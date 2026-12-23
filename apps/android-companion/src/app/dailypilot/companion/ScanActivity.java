@@ -41,6 +41,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import app.dailypilot.companion.MainActivity.Ui;
 
@@ -300,6 +301,7 @@ public class ScanActivity extends Activity {
     private final Runnable usual = () -> told.setText("对准电脑屏幕上的二维码");
 
     private void tell(String s, long ms) {
+        if (told.getVisibility() != View.VISIBLE && ms > 0) Toast.makeText(this, s, Toast.LENGTH_LONG).show();  // without a camera there is no line for it
         told.setText(s);
         main.removeCallbacks(usual);
         if (ms > 0) main.postDelayed(usual, ms);

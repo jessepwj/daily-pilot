@@ -142,7 +142,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
-        <!-- 浏览器里点「打开日知连接」：只转给「电脑」页，由那里先问再连 -->
+        <!-- 浏览器里点「打开 Daily Pilot」：只转给「电脑」页，由那里先问再连 -->
         <activity android:name=".PairLinkActivity"
             android:exported="true"
             android:taskAffinity=""

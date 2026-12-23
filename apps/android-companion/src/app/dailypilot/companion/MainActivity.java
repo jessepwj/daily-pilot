@@ -283,7 +283,7 @@ public class MainActivity extends Activity {
         super.onBackPressed();
     }
 
-    /** 从浏览器里点「打开日知连接」进来的（PairLinkActivity 转过来）。谁都能发这个 Intent，所以页面上一律先问一句再连。 */
+    /** 从浏览器里点「打开 Daily Pilot」进来的（PairLinkActivity 转过来）。谁都能发这个 Intent，所以页面上一律先问一句再连。 */
     private void offerLink(Intent in) {
         if (in == null || !in.hasExtra("pair_link") || pcTab == null) return;
         pcTab.offerLink(in.getStringExtra("pair_link"), true);

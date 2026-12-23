@@ -342,6 +342,7 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .queue-bar.on + .busy-bar,.busy-bar.on + .att-strip,.queue-bar.on + .att-strip,.att-strip.on + .composer,.busy-bar.on + .composer,.queue-bar.on + .composer{border-top:0}
 .att-strip.on + .composer{padding-top:4px}
 .composer textarea{flex:1;height:40px;min-height:40px;max-height:116px;padding:9px 14px;border-radius:var(--comp-radius);background:var(--card);border:1px solid var(--line);font-size:14.5px;line-height:1.4;resize:none;outline:none;overflow-y:auto}
+.composer textarea.why::placeholder{font-size:13px}
 html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.10);border-color:rgba(26,115,232,.22)}
 .send-btn{flex:none;width:40px;height:40px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;transition:opacity .12s}
 .send-btn.stop{background:var(--bad);color:#FFFFFF}
@@ -396,7 +397,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .ld-foot{flex:none;padding:10px 13px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--sub)}
 
 /* Minimal Right-Edge "看桌面" Handle (thumb zone, auto-hides on keyboard) */
-.peek-handle{position:fixed;right:0;bottom:124px;z-index:25;padding:8px 2px 8px 3px;border-radius:8px 0 0 8px;background:var(--card);border:1px solid var(--line);border-right:0;box-shadow:-2px 2px 8px rgba(0,0,0,.09);color:var(--sub);font-size:10px;font-weight:700;writing-mode:vertical-rl;letter-spacing:1px;opacity:.76;transition:opacity .15s}
+.peek-handle{position:fixed;right:0;bottom:124px;z-index:25;padding:8px 2px 8px 3px;border-radius:8px 0 0 8px;background:var(--card);border:1px solid var(--line);border-right:0;box-shadow:-2px 2px 8px rgba(0,0,0,.09);color:var(--sub);font-size:10px;font-weight:700;letter-spacing:1px;opacity:.76;transition:opacity .15s}
+.peek-handle span{display:block;writing-mode:vertical-rl} /* on the button itself it does nothing before Chrome 119 */
 .peek-handle.hide{opacity:0;pointer-events:none}
 .rmask{position:fixed;inset:0;background:rgba(0,0,0,.44);z-index:40;display:none;justify-content:flex-end}
 .rmask.on{display:flex}
@@ -554,7 +556,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 </div>
 
 <!-- Subtle Right-Edge Peek Handle -->
-<button type="button" class="peek-handle" id="btnPeekHandle" aria-label="看桌面">看桌面</button>
+<button type="button" class="peek-handle" id="btnPeekHandle" aria-label="看桌面"><span>看桌面</span></button>
 
 <!-- Left Sidebar Drawer -->
 <div class="lmask" id="leftMask">
@@ -1402,7 +1404,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function ago(ms) {
     if (!ms) return '';
     var s = Math.floor(Math.max(0, Date.now() - ms) / 1000);
-    if (s < 45) return '刚刚';
+    if (s < 60) return '刚刚';
     var m = Math.floor(s / 60);
     if (m < 60) return m + 'm';
     var h = Math.floor(m / 60);
@@ -1739,7 +1741,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       return;
     }
     btn.disabled = false;
-    document.getElementById('chatInput').placeholder = (currentDetail && currentDetail.can_send === false && currentDetail.send_hint) || PLACEHOLDER[activeTool] || '给 ' + labelOf(activeTool) + ' 发消息…';
+    var inp = document.getElementById('chatInput'), why = currentDetail && currentDetail.can_send === false && currentDetail.send_hint;
+    inp.placeholder = why || PLACEHOLDER[activeTool] || '给 ' + labelOf(activeTool) + ' 发消息…';
+    inp.classList.toggle('why', !!why); // a reason has to fit in the one line there is
     if (isRun && !txt && !hasImg) {
       btn.className = 'send-btn stop';
       btn.innerHTML = SVG.stop;
@@ -2994,7 +2998,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         var unread = hasRecentAlert(activeTool, s.id);
         h += '<button type="button" class="s-item' + (on ? ' on' : '') + (unread ? ' unread' : '') + '" data-sid="' + esc(s.id) + '" data-stitle="' + esc(s.title) + '">'
           + '<div class="s-item-t">' + statusIconHtml(activeTool, s)
-          + '<b>' + esc(s.title) + '</b><span class="tm">' + esc(ago(s.updated_ms)) + '</span></div>'
+          + '<b>' + esc(s.title || '新对话') + '</b><span class="tm">' + esc(ago(s.updated_ms)) + '</span></div>'
           + (s.last_preview ? '<div class="s-item-p">' + esc(s.last_preview) + '</div>' : '')
           + '</button>';
       });

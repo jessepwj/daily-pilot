@@ -595,7 +595,7 @@ def test_a_conversation_just_begun_is_not_called_read_only(tmp_path, monkeypatch
     say2, _, old = _record(tmp_path / "old")
     old._load_registry = lambda *a: {}
     res = say2("user", "命令行里跑的", ago=300)
-    assert (res["can_send"], res["send_hint"]) == (False, "这个会话不是在 Claude 桌面版里开的，只能看")
+    assert (res["can_send"], res["send_hint"]) == (False, "不是在桌面版里开的，只能看")
 
 
 def test_the_window_is_not_read_for_what_the_log_already_tells(tmp_path, monkeypatch):

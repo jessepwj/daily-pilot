@@ -224,7 +224,7 @@ def test_the_page_is_for_this_computer_and_the_rest_for_the_house(desk):
 def test_opening_the_link_in_a_browser_uses_nothing_up(hub):
     made = hub.invite()
     code, html, _ = hub.ask("/c")
-    assert code == 200 and "打开日知连接" in html and "dailypilot://c" in html and "在浏览器打开" in html
+    assert code == 200 and "打开 Daily Pilot</a>" in html and "dailypilot://c" in html and "在浏览器打开" in html
     assert hub.ask("/hub/pair/status", X_DailyPilot_Token=TOKEN)[1]["state"] == "open"
     assert hub.redeem(made)[0] == 200
 

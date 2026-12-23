@@ -663,7 +663,7 @@ class ClaudeAdapter:
             "messages": sliced,
             "status": status,
             "can_send": can_send,
-            "send_hint": "" if can_send else (ax_bridge.why_not(_APP, "Claude") if fresh or r.get("app_session") else "这个会话不是在 Claude 桌面版里开的，只能看"),
+            "send_hint": "" if can_send else (ax_bridge.why_not(_APP, "Claude") if fresh or r.get("app_session") else "不是在桌面版里开的，只能看"),
             **meta,
         }
 
