@@ -927,7 +927,7 @@ class ClaudeAdapter:
     def _not_read_yet(self, session_id: str, app_id: str, title: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Messages the app has taken while the turn runs and the model has not read: sent from the phone or typed there."""
         def read(r: dict[str, Any]) -> bool:
-            said = [str(m.get("markdown") or "") for m in messages[-60:] if m.get("role") == "user" and int(m.get("ts_ms") or 0) >= r["at_ms"] - 1500]
+            said = [str(m.get("markdown") or "") for m in messages if m.get("role") == "user" and int(m.get("ts_ms") or 0) >= r["at_ms"] - 1500]
             if r["text"]:
                 return any(_squash(r["text"]) in _squash(x) for x in said)
             # Typed at the computer: only its length is known, and what is held for the next step is not held for long.

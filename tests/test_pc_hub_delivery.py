@@ -446,6 +446,13 @@ def test_messages_the_model_has_not_read_are_shown(tmp_path, monkeypatch):
         f.write(json.dumps({"type": "attachment", "timestamp": now, "attachment": {"type": "queued_command", "prompt": "手机插一句"}}) + "\n")
     assert [r["text"] for r in ad.read_session("cli-1")["waiting"]] == ["电脑上 打的"]
 
+    # Nor does it come back when the same turn goes on for long afterwards.
+    with open(record, "a", encoding="utf-8") as f:
+        for i in range(90):
+            f.write(json.dumps({"type": "assistant", "timestamp": now, "message": {"id": f"m{i}", "role": "assistant", "content": [{"type": "text", "text": f"第 {i} 步"}]}}) + "\n")
+    got = ad.read_session("cli-1")
+    assert got["total_messages"] > 60 and [r["text"] for r in got["waiting"]] == ["电脑上 打的"]
+
 
 def test_codex_queue_is_shown_and_can_be_taken_back(tmp_path, monkeypatch):
     con = sqlite3.connect(tmp_path / "queue_1.sqlite")
