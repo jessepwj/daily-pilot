@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import hashlib
+import subprocess
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 from daily_pilot.cli import build_parser
 from daily_pilot.pc import host as pc_host
+from daily_pilot.pc import win_host
 
 
 class TestPcRemote(unittest.TestCase):
@@ -43,6 +50,12 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         lan, ts = pc_host._parse_darwin_ifconfig(sample)
         self.assertEqual(lan, ["192.168.1.150"])
         self.assertEqual(ts, "100.64.0.10")
+
+    def test_ipconfig_the_router_is_not_this_computer(self) -> None:
+        for own, gate in (("IPv4 地址 . . . . . . . . . . . . : 192.168.1.21(首选)", "默认网关. . . . . . . . . . . . . : 192.168.1.1"),
+                          ("IPv4 Address. . . . . . . . . . . : 192.168.1.21", "Default Gateway . . . . . . . . . : 192.168.1.1")):
+            said = f"WLAN:\n\n   {own}\n   子网掩码  . . . . . . . . . . . . : 255.255.255.0\n   {gate}\n   DNS . . : 192.168.1.1\n"
+            self.assertEqual(pc_host._parse_ipconfig(said), ["192.168.1.21"])
 
     def test_parse_identity_json(self) -> None:
         parsed = pc_host.parse_identity_json({
@@ -103,6 +116,59 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
             patch("daily_pilot.phone.bridge.bridge_get_json", return_value=two),
         ):
             self.assertIn("「Lab Mac」", pc_host.pair_with_phone()["hint"])
+
+    def test_the_phone_is_told_whether_the_whole_screen_can_be_had(self) -> None:
+        with patch.object(pc_host, "is_openuu_running", return_value=True), patch.object(pc_host, "load_secrets", return_value={pc_host.OPENUU_PIN_SECRET_KEY: "88997766"}):
+            self.assertEqual(pc_host.remote_state(), {"ok": True, "ready": True, "why": ""})  # not over a connection others can read
+            self.assertEqual(pc_host.remote_state(secret=True)["pin"], "88997766")
+        for there, say in ((None, "装上整屏实时控制"), (Path("OpenUU.exe"), "打开整屏实时控制")):
+            with patch.object(pc_host, "is_openuu_running", return_value=False), patch.object(pc_host, "find_openuu_host", return_value=there):
+                said = pc_host.remote_state(secret=True)
+            self.assertFalse(said["ready"] or "pin" in said)
+            self.assertIn(say, said["why"])
+
+    def test_a_download_goes_on_where_it_stopped(self) -> None:
+        whole = bytes(range(256)) * 2000
+        asked: list[str] = []
+
+        class Server(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                want = self.headers.get("Range") or ""
+                asked.append(want)
+                at = int(want[6:-1]) if want else 0
+                self.send_response(206 if want else 200)
+                self.send_header("Content-Length", str(len(whole) - at))
+                self.end_headers()
+                self.wfile.write(whole[at : at + 200_000] if len(asked) == 1 else whole[at:])  # the first time it breaks off
+
+        web = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.object(pc_host, "_cache_dir", return_value=Path(d)), patch.object(pc_host, "load_config", return_value={}), \
+                    patch.object(pc_host, "OPENUU_RELEASE_BASE", f"http://127.0.0.1:{web.server_port}"):
+                got = pc_host._download_asset("a.zip", hashlib.sha256(whole).hexdigest())
+                self.assertEqual(got.read_bytes(), whole)
+                self.assertEqual(asked[0], "")
+                self.assertTrue(asked[1].startswith("bytes=") and int(asked[1][6:-1]) > 0)
+        finally:
+            web.shutdown()
+            web.server_close()
+
+    def test_what_runs_as_administrator_checks_its_own_copy_and_never_names_the_pin(self) -> None:
+        s = win_host.install_script(Path(r"C:\Users\o'neil\OpenUU.zip"), "ab" * 32, "0.12.3", Path(r"C:\Users\o'neil\secrets.env"), "OPENUU_HOST_PIN", 39481)
+        self.assertIn(r"'C:\Users\o''neil\OpenUU.zip'", s)
+        copied, compared, unpacked = s.index("Copy-Item"), s.index("Get-FileHash"), s.index("ExtractToDirectory($zip")
+        self.assertTrue(copied < compared < unpacked)
+        self.assertIn("-LiteralPath $zip).Hash -ne '" + "AB" * 32, s)
+        asked: list[list[str]] = []
+        with patch.object(win_host.subprocess, "run", side_effect=lambda cmd, **kw: asked.append(cmd) or subprocess.CompletedProcess(cmd, 90)):
+            res = win_host.install(Path("a.zip"), "ab" * 32, "0.12.3", Path("secrets.env"), "OPENUU_HOST_PIN", 39481)
+        self.assertFalse(res["ok"])
+        self.assertIn("点「是」", res["error"])
+        self.assertLess(len(" ".join(asked[0])), 30_000)  # as much as Windows takes
 
     def test_cli_pc_subcommands(self) -> None:
         p = build_parser()

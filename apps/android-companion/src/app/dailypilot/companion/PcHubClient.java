@@ -394,6 +394,8 @@ final class PcHubClient {
                     int code = conn.getResponseCode();
                     int rtt = waitSec > 0 ? 0 : (int) Math.max(1L, SystemClock.elapsedRealtime() - t0);  // 0: a kept question says nothing about the link
                     if ("1".equals(conn.getHeaderField("X-DailyPilot-Once"))) sOnceHosts.add(host.id);
+                    String at = conn.getHeaderField("X-DailyPilot-At");
+                    if (at != null && (!pinHex.isEmpty() || "Tailscale".equals(c.linkLabel))) PcHosts.nowAt(ctx, host, at);  // else anybody on the network could have said it
                     String respEtag = conn.getHeaderField("ETag");
                     if (code == 304) {
                         PcHosts.recordLastHub(ctx, resolvedId, c.baseUrl, c.linkLabel, rtt);

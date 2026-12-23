@@ -324,6 +324,31 @@ def test_codex_filters_subagent_and_uses_latest_agent_preview(tmp_path: Path):
     assert sessions[0]["last_preview"] == "最新回复预览"
 
 
+def test_every_answer_says_where_the_computer_is_now_but_not_to_a_stranger(monkeypatch):
+    """The router had given the computer another address; the phone knew the old one and went over Tailscale for weeks."""
+    import http.client
+
+    from daily_pilot.pc import host
+
+    server, service = create_server(host="127.0.0.1", port=0, token="secret-token-0123456789", adapters={"codex": _FakeAdapter("codex", busy=False)})
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(host, "detect_network_ips", lambda: {"lan_ips": ["192.168.1.152"], "tailscale_ip": "100.64.0.9"})
+        service._find_addresses()
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=3)
+        for token, told in (("secret-token-0123456789", "192.168.1.152,100.64.0.9"), ("another-one-0123456789", None)):
+            conn.request("GET", "/hub/status", headers={"X-DailyPilot-Token": token})
+            r = conn.getresponse()
+            r.read()
+            assert r.getheader("X-DailyPilot-At") == told
+        monkeypatch.setattr(host, "detect_network_ips", lambda: 1 / 0)
+        service._find_addresses()  # not again within a minute, and never in the way
+        assert service.addresses == "192.168.1.152,100.64.0.9"
+    finally:
+        service.stop_worker()
+        server.shutdown()
+
+
 def test_hub_server_gzip_etag_304_and_status():
     import gzip
     import http.client

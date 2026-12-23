@@ -717,3 +717,23 @@ def test_models_are_offered_where_there_are_any_and_kept_for_each_computer(phone
     new_chat(p)
     time.sleep(0.4)
     assert [path for host, path, _ in p.asked if path.startswith("/hub/models?tool=workbuddy")][1:] == ["/hub/models?tool=workbuddy"]
+
+
+def test_live_control_says_so_where_it_is_not_installed(phone):
+    mac = computer()
+    state = {"ok": True, "ready": False, "why": "这台电脑还没装「整屏实时控制」。"}
+    mac.instead = lambda method, path, body: dict(state) if path == "/hub/remote" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.tap("#btnPeekHandle")
+    p.tap("#btnFullDesk")
+    p.until("document.getElementById('appsModal').classList.contains('on')")
+    assert "还没装" in p.js("document.getElementById('appsBox').innerText") and not p.js("told.openRemote")
+    p.js("document.getElementById('btnAppsClose').click()")
+    state.update(ready=True)
+    p.js("document.getElementById('btnFullDesk').click()")
+    p.until("(told.openRemote || []).length === 1")
+    mac.instead = lambda method, path, body: {"ok": False, "error": "unknown route: /hub/remote"} if path == "/hub/remote" else None
+    p.js("document.getElementById('btnFullDesk').click()")
+    p.until("told.openRemote.length === 2")  # an older program over there: as before

@@ -13,13 +13,15 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import time
+import urllib.error
 import urllib.request
-import zipfile
 from pathlib import Path
 from typing import Any
 
-from daily_pilot.config import home_dir, load_config, load_secrets, save_config, save_secrets, set_nested
+from daily_pilot.config import home_dir, load_config, load_secrets, save_config, save_secrets, secrets_path, set_nested
+from daily_pilot.pc import win_host
 
 OPENUU_VERSION = "0.12.3"
 OPENUU_PORT = 39481
@@ -72,6 +74,11 @@ def _parse_darwin_ifconfig(output: str) -> tuple[list[str], str]:
     return filter_lan_ips(raw_lan), ts_ip
 
 
+def _parse_ipconfig(output: str) -> list[str]:
+    """This computer's own addresses; the other lines are of the router and the like."""
+    return re.findall(r"^.*IPv4.*?(\d+\.\d+\.\d+\.\d+)", output or "", re.M)
+
+
 def _asset_key() -> str:
     sys_name = platform.system().lower()
     mach = platform.machine().lower()
@@ -108,11 +115,9 @@ def _download_asset(filename: str, expected_sha256: str) -> Path:
 
     tmp = dst.with_suffix(dst.suffix + ".part")
     last_err: Exception | None = None
-    for url in urls:
+    for n, url in enumerate(urls * 2):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": f"daily-pilot/{OPENUU_VERSION}"})
-            with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
-                shutil.copyfileobj(resp, out, length=256 * 1024)
+            _fetch(url, tmp, patient=n >= len(urls))
             digest = _sha256_file(tmp)
             if digest.lower() != expected_sha256.lower():
                 tmp.unlink(missing_ok=True)
@@ -121,8 +126,37 @@ def _download_asset(filename: str, expected_sha256: str) -> Path:
             return dst
         except Exception as exc:
             last_err = exc
-            tmp.unlink(missing_ok=True)
-    raise RuntimeError(f"Failed to download {filename}: {last_err}")
+            print(f"这条路没下完，换一条接着下：{str(exc)[:160]}", file=sys.stderr, flush=True)
+    raise RuntimeError(f"没下下来：{last_err}。也可以用别的办法把 {direct} 下到 {dst}（SHA-256 {expected_sha256}），再运行一次")
+
+
+def _fetch(url: str, part: Path, patient: bool, slow: float = 40_000.0) -> None:
+    """Add to what is there already, and say how it goes. Not patient: give up on a server that sends next to nothing."""
+    have = part.stat().st_size if part.is_file() else 0
+    req = urllib.request.Request(url, headers={"User-Agent": f"daily-pilot/{OPENUU_VERSION}", **({"Range": f"bytes={have}-"} if have else {})})
+    try:
+        resp = urllib.request.urlopen(req, timeout=30)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416:  # nothing is left to fetch
+            return
+        raise
+    with resp:
+        have = have if resp.status == 206 else 0
+        whole = have + int(resp.headers.get("Content-Length") or 0)
+        began = told = time.monotonic()
+        got = 0
+        with part.open("ab" if have else "wb") as out:
+            while chunk := resp.read(128 * 1024):
+                out.write(chunk)
+                got += len(chunk)
+                now = time.monotonic()
+                if now - told >= 5.0:
+                    told = now
+                    print(f"正在下载 {(have + got) / 1e6:.0f} / {whole / 1e6:.0f} MB（{got / (now - began) / 1000:.0f} KB/s）", file=sys.stderr, flush=True)
+                if not patient and now - began > 20.0 and got / (now - began) < slow:
+                    raise TimeoutError(f"太慢（{got / (now - began) / 1000:.0f} KB/s）")
+    if whole and have + got < whole:
+        raise ConnectionError("中途断了")
 
 
 def is_tailscale_ip(ip_str: str) -> bool:
@@ -203,10 +237,7 @@ def detect_network_ips() -> dict[str, Any]:
     elif sys_name == "Windows":
         try:
             p = subprocess.run(["ipconfig"], capture_output=True, text=True, errors="replace", timeout=4)
-            for m in re.finditer(r"\b(\d+\.\d+\.\d+\.\d+)\b", p.stdout or ""):
-                ip = m.group(1)
-                if ip.startswith("255.") or ip.endswith(".255") or ip.endswith(".0"):
-                    continue
+            for ip in _parse_ipconfig(p.stdout):
                 if not ts_ip and is_tailscale_ip(ip):
                     ts_ip = ip
                 else:
@@ -253,11 +284,8 @@ def find_openuu_host() -> Path | None:
                 return p
         return None
     if sys_name == "Windows":
-        base = home_dir() / "tools" / "openuu"
-        if base.is_dir():
-            for exe in base.rglob("OpenUU.exe"):
-                return exe
-        return None
+        exe = win_host.program(OPENUU_VERSION)
+        return exe if exe.is_file() and win_host.state() else None
     return None
 
 
@@ -308,16 +336,14 @@ def install_openuu_host(force: bool = False) -> dict[str, Any]:
         finally:
             subprocess.run(["hdiutil", "detach", str(mount_point), "-quiet"], capture_output=True, timeout=20)
     if sys_name == "Windows":
-        dst_dir = home_dir() / "tools" / "openuu"
-        if dst_dir.exists() and force:
-            shutil.rmtree(dst_dir)
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(archive, "r") as zf:
-            zf.extractall(dst_dir)
-        exe = find_openuu_host()
-        if not exe:
-            return {"ok": False, "error": "解压完成但未找到 OpenUU.exe"}
-        return {"ok": True, "installed": True, "already_present": False, "path": str(exe), "version": OPENUU_VERSION}
+        _get_or_create_pin()
+        port = int((load_config().get("pc_remote") or {}).get("port") or OPENUU_PORT)
+        print("Windows 会弹出一个窗口问要不要允许更改，点「是」", file=sys.stderr, flush=True)
+        done = win_host.install(archive, sha, OPENUU_VERSION, secrets_path(), OPENUU_PIN_SECRET_KEY, port)
+        if not done["ok"]:
+            return done
+        shutil.rmtree(home_dir() / "tools" / "openuu", ignore_errors=True)  # where it was unpacked before 1.13, and never ran
+        return {"ok": True, "installed": True, "already_present": False, "path": str(find_openuu_host() or ""), "version": OPENUU_VERSION}
     return {"ok": False, "error": "不支持的平台"}
 
 
@@ -564,11 +590,7 @@ def is_openuu_running() -> bool:
         except Exception:
             return False
     if sys_name == "Windows":
-        try:
-            p = subprocess.run(["tasklist", "/FI", "IMAGENAME eq OpenUU.exe"], capture_output=True, text=True, errors="replace", timeout=4)
-            return "OpenUU.exe" in (p.stdout or "")
-        except Exception:
-            return False
+        return win_host.state() == "running"
     return False
 
 
@@ -606,7 +628,9 @@ def start_openuu_host(wait_sec: float = 4.0, use_service: bool = True) -> dict[s
         elif platform.system() == "Darwin":
             subprocess.run(["open", "-g", "-a", str(host_path)], capture_output=True, timeout=15)
         elif platform.system() == "Windows":
-            subprocess.Popen([str(host_path)], close_fds=True)
+            done = win_host.start()
+            if not done["ok"]:
+                return done
     deadline = time.time() + max(0.5, wait_sec)
     udp = {"listening": False}
     running = already
@@ -636,9 +660,23 @@ def stop_openuu_host() -> dict[str, Any]:
         time.sleep(0.6)
         if is_openuu_running():
             subprocess.run(["pkill", "-f", "(DailyPilotRemote\\.app/Contents/MacOS/DailyPilotRemote|OpenUU\\.app/Contents/MacOS/OpenUU)"], capture_output=True, timeout=5)
-    elif platform.system() == "Windows":
-        subprocess.run(["taskkill", "/IM", "OpenUU.exe", "/F"], capture_output=True, timeout=8)
+    elif platform.system() == "Windows" and is_openuu_running():
+        done = win_host.stop()
+        if not done["ok"]:
+            return {**done, "running": is_openuu_running()}
     return {"ok": not is_openuu_running(), "running": is_openuu_running()}
+
+
+def remote_state(secret: bool = False) -> dict[str, Any]:
+    """For the phone, before it opens the whole screen: can it, and if not, what to say to the AI on the computer.
+    secret: with the PIN. A phone that was connected before this was installed never got one."""
+    if is_openuu_running():
+        pin = str(load_secrets().get(OPENUU_PIN_SECRET_KEY, "")).strip() if secret else ""
+        port = int((load_config().get("pc_remote") or {}).get("port") or OPENUU_PORT)
+        return {"ok": True, "ready": True, "why": "", **({"pin": pin, "port": port} if pin else {})}
+    there = find_openuu_host() is not None
+    say = "「打开整屏实时控制」" if there else "「装上整屏实时控制」"
+    return {"ok": True, "ready": False, "why": f"这台电脑{'上的「整屏实时控制」没在运行' if there else '还没装「整屏实时控制」'}。对电脑上的 AI 说{say}就行。看桌面静图、收发消息不受影响。"}
 
 
 def pc_status() -> dict[str, Any]:
@@ -805,10 +843,14 @@ def setup_pc_remote(
     serial: str | None = None,
     skip_pair: bool = False,
 ) -> dict[str, Any]:
-    inst = install_openuu_host(force=force_install)
+    windows = platform.system() == "Windows"
+    if windows:  # the service is given the PIN and the port while it is installed
+        cfg = ensure_host_configured(pin=pin, port=port, host_name=host_name)
+    inst = install_openuu_host(force=force_install or windows and bool(pin))
     if not inst.get("ok"):
         return {"ok": False, "step": "install", **inst}
-    cfg = ensure_host_configured(pin=pin, port=port, host_name=host_name)
+    if not windows:
+        cfg = ensure_host_configured(pin=pin, port=port, host_name=host_name)
     start = start_openuu_host(wait_sec=5.0)
     try:
         from daily_pilot.hub.daemon import start_hub

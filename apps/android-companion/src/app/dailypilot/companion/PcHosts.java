@@ -308,6 +308,53 @@ final class PcHosts {
         return null;
     }
 
+    /** 电脑每次回话都带着自己现在的地址。路由器给它换了地址，这里跟着换：不用重新配对，在家也不会一直绕 Tailscale。 */
+    static void nowAt(Context ctx, HostRouteInfo was, String told) {
+        String[] lan = PairLink.lanNow(told, was.lanIps);
+        String ts = was.tailscaleIp;
+        for (String raw : told.split(",")) if (PairLink.isNear(raw.trim()) && PairLink.isTailscale(raw.trim())) ts = raw.trim();
+        if (Arrays.equals(lan, was.lanIps) && ts.equals(was.tailscaleIp)) return;
+        synchronized (LOCK) {
+            try {
+                JSONObject root = loadLocked(ctx);
+                JSONArray hosts = root.optJSONArray("hosts");
+                for (int i = 0; hosts != null && i < hosts.length(); i++) {
+                    JSONObject h = hosts.optJSONObject(i);
+                    if (h == null || !was.id.equals(h.optString("id", ""))) continue;
+                    h.put("lan_ips", new JSONArray(Arrays.asList(lan)));
+                    h.put("tailscale_ip", ts);
+                    saveLocked(ctx, root);
+                    Store.log(ctx, "PcHosts 电脑地址有变，已更新 id=" + was.id);
+                    return;
+                }
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    /** 整屏实时控制的口令：扫码那天电脑上可能还没装它，后来也可能换过。从电脑的回话里取出来存好，不往网页里传。 */
+    static void takePin(Context ctx, String hostId, JSONObject res) {
+        String pin = res.optString("pin", "").trim();
+        res.remove("pin");
+        if (pin.isEmpty()) return;
+        synchronized (LOCK) {
+            try {
+                JSONObject root = loadLocked(ctx);
+                JSONArray hosts = root.optJSONArray("hosts");
+                for (int i = 0; hosts != null && i < hosts.length(); i++) {
+                    JSONObject h = hosts.optJSONObject(i);
+                    if (h == null || !hostId.equals(h.optString("id", ""))) continue;
+                    int port = res.optInt("port", h.optInt("port", DEFAULT_PORT));
+                    if (pin.equals(h.optString("pin", "")) && port == h.optInt("port", DEFAULT_PORT)) return;
+                    h.put("pin", pin);
+                    h.put("port", port);
+                    saveLocked(ctx, root);
+                    Store.log(ctx, "PcHosts 更新了整屏控制的口令 id=" + hostId);
+                    return;
+                }
+            } catch (Throwable ignored) { }
+        }
+    }
+
     static void clearLastHubRouteCache() {
         synchronized (LOCK) { LAST_HUB.clear(); }
     }

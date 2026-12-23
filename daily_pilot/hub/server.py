@@ -368,6 +368,7 @@ class HubService:
         self._worker: threading.Thread | None = None
         self._warmer: threading.Thread | None = None
         self._peek_probe_cache: tuple[float, bool] = (0.0, False)
+        self.addresses, self._addresses_at = "", -1e9  # where this computer is now, see _find_addresses
         self.auth_limiter = _AuthRateLimiter()
         self.cert_sha256: str = ""
         self.pairing = invite.Pairing(self)
@@ -639,9 +640,22 @@ class HubService:
         except OSError:
             return False
 
+    def _find_addresses(self) -> None:
+        """Routers hand out new addresses. The phone only knew the one from the day it was connected, and went on over Tailscale,
+        many times slower, or did not get here at all: every answer tells it."""
+        if time.monotonic() - self._addresses_at < 60.0:
+            return
+        self._addresses_at = time.monotonic()
+        from daily_pilot.pc.host import detect_network_ips
+
+        with contextlib.suppress(Exception):
+            net = detect_network_ips()
+            self.addresses = ",".join([*net["lan_ips"][:4], *([net["tailscale_ip"]] if net["tailscale_ip"] else [])])
+
     def _warmer_loop(self) -> None:
         # Initial warm pass so the phone's first open hits RAM immediately
         try:
+            self._find_addresses()
             self._warm_once()
         except Exception:
             pass
@@ -654,6 +668,7 @@ class HubService:
                         ad.rest()
             if self._last_client_ts <= 0.0 or (time.monotonic() - self._last_client_ts) >= 90.0:
                 continue
+            self._find_addresses()
             try:
                 self._warm_once()
             except Exception:
@@ -1958,6 +1973,7 @@ class HubService:
 def make_handler(service: HubService):
     class HubHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        known = False  # it has shown the token
 
         def setup(self) -> None:
             super().setup()
@@ -1965,6 +1981,11 @@ def make_handler(service: HubService):
                 self.request.settimeout(30.0)
             except OSError:
                 pass
+
+        def end_headers(self) -> None:
+            if self.known and service.addresses:
+                self.send_header("X-DailyPilot-At", service.addresses)
+            super().end_headers()
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -2013,6 +2034,7 @@ def make_handler(service: HubService):
             self.wfile.write(data)
 
         def _authorize(self) -> bool:
+            self.known = False
             client_ip = self.client_address[0] if self.client_address else ""
             if not is_private_or_tailscale(client_ip):
                 self.close_connection = True
@@ -2034,6 +2056,7 @@ def make_handler(service: HubService):
                     self._send_json(403, {"ok": False, "error": "unauthorized"})
                 return False
             service.auth_limiter.record_success(client_ip)
+            self.known = True
             return True
 
         def do_GET(self) -> None:  # noqa: N802
@@ -2059,6 +2082,11 @@ def make_handler(service: HubService):
             try:
                 if path == "/hub/ping":
                     self._send_json(200, service.ping())
+                    return
+                if path == "/hub/remote":
+                    from daily_pilot.pc.host import remote_state
+
+                    self._send_json(200, remote_state(secret=isinstance(self.connection, ssl.SSLSocket)))
                     return
                 if path == "/hub/status":
                     self._send_json(200, service.tools_status_summary(), allow_etag=True)

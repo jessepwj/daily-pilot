@@ -611,6 +611,10 @@ final class Rec implements Mod {
                 String n = f.getName();
                 if (!n.endsWith(".aac") || n.equals(active)) continue;
                 if (System.currentTimeMillis() - f.lastModified() < 15_000) continue;
+                if (f.length() == 0) {   // 刚开一段就被打断，一个字节都没录进去：转不了，留着每次清扫都白试一遍
+                    if (f.delete()) Store.log(c, "rec 删掉空的残留 " + n);
+                    continue;
+                }
                 File m4a = new File(d, n.substring(0, n.length() - 4) + ".m4a");
                 if (remuxAtomic(c, f, m4a)) { markM4a(c, parseStart(n), m4a.getName(), m4aDurMs(m4a), m4a.length()); Store.log(c, "rec 残留转换 " + n + " → m4a"); }
                 else Store.log(c, "rec 残留转换失败 " + n);

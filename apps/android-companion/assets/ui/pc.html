@@ -4099,10 +4099,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   function closeImg() { document.getElementById('imgMask').classList.remove('on'); syncBackState(); }
 
-  function openRemote(fullDesk, bundleId) {
+  // Live control is a program of its own over there. Without it the phone would wait for an answer that cannot come.
+  async function openRemote(fullDesk, bundleId) {
     if (!activeHostId) { toast('请先配对电脑'); return; }
     closeRight();
-    if (HAS) window.DP_PC.openRemote(activeHostId, !!fullDesk, bundleId || '');
+    if (!HAS) return;
+    var host = activeHostId;
+    var res = await Promise.race([callHub('GET', '/hub/remote', null), new Promise(function (r) { setTimeout(r, 1500); })]);
+    if (host !== activeHostId) return;
+    if (res && res.ok && res.ready === false) appsSheet('整屏实时控制', '<p class="app-tip">' + esc(res.why) + '</p>');
+    else window.DP_PC.openRemote(host, !!fullDesk, bundleId || '');
   }
 
   function openModal(id) { document.getElementById(id).classList.add('on'); syncBackState(); }

@@ -320,6 +320,7 @@ final class AiReplyWatch {
                 JSONObject w = WATCHES.get(idx);
                 try {
                     String rSid = r.optString("session_id", "");
+                    r.put("_was", w.optString("session_id"));
                     if (!rSid.isEmpty() && !rSid.equals(w.optString("session_id"))) {
                         w.put("session_id", rSid);
                         changed = true;
@@ -350,7 +351,8 @@ final class AiReplyWatch {
         for (JSONObject r : toNotify) {
             String tool = r.optString("tool", "");
             String sid = r.optString("session_id", "");
-            if (isViewingRightNow(app, a.host, tool, sid)) continue;
+            // Just named after its first answer, the page may still have it under the name before.
+            if (isViewingRightNow(app, a.host, tool, sid) || isViewingRightNow(app, a.host, tool, r.optString("_was", ""))) continue;
             AiReplyNotifier.notifyReply(app, a.host, tool, sid, r.optString("title", ""), r.optString("preview", ""), r.optString("kind", "done"));
         }
     }

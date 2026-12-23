@@ -595,6 +595,7 @@ final class PcTabView {
                 JSONObject res;
                 try {
                     res = PcHubClient.requestJson(app, hostId, method, path, bodyJson, reqId);
+                    if (path != null && path.startsWith("/hub/remote")) PcHosts.takePin(app, hostId, res);  // it goes no further than this
                 } catch (Throwable t) {
                     res = new JSONObject();
                     try { res.put("ok", false).put("error", t.getMessage()); } catch (Throwable ignored) { }
