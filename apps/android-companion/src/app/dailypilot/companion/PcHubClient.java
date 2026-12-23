@@ -469,8 +469,8 @@ final class PcHubClient {
         }
         // Query parameters can include conversation identifiers or titles.
         int queryAt = rawPath.indexOf('?');
-        logOfflineThrottled(ctx, (queryAt < 0 ? rawPath : rawPath.substring(0, queryAt)) + " -> offline");
-        return errObj("hub_offline", "暂时连不上电脑 AI Hub（" + lastErr + "）");
+        logOfflineThrottled(ctx, (queryAt < 0 ? rawPath : rawPath.substring(0, queryAt)) + " -> offline (" + lastErr + ")");
+        return errObj("hub_offline", "暂时连不上电脑");
     }
 
     static JSONObject uploadAttachment(Context ctx, String hostId, File file, String displayName, String mimeType) {
@@ -546,7 +546,8 @@ final class PcHubClient {
                 }
             }
         }
-        return errObj("hub_offline", "图片上传失败（" + lastErr + "）");
+        Store.log(ctx, "hub 图片上传失败: " + lastErr);
+        return errObj("hub_offline", "电脑没连上，图片没传过去");
     }
 
     static JSONObject fetchPeekBase64(Context ctx, String hostId, int maxW, int quality) {

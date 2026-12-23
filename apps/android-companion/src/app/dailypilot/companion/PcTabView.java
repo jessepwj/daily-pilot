@@ -387,12 +387,21 @@ final class PcTabView {
         evalJs("window.__dpHubCb&&window.__dpHubCb(" + reqId + "," + quoted + ")");
     }
 
+    /**
+     * The picture behind an id. This view forgets what was picked when the page is closed, while the message that did not go
+     * is kept for a day and can still be sent again: its picture is looked up in the folder by name.
+     */
+    private File pickedFile(String localId) {
+        File f = localId == null ? null : pickedFiles.get(localId);
+        return f != null && f.isFile() ? f : PickedPics.find(new File(act.getCacheDir(), "hub_uploads"), localId);
+    }
+
     private void pruneOldUploads() {
         try {
             File dir = new File(act.getCacheDir(), "hub_uploads");
             File[] files = dir.listFiles();
             if (files == null) return;
-            long cutoff = System.currentTimeMillis() - 6L * 3600_000L;
+            long cutoff = System.currentTimeMillis() - 25L * 3600_000L;   // a message that did not go is offered again for 24 hours
             for (File f : files) {
                 if (f != null && f.isFile() && f.lastModified() < cutoff) {
                     try { f.delete(); } catch (Throwable ignored) { }
@@ -590,7 +599,7 @@ final class PcTabView {
         @JavascriptInterface public void hubUpload(final int reqId, final String hostId, final String localId) {
             final Context app = act.getApplicationContext();
             hubPool.execute(() -> {
-                File f = localId == null ? null : pickedFiles.get(localId);
+                File f = pickedFile(localId);
                 JSONObject res;
                 if (f == null || !f.isFile()) {
                     res = new JSONObject();
@@ -608,7 +617,8 @@ final class PcTabView {
 
         @JavascriptInterface public void clearPicked(final String localId) {
             if (localId == null || localId.isEmpty()) return;
-            File f = pickedFiles.remove(localId);
+            File f = pickedFile(localId);
+            pickedFiles.remove(localId);
             if (f != null) {
                 try { f.delete(); } catch (Throwable ignored) { }
             }
