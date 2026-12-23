@@ -113,9 +113,12 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
 
     def say(res: dict[str, Any], text: str) -> int:
         if as_json:
-            return _emit(res, True)
+            return emit(res)
         print(text)
         return 0 if res.get("ok") else 1
+
+    def emit(res: dict[str, Any]) -> int:
+        return _emit(res, as_json, skip_update_notice=True, skip_organize_notice=True)  # one thing at a time
 
     if cmd == "apps":
         for name, show in ((args.show, True), (args.hide, False)):
@@ -123,17 +126,21 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
                 known = agent_tool.find(name)
                 back = next((h["bundle"] for h in apps.hidden_apps() if name.lower() in (h["bundle"], h["name"].lower(), h["tool"])), "")
                 if not (known or back):
-                    return _emit({"ok": False, "error": f"没找到「{name}」，它要开着"}, as_json)
+                    return emit({"ok": False, "error": f"没找到「{name}」，它要开着"})
                 apps.choose(back or known.bundle, show)
         r = agent_tool.list_apps()
         if not r["ok"]:
-            return _emit(r, as_json)
+            return emit(r)
         rows = [f"{a['name']}（{a['slug']}）" for a in [*r["own"], *r["apps"]]]
         text = "手机上能遥控：" + ("、".join(rows) or "没有") + "\n还开着：" + ("、".join(a["name"] for a in r["others"]) or "没有")
         return say(r, text + ("\n已隐藏：" + "、".join(a["name"] for a in r["hidden"]) if r["hidden"] else ""))
     if cmd == "check":
         r = agent_tool.check(args.app, send=args.send)
-        return say(r, agent_tool.write_text_report(r))
+        if r.get("ok") and r.get("corrected") and agent_tool.consent() is None:
+            r["ask_user"] = f"问用户一次：愿不愿意把这条修正交给项目，让别人也能用。同意就运行 `pc hub submit {r['slug']} --yes`，不同意运行 `pc hub submit --never`"
+        shared = r.get("shared") or {}
+        told = r.get("ask_user") or (f"修正已提交：{shared['url']}" if shared.get("url") else f"修正没交上去：{shared.get('why') or shared.get('error')}" if shared else "")
+        return say(r, agent_tool.write_text_report(r) + (f"\n{told}" if told else ""))
     if cmd == "tree":
         r = agent_tool.tree(args.app, find_text=args.find, part=args.part, lines=args.lines)
         return say(r, "\n".join(r.get("lines") or []) + (f"\n……还有 {r['more']} 行（--lines 加大，或用 --find、--part 缩小）" if r.get("more") else "") if r.get("ok") else f"✗ {r.get('error')}")
@@ -142,22 +149,20 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
         if args.nth is not None:
             rule["nth"] = args.nth
         if args.part and not rule and not args.clear:
-            return _emit({"ok": False, "error": "要写清怎么找到它：--name、--class、--id、--hint、--under 至少一个（或 --clear 去掉修正）"}, as_json)
+            return emit({"ok": False, "error": "要写清怎么找到它：--name、--class、--id、--hint、--under 至少一个（或 --clear 去掉修正）"})
         words: dict[str, list[str]] = {}
         for w in args.word:
             kind, _, word = w.partition("=")
             words.setdefault(kind.strip(), []).append(word.strip())
         r = agent_tool.fix(args.app, {args.part: None if args.clear else rule} if args.part else {}, words, args.send_by)
-        if r.get("ok") and agent_tool.consent() is None:
-            r["ask_user"] = f"全部通过以后问用户一次：愿不愿意把这条修正交给项目，让别人也能用。同意就运行 `pc hub submit {r['slug']} --yes`，不同意运行 `pc hub submit --never`"
-        return say(r, agent_tool.write_text_report(r) + "".join(f"\n{r[k]}" for k in ("note", "ask_user") if r.get(k)) + (f"\n已提交：{r['shared']['url']}" if (r.get("shared") or {}).get("url") else ""))
+        return say(r, (f"! {r['note']}\n" if r.get("note") else "") + agent_tool.write_text_report(r))
     if args.yes or args.never:
         agent_tool.consent(bool(args.yes))
         if args.never or not args.app:
-            return _emit({"ok": True, "share_fixes": bool(args.yes)}, as_json)
+            return emit({"ok": True, "share_fixes": bool(args.yes)})
     if not args.app:
-        return _emit({"ok": False, "error": "要写清是哪个软件"}, as_json)
-    return _emit(agent_tool.submit(args.app, dry=args.dry), as_json)
+        return emit({"ok": False, "error": "要写清是哪个软件"})
+    return emit(agent_tool.submit(args.app, dry=args.dry))
 
 
 def _emit_phone(result: dict[str, Any], as_json: bool) -> int:
@@ -599,7 +604,7 @@ def build_parser() -> argparse.ArgumentParser:
     hub_apps.add_argument("--hide", default="", metavar="软件", help="手机上不要这个软件")
     hub_check = hub_sub.add_parser("check", help="看一个 AI 软件认得对不对（说明见 docs/ANY_AGENT.md）")
     hub_check.add_argument("app", help="短名、软件名或程序标识")
-    hub_check.add_argument("--send", action="store_true", help="再新建一个对话，发一句测试并读回复（会用掉一次额度）")
+    hub_check.add_argument("--send", action="store_true", help="再新建一个对话，发两句测试：收发、切换、停止都试一遍（会用掉一点额度）")
     hub_tree = hub_sub.add_parser("tree", help="把软件窗口里的控件列成文字，找没认出来的那个")
     hub_tree.add_argument("app")
     hub_tree.add_argument("--part", default="", choices=["", "box", "list", "messages"], help="只看输入框一带、对话列表或消息区")

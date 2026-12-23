@@ -100,6 +100,13 @@ def test_time_and_cost_are_left_out_but_an_answer_about_them_is_not():
     assert p.read().messages[-1].markdown == "大约 128 tokens"
 
 
+def test_two_messages_of_mine_in_a_row_stay_two():
+    p = Page()
+    p.said("先说一件事情", "再说一件事情")
+    p.composer()
+    assert [(x.role, x.markdown) for x in p.read(sent=["先说一件事情", "再说一件事情"]).messages] == [("user", "先说一件事情"), ("user", "再说一件事情")]
+
+
 def test_a_text_without_any_sign_of_who_said_it_is_kept_aside_or_warned_about():
     p = Page()
     p.said("写一个快速排序", "可以，代码如下")
@@ -132,3 +139,22 @@ def test_a_rule_for_the_list_need_not_name_the_level(rule):
         p.entry(inner, t, 100 + 36 * k)
     p.composer()
     assert titles(p.read(profile={"pick": {"conversation": rule}})) == ["写一个排序函数", "周报怎么写", "旅行计划"]
+
+
+def test_a_rule_that_spells_out_a_whole_word_finds_it():
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(10, 100, 231, 108), cls="chats-rail wide")
+    for k, t in enumerate(("写一个排序函数", "周报怎么写", "旅行计划")):
+        p.entry(side, t, 100 + 36 * k, cls="cell lit" if k == 1 else "cell ")
+    p.composer()
+    m = p.read(profile={"pick": {"conversation": {"class": "^cell$", "under": "^chats-rail$"}}})
+    assert len(m.rows) == 3 and m.how["conversations"] == "profile"
+
+
+def test_a_list_that_only_looks_like_one_is_called_a_guess():
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(10, 100, 231, 400))
+    for k, t in enumerate(("开个新的", "万花筒", "百宝箱", "心愿单")):
+        p.entry(side, t, 100 + 36 * k)
+    p.composer()
+    assert p.read().how["conversations"] == "guess"

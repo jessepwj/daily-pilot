@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import json
 import platform
 import random
@@ -33,6 +34,7 @@ PARTS = {
     "user": "我说的话", "assistant": "它说的话", "ignore": "不算消息的部分", "model": "模型按钮",
 }
 _TEST_TEXT = "这是 Daily Pilot 的连通测试，请只回复两个字：收到"
+_LONG_TEXT = "再测一下停止：从 1 数到 200，每行一个数字，不要写别的"
 
 
 def find(name: str) -> apps.App | None:
@@ -82,7 +84,7 @@ def _say(n: Node | None) -> str:
 
 
 _HOW = {"profile": "按配置", "word": "靠名字", "class": "靠类名", "near": "靠旁边的按钮", "chat": "靠上面的对话", "shape": "靠位置",
-        "edit": "靠编辑按钮", "sent": "靠发过的原话", "guess": "靠「思考」那一行猜的"}
+        "edit": "靠编辑按钮", "sent": "靠发过的原话", "guess": "猜的"}
 
 
 def report(app: apps.App, m: UIMap) -> dict[str, Any]:
@@ -122,11 +124,15 @@ def check(name: str, send: bool = False) -> dict[str, Any]:
     if send:
         out["round"] = _round(ad)
         out["ok"] = out["ok"] and all(s["ok"] for s in out["round"])
+        out["corrected"] = Path(out["profile_file"]).is_file()
+        if out["ok"] and out["corrected"] and consent() and _handed_in(app.slug) != _digest(app.slug):
+            out["shared"] = submit(app.slug)
     return out
 
 
 def _round(ad: AnyAppAdapter) -> list[dict[str, Any]]:
-    """A new conversation, one short message, the answer read back, another conversation looked at and back again."""
+    """A new conversation, one short message, the answer read back, another conversation looked at and back again, and a
+    long answer stopped."""
     steps: list[dict[str, Any]] = []
 
     def step(what: str, ok: bool, why: str = "") -> bool:
@@ -162,23 +168,42 @@ def _round(ad: AnyAppAdapter) -> list[dict[str, Any]]:
     answer = msgs[-1]["markdown"] if msgs[-1]["role"] == "assistant" and (not at or at[-1] < len(msgs) - 1) else ""
     if step("读到它的回复", bool(answer.strip()), "我那句后面没有它说的话"):
         steps[-1]["text"] = answer[:80]
-    _there_and_back(ad, sid, step)
+    if at and _there_and_back(ad, sid, step):
+        _stop_it(ad, sid, step)
     return steps
 
 
-def _there_and_back(ad: AnyAppAdapter, sid: str, step: Any) -> None:
-    """Opens another conversation, only to look at it, and comes back: that is what the phone does all day."""
+def _stop_it(ad: AnyAppAdapter, sid: str, step: Any) -> None:
+    res = ad.send_message(sid, _LONG_TEXT)
+    if not step("再发一条", bool(res.get("ok")), f"{res.get('error', '')}（{res.get('code', '')}）"):
+        return
+    end = time.monotonic() + 20
+    while time.monotonic() < end and not ad.is_busy(sid):
+        time.sleep(0.3)
+    time.sleep(1.0)
+    res = ad.stop_session(sid)
+    if res.get("ok"):
+        step("停得下来", True)
+    elif res.get("code") == "not_generating":
+        step("停得下来", False, "没看到停止按钮，或者它答得太快。趁它在回复时看 tree --part box，写 --part stop")
+    else:
+        step("停得下来", False, f"{res.get('error', '')}（{res.get('code', '')}）")
+
+
+def _there_and_back(ad: AnyAppAdapter, sid: str, step: Any) -> bool:
+    """Opens another conversation, only to look at it, and comes back: that is what the phone does all day. False when it
+    did not come back."""
     rows = ad.list_sessions()
     other = next((r for r in rows if not r["is_active"] and r["id"] not in (sid, ad.CURRENT)), None)
     if other is None or not any(r["id"] == sid for r in rows) or sid == ad.CURRENT:
-        return
+        return True
     for r in (other, next(r for r in rows if r["id"] == sid)):
         try:
             ad.driver.show(ad._key(r["id"]), r["title"])
         except Trouble as t:
             step("切到另一个对话再切回来", False, f"{t.text}（{t.code}）。看看「{r['title'][:20]}」是不是一个对话（--part conversation）")
-            return
-    step("切到另一个对话再切回来", True)
+            return False
+    return step("切到另一个对话再切回来", True)
 
 
 # ---- the controls themselves
@@ -195,7 +220,11 @@ def tree(name: str, find_text: str = "", part: str = "", lines: int = 160) -> di
     if m.root is None:
         return {"ok": False, "error": "软件没有交出界面内容"}
     top = m.root
-    if part == "list" and m.rows:
+    keep: set[int] | None = None
+    if part == "list" and m.composer is not None:
+        # Everything beside the conversation, for what was taken for the list may be something else.
+        keep = {id(k) for n in top.below() if n.w > 1 and n.right <= m.composer.x + 24 for k in [n, *n.up()]}
+    elif part == "list" and m.rows:
         top = _shared(m.rows[0].node, m.rows[-1].node)
     elif part == "messages" and m.transcript is not None:
         top = m.transcript
@@ -208,12 +237,9 @@ def tree(name: str, find_text: str = "", part: str = "", lines: int = 160) -> di
             marks.setdefault(id(n), ("我说的" if x.role == "user" else "它说的") if kind == "text" else "步骤")
     for x in m.greeting:
         marks.update({id(n): "没当成消息（看着是空白的新对话）" for n in x.at})
-    keep: set[int] | None = None
     if find_text:
-        keep = set()
-        for n in [top, *top.below()]:
-            if re.search(find_text, f"{n.name} {n.value} {n.help} {n.hint} {n.tokens}", re.I):
-                keep.update(id(p) for p in [n, *n.up(), *n.kids])
+        hits = {id(k) for n in [top, *top.below()] if re.search(find_text, f"{n.name} {n.value} {n.help} {n.hint} {n.tokens}", re.I) for k in [n, *n.up(), *n.kids]}
+        keep = hits if keep is None else hits & keep
     out: list[str] = []
 
     def walk(n: Node, depth: int) -> None:
@@ -263,8 +289,6 @@ def fix(name: str, rules: dict[str, dict[str, Any] | None], words: dict[str, lis
     path = apps.save_profile(app.slug, change)
     after = check(app.slug)
     out = {**after, "saved": str(path), "before": {"parts": before.get("parts"), "problems": before.get("problems")}}
-    if after.get("ok") and consent():
-        out["shared"] = submit(app.slug)
     used = {**{p: v["how"] for p, v in (after.get("parts") or {}).items()}, "conversation": (after.get("conversations") or {}).get("how")}
     lost = [PARTS[p] for p, rule in rules.items() if rule and p in used and p != "stop" and used[p] != _HOW["profile"]]
     if lost:
@@ -478,6 +502,18 @@ def consent(value: bool | None = None) -> bool | None:
     return got if isinstance(got, bool) else None
 
 
+def _digest(slug: str) -> str:
+    return hashlib.sha256(json.dumps(apps.load_profile(slug), sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _handed_in(slug: str, now: str = "") -> str:
+    """Which form of a correction went out last."""
+    path = home_dir() / "hub" / "share" / slug / "sent.txt"
+    if now:
+        path.write_text(now, encoding="utf-8")
+    return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+
+
 def submit(name: str, dry: bool = False) -> dict[str, Any]:
     """The correction and a cleaned sample as a pull request. The checkout on this computer is not touched."""
     app = find(name)
@@ -514,7 +550,9 @@ def submit(name: str, dry: bool = False) -> dict[str, Any]:
     if shutil.which("gh") is None or subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=20).returncode != 0:
         return {**done, "sent": False, "why": "这台电脑没有登录 GitHub（gh auth login），先存在本机，登录后再运行一次 submit"}
     try:
-        return {**done, "sent": True, "url": _pull_request(app, system, files)}
+        url = _pull_request(app, system, files)
+        _handed_in(app.slug, _digest(app.slug))
+        return {**done, "sent": True, "url": url}
     except (RuntimeError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
         return {**done, "sent": False, "why": f"没交上去：{str(exc)[:200]}"}
 
@@ -576,15 +614,18 @@ def write_text_report(r: dict[str, Any]) -> str:
     c, m = r["conversations"], r["messages"]
     names = "、".join(t[:16] for t in c["titles"][:5]) + ("…" if c["count"] > 5 else "")
     names += f"；其中 {c['same_name']} 个和别的重名，看看是不是把一条认成了两条" if c["same_name"] else ""
-    out.append(f"  {'✓' if c['count'] else '✗'} 对话列表：{c['count']} 个" + (f"（{names}）" if c["count"] else "")
+    out.append(f"  {('?' if c['how'] == _HOW['guess'] or c['same_name'] else '✓') if c['count'] else '✗'} 对话列表：{c['count']} 个" + (f"（{names}）" if c["count"] else "")
+               + ("。按长相猜的，看一眼是不是对话" if c["count"] and c["how"] == _HOW["guess"] else "")
                + (f"；正开着「{c['open']}」" if c["marked"] else "；看不出正开着哪个，切换过一次以后自己会学到" if c["count"] else ""))
     if m["count"]:
-        out.append(f"  {'?' if 'user' in bad or not m['user'] else '✓'} 消息：我 {m['user']} 条" + (f"（{m['how']}）" if m["how"] else "") + f"，它 {m['assistant']} 条")
+        out.append(f"  {'?' if 'user' in bad or not m['user'] or m['how'] == _HOW['guess'] else '✓'} 消息：我 {m['user']} 条" + (f"（{m['how']}）" if m["how"] else "") + f"，它 {m['assistant']} 条")
     if m.get("greeting"):
         out.append(f"  ? 消息区里有字，当成了空白新对话的欢迎语：「{m['greeting'][:50]}」。电脑上开着的要是有内容的对话，就是没认对（--part user）")
     elif not m["count"]:
         out.append("  – 消息：没有。电脑上开着的要是有内容的对话，就是消息区没认对（--part transcript）")
     out += [f"  ! {p['why']}" for p in r["problems"]]
     out += [f"  {'✓' if s['ok'] else '✗'} {s['what']}{'：' + s['why'] if s.get('why') else '：' + s['text'] if s.get('text') else ''}" for s in r.get("round") or []]
-    out.append("还没好，看上面的 ✗ 和 !" if not r["ok"] else "全部通过" if r.get("round") else f"看着都认出来了，再用 `pc hub check {r['slug']} --send` 走一遍才算数")
+    unsure = any(line.startswith("  ?") for line in out)
+    out.append("还没好，看上面的 ✗ 和 !" if not r["ok"] else "全部通过" if r.get("round") else
+               ("带 ? 的先对着软件看一眼，认对了" if unsure else "看着都认出来了，") + f"再用 `pc hub check {r['slug']} --send` 走一遍才算数")
     return "\n".join(out)

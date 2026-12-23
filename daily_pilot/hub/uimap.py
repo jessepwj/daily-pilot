@@ -339,12 +339,15 @@ def parse(tree: dict[str, Any]) -> Node | None:
 def _matches(n: Node, rule: dict[str, Any]) -> bool:
     if rule.get("kind") and n.kind not in str(rule["kind"]).split("|"):
         return False
-    for key, value in (("name", n.label), ("class", n.cls), ("id", f"{n.ident} {n.dom}"), ("hint", n.hint)):
-        if rule.get(key) and not re.search(str(rule[key]), value, re.I):
+    for key, texts in (("name", [n.label]), ("class", [n.cls, *n.cls.split()]), ("id", [n.ident, n.dom]), ("hint", [n.hint])):
+        if rule.get(key) and not _found(str(rule[key]), texts):
             return False
-    if rule.get("under") and not any(re.search(str(rule["under"]), f"{p.tokens} {p.name}", re.I) for p in n.up()):
-        return False
-    return True
+    return not rule.get("under") or any(_found(str(rule["under"]), [p.cls, *p.cls.split(), p.ident, p.dom, p.name]) for p in n.up())
+
+
+def _found(rule: str, texts: list[str]) -> bool:
+    """In the whole or in any one word of it, so that "^chat-list$" does what it says."""
+    return any(re.search(rule, t, re.I) for t in texts if t)
 
 
 def pick(root: Node, rule: dict[str, Any] | None) -> list[Node]:
@@ -592,7 +595,8 @@ def _new_ones(root: Node, words: Words) -> list[Node]:
     return out
 
 
-def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[Node]:
+def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> tuple[list[Node], str]:
+    """The conversations in the list, and "shape", or "guess" when hardly anything but looking alike speaks for them."""
     edge = composer.x if composer is not None else root.x + W * 0.4
     new = _new_ones(root, words)
 
@@ -625,12 +629,12 @@ def _find_rows(root: Node, words: Words, composer: Node | None, W: int) -> list[
             break
         if spare:
             # Features ("Trash", "Templates") may look just like the conversations beside them.
-            good.append((1.0, max(spare, key=lambda ns: (not any(words("nav", n.label) == 2 for n in ns), len(ns)))))
+            good.append((1.0, max(spare, key=lambda ns: (not any(words("nav", n.label) == 2 or _starts_new(n.label, words) for n in ns), len(ns)))))
             break
     rows = [n for s, ns in good for n in ns if words("nav", n.label) != 2 and not (n.flags & EXPANDED and _is_folder(n))]
     button = next(iter(elsewhere(rows) or new), None)
     rows = [n for n in rows if words("new", n.label) != 2 or not (button is None or n.within(button) or button.within(n))]
-    return sorted(rows, key=lambda n: n.order)
+    return sorted(rows, key=lambda n: n.order), "shape" if good and max(s for s, _ in good) >= 2.0 else "guess"
 
 
 def _by_heading(groups: Iterable[tuple[str, str, str, list[Node]]], words: Words) -> Iterator[tuple[str, str, str, list[Node]]]:
@@ -1160,6 +1164,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 m.at.append(n)
             ended = 0
             continue
+        closed = closed or by == "sent"  # word for word what I sent: that is all of it
         m = put(who)
         if m.parts and m.parts[-1][0] == "step" and squash(text) in squash(m.parts[-1][1]):
             continue
@@ -1324,9 +1329,9 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
     if row_nodes:
         m.how["conversations"] = "profile"
     else:
-        row_nodes = _find_rows(root, words, m.composer, W)
+        row_nodes, how = _find_rows(root, words, m.composer, W)
         if row_nodes:
-            m.how["conversations"] = "shape"
+            m.how["conversations"] = how
     m.listed = row_nodes
 
     m.new = chosen("new")

@@ -64,6 +64,18 @@ def world(monkeypatch, tmp_path):
     return types.SimpleNamespace(app=app, hub=hub, claude=claude, more=more, home=tmp_path / "home")
 
 
+def answers(app: FakeApp) -> None:
+    """From now on it answers after three seconds, unless it is stopped before."""
+    send = app._send
+
+    def then() -> None:
+        send()
+        chat = app.open
+        app.after(3.0, lambda: app.answer("收到") if app.running and app.open is chat else None)
+
+    app._send = then
+
+
 def tabs(hub) -> list[str]:
     hub._agents_at = -1e9
     return [a["tool"] for a in hub.agents()["agents"]]
@@ -226,8 +238,10 @@ def test_a_round_in_a_new_conversation_is_the_proof(world):
     app._send = answered
     r = agent_tool.check("grok-bot", send=True)
     assert r["ok"], r["round"]
-    assert len(app.chats) == 4 and [t for _, t, _ in app.sent] == asked
+    assert len(app.chats) == 4 and [t for _, t, _ in app.sent] == asked == [agent_tool._TEST_TEXT, agent_tool._LONG_TEXT]
+    assert {c for c, _, _ in app.sent} == {"新对话"} and not app.running
     assert all(c["said"][-1][0] == "assistant" and len(c["said"]) == 2 for c in app.chats[1:])  # the old ones are untouched
+    assert agent_tool.write_text_report(r).endswith("全部通过")
 
 
 def test_a_round_tells_what_went_wrong(world):
@@ -238,17 +252,14 @@ def test_a_round_tells_what_went_wrong(world):
     app.running = False
     app.deaf = {"chat": 99}
     app.now += 60
-    send = app._send
-    app._send = lambda: (send(), app.after(3.0, lambda: app.answer("收到")))
+    answers(app)
     r = agent_tool.check("grok-bot", send=True)
     assert [s["what"] for s in r["round"] if not s["ok"]] == ["切到另一个对话再切回来"]
     assert "✗ 切到另一个对话再切回来" in agent_tool.write_text_report(r)
 
 
 def test_a_test_message_in_an_old_conversation_is_admitted(world, monkeypatch):
-    app = world.app
-    send = app._send
-    app._send = lambda: (send(), app.after(3.0, lambda: app.answer("收到")))
+    answers(world.app)
     monkeypatch.setattr(any_app.Driver, "new_chat", lambda self: self.look())  # whatever it was that got pressed
     r = agent_tool.check("grok-bot", send=True)
     wrong = [s for s in r["round"] if not s["ok"]]
@@ -347,13 +358,18 @@ def test_nothing_is_handed_in_unasked(world, monkeypatch):
     r = agent_tool.submit("grok-bot")
     assert r["ok"] and not r["sent"] and "ask" in r and calls == []
     agent_tool.consent(True)
-    r = agent_tool.fix("grok-bot", {"send": {"name": "发送"}})  # from now on a correction that works goes out by itself
+    answers(world.app)
+    assert "shared" not in agent_tool.check("grok-bot", send=True)  # nothing was corrected
+    assert "shared" not in agent_tool.fix("grok-bot", {"send": {"name": "发送"}})  # nor was it tried out
+    r = agent_tool.check("grok-bot", send=True)  # from now on a correction that is seen to work goes out by itself
     assert r["shared"]["url"] == "https://example.com/pr/1" and len(calls) == 1
     app, _system, files = calls[0]
     assert app.slug == "grok-bot" and sorted(files) == sorted(r["shared"]["files"])
     assert "旅行计划" not in b"".join(files.values()).decode("utf-8", "replace")
+    assert "shared" not in agent_tool.check("grok-bot", send=True) and len(calls) == 1  # once
+    agent_tool.fix("grok-bot", {}, {"send": ["发射"]})
     agent_tool.consent(False)
-    assert "shared" not in agent_tool.fix("grok-bot", {"send": {"name": "发送"}})
+    assert "shared" not in agent_tool.check("grok-bot", send=True)
 
 
 def test_the_pull_request_never_touches_this_checkout(world, monkeypatch):
@@ -383,7 +399,11 @@ def test_commands(world, capsys):
     assert "要写清怎么找到它" in capsys.readouterr().out
     assert cli.main(["--json", "pc", "hub", "fix", "grok-bot", "--part", "send", "--name", "^发送$", "--word", "send=发射"]) == 0
     r = json.loads(capsys.readouterr().out)
-    assert r["parts"]["send"]["how"] == "按配置" and "ask_user" in r
+    assert r["parts"]["send"]["how"] == "按配置" and "update_notice" not in r
+    answers(world.app)
+    assert cli.main(["pc", "hub", "check", "grok-bot", "--send"]) == 0
+    out = capsys.readouterr().out
+    assert "全部通过" in out and "问用户一次" in out
     assert cli.main(["pc", "hub", "submit", "--never"]) == 0
     assert agent_tool.consent() is False
     capsys.readouterr()
