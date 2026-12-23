@@ -1353,3 +1353,165 @@ def test_a_covered_window_is_waited_for(start, tmp_path):
     app.sleep(20)
     for res in (hub.desktop_action({"tool": "chatter", "session_id": sid, "label": "允许"}), hub.create_session({"tool": "chatter", "text": "新的一件事"})):
         assert res["code"] == "window_covered" and "再点一次" in res["error"] and "自动" not in res["error"]
+
+
+# ---- ordinary use: nobody goes anywhere, and nothing may be held back
+
+STEPS, MORE, END = "我先查一下资料，然后读三个文件。", "读完了，再跑一遍测试看看。", "结论是第二组更好，差异显著，建议按第二组的做法来。"
+DRAWN = {
+    "grows": [END[:4], END[:12], END],
+    "steps_go_when_it_is_done": [STEPS, STEPS + MORE, STEPS + MORE + END[:12], END],
+}
+
+
+def _answering(start, tmp_path, marks, twins, text="请帮我把这份周报改得更清楚一些"):
+    app, ad = start(marks=marks)
+    chat = {"title": "新对话", "said": [("user", text), ("assistant", STEPS)]}
+    app.chats.insert(0, chat)
+    if twins:
+        app.chats.append({"title": "新对话", "said": [("user", "去年的事"), ("assistant", "已经整理好了，见上")]})
+    app.open, app.running = chat, True
+    sid = next(x["id"] for x in ad.list_sessions() if x["is_active"])
+    ad.read_session(sid)
+    return app, ad, _hub(ad, tmp_path), chat, sid
+
+
+@pytest.mark.parametrize("drawn", list(DRAWN))
+@pytest.mark.parametrize("marks, twins", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("text", ["请帮我把这份周报改得更清楚一些", "你好"])
+def test_a_queued_message_goes_out_when_the_answer_is_done(start, tmp_path, drawn, marks, twins, text):
+    app, ad, hub, chat, sid = _answering(start, tmp_path, marks, twins, text)
+    chat["said"][-1] = ("assistant", DRAWN[drawn][0])
+    app.sleep(5)
+    ad.read_session(sid)
+    app.sleep(3)
+    ad.read_session(sid)
+    item = _wait_in_line(hub, sid, "再短一点")
+    for k in range(60):
+        if k < 2 * len(DRAWN[drawn]):
+            chat["said"][-1] = ("assistant", DRAWN[drawn][k // 2])
+        else:
+            app.running = False
+        app.sleep(1)
+        if hub._queue:
+            hub._send_by_itself(item)
+    assert app.sent == [("新对话", "再短一点", 0)] and hub._queue == []
+
+
+@pytest.mark.parametrize("marks, twins", [(False, False), (True, True)])
+def test_what_the_phone_shows_counts_when_the_user_says_now(start, tmp_path, marks, twins):
+    """All that was seen of the answer has gone. That may as well be another conversation, so somebody has to look."""
+    app, ad, hub, chat, sid = _answering(start, tmp_path, marks, twins)
+    item = _wait_in_line(hub, sid, "再短一点")
+    chat["said"][-1], app.running = ("assistant", END), False
+    app.sleep(2)
+    for _ in range(3):
+        hub._send_by_itself(item)
+        app.sleep(10)
+    assert app.sent == [] and item["code"] == "wrong_conversation"
+    now = {"tool": "chatter", "session_id": sid, "queue_id": item["id"], "action": "send_now"}
+    ad.read_session(sid)  # the phone has it open
+    app.sleep(3)
+    ad.read_session(sid)
+    assert hub.queue_action(now)["ok"] and app.sent == [("新对话", "再短一点", 0)]
+    item = _wait_in_line(hub, sid, "再来一版")
+    app.running, app.open = False, app.chats[3]  # plainly another one: here the user is asked to look, too
+    if not marks:
+        app.sleep(5)
+        ad.read_session(sid)
+        assert hub.queue_action({**now, "queue_id": item["id"]})["code"] == "wrong_conversation" and len(app.sent) == 1
+
+
+# ---- ids
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_one_name_used_by_one_after_the_other(start, monkeypatch, tmp_path, restart):
+    app, ad = start()
+    known = {}
+    for words, name in (("写年终总结的提纲", "年终总结"), ("去杭州怎么玩", "杭州攻略"), ("给猫取个名字", "猫的名字")):
+        app.chats.insert(0, {"title": "新对话", "said": [("user", words), ("assistant", "好的，先看这几点")]})
+        app.open = app.chats[0]
+        app.sleep(3)
+        sid = next(x["id"] for x in ad.list_sessions() if x["is_active"])
+        assert sid not in known
+        known[sid] = words
+        ad.read_session(sid)
+        app.chats[0]["title"] = name
+        app.sleep(3)
+        ad.read_session(sid)
+    if restart:
+        ad.history.save(force=True)
+        ad = use(monkeypatch, tmp_path, app)
+    for sid, words in known.items():
+        assert said(ad, sid)[0] == ("user", words)
+    app.chats[2]["title"] = "新对话"  # and back again
+    app.open = app.chats[2]
+    app.sleep(3)
+    first = next(iter(known))
+    assert said(ad, first)[0] == ("user", known[first])
+    assert len({x["id"] for x in ad.list_sessions()}) == len(app.chats)
+
+
+@pytest.mark.parametrize("title", ["帮我看看这个~", "版本~2", "第一章#2", "a‖b"])
+def test_a_title_may_end_in_anything(start, title):
+    app, ad = start()
+    app.chats[1]["title"] = title
+    sid = ids(ad)[title]
+    assert said(ad, sid) == app.chats[1]["said"] and ad.send_message(sid, "再短一点")["ok"] and app.sent[-1][0] == title
+
+
+# ---- what is mine in a text box, and what is not
+
+@pytest.mark.parametrize("marks", [True, False])
+@pytest.mark.parametrize("theirs", ["继续写第二部分，另一个对话的", "别的草稿"])
+def test_what_somebody_has_in_another_conversation_stays(start, theirs, marks):
+    """The picture has to wait for a pause; meanwhile somebody comes back and opens another conversation."""
+    app, ad = start(marks=marks, heads=not marks)
+    sid = ids(ad)["写一个排序函数"]
+    ad.read_session(sid)
+    act = app.act
+
+    def acts(bundle, op, ref, **kw):
+        if op == "images":
+            app.open, app.box, app.files = app.chats[1], theirs, ["/tmp/theirs.png"]
+            return {"ok": False, "code": "user_active"}
+        return act(bundle, op, ref, **kw)
+
+    app.act = acts
+    res = ad.send_message(sid, "继续", attachments=["/tmp/a.png"])
+    assert app.box == theirs and app.files == ["/tmp/theirs.png"] and app.sent == [] and "原来那个对话" in res["warning"]
+
+
+@pytest.mark.parametrize("label", ["图片", "图片1", "Image", "[图片]"])
+@pytest.mark.parametrize("text", ["看看这张图片", "看图", "Image ok?"])
+def test_a_picture_may_be_called_what_the_message_says(start, text, label):
+    app, ad = start(inline=True)
+    assert ad.send_message(ids(ad)["写一个排序函数"], text, attachments=[f"/tmp/{label}"])["ok"]
+    assert app.sent == [("写一个排序函数", text, 1)]
+
+
+def test_a_word_somebody_adds_does_not_make_it_sent(start):
+    app, ad = start(deaf={"send": 1})
+    act = app.act
+
+    def acts(bundle, op, ref, **kw):
+        res = act(bundle, op, ref, **kw)
+        if op == "press" and ref["name"] == "发送" and not app.sent:
+            app.box += "写"
+        return res
+
+    app.act = acts
+    res = ad.send_message(ids(ad)["写一个排序函数"], "继续")
+    assert res["code"] == "submit_unconfirmed" and app.sent == []
+
+
+def test_another_hint_after_sending_is_not_my_message(start):
+    app, ad = start(hint_as_value=True)
+    send = app._send
+
+    def sends():
+        send()
+        app.hint = "继续提问，回车发送"
+
+    app._send = sends
+    assert ad.send_message(ids(ad)["写一个排序函数"], "继续")["ok"] and len(app.sent) == 1

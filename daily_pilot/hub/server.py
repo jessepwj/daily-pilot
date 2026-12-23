@@ -1592,6 +1592,8 @@ class HubService:
         # "Now" means now: a draft in the text box is put aside and put back. (Stopping the turn and then refusing to send
         # because of the draft would be the worst of both.)
         item["force_clear"] = True
+        if item.get("seen") and callable(getattr(adapter, "vouched", None)):
+            item["seen"] = adapter.vouched(sid, item["seen"])
         stops = self._is_busy(adapter, sid) and (bool(body.get("interrupt")) or not getattr(adapter, "joins_running_turn", False))
 
         def stop_first() -> dict[str, Any]:
