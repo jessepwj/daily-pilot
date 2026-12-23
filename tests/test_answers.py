@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -228,10 +230,18 @@ def test_a_copy_that_was_not_cloned_gets_the_guides_too(tmp_path, monkeypatch):
     here = tmp_path / "here"
     (here / "daily_pilot").mkdir(parents=True)
     (here / "daily_pilot" / "gone.py").write_text("old", encoding="utf-8")
+    os.utime(new / "VERSION", (1, 1))
+    with tarfile.open(tmp_path / "r.tar.gz", "w:gz") as t:
+        t.add(new, arcname=new.name)
+    order: list[str] = []
+    copy = updater.shutil.copy2
+    monkeypatch.setattr(updater.shutil, "copy2", lambda a, b, **k: (order.append(Path(b).name), copy(a, b, **k))[1])
     monkeypatch.setattr(updater, "REPO_ROOT", here)
     assert updater._update_code_tarball(str(tmp_path / "r.tar.gz"))["ok"]
     assert (here / "docs" / "ANY_AGENT.md").read_text(encoding="utf-8") == "guide" and (here / "AGENTS.md").is_file()
     assert (here / "daily_pilot" / "a.py").is_file() and not (here / "daily_pilot" / "gone.py").exists()
+    # A running Hub starts anew a minute after the number changed: by then everything has to be there.
+    assert order[-1] == "VERSION" and time.time() - (here / "VERSION").stat().st_mtime < 60
 
 
 def test_the_name_of_a_chat_is_no_command_on_the_other_computer(monkeypatch):
@@ -325,3 +335,40 @@ def test_the_display_is_switched_on_when_the_phone_is_about_to_look(monkeypatch)
     assert hub.wake({})["ok"] and woke
     monkeypatch.setattr(server.platform, "system", lambda: "Windows")
     assert hub.wake({})["ok"] and len(woke) == 1
+
+
+def test_stopping_the_hub_leaves_strangers_alone(tmp_path, monkeypatch):
+    """The number in the file is from before the computer was restarted."""
+    monkeypatch.setattr(daemon, "_plist_path", lambda: tmp_path / "none.plist")
+    monkeypatch.setattr(daemon, "_port_open", lambda port: False)
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        daemon._pid_file().write_text(str(other.pid), encoding="utf-8")
+        daemon.stop_hub()
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_the_token_does_not_go_through_a_proxy(monkeypatch):
+    got = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            got.append(self.headers.get("X-DailyPilot-Token"))
+            self.send_response(502)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    s = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    for k in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{s.server_port}")
+    monkeypatch.setattr(daemon, "load_secrets", lambda: {"HUB_TOKEN": "x" * 20})
+    assert daemon._ask(45999, "/hub/ping", timeout=2) is None and got == []
+    s.shutdown()
+    s.server_close()

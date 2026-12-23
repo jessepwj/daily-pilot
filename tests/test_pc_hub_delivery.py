@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
+import subprocess
 import threading
 import time
 import types
@@ -16,6 +18,7 @@ from daily_pilot.hub import ax_bridge, codex_queue, focus
 from daily_pilot.hub.adapters.antigravity import AntigravityAdapter
 from daily_pilot.hub.adapters.claude import ClaudeAdapter
 from daily_pilot.hub.adapters.codex import CodexAdapter
+from daily_pilot.hub.adapters.gemini import GeminiAdapter
 from daily_pilot.hub.claude_log import ClaudeLog
 from daily_pilot.hub.records import new_lines
 from daily_pilot.hub.server import HubService
@@ -329,11 +332,13 @@ def test_send_now_that_cannot_stop_goes_back_to_waiting(hub):
 
 def test_actions_are_recorded_without_their_content(hub, tmp_path):
     svc = hub(Fake())
-    body = msg("私密的话", sid="0123456789abcdef", mode="queue")
-    svc.note("send", body, svc.send_message(body), time.monotonic())
+    for sid in ("01234567-89ab-cdef-0123-456789abcdef", "离婚协议怎么写"):  # an app without ids: its title is all there is
+        body = msg("私密的话", sid=sid, mode="queue")
+        svc.note("send", body, svc.send_message(body), time.monotonic())
     raw = (tmp_path / "hub_actions.jsonl").read_text(encoding="utf-8")
-    row = json.loads(raw)
-    assert row["do"] == "send" and row["session"] == "0123456789abc" and row["chars"] == 4 and row["queued"] and "私密" not in raw
+    row, titled = map(json.loads, raw.splitlines())
+    assert row["do"] == "send" and row["session"] == "01234567-89ab" and row["chars"] == 4 and row["queued"]
+    assert titled["session"].startswith("#") and "私密" not in raw and "离婚" not in raw
 
 
 # ---- waiting inside the desktop app
@@ -828,9 +833,11 @@ def test_draft_that_could_not_go_back_is_kept(tmp_path, monkeypatch):
     left = tmp_path / "daily-pilot-draft-1.txt"
     left.write_text("写了一半", encoding="utf-8")
     monkeypatch.setattr(ax_bridge, "home_dir", lambda: tmp_path / "home")
-    monkeypatch.setattr(ax_bridge, "ensure_binary", lambda: "x")
+    helper = tmp_path / "ax"
+    helper.write_text("#!/bin/sh\necho '" + json.dumps({"ok": True, "draftFile": str(left)}) + "'\n", encoding="utf-8")
+    helper.chmod(0o755)
+    monkeypatch.setattr(ax_bridge, "ensure_binary", lambda: helper)
     monkeypatch.setattr(ax_bridge.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(ax_bridge.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=json.dumps({"ok": True, "draftFile": str(left)}), stderr="", returncode=0))
     res = ax_bridge.run_ax("claude-send")
     kept = tmp_path / "home" / "run" / "drafts" / left.name
     assert kept.read_text(encoding="utf-8") == "写了一半" and str(kept) in res["warning"] and "draftFile" not in res
@@ -885,3 +892,215 @@ def test_a_person_may_still_quote_a_notice(tmp_path):
         {"type": "assistant", "timestamp": "2026-12-22T14:06:00Z", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "看到了"}]}},
     ])
     assert msgs[0]["markdown"] == "手机上显示了这个：" and msgs[0]["tag"] == "排队发送"
+
+
+# ---- when nobody can tell whether it went out
+
+class Unsure(Fake):
+    """Took the message, or not: the bridge to it broke off, and its record does not have it (yet)."""
+
+    joins_running_turn = True
+    known = False
+
+    def was_delivered(self, *_a):
+        return self.known
+
+    def create_session(self, text, **_k):
+        self.sent.append(text)
+        return dict(self.plan[0])
+
+
+@pytest.mark.parametrize("code", ["ax_timeout", "ax_empty", "exception"])
+def test_what_may_have_gone_out_never_goes_again_by_itself(hub, code):
+    fake = Unsure(OSError("gone") if code == "exception" else {"ok": False, "code": code, "error": "x"})
+    svc = hub(fake)
+    svc.send_message(msg("一次", mode="queue"))
+    item = svc._queue[0]
+    svc._send_by_itself(item)
+    assert fake.sent == ["一次"] and not svc._next_due() and "没确认" in svc.list_queued("codex", "s1")[0]["held"]
+    fake.known = True  # the conversation shows it a little later: nothing left to decide
+    svc.start_worker()
+    assert until(lambda: not svc._queue) and fake.sent == ["一次"]
+
+
+def test_a_new_conversation_with_an_unknown_outcome_is_not_made_twice(hub):
+    fake = Unsure({"ok": False, "code": "ax_timeout", "error": "x"})
+    svc = hub(fake)
+    svc._made = lambda *a: ""
+    body = {"tool": "codex", "text": "新的", "client_msg_id": "n1"}
+    assert [svc.create_session(dict(body))["code"] for _ in range(2)] == ["submit_unconfirmed"] * 2
+    assert fake.sent == ["新的"]
+
+
+def test_one_message_id_for_two_apps_is_two_messages(tmp_path):
+    a, b = Unsure({"ok": True, "session_id": "a"}), Unsure({"ok": True, "session_id": "b"})
+    svc = HubService(adapters={"claude": a, "codex": b})
+    got = [svc.create_session({"tool": t, "text": "同一段话", "client_msg_id": "n1"})["session_id"] for t in ("claude", "codex", "codex")]
+    assert got == ["a", "b", "b"] and (a.sent, b.sent) == (["同一段话"], ["同一段话"])
+
+
+def test_codex_has_it_even_when_that_cannot_be_watched(tmp_path, monkeypatch):
+    added = []
+    monkeypatch.setattr(codex_queue, "add", lambda *a: (added.append(a[2]), "q1")[1])
+    monkeypatch.setattr(codex_queue, "_queue_db", lambda h: tmp_path / "none.sqlite")  # as if locked
+    svc = HubService(adapters={"codex": CodexAdapter(codex_home=tmp_path)}, queue_path=tmp_path / "q.json")
+    svc.send_message(msg("一次", mode="queue"))
+    svc._send_by_itself(svc._queue[0])
+    assert added == ["一次"] and not svc._queue
+
+
+def test_the_log_of_claude_tells_what_its_record_does_not_yet(tmp_path, monkeypatch):
+    app = tmp_path / "app" / "a" / "b"
+    app.mkdir(parents=True)
+    (app / "local_x.json").write_text(json.dumps({"sessionId": "local_x", "cliSessionId": "cli1", "title": "工作"}), encoding="utf-8")
+    rec = tmp_path / "proj" / "p"
+    rec.mkdir(parents=True)
+    (rec / "cli1.jsonl").write_text(json.dumps({"type": "user", "uuid": "1", "message": {"content": "开始"}}) + "\n", encoding="utf-8")
+    log = tmp_path / "main.log"
+    log.write_text("", encoding="utf-8")
+    pressed = []
+
+    def cut_off(text, **_k):
+        pressed.append(text)
+        log.write_text(_handed("local_x", text, "next"), encoding="utf-8")
+        return {"ok": False, "code": "ax_timeout", "error": "x"}
+
+    monkeypatch.setattr(ax_bridge, "claude_send", cut_off)
+    ad = ClaudeAdapter(projects_dir=tmp_path / "proj", app_session_dirs=[tmp_path / "app"], app_logs=[log])
+    assert ad.send_message("cli1", "只发一次")["ok"] and pressed == ["只发一次"]
+
+
+# ---- nothing gets stuck
+
+def test_an_error_while_stopping_does_not_block_the_conversation(hub):
+    fake = Fake(busy=True)
+
+    def stop(session_id, title=""):
+        raise PermissionError(13, "learned.json")
+
+    fake.stop_session = stop
+    svc = hub(fake)
+    qid = svc.send_message(msg("a", mode="queue"))["queue_id"]
+    act = {"tool": "codex", "session_id": "s1", "queue_id": qid}
+    assert svc.queue_action({**act, "action": "send_now"})["code"] == "exception"
+    assert not svc._inflight_sends and svc.list_queued("codex", "s1")[0]["sending"] is False
+    assert svc.queue_action({**act, "action": "cancel"})["ok"] and fake.sent == []
+
+
+def test_a_stop_of_codex_that_hangs(tmp_path, monkeypatch):
+    ad = CodexAdapter(codex_home=tmp_path)
+    monkeypatch.setattr(ad, "is_busy", lambda sid: True)
+    monkeypatch.setattr(ad, "_title_of", lambda sid: "t")
+    monkeypatch.setattr(ax_bridge, "codex_stop", lambda title="": {"ok": False, "code": "not_displayed"})
+    monkeypatch.setattr(ax_bridge, "screen", lambda b: contextlib.nullcontext(types.SimpleNamespace(hold="", touched=False)))
+
+    def hang(*_a, **_k):
+        raise subprocess.TimeoutExpired("open", 8)
+
+    monkeypatch.setattr("daily_pilot.hub.adapters.codex.subprocess.run", hang)
+    svc = HubService(adapters={"codex": ad}, queue_path=tmp_path / "q.json")
+    qid = svc.send_message(msg("a", mode="queue"))["queue_id"]
+    assert not svc.queue_action({"tool": "codex", "session_id": "s1", "queue_id": qid, "action": "send_now"})["ok"]
+    assert not svc._inflight_sends and svc.queue_action({"tool": "codex", "session_id": "s1", "queue_id": qid, "action": "cancel"})["ok"]
+
+
+def test_a_slow_app_does_not_hold_up_the_others(tmp_path):
+    slow, quick = Fake(), Fake()
+    slow.is_busy = lambda sid: time.sleep(3) or False
+    svc = HubService(adapters={"codex": slow, "claude": quick}, queue_path=tmp_path / "q.json")
+    for tool in ("codex", "claude"):
+        svc.send_message({"tool": tool, "session_id": "s", "text": "a", "mode": "queue"})
+    svc.start_worker()
+    try:
+        assert until(lambda: quick.sent, 2.0) and not slow.sent
+    finally:
+        svc.stop_worker()
+
+
+def test_a_look_that_fails_does_not_end_the_care_for_the_others(monkeypatch):
+    class App:
+        generic, open, used, installed, rests = True, True, -1e9, True, 0
+
+        def rest(self):
+            App.rests += 1
+            raise RuntimeError("dictionary changed size during iteration")
+
+        def list_sessions(self, limit):
+            return []
+
+    svc = HubService(adapters={"x": App()})
+    svc._stop_evt.wait = lambda s, wait=svc._stop_evt.wait: wait(min(s, 0.02))
+    t = threading.Thread(target=svc._warmer_loop, daemon=True)
+    t.start()
+    assert until(lambda: App.rests > 2) and t.is_alive()
+    svc._stop_evt.set()
+
+
+# ---- after a restart
+
+def test_a_message_asked_about_again_after_a_restart(hub):
+    first = hub(Fake(busy=True))
+    first.send_message(msg("一次", mode="queue", client_msg_id="m1"))
+    again = hub(Fake(busy=True))
+    again._load_queue()
+    assert again.send_message(msg("一次", mode="queue", client_msg_id="m1"))["ok"] and again.queued_count("codex", "s1") == 1
+
+    fake = Fake()
+    direct = hub(fake)
+    body = msg("直接发", sid="s2", client_msg_id="m2")
+    direct.note("send", body, direct.send_message(body), time.monotonic())
+    later = hub(fake)
+    later._load_queue()
+    assert later.send_message(dict(body))["ok"] and fake.sent == ["直接发"]
+
+
+def test_trying_again_goes_on_after_a_restart(hub):
+    first = hub(Fake())
+    first.send_message(msg("一次", mode="queue"))
+    first._hold(first._queue[0], "app_not_running", "没发出去，正在重试", retry_in=1.0)
+    first._save_queue()
+    again = hub(Fake())
+    again._load_queue()
+    assert [x["text"] for x in again._next_due()] == ["一次"]
+
+
+# ---- reading what others wrote, once
+
+def test_an_older_look_at_a_growing_record_does_not_read_all_of_it_again(tmp_path):
+    p = tmp_path / "p" / "s.jsonl"
+    p.parent.mkdir()
+    row = lambda i: json.dumps({"type": "user", "uuid": str(i), "message": {"content": f"第{i}句"}}) + "\n"  # noqa: E731
+    p.write_text("".join(row(i) for i in range(500)), encoding="utf-8")
+    ad = ClaudeAdapter(projects_dir=tmp_path, app_session_dirs=[], app_logs=[])
+    read, real = [], ad._apply_chunk
+    ad._apply_chunk = lambda state, text: (read.append(len(text)), real(state, text))[1]
+    early = p.stat()
+    with p.open("a", encoding="utf-8") as f:
+        f.write(row(500))
+    ad._read_incremental(p, p.stat(), "", "")
+    whole = sum(read)
+    ad._read_incremental(p, early, "", "")  # measured before the other one, and has its turn after it
+    assert sum(read) == whole
+
+
+def test_an_answer_that_cannot_be_copied_is_left_alone_for_a_while(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.gemini.home_dir", lambda: tmp_path)
+    tried = []
+    monkeypatch.setattr(ax_bridge, "gemini_copy", lambda t, s: (tried.append(s), {"ok": False, "code": "copy_failed"})[1])
+    ad = GeminiAdapter()
+    for _ in range(20):
+        assert ad._full_answer("t", 2, "\ufffc 正文", True)
+    assert tried == [2]  # each try borrows somebody's clipboard
+
+
+def test_a_helper_that_is_cut_off_says_where_the_draft_is(tmp_path, monkeypatch):
+    monkeypatch.setattr(ax_bridge, "home_dir", lambda: tmp_path / "home")
+    helper = tmp_path / "ax"
+    helper.write_text(f"#!/bin/sh\necho 写了一半 > {tmp_path}/daily-pilot-draft-1-$$.txt\nexec sleep 30\n", encoding="utf-8")
+    helper.chmod(0o755)
+    monkeypatch.setattr(ax_bridge, "ensure_binary", lambda: helper)
+    monkeypatch.setattr(ax_bridge.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    res = ax_bridge.run_ax("claude-send", timeout=3.0)
+    kept = list((tmp_path / "home" / "run" / "drafts").iterdir())
+    assert res["code"] == "ax_timeout" and kept[0].read_text(encoding="utf-8").strip() == "写了一半" and str(kept[0]) in res["warning"]

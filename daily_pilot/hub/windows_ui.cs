@@ -822,14 +822,14 @@ static class Program
     {
         var keep = new System.Windows.Forms.DataObject();
         bool had = false;
-        try
-        {
-            var old = System.Windows.Forms.Clipboard.GetDataObject();
-            // Only the usual formats: asking an office program for all of its own can take minutes.
-            foreach (var f in new string[] { "UnicodeText", "Text", "HTML Format", "Rich Text Format", "FileDrop", "Bitmap", "PNG" })
-                if (old != null && old.GetDataPresent(f, false)) { var v = old.GetData(f, false); if (v != null) { keep.SetData(f, v); had = true; } }
-        }
-        catch (Exception) { }
+        System.Windows.Forms.IDataObject old = null;
+        try { old = System.Windows.Forms.Clipboard.GetDataObject(); }  // asks for a second when another program has it open
+        catch (Exception) { Finish(Fail("clipboard_busy", "剪贴板正被别的程序占着，过一会儿再发"), 5); }
+        // The usual formats first: asking an office program for all of its own can take minutes.
+        for (int all = 0; all < 2 && !had && old != null; all++)
+            foreach (var f in all == 0 ? new string[] { "UnicodeText", "Text", "HTML Format", "Rich Text Format", "FileDrop", "Bitmap", "PNG" } : old.GetFormats(false))
+                try { if (old.GetDataPresent(f, false)) { var v = old.GetData(f, false); if (v != null) { keep.SetData(f, v); had = true; } } }
+                catch (Exception) { }
         var d = new Lent();
         if (files != null) d.SetData("FileDrop", files);
         else d.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);

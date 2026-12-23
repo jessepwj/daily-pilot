@@ -731,6 +731,16 @@ class CodexAdapter:
                 res.setdefault("error", "Codex 桌面发送失败")
             return res
         done = {"ok": True, "transport": "codex_native", "queued": False, "status": STATUS_RUNNING, "frontmost_unchanged": True}
+        handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
+        try:
+            return self._see_through(session_id, qid, text, title, force_clear, attachments, done, handed_over)
+        except (sqlite3.Error, OSError, subprocess.SubprocessError):
+            return handed_over  # it is in Codex's queue; that this could not be watched changes nothing
+
+    def _see_through(
+        self, session_id: str, qid: str, text: str, title: str, force_clear: bool, attachments: list[str] | None, done: dict[str, Any], handed_over: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A message is in Codex's queue: have it taken out and answered."""
         # A running conversation takes it when its turn ends; anything else is woken up, which shows no window.
         if codex_queue.wait_taken(self.codex_home, qid, 0.6) or self.is_busy(session_id):
             return done
@@ -739,7 +749,6 @@ class CodexAdapter:
         codex_queue.wake(session_id)
         if codex_queue.wait_taken(self.codex_home, qid, 1.0 if paused else 6.0):
             return done
-        handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
         if platform.system() != "Darwin":
             return handed_over
         with ax_bridge.screen(_APP) as scr:
@@ -892,8 +901,8 @@ class CodexAdapter:
                     warning = f"Codex 没有「{model}」，已用当前模型"
             name = title.strip() or re.sub(r"\s+", " ", text).strip()[:40] or "图片"
             tid = codex_queue.start_thread(self.codex_home, name, cwd, settings)
-        except codex_queue.CodexQueueError:
-            return self._create_in_window(text, attachments, model)
+        except codex_queue.CodexQueueError as exc:  # an older one, whose service cannot do this: the Hub goes through the window
+            return {"ok": False, "code": "unsupported_os", "error": f"Codex 没能新建会话：{exc}"}
         res = self.send_message(tid, text, title=name, attachments=attachments, client_id=client_id)
         if not res.get("ok"):
             return res
@@ -901,41 +910,3 @@ class CodexAdapter:
         if warning:
             out["model_warning"] = warning
         return out
-
-    def _create_in_window(self, text: str, attachments: list[str] | None, model: str) -> dict[str, Any]:
-        """For a Codex whose local service cannot start threads."""
-        if platform.system() != "Darwin":
-            return {"ok": False, "code": "unsupported_os", "error": "Codex 没能新建会话"}
-        started_ms = int(time.time() * 1000)
-        res = ax_bridge.codex_new(text=text, images=attachments, model=model)
-        if not res.get("ok"):
-            res.setdefault("error", "Codex 桌面新建对话失败")
-            return res
-        out: dict[str, Any] = {
-            "ok": True,
-            "session_id": self._new_thread_since(started_ms, text),
-            "transport": res.get("transport", "codex_desktop_ax"),
-            "selected_model": str(res.get("selectedModel") or ""),
-        }
-        if res.get("modelWarning"):
-            out["model_warning"] = str(res["modelWarning"])
-        return out
-
-    def _new_thread_since(self, started_ms: int, text: str, wait_s: float = 2.0) -> str:
-        """Exact id of the conversation just created, so the phone opens that one and not merely the newest."""
-        head = re.sub(r"\s+", "", text)[:40]
-        deadline = time.monotonic() + wait_s
-        while self.state_db:
-            with contextlib.suppress(sqlite3.Error), contextlib.closing(_open_ro(self.state_db)) as con:
-                rows = con.execute(
-                    "SELECT id, first_user_message FROM threads WHERE COALESCE(recency_at_ms, updated_at_ms, 0) >= ? "
-                    "ORDER BY COALESCE(recency_at_ms, updated_at_ms, 0) DESC LIMIT 6",
-                    (started_ms,),
-                ).fetchall()
-                for r in rows:
-                    if head and head in re.sub(r"\s+", "", str(r["first_user_message"] or "")):
-                        return str(r["id"])
-            if time.monotonic() >= deadline:
-                return ""
-            time.sleep(0.25)
-        return ""

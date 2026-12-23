@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -257,6 +258,7 @@ class UIMap:
     greeting: list[Message] = field(default_factory=list)  # what stands where the messages would be, when this looks like an empty page
     approvals: list[Node] = field(default_factory=list)
     dialog: str = ""  # what a window in front of the conversation says; its buttons are in approvals
+    asks: str = ""  # what the approvals are asked for, as far as it stands beside them
     near: list[Node] = field(default_factory=list)  # buttons around the text box
     attached: list[Node] = field(default_factory=list)  # those that take a picture or file out of the text box again
     scrolled_up: bool = False  # the end of the conversation is out of sight
@@ -375,6 +377,7 @@ _AGE = re.compile(
     r"|(?:\d{2,4}[-/.年])?\d{1,4}[-/.月]\d{1,2}日?(?:,?\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?(?:\s*[ap]m)?|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|\d+\s*(?:s|sec|m|min|minutes?|h|hours?|d|days?)\s*ago)$",
     re.I,
 )
+_TIMED = re.compile(r"[\d.:]+\s*(?:s|sec|m|min|h|ms|秒|分|分钟|小时)?\s*$", re.I)
 _MODEL = re.compile(
     r"\b(?:gpt|claude|gemini|sonnet|opus|haiku|fable|llama|qwen|deepseek|glm|kimi|minimax|grok|mistral|doubao|hunyuan|ernie|codex|phi|gemma|command|nova|o[1-9])\b"
     r"|模型|\bmodel\b",
@@ -485,16 +488,25 @@ def _row_label(n: Node, words: Words) -> tuple[str, str, bool]:
     title, status, unread = "", "", False
     texts = [t.text.strip() for t in n.below("text") if t.text.strip()] or [n.label.strip()]
     spoken = squash(n.name)
-    for t in [*texts, *(k.name for k in n.below("image") if k.name)]:
-        if words("running", t):
-            status = status or "running"
-        elif words("waiting", t):
+
+    def state(i: int, t: str) -> str:
+        """The state a line gives. A title may be called "Working with pandas", and a preview begin with "failed": so it has
+        to be all there is to the line, or, below the title, to be followed by a time."""
+        kinds = ((k, words(k, t)) for k in ("running", "waiting", "failed", "unread"))
+        return next((k for k, hit in kinds if hit == 2 or (hit and (i >= len(texts) or (i and (k == "unread" or _TIMED.search(norm(t))))))), "")
+
+    lines = [(t, state(i, t)) for i, t in enumerate([*texts, *(k.name for k in n.below("image") if k.name)])]
+    aside = [bool(_AGE.match(norm(t)) or re.fullmatch(r"\d+\s*(?:条对话|条消息|条|messages?|chats?)?", norm(t))) for t in texts]
+    if squash(texts[0]) == (spoken or squash(texts[0])) and all(s or a for (_, s), a in zip(lines, aside)):
+        lines[0] = (texts[0], "")  # nothing else there could be the title
+    for i, (t, says) in enumerate(lines):
+        if says == "waiting":
             status = "waiting_user"
-        elif words("failed", t):
-            status = status or "error"
-        elif words("unread", t):
+        elif says == "unread":
             unread = True
-        elif t not in texts or _AGE.match(norm(t)) or re.fullmatch(r"\d+\s*(?:条对话|条消息|条|messages?|chats?)?", norm(t)) or (spoken and squash(t) not in spoken):
+        elif says:
+            status = status or {"failed": "error"}.get(says, says)
+        elif i >= len(texts) or (aside[i] and len(texts) > 1) or (spoken and squash(t) not in spoken):
             continue  # hidden hints ("pinned chat") are not part of the entry's own name
         elif len(title) < 2:
             title = t  # the letter in a round avatar gives way to what follows
@@ -513,7 +525,7 @@ def _row_actions(n: Node, words: Words) -> bool:
 def _row_groups(root: Node, words: Words, edge: int, W: int, plain: bool) -> list[tuple[str, str, str, list[Node]]]:
     """Look-alike controls left of the text box, one group per look. plain: also entries that are bare boxes or menu
     items to the outside world, which is what a list looks like when nobody thought of screen readers."""
-    groups: dict[tuple, dict[frozenset[str], list[Node]]] = {}
+    found: list[tuple[Node, tuple, str]] = []
     taken: set[int] = set()
     for n in root.below(*(("group", "menuitem") if plain else _PRESSABLE)):
         if n.kind in ("cell", "check") or n.w < 34 or n.w > 0.46 * W or n.x >= edge or n.right > edge + 24:
@@ -542,7 +554,14 @@ def _row_groups(root: Node, words: Words, edge: int, W: int, plain: bool) -> lis
             continue  # a folder that contains the entries, or the name above them
         taken.add(id(n))
         ident = "" if _AUTO_ID.search(n.ident or n.dom) and not _ROW_MARK.search(n.ident) else re.split(r"[.:/_-]?[a-z]?_?[0-9a-f]{6,}|\d+$", n.ident or n.dom)[0]
-        groups.setdefault((n.kind, n.x // 6, n.w // 6, ident), {}).setdefault(frozenset(n.cls.split()), []).append(n)
+        found.append((n, (n.kind, n.x // 6, n.w // 6), ident))
+    groups: dict[tuple, dict[frozenset[str], list[Node]]] = {}
+    shared = Counter((look, ident) for _, look, ident in found)
+    for n, look, ident in found:
+        mark = _ROW_MARK.search(ident) if shared[look, ident] == 1 else None
+        if mark:
+            ident = ident[: mark.end()]  # what follows is this conversation's own: random letters, or its title
+        groups.setdefault((*look, ident), {}).setdefault(frozenset(n.cls.split()), []).append(n)
     out = []
     for (kind, _x, _w, ident), looks in groups.items():
         # The entry that is open has a class or two of its own: a loner goes with the look-alikes it stands among.
@@ -747,11 +766,11 @@ _STATUS_LINE = re.compile(
     re.I,
 )
 _WORKING = re.compile(rf"(?:正在|\b(?:thinking|working|generating|running|typing|writing)\b).{{0,24}}(?:…|\.{{2,3}})$|^(?:{_AT_WORK})$", re.I)
-_FOOTNOTE = re.compile(
-    r"(?:can make mistakes|may (?:display|produce) inaccurate|double-check|AI\s*(?:工具|生成)|由\s*AI\s*生成|仅供参考|未必正确|可能(?:会)?(?:出错|不准确)|请核查|请仔细甄别|注意核实)"
-    r"|^\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\s*[·•|,，-]\s*[~约]?[\d.,]+\s*k?\s*(?:tokens?|tok/s|字|s|秒)(?![a-z]).{0,30}$"
-    r"|^[~约]?[\d.,]+\s*k?\s*tokens?\s*[·•|,，/-]\s*[\d.,]+\s*\S{1,8}$", re.I
-)
+_CAUTION = r"(?:can make mistakes|may (?:display|produce) inaccurate|double-check|AI\s*(?:工具|生成)|由\s*AI\s*生成|仅供参考|未必正确|可能(?:会)?(?:出错|不准确)|请核查|请仔细甄别|注意核实)"
+# How long and how much an answer took, up to where an app may add a name or a place of its own.
+_SPENT = (r"^\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\s*[·•|,，-]\s*[~约]?[\d.,]+\s*k?\s*(?:tokens?|tok/s|字|s|秒)(?![a-z])", r"^[~约]?[\d.,]+\s*k?\s*tokens?\s*[·•|,，/-]\s*[\d.,]+")
+_FOOTNOTE = re.compile(rf"{_CAUTION}|{_SPENT[0]}.{{0,30}}$|{_SPENT[1]}\s*\S{{1,8}}$", re.I)
+_FOOTNOTE_ONLY = re.compile(rf"{_CAUTION}|{_SPENT[0]}|{_SPENT[1]}(?:\s*(?:tok/s|tokens?|ms|s|秒|字)(?![a-z]))?", re.I)
 _HOWTO = re.compile(r"^use the (?:up and down )?arrow keys", re.I)
 _INLINE_SUB = ("AXStrongStyleGroup", "AXEmphasisStyleGroup", "AXCodeStyleGroup", "AXDeleteStyleGroup", "AXInsertStyleGroup")
 
@@ -1015,15 +1034,19 @@ def _action(n: Node, words: Words) -> str:
 
 
 def _class_who(n: Node, top: Node) -> str:
+    return next((who for _, who in _class_boxes(n, top)), "")
+
+
+def _class_boxes(n: Node, top: Node) -> Iterator[tuple[Node, str]]:
+    """The boxes around a control whose class says whose message is in them, the innermost first."""
     for p in [n, *n.up()]:
         if p is top:
             break
         marks = re.sub(r"user-content-\S*", "", p.tokens)  # what Markdown renderers put before every heading's id
         if _USER_CLASS.search(marks):
-            return "user"
-        if _AI_CLASS.search(marks):
-            return "assistant"
-    return ""
+            yield p, "user"
+        elif _AI_CLASS.search(marks):
+            yield p, "assistant"
 
 
 def _mark_scope(mark: Node, marks: set[int], top: Node) -> Node | None:
@@ -1056,6 +1079,8 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     both = {b.who.rstrip("?") for b in blocks if b.kind == "mark"} == {"user", "assistant"}
     lefts = sorted(b.node.box()[0] for b in blocks if b.kind == "text" and b.node.w > 0)
     rights = sorted(b.node.box()[2] for b in blocks if b.kind == "text" and b.node.w > 0)
+    lines = sorted(b.node.h for b in blocks if b.kind == "text" and b.node.kind == "text" and 0 < b.node.h < 60 and not _AGE.match(norm(b.text)))
+    usual = lines[len(lines) // 2] if lines else 0  # how high a line of text is
     tb = top.box()
     left = lefts[len(lefts) // 12] if lefts else tb[0]
     right = max(rights[-1 - len(rights) // 25] if rights else tb[2], left + 1)
@@ -1076,6 +1101,27 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     after_tools: Node | None = None  # the last button of a message, or a note beside it
     after_status: Node | None = None  # a line like "thinking", or a tip printed beside it
     last_text: Node | None = None
+
+    def all_of_it(n: Node, text: str) -> bool:
+        """Is this the only text in a box known to hold one message? "3 days" or "14:30" is an answer then, not a time."""
+        boxes = [p for p in [n, *n.up()] if (user_rule and _matches(p, user_rule)) or (ai_rule and _matches(p, ai_rule)) or any(p is s for s, _ in scopes)]
+        boxes += [p for p, _ in _class_boxes(n, top)]
+        if not boxes:
+            return False
+
+        def small(t: Node) -> bool:
+            return 0 < t.h < 0.85 * usual
+
+        if small(n):
+            return False
+        box = min(boxes, key=lambda p: p.weight)
+        others = [t for t in box.below("text", "image") if not t.within(n) and t is not n and not any(id(m) in marks for m in [t, *t.up()])]
+        return not any(
+            t.w >= 90 and t.h >= 60 if t.kind == "image"
+            else squash(t.text) and not (small(t) and _AGE.match(norm(t.text))) and not _FOOTNOTE.search(t.text) and not _STATUS_LINE.match(t.text.strip())
+            and not any(p.kind in ("button", "menubutton") for p in t.up())
+            for t in others
+        )
 
     def put(who: str) -> Message:
         nonlocal cur, closed
@@ -1119,7 +1165,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 if _beside(after_tools, n) or (foot is not None and foot.weight <= 80 and any(p is foot for p in list(n.up())[:3])):
                     after_tools = n
                     continue  # time, cost and model name printed beside the buttons
-            if _HOWTO.match(text) or words("earlier", text) or _AGE.match(norm(text)):
+            if _HOWTO.match(text) or words("earlier", text) or (_AGE.match(norm(text)) and not all_of_it(n, text)):
                 continue
             if _FOOTNOTE.search(text) and len(text) < 90:
                 ended = 2
@@ -1425,6 +1471,8 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         m.dialog = re.sub(r"\s+", " ", " ".join(t.text for t in front.below("text")))[:240].strip()
         m.approvals += [n for n in front.below("button") if 0 < len(n.label.strip()) <= 40 and n not in m.approvals][:6]
 
+    if m.approvals:
+        m.asks = m.dialog or _asked_for(m.approvals, [n for n in (m.composer, m.transcript) if n is not None])
     m.scrolled_up = any(words("to_bottom", n.label) for n in root.below("button"))
     if messages and m.transcript is not None:
         m.messages = read_messages(m.transcript, words, app=app, profile=profile, sent=sent, skip=[*m.approvals, *([front] if front is not None else [])])
@@ -1446,6 +1494,19 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
     login = any(words("login", n.label) == 2 for n in root.below("button", "link") if n.h > 3)
     _judge(m, tree, login)
     return m
+
+
+def _asked_for(buttons: list[Node], apart: list[Node]) -> str:
+    """The words of the smallest box around some buttons that has any of its own, but not one with the whole page in it."""
+    own = {squash(b.label) for b in buttons}
+    for p in buttons[0].up():
+        if any(n.within(p) for n in apart):
+            break
+        if all(b.within(p) for b in buttons):
+            said = [t.text for t in p.below("text") if squash(t.text) and squash(t.text) not in own]
+            if said:
+                return re.sub(r"\s+", " ", " ".join(said))[:2000].strip()
+    return ""
 
 
 def age_ms(text: str) -> int:

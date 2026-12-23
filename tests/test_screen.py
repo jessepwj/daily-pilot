@@ -122,3 +122,10 @@ def test_windows_takes_it_through_its_own_helper(monkeypatch):
     monkeypatch.setattr(server.ui_bridge, "run", lambda *a, **k: {"ok": False, "code": "screen_locked", "error": "电脑锁着屏，看不到桌面"})
     data, meta = server.capture_peek_jpeg()
     assert (data, meta["code"]) == (None, "screen_locked")
+
+
+def test_no_picture_when_it_goes_dark_in_between(monkeypatch, tmp_path):
+    mac = Mac(monkeypatch)
+    looks = [{"allowed": True, "on": True}, {"allowed": True, "on": False}]
+    monkeypatch.setattr(screen, "state", lambda: looks.pop(0) if len(looks) > 1 else looks[0])
+    assert screen.shoot(str(tmp_path / "a.jpg"))["code"] == "display_off" and mac.shots == 0

@@ -34,7 +34,7 @@ from typing import Any
 
 from daily_pilot import REPO_ROOT, __version__
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert, ui_bridge
+from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert, ui_bridge, uimap
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
@@ -296,10 +296,13 @@ _NEEDS_LOOK = {
     "invalid_session_id", "invalid_attachment", "missing_session", "unknown_tool", "empty_text", "image_failed",
     "wrong_conversation", "draft_files",
 }
-# The bridge broke off somewhere in the middle: the message may or may not be there.
+# The bridge broke off somewhere in the middle: the message may or may not be there, so it never goes out again by itself.
 _LOST_ANSWER = {"ax_timeout", "ax_empty", "ax_bad_json", "exception"}
+_UNSURE = {"ok": False, "code": "submit_unconfirmed", "error": "没确认这条发没发出去，先看一眼对话再决定要不要重发"}
 _MAX_TRIES = 3
 _STALE_QUEUE_S = 12 * 3600
+_REMEMBER_S = 2 * 3600  # how long a message id the phone may ask about again is known after a restart
+_OF_THIS_RUN = {"next_try", "look_at", "looks"}  # times of a clock that starts anew with the computer
 _MAX_WATCH_S = 300.0
 _IN_USE_S = 600.0
 # The own way of one of the four does not exist here, or did not find what it was looking for: certainly nothing was sent.
@@ -342,13 +345,15 @@ class HubService:
         self._queue: list[dict[str, Any]] = []
         self._queue_path = queue_path
         self._inflight_sends: set[tuple[str, str]] = set()
+        self._asking: set[tuple[str, str]] = set()  # conversations somebody is finding out about whether they are free
         self._stop_lock = threading.Lock()
+        self._stop_locks: dict[tuple[int, str], threading.Lock] = {}
         self._last_stop: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
         self._actions_path = queue_path.with_name("hub_actions.jsonl") if queue_path else None
         self._actions_lock = threading.Lock()
-        # Message id from the phone -> (finished, result), so a repeated request never sends twice.
+        # What and for which app plus the message id from the phone -> (finished, result), so a repeated request never sends twice.
         self._done_lock = threading.Lock()
-        self._done: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self._done: dict[tuple[str, str, str], tuple[threading.Event, dict[str, Any]]] = {}
         self._stop_evt = threading.Event()
         self._queue_kick = threading.Event()
         self._worker: threading.Thread | None = None
@@ -361,13 +366,17 @@ class HubService:
         """One line per action and nothing of its content: enough to see later what was pressed where and how it went."""
         if not self._actions_path:
             return
+        sid = str(body.get("session_id") or "")
+        if sid and not re.fullmatch(r"(?:local_)?[0-9a-f]{8}-[0-9a-f-]{20,}", sid, re.I):  # some apps have only the title to go by
+            sid = "#" + hashlib.blake2s(sid.encode("utf-8"), digest_size=5).hexdigest()
         row = {
             "at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "ms": int((time.monotonic() - started) * 1000),
             "do": do,
             "tool": str(body.get("tool") or ""),
-            "session": str(body.get("session_id") or "")[:13],
+            "session": sid[:13],
             **{k: str(body[k])[:24] for k in ("mode", "action", "queue_id") if body.get(k)},
+            **({"id": str(body["client_msg_id"])[:80]} if body.get("client_msg_id") else {}),
             "chars": len(str(body.get("text") or "")),
             "images": len(body.get("attachment_ids") or body.get("attachments") or []),
             "ok": bool(res.get("ok")),
@@ -411,7 +420,11 @@ class HubService:
                 return
             self._agents_at = time.monotonic()
             try:
-                found = {a.slug: a for a in self._find_agents()}
+                found: dict[str, Any] = {}
+                for a in self._find_agents():  # of two with one short name, the one that is here already
+                    here = self.adapters.get(a.slug)
+                    if a.slug not in found or (_generic(here) and here.app.bundle == a.bundle):
+                        found[a.slug] = a
                 hidden = {tool for bundle, tool in apps.own_ids().items() if bundle in apps.settings()["hide"]}
             except Exception:
                 return
@@ -420,7 +433,10 @@ class HubService:
                 have = self.adapters.get(slug)
                 if have is not None and not _generic(have):
                     continue
-                if have is None or have.app != app:
+                if have is not None and have.app.bundle == app.bundle:
+                    if have.app != app and app.path:  # a new version moved, or it was not told before where it is
+                        have.app = have.driver.app = app
+                else:
                     self._tool_locks.setdefault(slug, threading.Lock())
                     self._tool_epoch.setdefault(slug, 0)
                     self.adapters = {**self.adapters, slug: AnyAppAdapter(app)}  # a new dict: others may be walking the old one
@@ -496,6 +512,25 @@ class HubService:
             problems = [{"why": t.text}]
         return self.create_session({"tool": via, "text": agent_tool.request_for(ad.app, problems), "client_msg_id": body.get("client_msg_id")})
 
+    def _sent_before(self) -> None:
+        """Ids of messages that went out before this restart: the phone may not have got the answer, and ask again."""
+        rows = []
+        with contextlib.suppress(OSError):
+            with open(self._actions_path, "rb") as f:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - 200_000))
+                rows = f.read().decode("utf-8", "replace").splitlines()
+        for line in rows:
+            with contextlib.suppress(ValueError, TypeError, AttributeError, OverflowError):
+                r = json.loads(line)
+                if r.get("id") and r.get("ok") and r.get("do") in ("send", "new") and time.time() - time.mktime(time.strptime(r["at"], "%Y-%m-%d %H:%M:%S")) < _REMEMBER_S:
+                    self._is_done((r["do"], r["tool"], r["id"]), {"ok": True, "transport": "sent_before"})
+
+    def _is_done(self, key: tuple[str, str, str], res: dict[str, Any]) -> None:
+        there = threading.Event()
+        there.set()
+        with self._done_lock:
+            self._done[key] = (there, res)
+
     def _by_window(self, tool: str, code: str) -> Any:
         """One of the four through its window, by the rules that work for any app: when its own way did not find its way
         around (an update moved things), and on Windows, where some have none."""
@@ -505,16 +540,23 @@ class HubService:
         if app is None:
             return None
         ad = self._windows.get(tool)
-        if ad is None or ad.app != app:
+        if ad is None or ad.app.bundle != app.bundle:
             ad = self._windows[tool] = AnyAppAdapter(app)
         return ad
 
-    def _name_there(self, tool: str, session_id: str, title: str) -> str:
-        """What the app itself calls this conversation now. In a window the name is all there is to find it by, and the
-        phone may have none yet, or the one from before it was renamed."""
+    def _in_window(self, tool: str, session_id: str, title: str) -> dict[str, Any]:
+        """What there is to find this conversation by in a window: what the app itself calls it now (the phone may have no
+        name yet, or the one from before it was renamed) and, when others have the same name, what was said in it."""
+        rows: list[dict[str, Any]] = []
         with contextlib.suppress(Exception):
-            title = next((str(r.get("title") or "") for r in self._tool_rows(tool, 200) if r.get("id") == session_id), "") or title
-        return title
+            rows = self._tool_rows(tool, 200)
+        title = next((str(r.get("title") or "") for r in rows if r.get("id") == session_id), "") or title
+        out: dict[str, Any] = {"title": title}
+        if sum(1 for r in rows if uimap.norm(str(r.get("title") or "")) == uimap.norm(title)) > 1:
+            out["record"] = []
+            with contextlib.suppress(Exception):
+                out["record"] = self.adapters[tool].read_session(session_id, limit=30).get("messages") or []
+        return out
 
     def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
         with self._cache_lock:
@@ -592,7 +634,8 @@ class HubService:
                 os._exit(0)
             for ad in [*self.adapters.values(), *self._windows.values()]:
                 if _generic(ad):
-                    ad.rest()
+                    with contextlib.suppress(Exception):
+                        ad.rest()
             if self._last_client_ts <= 0.0 or (time.monotonic() - self._last_client_ts) >= 90.0:
                 continue
             try:
@@ -606,7 +649,7 @@ class HubService:
         """Call with _queue_lock held."""
         if not self._queue_path:
             return
-        rows = [{k: v for k, v in it.items() if k != "next_try"} for it in self._queue]
+        rows = [{k: v for k, v in it.items() if k not in _OF_THIS_RUN} for it in self._queue]
         try:
             self._queue_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self._queue_path, json.dumps(rows, ensure_ascii=False))
@@ -617,6 +660,7 @@ class HubService:
     def _load_queue(self) -> None:
         if not self._queue_path or self._queue:
             return
+        self._sent_before()
         try:
             rows = json.loads(self._queue_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -625,6 +669,8 @@ class HubService:
         for it in rows if isinstance(rows, list) else []:
             if not isinstance(it, dict) or not it.get("tool") or not it.get("id"):
                 continue
+            if it.get("client_id"):
+                self._is_done(("send", it["tool"], it["client_id"]), {"ok": True, "queued": True, "queue_id": it["id"], "transport": f"{it['tool']}_queued"})
             if it.get("state") == "sending":
                 # Interrupted mid-send: ask the conversation itself whether the message arrived.
                 if self._delivered(it):
@@ -632,7 +678,7 @@ class HubService:
                 self._hold(it, "submit_unconfirmed", "电脑端发送时中断了，先看一眼对话里有没有这条，再决定要不要发")
             elif time.time() - int(it.get("queued_at") or 0) / 1000 > _STALE_QUEUE_S:
                 self._hold(it, "stale", "排了很久没发出去，要发请点「立即发送」")
-            elif it.get("code") in focus.HOLD_REASONS:
+            elif it.get("again") or it.get("code") in focus.HOLD_REASONS:
                 it["state"] = "waiting"
             kept.append(it)
         with self._queue_lock:
@@ -642,11 +688,12 @@ class HubService:
     @staticmethod
     def _hold(item: dict[str, Any], code: str, reason: str, retry_in: float | None = None) -> None:
         """Keep the message and say why. retry_in=None: until the user acts."""
-        item.update(state="held", code=code, reason=reason)
+        item.update(state="held", code=code, reason=reason, again=retry_in is not None)
         item["next_try"] = float("inf") if retry_in is None else time.monotonic() + retry_in
 
     def _deliver(self, item: dict[str, Any], **options: Any) -> dict[str, Any]:
-        """Hand one message to its app. A failure answer other than submit_unconfirmed means it was certainly not sent."""
+        """Hand one message to its app. A failure answer other than submit_unconfirmed means it was certainly not sent.
+        options: wait_turn, not while it answers (for an app where only the window tells)."""
         adapter = self._adapter(item["tool"])
         if adapter is None:
             return {"ok": False, "code": "app_not_running", "error": "电脑上没有打开这个软件，打开以后点「立即发送」"}
@@ -666,20 +713,21 @@ class HubService:
             res = {"ok": False, "code": "exception", "error": str(exc)[:200]}
         self._last_stop.pop((id(adapter), item["session_id"]), None)  # what runs now is a new turn
         code = str(res.get("code") or "")
-        if res.get("ok") or code in focus.HOLD_REASONS:
+        if res.get("ok") or code == "still_running" or code in focus.HOLD_REASONS:
             return res
         if self._delivered(item):
             return {"ok": True, "transport": "confirmed_by_record"}
-        window, title = self._by_window(item["tool"], code), ""
-        if window is not None:
-            title = self._name_there(item["tool"], item["session_id"], item.get("title") or "")
-        if title:
-            again = window.send_message(item["session_id"], item["text"], title=title, force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None)
-            if again.get("ok") or again.get("code") in {"submit_unconfirmed", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
-                return again
-        if code in _LOST_ANSWER and not hasattr(adapter, "was_delivered"):
-            return {"ok": False, "code": "submit_unconfirmed", "error": "没确认这条发没发出去，先看一眼对话再决定要不要重发"}
-        return res
+        window = self._by_window(item["tool"], code)
+        there = self._in_window(item["tool"], item["session_id"], item.get("title") or "") if window is not None else {}
+        if there.get("title"):
+            again = window.send_message(
+                item["session_id"], item["text"], force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None,
+                wait_turn=bool(options.get("wait_turn")), **there,
+            )
+            if again.get("ok") or again.get("code") in {"submit_unconfirmed", "wrong_conversation", "still_running", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
+                return again if again.get("code") not in _LOST_ANSWER else dict(_UNSURE)
+        # Not in the record either; but some write a message down only when they get to it.
+        return dict(_UNSURE) if code in _LOST_ANSWER else res
 
     def _delivered(self, item: dict[str, Any]) -> bool:
         fn = getattr(self.adapters.get(item["tool"]), "was_delivered", None)
@@ -693,6 +741,15 @@ class HubService:
     @staticmethod
     def _waits_for_user(item: dict[str, Any]) -> bool:
         return item.get("state") == "held" and item.get("next_try", float("inf")) == float("inf")
+
+    def _look_again(self, item: dict[str, Any]) -> None:
+        """Nobody could tell whether it went out. Once the conversation shows it, it need not be asked about any more."""
+        if self._delivered(item):
+            with self._queue_lock:
+                if item.get("state") == "held":
+                    self._queue = [x for x in self._queue if x is not item]
+                    self._save_queue()
+            self.invalidate_sessions(item["tool"])
 
     def _next_due(self) -> list[dict[str, Any]]:
         """The first message of every conversation, unless it is being sent or has to wait. Call with _queue_lock held.
@@ -719,34 +776,40 @@ class HubService:
             self._queue_kick.clear()
             if self._stop_evt.is_set():
                 break
+            now = time.monotonic()
             with self._queue_lock:
-                due = self._next_due()
-            # Probe busy status WITHOUT holding _queue_lock so edit/cancel/send_now stay instant
-            for item in due:
-                adapter = self.adapters.get(item["tool"])
-                busy_fn = getattr(adapter, "is_busy", None)
-                if getattr(adapter, "joins_running_turn", False) and not item.get("after_turn"):
-                    busy_fn = None  # the same as pressing Enter at the computer: it is read at the next step
-                try:
-                    if busy_fn and busy_fn(item["session_id"]):
-                        continue
-                except Exception:
-                    # A failed probe gives no permission to interrupt a running turn.
-                    continue
-                # One slow window must not keep the other conversations waiting.
-                threading.Thread(target=self._send_by_itself, args=(item,), daemon=True, name="dp-hub-send").start()
+                due = [it for it in self._next_due() if (it["tool"], it["session_id"]) not in self._asking]
+                self._asking.update((it["tool"], it["session_id"]) for it in due)
+                lost = [it for it in self._queue if it.get("code") == "submit_unconfirmed" and it.get("state") == "held" and it.get("looks", 0) < 9 and it.get("look_at", 0.0) <= now]
+                for it in lost:
+                    it["looks"] = it.get("looks", 0) + 1
+                    it["look_at"] = now + 2.0 ** it["looks"]
+            # One slow window must not keep the other conversations waiting.
+            for do, items in ((self._send_by_itself, due), (self._look_again, lost)):
+                for item in items:
+                    threading.Thread(target=do, args=(item,), daemon=True, name="dp-hub-send").start()
 
     def _send_by_itself(self, item: dict[str, Any]) -> None:
         started = time.monotonic()
-        res = self._send_queued(item)
+        adapter = self.adapters.get(item["tool"])
+        waits = item.get("after_turn") or not getattr(adapter, "joins_running_turn", False)  # else it is read at the next step, as if Enter was pressed there
+        try:
+            if waits and callable(getattr(adapter, "is_busy", None)) and adapter.is_busy(item["session_id"]):
+                return
+            res = self._send_queued(item, wait_turn=bool(waits))
+        except Exception:
+            return  # a failed look gives no permission to interrupt a running turn
+        finally:
+            with self._queue_lock:
+                self._asking.discard((item["tool"], item["session_id"]))
         if res is not None:
-            self.note("queued_send", item, res, started)
+            self.note("queued_send", {**item, "client_msg_id": ""}, res, started)
 
-    def _send_queued(self, item: dict[str, Any], title: str = "", first: Any = None) -> dict[str, Any] | None:
+    def _send_queued(self, item: dict[str, Any], title: str = "", first: Any = None, wait_turn: bool = False) -> dict[str, Any] | None:
         """Send one queued message. None when it is no longer there or its conversation is already sending.
 
         `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
-        fails, the message goes back to waiting.
+        fails, the message goes back to waiting. Whatever happens, the conversation is free again afterwards.
         """
         k = (item["tool"], item["session_id"])
         with self._queue_lock:
@@ -757,18 +820,22 @@ class HubService:
             item["title"] = title or item.get("title", "")
             item.pop("reason", None)
             self._save_queue()
-        res = first() if first else {"ok": True}
-        if not res.get("ok"):
-            with self._queue_lock:
-                self._inflight_sends.discard(k)
-                item.update(state="waiting", tries=item["tries"] - 1)
-                self._save_queue()
-            return res
-        res = self._deliver(item)
+        going = first is None
+        try:
+            res = first() if first else {"ok": True}
+            going = bool(res.get("ok"))
+            if going:
+                res = self._deliver(item, wait_turn=wait_turn)
+        except Exception as exc:
+            res = dict(_UNSURE) if going else {"ok": False, "code": "exception", "error": str(exc)[:200]}
         code = str(res.get("code") or "")
         with self._queue_lock:
             self._inflight_sends.discard(k)
-            if res.get("ok"):
+            if not going:
+                item.update(state="waiting", tries=item["tries"] - 1)
+            elif code == "still_running":  # it was out of sight, and is still at it
+                item.update(state="waiting", tries=item["tries"] - 1, next_try=time.monotonic() + 10.0)
+            elif res.get("ok"):
                 self._queue = [x for x in self._queue if x is not item]
             elif code in focus.HOLD_REASONS:
                 item["tries"] = 0
@@ -1086,8 +1153,15 @@ class HubService:
     def bootstrap(self, tool: str, session_id: str = "", limit: int = 18, fresh: bool = False, compact: bool = False) -> dict[str, Any]:
         """Single round-trip load: returns sessions list, default/selected detail, and 4-AI status dots."""
         t = (tool or "").strip().lower()
-        if not self._adapter(t):
-            return {"ok": False, "error": f"未知的 AI 工具：{t}"}
+        if t and not self._adapter(t):  # not open since this program started: the phone moves on to one that is
+            with self._cache_lock:
+                states = self._summarize_tool_states({k: tc[1] for k, tc in self._tool_cache.items()})
+            return {
+                "ok": True, "tool": t, "trouble": "电脑上没有打开这个软件", "agents": self.agent_rows(states), "host_name": self.host_name,
+                "sessions": [], "active_id": "", "detail": None, "tools_status": states, "cert_sha256": self.cert_sha256,
+            }
+        if not t:
+            return {"ok": False, "error": "没说是哪个 AI 工具"}
         threading.Thread(target=self.refresh_agents, daemon=True).start()  # what was opened since shows with the next status
         s_res = self.list_sessions(tool=t, limit=35, fresh=fresh)
         rows = s_res.get("sessions") or []
@@ -1256,6 +1330,8 @@ class HubService:
         """Press stop once. Apps start their own queued message right after a stop; a second tap would kill that one."""
         k = (id(adapter), session_id)
         with self._stop_lock:
+            mine = self._stop_locks.setdefault(k, threading.Lock())
+        with mine:  # another conversation can be stopped meanwhile
             at, res = self._last_stop.get(k, (0.0, {}))
             if time.monotonic() - at < 2.0:
                 return {x: v for x, v in res.items() if x != "withdrawn"}
@@ -1263,11 +1339,10 @@ class HubService:
             code = str(res.get("code") or "")
             tool = str(getattr(adapter, "tool", ""))
             window = self._by_window(tool, code)
-            if window is not None:
-                title = self._name_there(tool, session_id, title)
-            if window is not None and title:
-                again = window.stop_session(session_id, title)
-                res = again if again.get("ok") or code in _NO_OWN_WAY else res
+            there = self._in_window(tool, session_id, title) if window is not None else {}
+            if there.get("title"):
+                again = window.stop_session(session_id, **there)
+                res = again if again.get("ok") or again.get("code") == "wrong_conversation" or code in _NO_OWN_WAY else res
             if res.get("ok"):
                 self._last_stop[k] = (time.monotonic(), res)
         return res
@@ -1324,35 +1399,37 @@ class HubService:
             "message": focus.HOLD_REASONS.get(hold) or "已加入发送队列，当前回合完成后自动发送",
         }
 
-    def _once(self, client_id: str, work: Any) -> dict[str, Any]:
-        """Run work once per message id; a repeat (the phone lost the answer) gets the first run's result."""
+    def _once(self, do: str, body: dict[str, Any], work: Any) -> dict[str, Any]:
+        """Run work once per message id; a repeat (the phone lost the answer) gets the first run's result. The same id for
+        another app is another message."""
+        client_id = str(body.get("client_msg_id") or "").strip()[:80]
         if not client_id:
-            return work()
+            return work("")
+        key = (do, str(body.get("tool") or "").strip().lower(), client_id)
         with self._done_lock:
-            hit = self._done.get(client_id)
+            hit = self._done.get(key)
             if hit is None:
                 while len(self._done) >= 300:
                     self._done.pop(next(iter(self._done)))
                 mine = (threading.Event(), {})
-                self._done[client_id] = mine
+                self._done[key] = mine
         if hit is not None:
             if not hit[0].wait(50.0):
                 return {"ok": False, "code": "in_progress", "error": "这条还在发，稍等"}
             return dict(hit[1])
         try:
-            mine[1].update(work())
-        except Exception as exc:
-            mine[1].update({"ok": False, "code": "exception", "error": str(exc)[:200]})
+            mine[1].update(work(client_id))
+        except Exception:
+            mine[1].update(_UNSURE)
         mine[0].set()
         if not mine[1].get("ok") and mine[1].get("code") != "submit_unconfirmed":
             # Certainly not sent: the same message may be tried again.
             with self._done_lock:
-                self._done.pop(client_id, None)
+                self._done.pop(key, None)
         return dict(mine[1])
 
     def send_message(self, body: dict[str, Any]) -> dict[str, Any]:
-        client_id = str(body.get("client_msg_id") or "").strip()[:80]
-        return self._once(client_id, lambda: self._send_message(body, client_id))
+        return self._once("send", body, lambda client_id: self._send_message(body, client_id))
 
     def _send_message(self, body: dict[str, Any], client_id: str) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -1472,6 +1549,7 @@ class HubService:
                 "ok": True,
                 "action": "cancel",
                 "cancelled_text": item["text"],
+                "attachment_ids": [Path(p).name for p in item.get("attachments") or []],
                 "queued_items": qitems,
                 "queued_count": len(qitems),
             }
@@ -1545,8 +1623,7 @@ class HubService:
         return res
 
     def create_session(self, body: dict[str, Any]) -> dict[str, Any]:
-        client_id = str(body.get("client_msg_id") or "").strip()[:80]
-        return self._once(client_id, lambda: self._create_session(body, client_id))
+        return self._once("new", body, lambda client_id: self._create_session(body, client_id))
 
     def _create_session(self, body: dict[str, Any], client_id: str) -> dict[str, Any]:
         tool = str(body.get("tool") or "").strip().lower()
@@ -1564,22 +1641,28 @@ class HubService:
         if not adapter:
             return {"ok": False, "code": "unknown_tool", "error": f"未知的 AI 工具：{tool}"}
         started_ms = int(time.time() * 1000)
-        res = _call(
-            adapter.create_session,
-            text=text,
-            title=title,
-            attachments=attachments or None,
-            model=model,
-            mode=mode,
-            auto_mentions=auto_mentions,
-            client_id=client_id,
-        )
+        try:
+            res = _call(
+                adapter.create_session,
+                text=text,
+                title=title,
+                attachments=attachments or None,
+                model=model,
+                mode=mode,
+                auto_mentions=auto_mentions,
+                client_id=client_id,
+            )
+        except Exception as exc:
+            res = {"ok": False, "code": "exception", "error": str(exc)[:200]}
         code = str(res.get("code") or "")
         window = self._by_window(tool, code)
         if window is not None:
             again = window.create_session(text, attachments=attachments or None, model=model)
             if again.get("ok") or again.get("code") == "submit_unconfirmed" or code in _NO_OWN_WAY:
                 res = {**again, "session_id": ""}
+        if str(res.get("code") or "") in {"submit_unconfirmed", *_LOST_ANSWER}:  # its own record may tell
+            made = "" if _generic(adapter) else self._made(tool, text, started_ms, 2.0)
+            res = {"ok": True, "transport": "confirmed_by_record", "session_id": made} if made else {**_UNSURE, "error": "没确认新对话建没建成，先看一眼对话列表再决定要不要重发"}
         if res.get("ok"):
             self.invalidate_sessions(tool)
             if not res.get("session_id"):
@@ -1663,7 +1746,12 @@ class HubService:
             baseline_prev = str(raw.get("baseline_preview") or "").strip()
             norm_base_prev = _plain_preview(baseline_prev, 110) if baseline_prev else ""
             saw_running = bool(raw.get("saw_running"))
-            if not self._adapter(tool):
+            if not self._adapter(tool):  # not open since this program started: nothing to say yet, but no reason to ask all the time
+                results.append({
+                    "watch_id": wid, "tool": tool, "session_id": sid, "title": title,
+                    "status": "idle", "saw_running": saw_running, "done": False,
+                    "kind": "", "preview": "", "latest_seq": baseline_seq, "queued_count": 0,
+                })
                 continue
 
             # Resolve newly created session id (e.g. Claude / Codex /hub/new)

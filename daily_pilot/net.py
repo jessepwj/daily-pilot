@@ -45,6 +45,15 @@ def github_mirrors() -> list[str]:
     return out
 
 
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_local(req: urllib.request.Request, timeout: float) -> Any:
+    """Ask a program on this computer. With `http_proxy` set for the terminal, the usual way would hand the request, and the
+    secret in it, to the proxy."""
+    return _DIRECT.open(req, timeout=timeout)
+
+
 def candidate_urls(url: str) -> list[str]:
     """The address itself, then the mirrored forms (only for hosts mirrors actually proxy)."""
     if not url.startswith(_MIRRORED_HOSTS):

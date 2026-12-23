@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -312,8 +313,14 @@ def test_conversations_with_one_name_are_not_mixed_up(start):
     assert ("user", "去杭州两天") in said(ad, second)
     app.chats.insert(1, {"title": "新对话", "said": [("user", "完全不相干的一件别的事情"), ("assistant", "嗯")]})  # now everything stands one lower
     app.open = app.chats[0]
+    assert ad.send_message(second, "再加一天", title="新对话")["ok"]  # found again by what was said there
+    assert app.sent == [("新对话", "再加一天", 0)] and app.chats[3]["said"][-1] == ("user", "再加一天")
+    app.sleep(5)
+    app.running = False
+    del app.chats[3]
+    app.open = app.chats[0]
     res = ad.send_message(second, "发错就糟了", title="新对话")
-    assert res["code"] == "wrong_conversation" and app.sent == []
+    assert res["code"] == "wrong_conversation" and len(app.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -586,3 +593,192 @@ def test_a_correction_for_one_app_is_used_at_once(start, tmp_path):
 def test_words_with_a_shortcut_are_still_the_word():
     w = uimap.Words()
     assert w("new", "新建对话 (⌘N)") == 2 and w("stop", "停止生成 (Esc)") >= 1 and w("send", "发送报价单给客户张三，请他确认") == 0
+
+
+# ---- what the phone was shown is what is acted on
+
+def test_a_message_that_did_not_go_is_not_called_sent_because_it_was_said_before(start):
+    app, ad = start(presses_send=False, return_sends=False, deaf={"send": 99})
+    app.chats[1]["said"] = [("user", "继续"), ("assistant", "好的")]
+    sid = ids(ad)["周报怎么写"]  # another conversation is on screen, in which it was never said
+    assert not ad.send_message(sid, "继续", client_id="m1")["ok"]
+    assert app.sent == [] and not ad.was_delivered(sid, "继续", "m1", 0)
+
+
+def test_a_draft_survives_a_message_that_was_held(start):
+    app, ad = start()
+    sid = ids(ad)["写一个排序函数"]
+    app.box = "写了一半的重要草稿"
+    act, busy = app.act, {"on": True}
+    app.act = lambda bundle, op, ref, **kw: {"ok": False, "code": "user_active"} if op == "images" and busy["on"] else act(bundle, op, ref, **kw)
+    assert ad.send_message(sid, "看图", attachments=["/x/a.png"])["code"] == "user_active"
+    busy["on"] = False
+    assert ad.send_message(sid, "看图", attachments=["/x/a.png"])["ok"]  # the queue tries again
+    assert app.sent == [("写一个排序函数", "看图", 1)] and app.box == "写了一半的重要草稿"
+
+
+def test_a_picture_goes_out_without_the_draft_beside_it(start):
+    app, ad = start()
+    app.box = "写了一半"
+    assert ad.send_message(ids(ad)["写一个排序函数"], "", attachments=["/x/a.png"])["ok"]
+    assert app.sent == [("写一个排序函数", "", 1)] and app.box == "写了一半"
+
+
+def test_a_picture_that_stays_in_the_box_was_not_sent(start):
+    app, ad = start(presses_send=False, return_sends=False, deaf={"send": 99})
+    assert ad.send_message(ids(ad)["写一个排序函数"], "", attachments=["/x/a.png"])["code"] == "submit_failed"
+    assert app.sent == [] and app.files == []
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_a_name_that_two_have_is_not_enough(start, marks):
+    """The four own apps go by their window on Windows, with a number the window does not know."""
+    app, ad = start(marks=marks, heads=True)
+    app.chats[0]["title"] = app.chats[2]["title"] = "新对话"
+    app.open, app.running = app.chats[0], True
+    assert ad.send_message("0193-the-second-one", "发错就糟了", title="新对话")["code"] == "wrong_conversation"
+    assert ad.stop_session("0193-the-second-one", "新对话")["code"] == "wrong_conversation"
+    assert app.sent == [] and app.running
+    app.running = False
+    record = [{"role": "user", "markdown": "去杭州两天"}, {"role": "assistant", "markdown": "第一天西湖，第二天灵隐"}]
+    assert ad.send_message("0193-the-second-one", "再加一天", title="新对话", record=record)["ok"]  # what was said there tells
+    assert app.chats[2]["said"][-1] == ("user", "再加一天")
+
+
+def test_the_second_of_two_names_is_gone(start):
+    app, ad = start()
+    app.chats[0]["title"] = app.chats[2]["title"] = "新对话"
+    second = ad.list_sessions()[2]["id"]
+    assert ("user", "去杭州两天") in said(ad, second)
+    app.sleep(5)
+    del app.chats[2]
+    app.open = app.chats[0]
+    assert ad.send_message(second, "发错就糟了", title="新对话")["code"] == "wrong_conversation" and app.sent == []
+
+
+def test_a_new_page_in_an_app_that_marks_nothing(start):
+    app, ad = start(marks=False)
+    app.chats[0]["said"] = [("user", "请帮我把这份周报改得更清楚一点"), ("assistant", "好，先看第一段")]
+    assert said(ad, "active")
+    app.open = None
+    app.sleep(10)
+    assert ad.send_message("active", "第二段也改一下")["code"] == "wrong_conversation"  # the phone still shows the old one
+    assert said(ad, "active") == []
+    assert ad.send_message("active", "换个话题")["ok"] and app.sent == [("新对话", "换个话题", 0)]
+
+
+def test_stop_and_allow_mean_what_the_phone_showed(start):
+    app, ad = start(marks=False)
+    tree = app.tree
+
+    def asking(*a, **k):
+        t = tree(*a, **k)
+        rows = t["rows"]
+        box = len(rows)
+        rows.append([0, 9, "AXGroup", "", "", "", "", "", "", "", "ask", "", "", 300, 450, 600, 60, 0])
+        rows.append([box, 0, "AXStaticText", "", "", "", app.wants, "", "", "", "", "", "", 300, 450, 400, 20, 0])
+        for j, (name, x) in enumerate((("允许", 300), ("拒绝", 400)), start=1):
+            rows.append([box, j, "AXButton", "", name, "", "", "", "", "", "", "", "", x, 480, 60, 24, 64])
+            app._at[f"9.{j}"] = ("AXButton", name, ("allow", None))
+        return t
+
+    app.tree, app.wants = asking, "看一眼文件夹"
+    assert [a["label"] for a in ad.read_session("active")["desktop_actions"]] == ["允许", "拒绝"]
+    app.wants = "清空文件夹"
+    app.sleep(5)
+    assert ad.desktop_action("active", "允许")["code"] == "action_changed"
+    ad.read_session("active")
+    app.open, app.running = app.chats[2], True  # somebody at the computer goes elsewhere
+    app.sleep(5)
+    assert ad.desktop_action("active", "允许")["code"] == "wrong_conversation"
+    assert ad.stop_session("active")["code"] == "wrong_conversation" and app.running
+    assert ("press", "allow") not in app.did
+    ad.read_session("active")
+    assert ad.desktop_action("active", "允许")["ok"] and ("press", "allow") in app.did
+
+
+def test_files_somebody_left_in_the_box_are_not_sent_along(start):
+    app, ad = start()
+    app.files = ["private.png"]
+    assert ad.send_message(ids(ad)["写一个排序函数"], "只发这句", force_clear=True)["code"] == "draft_files"
+    assert app.files == ["private.png"] and app.sent == []
+
+
+def test_a_window_somebody_uses_is_not_minimized(start):
+    app, ad = start(minimized=True)
+    sid = ids(ad)["写一个排序函数"]
+    ad.read_session(sid)
+    assert not app.minimized
+    app.front, app.idle = app.bundle, 0.5
+    app.now += 200
+    ad.rest()
+    assert not app.minimized
+    app.minimized, app.front, app.idle = True, "com.apple.finder", 999.0
+    app.sleep(5)
+    ad.read_session(sid)
+    app.now += 200
+    ad.rest()
+    assert app.minimized  # nobody was there: as it was before
+
+
+def test_a_queued_message_waits_for_a_turn_out_of_sight(start):
+    app, ad = start()
+    sid = ids(ad)["写一个排序函数"]
+    app.running = True
+    app.sleep(1)
+    assert ad.is_busy(sid)
+    app.open, app.running = app.chats[1], False  # somebody looks at another one
+    app.sleep(5)
+    assert ad.is_busy(sid)
+    act = app.act
+
+    def still(bundle, op, ref, **kw):
+        res = act(bundle, op, ref, **kw)
+        app.running = app.open is app.chats[0]
+        return res
+
+    app.act = still
+    assert ad.send_message(sid, "接着说", wait_turn=True)["code"] == "still_running" and app.sent == []
+    app.act = act
+    app.sleep(400)
+    app.running = False
+    assert ad.send_message(sid, "接着说", wait_turn=True)["ok"]
+
+
+def test_several_readers_at_once_see_the_same_history(monkeypatch, tmp_path):
+    monkeypatch.setattr(any_app, "home_dir", lambda: tmp_path / "home")
+    old = [Message(r, f"第{i}条{r}，说了一些比较长的内容" * 6) for i in range(200) for r in ("user", "assistant")]
+    h = any_app.History("x")
+    h.merge("k", "t", list(old))
+    got: list[int] = []
+    threads = [threading.Thread(target=lambda: got.extend(len(h.merge("k", "t", [Message(m.role, m.markdown) for m in old[-20:]])["messages"]) for _ in range(20))) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == [400] * 60
+
+
+def test_a_page_seen_again_costs_next_to_nothing():
+    old = [Message(r, f"第{i}条{r}，" + "说了一些比较长的内容，" * 60) for i in range(250) for r in ("user", "assistant")]
+    for shown, more in ((old, 0), (old[-60:], 0), ([*old[-58:], Message("user", "新的一句"), Message("assistant", "新的回答")], 2)):
+        began = time.perf_counter()
+        got = merge_history(old, [Message(m.role, m.markdown) for m in shown])
+        assert time.perf_counter() - began < 0.25 and len(got) == len(old) + more
+
+
+# ---- what a line in the list or a short answer says
+
+@pytest.mark.parametrize("title", ["Working with pandas", "Running shoes", "Error handling in Go", "出错了怎么办", "思考中国经济", "失败的原因", "Error"])
+def test_a_title_is_not_a_state(start, title):
+    app, ad = start()
+    app.chats[1]["title"] = title
+    row = next(r for r in ad.list_sessions() if r["title"] == title)
+    assert row["status"] == "idle" and not ad.is_busy(row["id"])
+
+
+@pytest.mark.parametrize("answer", ["3天", "14:30", "昨天", "2 hours", "12月22日"])
+def test_an_answer_may_be_a_time(start, answer):
+    app, ad = start(thinks=True)  # with the time of the answer below it
+    app.chats[0]["said"] = [("user", "要多久，几点"), ("assistant", answer)]
+    assert said(ad, ids(ad)["写一个排序函数"])[-1] == ("assistant", answer)

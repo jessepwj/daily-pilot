@@ -221,7 +221,7 @@ func setDraftAside(_ comp: AXUIElement, restore: @escaping (String) -> Bool) {
     let draft = (copyString(comp, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if draft.isEmpty { return }
     // Kept on disk too, in case this process is cut off half way.
-    let file = NSTemporaryDirectory() + "daily-pilot-draft-\(Int(Date().timeIntervalSince1970)).txt"
+    let file = NSTemporaryDirectory() + "daily-pilot-draft-\(Int(Date().timeIntervalSince1970))-\(getpid()).txt"
     FileManager.default.createFile(atPath: file, contents: draft.data(using: .utf8), attributes: [.posixPermissions: 0o600])
     draftAside = (draft, file, restore)
     AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
@@ -280,7 +280,32 @@ func takeFilesOut(_ comp: AXUIElement) {
 // The sidebar entry of the conversation that was on screen before we showed another one, and the window it is in.
 var returnTo: (entry: AXUIElement, win: AXUIElement)? = nil
 
+// Whoever started this program ends it when it takes too long. The app it works with is most likely hanging then, and the
+// main thread in a call to it; so another thread gives back what was borrowed, first what needs no answer from that app.
+var lentNow: Lent? = nil
+var closing = false
+let cutOff = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+
+func giveBackWhenCutOff() {
+    signal(SIGTERM, SIG_IGN)
+    cutOff.setEventHandler {
+        if closing { return }
+        closing = true
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.7)
+        lentNow?.giveBack()
+        let small = screen.reminimize
+        screen.reminimize = nil
+        restoreScreen()
+        _ = putDraftBack()  // it stays in its file when this fails
+        if let w = small { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
+        exit(7)
+    }
+    cutOff.resume()
+}
+
 func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
+    while closing { sleep(1) }  // cut off a moment ago: the other thread ends this
+    closing = true
     let draftFile = putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
         let ours = shownSessionId(b.win)
@@ -566,6 +591,8 @@ final class Lent: NSObject, NSPasteboardItemDataProvider {
         self.pb = pb
         own = snapshotPasteboard(pb)
         mark = pb.changeCount
+        super.init()
+        lentNow = self
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
@@ -604,7 +631,9 @@ final class Lent: NSObject, NSPasteboardItemDataProvider {
 
     // Someone copied something meanwhile: that is theirs, leave it.
     func giveBack() {
+        lentNow = nil
         if pb.changeCount == mark { restorePasteboard(pb, own) }
+        mark = -1
     }
 }
 
@@ -869,6 +898,7 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
     let hadStopBefore = hasStopButton(win)
     let sendBtnOpt = findElectronSendButton(win)
     let hadSendBtn = sendBtnOpt != nil
+    let hadFiles = hasImages && originalText.isEmpty && !filesInBox(input).isEmpty
     if let sendBtn = sendBtnOpt {
         if !press(sendBtn) {
             submitMethod = "return_key"
@@ -903,12 +933,12 @@ func submitElectronComposer(_ pid: pid_t, _ win: AXUIElement, _ input: AXUIEleme
                 return (true, submitMethod)
             }
         } else if hasImages {
-            if hasStopButton(win) || (hadSendBtn && findElectronSendButton(win) == nil) {
+            if hasStopButton(win) || (hadSendBtn && findElectronSendButton(win) == nil) || (hadFiles && filesInBox(input).isEmpty) {
                 return (true, submitMethod)
             }
         }
     }
-    return (hasImages && prefix.isEmpty && !hadSendBtn, submitMethod)
+    return (false, submitMethod)
 }
 
 func pasteTextFallbackAndSubmit(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, text: String, hasImages: Bool, stillThere: () -> Bool) -> (submitted: Bool, method: String) {
@@ -1168,11 +1198,15 @@ struct Delivery {
     }
 }
 
-func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String, session id: String = "",
+func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIElement, label: String, session id: String = "", notIn: String = "",
              composer: @escaping (AXUIElement) -> AXUIElement?, text: String, images: [String], forceClear: Bool) -> Delivery {
     var d = Delivery()
     // Asked again right before sending: a message in the wrong conversation is worse than one that is late.
-    func stillThere() -> Bool { id.isEmpty || shownSessionId(win) == id }
+    func stillThere() -> Bool {
+        if id.isEmpty && notIn.isEmpty { return true }
+        let shown = shownSessionId(win)
+        return (id.isEmpty || shown == id) && (notIn.isEmpty || shown != notIn)
+    }
     var box = composer(win)
     if box == nil {  // most likely behind a dialog somebody left open
         postKey(app.processIdentifier, keyCode: 53)
@@ -1389,12 +1423,14 @@ func runClaudeWaiting() {
     done(["ok": true, "waiting": rows.map { $0.text }])
 }
 
-func runNew(bundleId: String, label: String, tool: String, transport: String, buttons: [String], requirePress: Bool) {
+func runClaudeNew() {
+    let label = "Claude", tool = "claude"
     let images = imageArgs()
     let text = readTextArg(allowEmpty: !images.isEmpty)
-    let (app, appEl, win) = openWindow(bundleId, label: label, manualAX: true)
+    let (app, appEl, win) = openWindow(claudeBundleId, label: label, manualAX: true)
     requireLiveWindow(app, win, label: label)
     refuseIfInUse(app, label: label)
+    let was = shownSessionId(win)
     var back: AXUIElement? = nil
     walkBFS(win, maxNodes: 4000, maxDepth: 45) { el, _ in
         if (copyString(el, kAXRoleAttribute) ?? "") == "AXLink" && (copyString(el, "AXARIACurrent") ?? "") == "page" {
@@ -1403,12 +1439,18 @@ func runNew(bundleId: String, label: String, tool: String, transport: String, bu
         }
         return true
     }
-    guard let newBtn = findByDescExact(win, buttons, requirePress: requirePress, maxNodes: 4000) else {
+    guard let newBtn = findByDescExact(win, ["New", "New session", "新建"], requirePress: true, maxNodes: 4000) else {
         finish(["ok": false, "code": "new_button_not_found", "error": "未找到 \(label) 新建对话按钮"], 4)
     }
     returnTo = back.map { ($0, win) }
     AXUIElementPerformAction(newBtn, kAXPressAction as CFString)
     usleep(550_000)
+    // A busy computer changes the page later than that. What is typed before goes into the conversation that was open.
+    for _ in 0..<30 where !was.isEmpty && shownSessionId(win) == was { usleep(100_000) }
+    if !was.isEmpty && shownSessionId(win) == was {
+        returnTo = nil
+        finish(["ok": false, "code": "new_failed", "error": "点了新建，但电脑上的 \(label) 没有换到新对话，没有发"], 4)
+    }
     let wantModel = argText("--model")
     var extra: [String: Any] = [:]
     if wantModel.isEmpty {
@@ -1419,7 +1461,10 @@ func runNew(bundleId: String, label: String, tool: String, transport: String, bu
         if !mr.ok { extra["modelWarning"] = mr.error }
         usleep(220_000)
     }
-    let d = deliver(app, appEl, win, label: label, composer: findElectronComposer, text: text, images: images, forceClear: false)
+    let d = deliver(app, appEl, win, label: label, notIn: was, composer: findElectronComposer, text: text, images: images, forceClear: false)
+    if d.strayed {
+        finish(["ok": false, "code": "page_changed", "error": "电脑上的 \(label) 刚好换到了别的会话，这条没有发"], 4)
+    }
     if d.sent {
         // The app gives the conversation its id right after the first message; report it so the phone opens that one.
         for _ in 0..<12 {
@@ -1428,7 +1473,7 @@ func runNew(bundleId: String, label: String, tool: String, transport: String, bu
             usleep(150_000)
         }
     }
-    finishDelivery(d, label: label, transport: transport, extra: extra)
+    finishDelivery(d, label: label, transport: "claude_desktop_ax", extra: extra)
 }
 
 func runCodexSend() {
@@ -1694,9 +1739,10 @@ func runGeminiCopy() {
     guard pb.changeCount != before else {
         finish(["ok": false, "code": "copy_failed", "error": "没能复制这条回答"], 5)
     }
+    let copied = pb.changeCount
     let html = pb.string(forType: .html) ?? ""
     let text = pb.string(forType: .string) ?? ""
-    restorePasteboard(pb, snap)
+    if pb.changeCount == copied { restorePasteboard(pb, snap) }  // else somebody copied something just now: that is theirs
     finish(["ok": true, "html": html, "text": text])
 }
 
@@ -1874,6 +1920,10 @@ func runGeminiSend() {
         let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: input, imagePaths: images)
         pastedCount = pr.pasted
         pasteMethod = pr.method
+        if pr.pasted < images.count {
+            takeFilesOut(input)
+            finish(["ok": false, "code": "image_failed", "error": "图片没能贴进 Gemini"], 5)
+        }
     }
 
     var setErr: AXError = .success
@@ -3024,6 +3074,7 @@ func pasteInto(_ app: NSRunningApplication, _ appEl: AXUIElement, _ el: AXUIElem
     return (how ?? "paste", v)
 }
 
+giveBackWhenCutOff()
 let cmd = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 snapshotOn = cmd.hasSuffix("-status") || cmd == "gemini-read" || (cmd == "model-list" && !hasFlag("--live"))
 switch cmd {
@@ -3039,12 +3090,12 @@ case "screen-save": runScreenSave()
 case "screen-restore": runScreenRestore()
 case "claude-status": runClaudeStatus()
 case "claude-send": runClaudeSend()
-case "claude-new": runNew(bundleId: claudeBundleId, label: "Claude", tool: "claude", transport: "claude_desktop_ax", buttons: ["New", "New session", "新建"], requirePress: true)
+case "claude-new": runClaudeNew()
 case "claude-waiting": runClaudeWaiting()
 case "claude-stop": runStop(bundleId: claudeBundleId, label: "Claude", transport: "claude_desktop_ax", manualAX: true, find: findStopButton)
 case "codex-status": runCodexStatus()
 case "codex-send": runCodexSend()
-case "codex-new": runNew(bundleId: codexBundleId, label: "Codex", tool: "codex", transport: "codex_desktop_ax", buttons: ["新聊天", "在项目外开启新聊天", "New chat"], requirePress: false)
+
 case "codex-stop": runStop(bundleId: codexBundleId, label: "Codex", transport: "codex_desktop_ax", manualAX: true, find: findStopButton)
 case "gemini-status": runGeminiStatus()
 case "gemini-read": runGeminiRead()

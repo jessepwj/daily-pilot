@@ -25,6 +25,7 @@ _PASTE_LOCK = threading.RLock()
 _STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_GEN: dict[str, int] = {}
 _SWR_INFLIGHT: set[str] = set()
+_GIVE_BACK_S = 4.0  # for a helper that took too long to put things back where they were
 
 
 def is_supported() -> bool:
@@ -92,18 +93,22 @@ def run_ax(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
         return {"ok": False, "code": "ax_compile_failed", "error": str(exc)}
     if not bin_path:
         return {"ok": False, "code": "swiftc_missing", "error": "未找到 swiftc，无法编译辅助功能桥接工具"}
+    proc = subprocess.Popen([str(bin_path), cmd, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        proc = subprocess.run(
-            [str(bin_path), cmd, *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        said, wrong = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "code": "ax_timeout", "error": f"AX 命令超时：{cmd}"}
-    raw = (proc.stdout or "").strip()
+        proc.terminate()  # it still gives back what it borrowed: the clipboard, somebody's draft, the front of the screen
+        try:
+            proc.communicate(timeout=_GIVE_BACK_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+        res = {"ok": False, "code": "ax_timeout", "error": f"AX 命令超时：{cmd}"}
+        left = list(Path(tempfile.gettempdir()).glob(f"daily-pilot-draft-*-{proc.pid}.txt"))
+        return {**res, "warning": _keep_draft(left[0])} if left else res
+    raw = (said or "").strip()
     if not raw:
-        err = (proc.stderr or "").strip() or f"exit {proc.returncode}"
+        err = (wrong or "").strip() or f"exit {proc.returncode}"
         return {"ok": False, "code": "ax_empty", "error": err[:240]}
     try:
         res = json.loads(raw)
@@ -167,12 +172,15 @@ def held(code: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "error": focus.HOLD_REASONS.get(code, "稍后再试")}
 
 
-def _acting(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
-    """Run a command that changes something: covered window first, the front of the screen only if there is no other way."""
+def _acting(cmd: str, *args: str, timeout: float = 12.0, arrived: Any = None) -> dict[str, Any]:
+    """Run a command that changes something: covered window first, the front of the screen only if there is no other way.
+    arrived: whether it worked after all, in an app that was only slow to show it."""
     with _PASTE_LOCK:
         res = run_ax(cmd, *args, timeout=timeout)
         if res.get("ok") or res.get("code") != "needs_foreground":
             return res
+        if arrived is not None and arrived():
+            return {**res, "ok": True, "code": "sent"}
         hold = focus.wait_for_pause()
         if hold:
             return held(hold)
@@ -211,6 +219,7 @@ def _send_with_text_file(
     model: str = "",
     timeout: float = 18.0,
     on_screen: bool = False,
+    arrived: Any = None,
 ) -> dict[str, Any]:
     fd, path = tempfile.mkstemp(prefix="dp-hub-msg-", suffix=".txt")
     img_list = [str(p) for p in (images or []) if p]
@@ -229,7 +238,7 @@ def _send_with_text_file(
         budget = timeout + len(text or "") / 400.0 + (8.0 if img_list else 0.0)
         if on_screen:
             return run_ax(cmd, *args, "--allow-foreground", timeout=budget + 8.0)
-        return _acting(cmd, *args, timeout=budget)
+        return _acting(cmd, *args, timeout=budget, arrived=arrived)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(path)
@@ -271,9 +280,9 @@ def claude_status(ttl: float = 4.0) -> dict[str, Any]:
 
 
 def claude_send(
-    text: str, title: str = "", session_id: str = "", force_clear: bool = False, images: list[str] | None = None
+    text: str, title: str = "", session_id: str = "", force_clear: bool = False, images: list[str] | None = None, arrived: Any = None
 ) -> dict[str, Any]:
-    res = _send_with_text_file("claude-send", text, title=title, session_id=session_id, force_clear=force_clear, images=images)
+    res = _send_with_text_file("claude-send", text, title=title, session_id=session_id, force_clear=force_clear, images=images, arrived=arrived)
     invalidate("claude_status")
     return res
 
@@ -306,12 +315,6 @@ def codex_send(
 ) -> dict[str, Any]:
     """on_screen: the caller already has the screen (see screen())."""
     res = _send_with_text_file("codex-send", text, title=title, force_clear=force_clear, images=images, on_screen=on_screen)
-    invalidate("codex_status")
-    return res
-
-
-def codex_new(text: str, images: list[str] | None = None, model: str = "") -> dict[str, Any]:
-    res = _send_with_text_file("codex-new", text, images=images, model=model)
     invalidate("codex_status")
     return res
 

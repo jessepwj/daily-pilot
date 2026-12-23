@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -643,11 +644,13 @@ class ClaudeAdapter:
         self, path: Path, st: os.stat_result, init_title: str, init_model: str, app_id: str = ""
     ) -> tuple[list[dict[str, Any]], dict[str, Any], str, str, str, int]:
         pkey = str(path)
-        ino = int(getattr(st, "st_ino", 0))
-        size = int(st.st_size)
-        mtime_ms = int(st.st_mtime * 1000)
 
         with self._cache_lock:
+            with contextlib.suppress(OSError):
+                st = path.stat()  # it may have grown, and been read, while this one waited: not a new file that is shorter
+            ino = int(getattr(st, "st_ino", 0))
+            size = int(st.st_size)
+            mtime_ms = int(st.st_mtime * 1000)
             state = self._read_cache.get(pkey)
             if state is None or state["ino"] != ino or size < state["offset"]:
                 state = {
@@ -865,11 +868,12 @@ class ClaudeAdapter:
             return {"ok": False, "code": "session_not_in_app", "error": "这个会话不是在 Claude 桌面版里开的，没法从手机发"}
         started_ms = int(time.time() * 1000)
         res = ax_bridge.claude_send(
-            text=text, title=known_title or title, session_id=app_id, force_clear=force_clear, images=attachments
+            text=text, title=known_title or title, session_id=app_id, force_clear=force_clear, images=attachments,
+            arrived=lambda: self.was_delivered(session_id, text, "", started_ms),
         )
         if not res.get("ok"):
             # The window could not tell; the conversation's own record can.
-            if res.get("code") in ("submit_unconfirmed", "ax_timeout") and self._wait_delivered(session_id, text, started_ms):
+            if res.get("code") in ("submit_unconfirmed", "ax_timeout", "ax_empty", "ax_bad_json") and self._wait_delivered(session_id, text, started_ms):
                 res = {**res, "ok": True}
             else:
                 return {**res, "ok": False, "code": res.get("code", "ax_failed"), "error": res.get("error") or "Claude 桌面发送失败"}
@@ -965,6 +969,10 @@ class ClaudeAdapter:
         head = re.sub(r"\s+", "", text)[:60]
         if not head:
             return False
+        # While a turn runs, the record gets a message only at the next step. The app's own log has it at once.
+        app_id = str((self._load_registry().get(session_id) or {}).get("app_session") or "")
+        if app_id and any(r["session"] == app_id and abs(r["size"] - size_of(text)) <= 1 for r in self.app_log.sent(since_ms)):
+            return True
         res = self.read_session(session_id, limit=12)
         return any(
             m.get("role") == "user" and int(m.get("ts_ms") or 0) >= since_ms - 1500 and head in re.sub(r"\s+", "", str(m.get("markdown") or ""))

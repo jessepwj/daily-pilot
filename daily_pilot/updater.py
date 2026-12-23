@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -221,8 +220,9 @@ def _update_code_tarball(tarball_url: str, expected_sha256: str = "") -> dict[st
             shutil.rmtree(backup_dir)
         backup_dir.mkdir(parents=True)
 
-        managed = ("VERSION", "daily_pilot", "skills", "scripts", "docs", "AGENTS.md", "CLAUDE.md", "README.md", "THIRD_PARTY_NOTICES.md",
-                   "requirements.txt", "requirements-wechat.txt", "requirements-local-asr.txt", "requirements-voiceprint.txt")
+        # VERSION last: a running Hub takes a new number for the sign that everything else is in place (hub/server.py).
+        managed = ("daily_pilot", "skills", "scripts", "docs", "AGENTS.md", "CLAUDE.md", "README.md", "THIRD_PARTY_NOTICES.md",
+                   "requirements.txt", "requirements-wechat.txt", "requirements-local-asr.txt", "requirements-voiceprint.txt", "VERSION")
 
         def put(src: Path, dst: Path) -> None:
             if dst.is_dir():
@@ -231,6 +231,7 @@ def _update_code_tarball(tarball_url: str, expected_sha256: str = "") -> dict[st
                 shutil.copytree(src, dst)
             else:
                 shutil.copy2(src, dst)
+                os.utime(dst)  # now, not when it was packed
 
         for item in managed:
             dst = REPO_ROOT / item

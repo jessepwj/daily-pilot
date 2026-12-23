@@ -45,6 +45,7 @@ class GeminiAdapter:
         self._list_sig: tuple[str, int] = ("", 0)
         self._read_sig: dict[str, tuple[str, int]] = {}
         self._answers: dict[str, str] | None = None
+        self._not_copied: dict[str, tuple[int, float]] = {}  # answer -> how often in vain, and when it may be tried again
 
     def _full_answer(self, title: str, seq: int, shown: str, finished: bool) -> str:
         """Code, tables and lists are only placeholders on screen. A finished answer is copied once and remembered."""
@@ -55,10 +56,13 @@ class GeminiAdapter:
             except (OSError, ValueError):
                 self._answers = {}
         key = hashlib.blake2s(f"{title}\0{seq}\0{shown}".encode("utf-8", "replace"), digest_size=10).hexdigest()
-        if key not in self._answers and finished:
+        tries, again_at = self._not_copied.get(key, (0, 0.0))
+        if key not in self._answers and finished and tries < 3 and time.monotonic() >= again_at:
             res = ax_bridge.gemini_copy(title, seq)
             text = html_to_markdown(str(res.get("html") or "")) or str(res.get("text") or "").strip()
-            if res.get("ok") and text:
+            if not (res.get("ok") and text):
+                self._not_copied[key] = (tries + 1, time.monotonic() + 60.0 * 5**tries)  # each try borrows the clipboard of whoever sits there
+            else:
                 self._answers[key] = text
                 while len(self._answers) > 200:
                     self._answers.pop(next(iter(self._answers)))

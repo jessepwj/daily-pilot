@@ -16,6 +16,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -368,7 +369,7 @@ class Scrub:
                 if mark:
                     name = mark.span(1) if mark.re is uimap._AI_MARK and mark.group(1) and uimap.norm(mark.group(1)) != uimap.norm(self.app) else (0, 0)
                     spans += [(mark.start(), name[0]), (name[1], mark.end())] if name[1] else [mark.span()]
-            spans += [k.span() for k in uimap._FOOTNOTE.finditer(s)] if len(s) < 90 else []
+            spans += [k.span() for k in uimap._FOOTNOTE_ONLY.finditer(s)] if len(s) < 90 else []  # what follows may be anybody's
             if uimap._STATUS_LINE.match(t) or uimap._WORKING.search(t):
                 spans += [k.span() for k in _STATE.finditer(s)]
         for rule in self.names:  # only what the rule spells out: ".*" would keep everything
@@ -387,6 +388,7 @@ class Scrub:
         return out
 
     def ident(self, s: str) -> str:
+        s = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", lambda k: self._other(k.group()), s)
         s = "".join(c if c.isascii() else self._other(c) for c in s)
         s = re.sub(r"[A-Za-z][A-Za-z0-9]{3,}", lambda k: self._other(k.group()) if k.group().lower() in self.private else k.group(), s)
         return _PLAIN.sub(lambda k: self._hex(k.group()), s)
@@ -406,6 +408,9 @@ def scrubbed(raw: dict[str, Any], app: str, m: UIMap, profile: dict[str, Any] | 
     style = {w for r in every for w in re.findall(r"[a-z][a-z0-9]{3,}", str(r[10] or "").lower())}  # the program's own words
     s.private = {w for r in every for c in (4, 5, 6, 7) for w in re.findall(r"[a-z][a-z0-9]{3,}", str(r[c] or "").lower())} - style - _ROUTES - s.words
     titles = {n.i for row in m.listed for n in [row, *row.below()]}
+    # The id of a conversation may be made of its title. A word that only some of the entries have is not the program's.
+    named = Counter(w for row in m.listed for w in {x for n in [row, *row.below()] for x in re.findall(r"[a-z][a-z0-9]{3,}", f"{n.ident} {n.dom}".lower())})
+    s.private |= {w for w, n in named.items() if 2 * n < len(m.listed)} - style - _ROUTES - s.words
     kinds = [uimap._KINDS.get(str(r[2]), "group") for r in every]
     pressed: list[bool] = []
     for i, r in enumerate(every):

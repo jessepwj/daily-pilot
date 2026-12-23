@@ -19,10 +19,10 @@ class Page:
         self.count: dict[int, int] = {}
         self.win = self.add(-1, "AXWindow", name, (0, 0, 1200, 800))
 
-    def add(self, up: int, role: str, name: str = "", box: tuple[int, int, int, int] = (0, 0, 0, 0), *, value: str = "", cls: str = "", hint: str = "", flags: int = 0) -> int:
+    def add(self, up: int, role: str, name: str = "", box: tuple[int, int, int, int] = (0, 0, 0, 0), *, value: str = "", cls: str = "", hint: str = "", ident: str = "", flags: int = 0) -> int:
         nth = self.count.get(up, 0)
         self.count[up] = nth + 1
-        self.rows.append([up, nth, role, "", name, "", value, "", "", "", cls, hint, "", *box, flags])
+        self.rows.append([up, nth, role, "", name, "", value, "", ident, "", cls, hint, "", *box, flags])
         return len(self.rows) - 1
 
     def entry(self, up: int, text: str, y: int, cls: str = "cell", flags: int = FOCUSABLE) -> None:
@@ -158,3 +158,27 @@ def test_a_list_that_only_looks_like_one_is_called_a_guess():
         p.entry(side, t, 100 + 36 * k)
     p.composer()
     assert p.read().how["conversations"] == "guess"
+
+
+@pytest.mark.parametrize("ids", [("V1StGXR8_Z5jdHi6B-myT", "p3Qk0aLmWz_9xTnVbC-e", "Uakgb_J5m9gK0lWvYpZqR"), ("budget-2026", "names-for-a-cat", "hangzhou")])
+def test_entries_with_an_id_of_their_own_are_one_list(ids):
+    p = Page()
+    side = p.add(p.win, "AXGroup", box=(0, 0, 260, 800))
+    for k, name in enumerate(("预算怎么排", "给猫取名字", "杭州两天")):
+        p.add(side, "AXButton", name, (10, 90 + 40 * k, 230, 36), ident=f"conversation-item-{ids[k]}", flags=FOCUSABLE)
+    p.said("你好", "你好，有什么可以帮你")
+    p.composer("输入消息")
+    assert titles(p.read()) == ["预算怎么排", "给猫取名字", "杭州两天"]
+
+
+def test_the_time_beside_a_message_is_not_part_of_it():
+    p = Page()
+    log = p.add(p.win, "AXGroup", box=(280, 60, 860, 600), cls="log")
+    for k, (who, text) in enumerate((("user", "几点开会"), ("assistant", "14:30"), ("user", "要多久"), ("assistant", "两小时"))):
+        m = p.add(log, "AXGroup", box=(300, 80 + 60 * k, 800, 50), cls=f"message-{who}")
+        p.add(m, "AXStaticText", value=text, box=(300, 80 + 60 * k, 200, 20))
+        p.add(m, "AXStaticText", value="14:31", box=(300, 104 + 60 * k, 40, 14))
+    lone = p.add(log, "AXGroup", box=(300, 340, 800, 50), cls="message-assistant")  # its answer has not come yet
+    p.add(lone, "AXStaticText", value="14:32", box=(300, 340, 40, 14))
+    p.composer("输入消息")
+    assert [(m.role, m.markdown) for m in p.read().messages] == [("user", "几点开会"), ("assistant", "14:30"), ("user", "要多久"), ("assistant", "两小时")]

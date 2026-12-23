@@ -20,6 +20,7 @@ from typing import Any
 from daily_pilot import winproc
 from daily_pilot.config import home_dir, load_config, load_secrets
 from daily_pilot.hub.server import HUB_DEFAULT_PORT, HUB_TOKEN_SECRET_KEY, get_or_create_hub_token, rotate_hub_token
+from daily_pilot.net import open_local
 
 LAUNCH_AGENT_LABEL = "app.dailypilot.hub"
 _WINDOWS = platform.system() == "Windows"
@@ -71,7 +72,7 @@ def _ask(port: int, path: str, body: bytes | None = None, timeout: float = 8.0) 
         method="GET" if body is None else "POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # the first one after a while asks every app
+        with open_local(req, timeout) as resp:  # the first one after a while asks every app
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -87,6 +88,19 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _is_ours(pid: int) -> bool:
+    """The number may be from before the computer was restarted, and belong to anything now."""
+    if not _pid_alive(pid):
+        return False
+    ask = (["powershell", "-NoProfile", "-Command", f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine'] if _WINDOWS
+           else ["ps", "-o", "command=", "-p", str(pid)])
+    try:
+        said = subprocess.run(ask, capture_output=True, text=True, errors="replace", timeout=15, creationflags=winproc.NO_WINDOW if _WINDOWS else 0).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "daily_pilot" in said or "hub.pyw" in said
 
 
 def _read_pid() -> int:
@@ -254,9 +268,32 @@ def _install_on_windows(port: int) -> dict[str, Any]:
     return out
 
 
+def _only_keeper() -> Any:
+    """Held for as long as this process lives; None while another one keeps the Hub going. Two would start it against each
+    other, and "stop" would end only one of them."""
+    f = _pid_file().with_name("hub.keeper").open("a+b")
+    try:
+        try:
+            import msvcrt
+        except ImportError:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
 def keep_running(port: int) -> None:
     """What launchd does on a Mac: start the Hub, and start it again when it ends."""
     if _port_open(port):
+        return
+    held = _only_keeper()
+    if held is None:
         return
     _pid_file().write_text(str(os.getpid()), encoding="utf-8")
     exe = Path(sys.executable)
@@ -334,7 +371,7 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
         if res.get("ok"):
             return res
         why = str(res.get("error") or "")
-        if _port_open(p):  # it is there, only slow to answer: a second one would find the port taken
+        if _port_open(p) or (_WINDOWS and _is_ours(_read_pid())):  # it is there, only slow: a second one would find the port taken
             return res
 
     log_path = _log_file()
@@ -364,9 +401,10 @@ def stop_hub(for_good: bool = False) -> dict[str, Any]:
         uid = os.getuid()
         subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(_plist_path())], capture_output=True, timeout=8)
     pid = _read_pid()
-    if _pid_alive(pid) and _WINDOWS:
+    ours = _is_ours(pid)
+    if ours and _WINDOWS:
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10, creationflags=winproc.NO_WINDOW)
-    elif _pid_alive(pid):
+    elif ours:
         try:
             os.kill(pid, signal.SIGTERM)
             for _ in range(15):

@@ -9,6 +9,6 @@
     "manus", "perplexity", "grok", "copilot", "poe", "le chat", "mistral", "genspark", "flowith", "monica", "sider", "you.com", "character.ai", "raycast ai",
     "chatgpt", "codex", "claude", "gemini", "antigravity"
   ],
-  "never": ["wechat", "wechatappex", "weixin", "微信", "wxwork", "wework", "企业微信", "qq", "tim", "lark", "feishu", "飞书", "dingtalk", "钉钉", "telegram", "whatsapp", "slack", "discord", "teams",
+  "never": ["wechat", "wechatappex", "weixin", "微信", "wxwork", "wework", "wecom", "企业微信", "kakaotalk", "messenger", "viber", "cloudflare", "qq", "tim", "lark", "feishu", "飞书", "dingtalk", "钉钉", "telegram", "whatsapp", "slack", "discord", "teams",
     "messages", "信息", "signal", "skype", "line", "zoom", "腾讯会议", "tencentmeeting", "mail", "outlook", "foxmail", "私信通", "sxt", "contacts", "facetime"]
 }

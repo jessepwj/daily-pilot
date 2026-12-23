@@ -20,8 +20,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from daily_pilot import winproc
 from daily_pilot.hub import ax_bridge, images
-
 from daily_pilot.hub.models import (
     STATUS_DONE,
     STATUS_IDLE,
@@ -35,6 +35,7 @@ from daily_pilot.hub.models import (
     unified_diff_text,
 )
 from daily_pilot.hub.records import new_lines
+from daily_pilot.net import open_local
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _CTX_BLOCK_RE = re.compile(
@@ -92,6 +93,8 @@ def _woken_by(raw: str) -> tuple[str, str]:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if platform.system() == "Windows":
+        return bool(winproc.program_of(pid))
     try:
         os.kill(pid, 0)
         return True
@@ -114,7 +117,7 @@ def _media_blocks(row: dict[str, Any]) -> list[dict[str, str]]:
     out = []
     for m in media if isinstance(media, list) else []:
         if isinstance(m, dict) and str(m.get("mime_type") or "").startswith("image/"):
-            out.append({"type": "localImage", "path": urllib.parse.unquote(str(m.get("uri") or "").removeprefix("file://"))})
+            out.append({"type": "localImage", "path": urllib.request.url2pathname(str(m.get("uri") or "").removeprefix("file://"))})
     return out
 
 
@@ -429,7 +432,7 @@ class AntigravityAdapter:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_local(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")
 
     def _ls(self, daemon: dict[str, Any], method: str, payload: dict[str, Any], timeout: float = 6.0) -> dict[str, Any]:
@@ -594,14 +597,13 @@ class AntigravityAdapter:
         full_path = self.brain_dir / conv_id / ".system_generated" / "logs" / "transcript_full.jsonl"
         if not full_path.is_file():
             return None
-        try:
-            st = full_path.stat()
-        except OSError:
-            return None
-        ino = int(getattr(st, "st_ino", 0))
-        size = int(st.st_size)
-
         with self._cache_lock:
+            try:
+                st = full_path.stat()
+            except OSError:
+                return None
+            ino = int(getattr(st, "st_ino", 0))
+            size = int(st.st_size)
             idx_state = self._full_index_cache.get(conv_id)
             if idx_state is None or idx_state["ino"] != ino or size < idx_state["offset"]:
                 idx_state = {"ino": ino, "offset": 0, "steps": {}}
@@ -794,6 +796,9 @@ class AntigravityAdapter:
             return [make_step("汇总", f"此前还有 {skipped} 步操作", kind="tool")] + steps[-24:]
 
         with self._session_lock(session_id):
+            with contextlib.suppress(OSError):
+                tr_st = tr_path.stat()  # it may have grown, and been read, while this one waited: not a new file that is shorter
+                ino, size = int(getattr(tr_st, "st_ino", 0)), int(tr_st.st_size)
             with self._cache_lock:
                 state = self._read_cache.get(session_id)
                 if state is None or state["ino"] != ino or size < state["offset"]:

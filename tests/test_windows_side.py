@@ -238,3 +238,15 @@ def test_the_certificate_made_without_openssl_carries_a_connection(tmp_path):
     ends[1].write(json.dumps({"ok": True}).encode())
     a.write(d.read())
     assert json.loads(ends[0].read(100)) == {"ok": True}
+
+
+def test_only_one_keeps_the_hub_going(windows, monkeypatch):
+    runs: list[list[str]] = []
+    monkeypatch.setattr(daemon, "_port_open", lambda port: False)
+    monkeypatch.setattr(daemon.subprocess, "run", lambda cmd, **k: runs.append(cmd))
+    held = daemon._only_keeper()
+    assert held is not None and daemon._only_keeper() is None
+    daemon.keep_running(18766)
+    assert not runs and not daemon._read_pid()
+    held.close()
+    assert daemon._only_keeper() is not None

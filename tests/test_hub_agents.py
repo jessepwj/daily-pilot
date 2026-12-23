@@ -418,3 +418,70 @@ def test_not_being_able_to_look_is_not_the_same_as_nothing_open(world, capsys, m
     assert cli.main(["pc", "hub", "apps"]) == 1
     out = capsys.readouterr().out
     assert "invalid active developer path" in out and "xcode-select --install" in out
+
+
+# ---- through the window, where the app's own way is missing
+
+def test_the_window_way_knows_two_of_one_name_apart(world, monkeypatch):
+    app = claude_window(world, monkeypatch)
+    app.chats[0]["title"] = app.chats[2]["title"] = "每日检查"
+    app.open = app.chats[0]
+    monkeypatch.setattr(world.claude, "list_sessions", lambda limit: [{"id": "first", "title": "每日检查"}, {"id": "second", "title": "每日检查"}])
+    world.claude.read_session = lambda sid, limit=0: {"messages": []}
+    world.claude.plan["send"] = {"ok": False, "code": "unsupported_os"}
+    body = {"tool": "claude", "session_id": "second", "title": "每日检查", "text": "只给第二个"}
+    assert world.hub.send_message(dict(body))["code"] == "wrong_conversation" and app.sent == []
+    world.claude.read_session = lambda sid, limit=0: {"messages": [{"role": r, "markdown": t} for r, t in app.chats[2]["said"]]}
+    assert world.hub.send_message(dict(body))["ok"] and app.chats[2]["said"][-1] == ("user", "只给第二个")
+
+
+def test_an_app_is_not_forgotten_because_its_path_came_and_went(world):
+    hub = world.hub
+    hub.refresh_agents(0.0)
+    mine = hub.adapters["grok-bot"]
+    mine.driver._revived = True
+    apps_now = world.app.apps
+    world.app.apps = lambda: [{**a, "path": ""} for a in apps_now()]
+    hub.refresh_agents(0.0)
+    world.app.apps = lambda: [{**a, "path": "/Applications/New/Grok Bot.app"} for a in apps_now()]
+    hub.refresh_agents(0.0)
+    assert hub.adapters["grok-bot"] is mine and mine.app.path == mine.driver.app.path == "/Applications/New/Grok Bot.app"
+
+
+# ---- nothing of the user's in what is shared
+
+def test_what_an_app_adds_to_the_time_of_an_answer_is_not_shared():
+    s = agent_tool.Scrub("Grok Bot")
+    out = s.text("12:31 · 128 tokens · acme-merger-zhangsan", False)
+    assert out.startswith("12:31 · 128 tokens · ") and "merger" not in out and "zhangsan" not in out
+    out = s.text("1,234 tokens / 56 张三密码是abc", False)
+    assert out.startswith("1,234 tokens / 56 ") and "张三" not in out and "abc" not in out
+    assert "zhangsan" not in s.ident("user-zhangsan@example.com-7f3a")
+
+
+def test_an_id_made_of_a_title_is_not_shared(world):
+    app = world.app
+    tree = app.tree
+
+    def with_ids(*a, **k):
+        t = tree(*a, **k)
+        n = 0
+        for r in t.get("rows", []):
+            if r[2] == "AXLink":
+                r[9] = ("conversation-item-merger", "conversation-item-layoffs", "conversation-item-hangzhou")[n]
+                n += 1
+        return t
+
+    raw = with_ids(app.bundle)
+    m = uimap.analyse(raw, app="Grok Bot")
+    clean, _ = agent_tool.scrubbed(raw, "Grok Bot", m)
+    ids = [r[9] for r in clean["rows"] if r[2] == "AXLink"]
+    assert all(i.startswith("conversation-item-") for i in ids) and not any(w in " ".join(ids) for w in ("merger", "layoffs", "hangzhou"))
+
+
+@pytest.mark.parametrize(("name", "bundle", "ai"), [("WeCom", "com.tencent.WeCom", False), ("KakaoTalk", "com.kakao.KakaoTalkMac", False), ("Messenger", "com.facebook.archon", False),
+                                                    ("Cloudflare WARP", "com.cloudflare.1dot1dot1dot1.macos", False), ("Warp", "dev.warp.Warp-Stable", True)])
+def test_names_that_mislead(world, name, bundle, ai):
+    world.more[:] = [{"bundle": bundle, "name": name, "path": "/x"}]
+    assert (name in [a.name for a in apps.find_apps()]) is ai
+    assert ai or name not in [a["name"] for a in apps.other_apps()] or name == "Cloudflare WARP"

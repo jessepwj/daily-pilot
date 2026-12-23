@@ -53,13 +53,13 @@ def state(ask: bool = False) -> dict[str, Any]:
 
 
 def wake() -> bool:
-    """Switch the display on, as moving the mouse would. True once it is."""
-    if state().get("on"):
-        return True
+    """Switch the display on, as moving the mouse would, and keep it from going off for a moment. True once it is on."""
     try:
         subprocess.Popen(["caffeinate", "-u", "-t", str(int(_WAKE_S + _SETTLE_S + 8))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         return False
+    if state().get("on"):
+        return True
     end = time.monotonic() + _WAKE_S
     while time.monotonic() < end:
         time.sleep(0.4)
@@ -82,7 +82,10 @@ def shoot(path: str) -> dict[str, Any] | None:
     try:
         if not wake():
             return _no("display_off", "电脑的显示器关着，没能点亮，看不到桌面")
-        if not state().get("allowed"):
+        now = state()
+        if not now.get("on"):  # it went off just now, or nobody can tell
+            return _no("display_off", "电脑的显示器刚好熄了，再点一次试试")
+        if not now.get("allowed"):
             return _no("screen_permission_required", "电脑上还没给屏幕录制权限，已自动改用 OpenUU 单帧抓取")
         proc = subprocess.Popen(["screencapture", "-x", "-t", "jpg", path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
