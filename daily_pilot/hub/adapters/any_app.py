@@ -36,6 +36,7 @@ from daily_pilot.hub.models import (
 from daily_pilot.hub.uimap import Message, UIMap, norm, squash
 
 _LOOK_AGAIN = "没认出来，可以让电脑上的 AI 按说明修（docs/ANY_AGENT.md）"
+_BLANK_S = 7.0  # the phone gives up on an answer after twelve
 
 
 class Trouble(Exception):
@@ -180,7 +181,21 @@ class Driver:
             raise Trouble(code, text)
         self.minimized = bool(t.get("minimized"))
         self._via, self._pid = str(t.get("via") or ""), t.get("pid")
-        return t
+        return self._filled(t) if uimap.blank(t) else t
+
+    def _filled(self, t: dict[str, Any]) -> dict[str, Any]:
+        """The same window once something is on its page. After hours of being minimized that takes some seconds, and it
+        only gets there while it is shown."""
+        if self.minimized and not self._revived:
+            self._revived = ui_bridge.live(self.app.bundle, True)
+            self._read_at = time.monotonic() - 60.0  # minimize again soon, nobody may be reading
+        end = time.monotonic() + _BLANK_S
+        while time.monotonic() < end:
+            time.sleep(0.4)
+            t = ui_bridge.tree(self.app.bundle, via=self._via)
+            if t.get("ok") and not uimap.blank(t):
+                return t
+        raise Trouble("still_blank", f"电脑上的 {self.app.name} 窗口还是空白的，可能刚启动，过几秒再试")
 
     def _without_log(self) -> UIMap | None:
         """The window but for the messages, when these are many and still where they were."""

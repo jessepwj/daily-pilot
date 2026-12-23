@@ -49,6 +49,21 @@ def test_lists_reads_and_names_nothing_wrong(start):
     assert app.did == []
 
 
+def test_a_window_that_slept_for_hours_gets_some_seconds(start):
+    app, ad = start(minimized=True, blank=9)
+    assert ad.create_session("帮我想个名字")["ok"]  # not "the button cannot be recognized"
+    assert app.sent == [("新对话", "帮我想个名字", 0)]
+    assert app.lived[0] is True  # it only fills while it is shown
+
+
+def test_a_window_that_stays_empty_is_called_empty(start):
+    app, ad = start(minimized=True, blank=999)
+    t0 = app.now
+    got = ad.create_session("在吗")
+    assert (got["ok"], got["code"]) == (False, "still_blank") and "空白" in got["error"]
+    assert app.now - t0 < 12 and app.did == []
+
+
 def test_background_checks_never_switch_what_the_computer_shows(start):
     app, ad = start()
     assert ad.read_shown(ids(ad)["旅行计划"])["code"] == "not_displayed"

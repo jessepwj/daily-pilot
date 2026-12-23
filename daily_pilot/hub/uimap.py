@@ -250,6 +250,15 @@ class UIMap:
         return next((r for r in self.rows if r.current), None)
 
 
+def blank(tree: dict[str, Any]) -> bool:
+    """A window with a web page in it and nothing on the page: it slept minimized for hours, or is still starting."""
+    rows = tree.get("rows") or []
+    if tree.get("via") == "msaa":
+        return len(rows) < 4
+    pages = {i for i, r in enumerate(rows) if r[2] == "AXWebArea" or (r[2] == "Document" and r[8] == "RootWebArea")}
+    return bool(pages) and not any(r[0] in pages for r in rows)
+
+
 def parse(tree: dict[str, Any]) -> Node | None:
     """Rows as handed over -> linked nodes; returns the window."""
     nodes: list[Node] = []

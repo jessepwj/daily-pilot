@@ -26,6 +26,8 @@ class FakeApp:
         self.names_after_answer = ""  # what the open conversation is called once it was answered
         self.heads = False  # is the name of the open conversation printed above its messages?
         self.list_lags = 0.0  # seconds until a new name is in the list as well
+        self.minimized = False
+        self.blank = 0  # how many looks find an empty page: it slept minimized for hours
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
             {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
@@ -40,6 +42,7 @@ class FakeApp:
         self.now = 1000.0
         self.did: list[tuple[str, str]] = []
         self.sent: list[tuple[str, str, int]] = []  # conversation, text, pictures
+        self.lived: list[bool] = []
         self.reads = self.rows_read = 0
         self.slow = 0.0  # seconds it takes to read one control
         self.asked = 0
@@ -96,12 +99,18 @@ class FakeApp:
         return {"ok": True, "idleSeconds": self.idle, "locked": False, "frontmost": {"bundleId": self.front}}
 
     def live(self, bundle: str, on: bool = True) -> bool:
-        return False
+        self.lived.append(on)
+        return self.minimized
 
     def tree(self, bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> dict[str, Any]:
         self.reads += 1
         if not self.running_app or bundle != self.bundle:
             return {"ok": False, "code": "app_not_running"}
+        if self.blank > 0:  # it slept minimized: a page, and nothing on it yet
+            self.blank -= 1
+            tail = ["", "", "", "", "", "", "", "", ""]
+            return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": self.minimized,
+                    "rows": [[-1, 0, "AXWindow", "", self.name, *tail[:8], 0, 0, 1200, 800, 0], [0, 0, "AXWebArea", *tail[:8], "", "", 0, 0, 1200, 800, 0]]}
         rows: list[list[Any]] = []
         self._at: dict[str, tuple[str, str, Any]] = {}
         count: dict[int, int] = {}
@@ -152,7 +161,7 @@ class FakeApp:
             rows = [[new.get(rows[k][0], -1), *rows[k][1:]] for k in keep]
         self.now += self.slow * len(rows)
         self.rows_read += len(rows)
-        return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": False, "rows": rows}
+        return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": self.minimized, "rows": rows}
 
     def act(self, bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, key: str = "", images: list[str] | None = None, front: bool = True, timeout: float = 12.0) -> dict[str, Any]:
         role, name, do = self._at.get(ref["path"], ("", "", None))

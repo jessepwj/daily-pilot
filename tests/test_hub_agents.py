@@ -19,6 +19,7 @@ class Own:
     """One of the four: says what `plan` says, and counts."""
 
     installed = True
+    tool = "claude"
 
     def __init__(self, **plan):
         self.plan, self.sent = plan, []
@@ -164,6 +165,16 @@ def test_never_a_second_way_when_it_may_have_gone_out(world, monkeypatch, code):
     world.claude.plan["send"] = {"ok": False, "code": code, "error": "x"}
     world.hub.send_message({"tool": "claude", "session_id": "abc", "title": "旅行计划", "text": "只能发一次"})
     assert app.sent == [] and app.reads == 0
+
+
+@pytest.mark.parametrize("phone_says", ["", "Claude", "它以前的名字"])
+def test_the_name_to_look_for_is_the_one_the_app_uses_now(world, monkeypatch, phone_says):
+    app = claude_window(world, monkeypatch)
+    monkeypatch.setattr(world.claude, "list_sessions", lambda limit: [{"id": "abc", "title": "旅行计划"}])
+    world.claude.plan.update(send={"ok": False, "code": "unsupported_os"}, stop={"ok": False, "code": "unsupported_os"})
+    assert world.hub.send_message({"tool": "claude", "session_id": "abc", "title": phone_says, "text": "再加一天"})["ok"]
+    assert app.sent == [("旅行计划", "再加一天", 0)]
+    assert world.hub.stop_session({"tool": "claude", "session_id": "abc", "title": phone_says})["ok"]
 
 
 def test_no_second_way_without_a_title_to_go_by(world, monkeypatch):

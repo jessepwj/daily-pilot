@@ -506,6 +506,13 @@ class HubService:
             ad = self._windows[tool] = AnyAppAdapter(app)
         return ad
 
+    def _name_there(self, tool: str, session_id: str, title: str) -> str:
+        """What the app itself calls this conversation now. In a window the name is all there is to find it by, and the
+        phone may have none yet, or the one from before it was renamed."""
+        with contextlib.suppress(Exception):
+            title = next((str(r.get("title") or "") for r in self._tool_rows(tool, 200) if r.get("id") == session_id), "") or title
+        return title
+
     def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
         with self._cache_lock:
             entry = self._tool_cache.get(tool)
@@ -660,9 +667,11 @@ class HubService:
             return res
         if self._delivered(item):
             return {"ok": True, "transport": "confirmed_by_record"}
-        window = self._by_window(item["tool"], code) if item.get("title") else None
+        window, title = self._by_window(item["tool"], code), ""
         if window is not None:
-            again = window.send_message(item["session_id"], item["text"], title=item["title"], force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None)
+            title = self._name_there(item["tool"], item["session_id"], item.get("title") or "")
+        if title:
+            again = window.send_message(item["session_id"], item["text"], title=title, force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None)
             if again.get("ok") or again.get("code") in {"submit_unconfirmed", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
                 return again
         if code in _LOST_ANSWER and not hasattr(adapter, "was_delivered"):
@@ -1241,8 +1250,11 @@ class HubService:
                 return {x: v for x, v in res.items() if x != "withdrawn"}
             res = _call(adapter.stop_session, session_id, title=title)
             code = str(res.get("code") or "")
-            window = self._by_window(str(getattr(adapter, "tool", "")), code) if title else None
+            tool = str(getattr(adapter, "tool", ""))
+            window = self._by_window(tool, code)
             if window is not None:
+                title = self._name_there(tool, session_id, title)
+            if window is not None and title:
                 again = window.stop_session(session_id, title)
                 res = again if again.get("ok") or code in _NO_OWN_WAY else res
             if res.get("ok"):
