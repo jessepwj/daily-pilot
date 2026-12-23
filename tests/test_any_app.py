@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from daily_pilot.hub import apps, uimap
+from daily_pilot.hub import apps, images, uimap
 from daily_pilot.hub.adapters import any_app
 from daily_pilot.hub.adapters.any_app import AnyAppAdapter, Seen, _same_chat, merge_history
 from daily_pilot.hub.server import HubService
@@ -173,6 +173,22 @@ def test_a_conversation_named_after_its_first_answer_stays_the_same_one(start):
     assert app.open["title"] == "年终总结提纲" and len(app.chats) == 4
     assert ad.send_message(sid, "再细一点")["ok"]
     assert app.sent[-1][:2] == ("年终总结提纲", "再细一点")
+
+
+def test_a_former_name_is_still_known_after_a_restart(start, monkeypatch, tmp_path):
+    app, ad = start()
+    sid = ad.create_session("帮我写一份年终总结的提纲")["session_id"]
+    app.names_after_answer = "年终总结提纲"
+    app.answer("第一部分写成绩")
+    app.sleep(5)
+    said(ad, sid)
+    ad.history.save(force=True)
+    app.open = app.chats[2]
+    again = use(monkeypatch, tmp_path, app)  # the Hub was started anew
+    assert said(again, sid) == [("user", "帮我写一份年终总结的提纲"), ("assistant", "第一部分写成绩")]
+    app.open = app.chats[2]
+    assert again.send_message(sid, "再细一点")["ok"] and app.sent[-1][:2] == ("年终总结提纲", "再细一点")
+    assert len([r for r in again.list_sessions() if r["title"] == "年终总结提纲"]) == 1
 
 
 def test_a_new_name_may_be_on_the_page_long_before_it_is_in_the_list(start):
@@ -570,6 +586,29 @@ def test_a_picture_that_is_a_tag_among_the_words(start, how, text):
     res = ad.send_message(ids(ad)["写一个排序函数"], text, attachments=["/tmp/a.png", "/tmp/b.png"])
     assert res["ok"] and "warning" not in res
     assert app.sent == [("写一个排序函数", text, 2)] and app.box == "写了一半"
+
+
+@pytest.mark.parametrize("plain", [False, True])
+@pytest.mark.parametrize("text", ["看图", ""])
+def test_a_picture_shown_by_the_name_of_its_file_is_shown_as_one(start, text, plain):
+    app, ad = start(inline=True, plain=plain)
+    names = ["20261223-133434-c7594fc8", "20261223-133435-0a1b2c3d"]
+    files = [images.uploads_dir() / f"{n}.png" for n in names]
+    for k, f in enumerate(files):
+        f.write_bytes(b"\x89PNG%d" % k)
+    sid = ids(ad)["写一个排序函数"]
+    assert ad.send_message(sid, text, attachments=[str(f) for f in files], client_id="c1")["ok"]
+    assert ad.was_delivered(sid, text, "c1", 0)
+    m = ad.read_session(sid)["messages"][-1]
+    assert (m["role"], m["markdown"], m["image_refs"]) == ("user", f"[已附图片] {text}".strip(), [f"{n}:0" for n in names])
+    assert [ad.load_image(sid, n, 0) for n in names] == [b"\x89PNG0", b"\x89PNG1"]
+    assert ad.load_image(sid, "20261223-133434-ffffffff", 0) is None and ad.load_image(sid, "..", 0) is None
+    app.open["said"].append(("assistant", f"我看了 {names[0]}.png，是绿色"))
+    app.running, app.now = False, app.now + 60
+    m = ad.read_session(sid)["messages"][-1]
+    assert m["markdown"] == f"我看了 {names[0]}.png，是绿色" and "image_refs" not in m  # words of an answer stay as they are
+    app.open = app.chats[1]
+    assert ad.send_message(sid, "再看一次")["ok"] and app.sent[-1][:2] == ("写一个排序函数", "再看一次")
 
 
 @pytest.mark.parametrize("inline", [True, False])

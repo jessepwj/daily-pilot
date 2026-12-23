@@ -11,6 +11,7 @@ import hashlib
 import json
 import mmap
 import os
+import platform
 import re
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_pilot.config import home_dir
+from daily_pilot.hub import ui_bridge
 
 SMALL, LARGE = 360, 2000          # pixels: the shorter side in the conversation (a square cut-out), the longer one opened
 MAX_SOURCE = 40 * 1024 * 1024
@@ -102,11 +104,14 @@ def jsonl_row(path: Path, uuid: str) -> dict[str, Any]:
 
 
 def _shrink(raw: bytes, ext: str, side: int) -> bytes | None:
-    """A JPEG of that size, never larger than the original, made by the converter macOS ships with."""
+    """A JPEG of that size, never larger than the original, made by what the computer comes with."""
     with tempfile.TemporaryDirectory(prefix="dp-img-") as d:
         src, dst = Path(d) / f"in.{ext}", Path(d) / "out.jpg"
         src.write_bytes(raw)
         try:
+            if platform.system() == "Windows":
+                ui_bridge.run("picture", "--in", str(src), "--out", str(dst), "--edge", str(side), *([] if side == LARGE else ["--short", "1200"]))
+                return dst.read_bytes() if dst.is_file() and dst.stat().st_size else None
             size = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(src)], capture_output=True, text=True, timeout=10)
             short, long = sorted(int(x) for x in re.findall(r"pixel(?:Width|Height): (\d+)", size.stdout))
             edge = side if side == LARGE else min(1200, side * long // max(1, short))
@@ -119,6 +124,13 @@ def _shrink(raw: bytes, ext: str, side: int) -> bytes | None:
 
 def _folder() -> Path:
     d = home_dir() / "cache" / "hub" / "previews"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def uploads_dir() -> Path:
+    """Where the pictures that come from the phone are put."""
+    d = home_dir() / "cache" / "hub" / "uploads"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from daily_pilot.hub import images
+from daily_pilot.hub import images, uimap
 from daily_pilot.hub.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter
 from daily_pilot.hub.server import create_server
 
@@ -159,3 +159,26 @@ def test_nothing_in_the_app_draws_for_ever(page):
     """One endless CSS animation keeps the phone drawing the whole page 120 times a second, a full core, while it is open."""
     code = re.sub(r"/\*.*?\*/", "", (UI / page).read_text(encoding="utf-8"), flags=re.S)
     assert not re.search(r"\binfinite\b|requestAnimationFrame", code)
+
+
+def test_the_name_of_an_upload_is_known_when_an_app_shows_it(home):
+    server, service = create_server(host="127.0.0.1", port=0, token=TOKEN, adapters={})
+    try:
+        assert uimap.UPLOAD.fullmatch(service.save_upload(png(4, 4))["attachment_id"])
+    finally:
+        service.stop_worker()
+        server.server_close()
+
+
+def test_on_windows_the_helper_makes_the_small_one(home, monkeypatch):
+    asked = []
+
+    def run(cmd, *args, **_):
+        asked.append((cmd, args[4:]))
+        Path(args[3]).write_bytes(b"small")
+        return {"ok": True}
+
+    monkeypatch.setattr(images.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(images.ui_bridge, "run", run)
+    assert images._shrink(png(4, 4), "png", images.SMALL) == b"small" and images._shrink(png(4, 4), "png", images.LARGE) == b"small"
+    assert asked == [("picture", ("--edge", "360", "--short", "1200")), ("picture", ("--edge", "2000"))]

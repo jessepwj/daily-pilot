@@ -71,6 +71,10 @@ def squash(text: str) -> str:
     return re.sub(r"[\s\ufffc\ufeff\u200b]+", "", str(text or ""))
 
 
+# A picture sent from the phone, shown by the name the Hub gave its file (server.save_upload).
+UPLOAD = re.compile(r"\s*(?<!\d)(20\d{6}-\d{6}-[0-9a-f]{8})\.(?:png|jpg|webp|gif)[\s\ufeff]*")
+
+
 class Words:
     """The word table plus what one app's profile adds to it."""
 
@@ -1208,7 +1212,8 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 flat = ""  # only one side is announced: it says nothing about what comes later
         if not who:
             who, by = _class_who(n, top), "class"
-        if not who and squash(text) in mine:
+        own = squash(UPLOAD.sub(" ", text))
+        if not who and (own in mine or not own):
             who, by = "user", "sent"
         if not who and b.kind == "text":
             who, by = shape_who(n), "shape"
@@ -1233,7 +1238,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 m.at.append(n)
             ended = 0
             continue
-        closed = closed or by == "sent"  # word for word what I sent: that is all of it
+        closed = closed or (by == "sent" and own != "")  # word for word what I sent: that is all of it
         m = put(who)
         if m.parts and m.parts[-1][0] == "step" and squash(text) in squash(m.parts[-1][1]):
             continue

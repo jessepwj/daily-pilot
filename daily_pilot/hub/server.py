@@ -38,7 +38,7 @@ from daily_pilot.config import atomic_write_text, home_dir, load_config, load_se
 from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert, ui_bridge, uimap
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
-from daily_pilot.hub.images import detect_image_type
+from daily_pilot.hub.images import detect_image_type, uploads_dir
 from daily_pilot.hub.models import (
     ATTENTION_STATUSES,
     STATUS_ERROR,
@@ -59,12 +59,6 @@ _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_BODY = 256 * 1024
 _MAX_UPLOAD = 12 * 1024 * 1024
 _MAX_ATTACHMENTS = 4
-
-
-def uploads_dir() -> Path:
-    d = home_dir() / "cache" / "hub" / "uploads"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
 
 
 def _cleanup_old_uploads(max_age_s: float = 7 * 86400.0, max_files: int = 100, max_bytes: int = 200 * 1024 * 1024) -> None:

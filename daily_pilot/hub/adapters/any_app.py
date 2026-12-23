@@ -24,7 +24,7 @@ from collections import Counter, OrderedDict, deque
 from typing import Any, Callable, NamedTuple
 
 from daily_pilot.config import atomic_write_text, home_dir
-from daily_pilot.hub import apps, ax_bridge, focus, ui_bridge, uimap
+from daily_pilot.hub import apps, ax_bridge, focus, images, ui_bridge, uimap
 from daily_pilot.hub.models import (
     STATUS_ERROR,
     STATUS_IDLE,
@@ -97,7 +97,7 @@ class Learned:
 
 def _same_text(want: str, got: str) -> bool:
     """Rich text boxes turn "- " into a bullet or a link into a chip; that is still my text."""
-    a, b = squash(want), squash(got)
+    a, b = squash(want), squash(uimap.UPLOAD.sub(" ", got))
     if a == b:
         return True
     a, b = re.sub(r"[^\w]+", "", a), re.sub(r"[^\w]+", "", b)
@@ -109,7 +109,7 @@ def _same_text(want: str, got: str) -> bool:
 @functools.lru_cache(maxsize=4096)
 def _bare(text: str) -> str:
     """The words alone: the same whether read off a window or out of a file with Markdown in it, half drawn or done."""
-    s = re.sub(r"!\[[^\]]*\]\([^)]*\)|(?<=\])\([^)]*\)|^\s*(?:[-*+•·]|\d{1,3}[.)、])\s+|^\s*\[已附图片\]", "", text, flags=re.M)
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)|(?<=\])\([^)]*\)|^\s*(?:[-*+•·]|\d{1,3}[.)、])\s+|^\s*\[已附图片\]", "", uimap.UPLOAD.sub(" ", text), flags=re.M)
     return re.sub(r"[\W_]+", "", s)[:160] or squash(text)[:160]
 
 
@@ -1330,10 +1330,12 @@ class History:
     def rename(self, old: str, new: str) -> None:
         """A new conversation gets its name after the first answer."""
         with self.lock:
-            if old in self.chats and new not in self.chats:
-                self.chats[new] = self.chats.pop(old)
+            chat = self.chats.get(new)
+            if chat is None:
+                chat = self.chats.pop(old, None) or {"title": new, "updated": 0, "messages": []}
                 self._shown.pop(old, None)
-                self._dirty = True
+            self.chats[new] = {**chat, "was": [*(w for w in chat.get("was", []) if w != old), old][-4:]}
+            self._dirty = True
 
     def save(self, force: bool = False) -> None:
         with self.lock:
@@ -1368,6 +1370,7 @@ class AnyAppAdapter:
         self.label = app.name
         self.driver = Driver(app)
         self.history = History(app.slug)
+        self.driver.renamed.update((old, k) for k, c in self.history.chats.items() for old in c.get("was", []) if old not in self.history.chats)
         self.driver.on_rename = self.history.rename
         self.driver.sent.extend(x.markdown for c in self.history.chats.values() for x in c["messages"][-20:] if x.role == "user" and len(squash(x.markdown)) > 5)
         self._counts: dict[str, tuple[str, str, int, int]] = {}  # message id -> conversation, words, how often these stood there before it was sent, Driver.visit
@@ -1496,7 +1499,7 @@ class AnyAppAdapter:
             key, title, status = self._key(session_id) or session_id, chat["title"], STATUS_IDLE
             m = m or UIMap()
         messages = [
-            make_message(seq=i, role=x.role, markdown=x.markdown, steps=[make_step("step", s) for s in x.steps] or None)
+            make_message(seq=i, role=x.role, steps=[make_step("step", s) for s in x.steps] or None, **self._with_pictures(x))
             for i, x in enumerate(chat["messages"], start=1)
         ]
         sliced, meta = slice_messages(messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
@@ -1517,6 +1520,19 @@ class AnyAppAdapter:
     def read_shown(self, session_id: str, limit: int = 40) -> dict[str, Any]:
         """For background checks, which must not switch what the computer shows."""
         return self.read_session(session_id, limit=limit, navigate=False)
+
+    @staticmethod
+    def _with_pictures(x: Message) -> dict[str, Any]:
+        """Some apps show no more of a picture sent from the phone than the name of its file, amid the words. The phone shows
+        the picture itself."""
+        names = uimap.UPLOAD.findall(x.markdown) if x.role == "user" else []
+        if not names:
+            return {"markdown": x.markdown}
+        return {"markdown": f"{images.MARK} {uimap.UPLOAD.sub(' ', x.markdown).strip()}".strip(), "image_refs": [f"{n}:0" for n in names]}
+
+    def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
+        del session_id, n
+        return next((images.from_file(str(p)) for p in images.uploads_dir().glob(f"{message_id}.*")), None) if uimap.UPLOAD.fullmatch(f"{message_id}.png") else None
 
     def _key(self, session_id: str) -> str:
         return "" if session_id in ("", self.CURRENT) else self.driver.key(session_id)

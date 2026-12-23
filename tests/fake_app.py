@@ -3,6 +3,7 @@ window can be tested without one: what is pressed and typed, and what the app ma
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 SELECTED, FOCUSABLE, DISABLED = 2, 64, 1
@@ -34,7 +35,7 @@ class FakeApp:
         self.lit = ""  # a class name of its own for the open conversation
         self.divs = False  # nothing says that it can be pressed: boxes with text or an icon in them
         self.greets = ""  # what stands on an empty page
-        self.inline = False  # a picture is a tag among the words in the text box
+        self.inline = False  # a picture is a tag among the words, in the text box and in the message
         self.loses = ""  # "pictures": pasted ones never arrive; "words": they take the place of the text
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
@@ -94,7 +95,7 @@ class FakeApp:
             self.open = {"title": "新对话", "said": []}
             self.chats.insert(0, self.open)
         self.sent.append((self.open["title"], self.box, len(self.files)))
-        self.open["said"].append(("user", self.box))
+        self.open["said"].append(("user", self.box + ("".join(map(os.path.basename, self.files)) if self.inline else "")))
         self.box, self.files, self.running = "", [], True
 
     # ---- hub/ui_bridge.py, as far as it is used
@@ -164,7 +165,7 @@ class FakeApp:
                 add(m, "AXButton", "复制", (300, y + 30, 24, 10))
             y += 50
         form = add(main, "AXGroup", box=(260, 640, 940, 140), cls="bottom")
-        tags = ["a.png" for _ in self.files] if self.inline else []
+        tags = [os.path.basename(f) for f in self.files] if self.inline else []
         shown = "\n".join([self.box, *tags]).strip() or (self.hint if self.hint_as_value else "")
         field = add(form, "AXTextArea", box=(280, 650, 860, 60), value=shown, hint="" if self.hint_as_value else self.hint, flags=FOCUSABLE, do=("box", None))
         for k, tag in enumerate(tags):

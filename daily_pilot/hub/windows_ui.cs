@@ -1131,15 +1131,25 @@ static class Program
         if (Locked()) Finish(Fail("screen_locked", "电脑锁着屏，看不到桌面"), 1);
         WakeDisplay();
         var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-        int w, q;
+        int w;
         if (!int.TryParse(Arg("--width"), out w) || w > b.Width) w = b.Width;
-        if (!int.TryParse(Arg("--quality"), out q)) q = 72;
         using (var full = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
-        using (var small = new Bitmap(w, (int)((long)b.Height * w / b.Width), PixelFormat.Format24bppRgb))
         {
             using (var g = Graphics.FromImage(full)) g.CopyFromScreen(b.Location, System.Drawing.Point.Empty, b.Size);
+            SaveSmall(full, (double)w / b.Width);
+        }
+        Finish(new Dictionary<string, object> { { "ok", true }, { "width", w } }, 0);
+    }
+
+    static void SaveSmall(Image full, double scale)
+    {
+        int q;
+        if (!int.TryParse(Arg("--quality"), out q)) q = 72;
+        using (var small = new Bitmap(Math.Max(1, (int)Math.Round(full.Width * scale)), Math.Max(1, (int)Math.Round(full.Height * scale)), PixelFormat.Format24bppRgb))
+        {
             using (var g = Graphics.FromImage(small))
             {
+                g.Clear(System.Drawing.Color.White);  // behind what is see-through
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                 g.DrawImage(full, 0, 0, small.Width, small.Height);
             }
@@ -1147,7 +1157,26 @@ static class Program
             how.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q);
             foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.FormatID == ImageFormat.Jpeg.Guid) small.Save(Arg("--out"), c, how);
         }
-        Finish(new Dictionary<string, object> { { "ok", true }, { "width", w } }, 0);
+    }
+
+    // A picture file as a small JPEG. --edge: its longer side at most; with --short: its shorter side, the longer one at most that.
+    static void Picture()
+    {
+        using (var full = Image.FromFile(Arg("--in")))
+        {
+            try
+            {
+                int turned = full.GetPropertyItem(0x0112).Value[0];  // how the camera was held
+                if (turned == 3) full.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                else if (turned == 6) full.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                else if (turned == 8) full.RotateFlip(RotateFlipType.Rotate270FlipNone);
+            }
+            catch (ArgumentException) { }  // nothing said about it
+            double a = Math.Max(full.Width, full.Height), b = Math.Min(full.Width, full.Height), edge = double.Parse(Arg("--edge")), most;
+            double scale = double.TryParse(Arg("--short"), out most) ? Math.Min(edge / b, most / a) : edge / a;
+            SaveSmall(full, Math.Min(1.0, scale));
+        }
+        Finish(new Dictionary<string, object> { { "ok", true } }, 0);
     }
 
     static void Presence()
@@ -1250,6 +1279,7 @@ static class Program
             else if (cmd == "ui-act") Act();
             else if (cmd == "ui-live") Live();
             else if (cmd == "ui-shot") Shot();
+            else if (cmd == "picture") Picture();
             else if (cmd == "presence") Presence();
             Finish(Fail("bad_command", cmd), 1);
         }
