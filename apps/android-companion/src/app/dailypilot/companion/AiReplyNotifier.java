@@ -116,7 +116,7 @@ final class AiReplyNotifier {
         Context app = ctx.getApplicationContext();
         AiReplyBanner.Payload p = new AiReplyBanner.Payload(hostId, tool, sessionId, title, preview, kind);
         String nTitle = AiReplyBanner.heading(app, p);
-        String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : ("error".equals(p.kind) ? "[出错] " : "");
+        String nPrefix = "waiting_user".equals(p.kind) ? "[待确认] " : "error".equals(p.kind) ? "[出错] " : "silent".equals(p.kind) ? "[没写回复] " : "";
         String nBody = nPrefix + (p.preview.isEmpty() ? "会话已结束，点击查看回复" : p.preview);
         String tag = tagFor(p.hostId, p.tool, p.sessionId);
         int code = tag.hashCode();  // what a tap opens is told apart by this number only

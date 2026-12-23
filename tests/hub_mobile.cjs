@@ -158,7 +158,9 @@ function folding() {
   const end = {end: true};
   assert.deepEqual(see('idle', m('user','几点'), m('assistant','查',1), m('assistant','三点',1,end), m('assistant','测试也过了',1,end),
       m('user','巡检',0,{tag:'定时'}), m('assistant','看看',1), m('assistant','正常',2,end), m('user','巡检',0,{tag:'定时'}), m('assistant','',1)),
-    [['m1'], ['w2','','做了 2 步'], ['m3'], ['w4','','s40'], ['m4'], ['w5','','定时：巡检'], ['m7'], ['w8','','定时：巡检'], ['none','这一轮没有文字回复']]);
+    [['m1'], ['w2','','做了 2 步'], ['m3'], ['w4','','s40'], ['m4'], ['w5','','定时：巡检'], ['m7'], ['w8','','定时：巡检'], ['none','它停下了，这一轮一个字没写']]);
+  assert.deepEqual(see('idle', m('user','查一下'), m('assistant','',1,end)), [['m1'], ['w2','','s20'], ['none','它停下了，这一轮一个字没写']]);
+  assert.deepEqual(see('idle', m('user','查一下'), m('assistant','',1,end), m('user','继续',0,{_optId:'o9'})), [['m1'], ['w2','','s20'], ['oo9']]);
   // stopped, mail, a message still on its way, and a page that starts in the middle of an answer
   assert.deepEqual(see('idle', m('assistant','接着上页',2), m('user','停'), m('user','（已停止）',0,{tag:'中断',ts_ms:0}), m('user','来信',0,{tag:'来自 值班'}), m('user','路上',0,{_optId:'o1'})),
     [['w1','','做了 2 步'], ['m1'], ['m2'], ['m3','已停止'], ['m4'], ['oo1']]);

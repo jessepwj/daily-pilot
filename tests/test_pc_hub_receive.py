@@ -76,7 +76,7 @@ def test_reply_text_that_is_still_on_its_way_is_not_reported_as_missing():
     assert not svc.watch_check({"items": [item]})["results"][0]["done"]
     app.updated_ms -= 60_000
     done = svc.watch_check({"items": [item]})["results"][0]
-    assert done["done"] and "没有文字回复" in done["preview"]
+    assert done["done"] and done["kind"] == "silent" and "一个字没写" in done["preview"]
 
 
 def test_the_computer_keeps_the_question_until_there_is_an_answer():

@@ -76,6 +76,11 @@ static class Program
     static POINT mouseWas;
     static bool mouseUsed = false;
     static double idleBefore = -1;           // Windows counts our own keys as somebody at the computer: noted before the first of them
+    static System.Windows.Forms.DataObject owed;  // what was on the clipboard, or null for nothing, while something of ours is there
+    static volatile bool lending = false;
+    static readonly List<ushort> down = new List<ushort>();  // keys being held
+    static volatile bool cut = false;        // out of time: nothing more is pressed, see Overdue()
+    static int answered = 0;
     static bool serving = false;             // one program for many requests, see Serve()
 
     static double IdleSeconds()
@@ -139,11 +144,101 @@ static class Program
         Thread.Sleep(450);
     }
 
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out int value, int size);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int what);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte solid, out uint how);
+
+    // ---- A window that others cover altogether. Chromium apps put their page away then, as if they were minimized: two such
+    // apps, both maximized, are enough. It need not stay in sight, though: they only find out when some window moves.
+
+    static bool PageAway(IntPtr h) { return IsWebApp(h) && !IsIconic(h) && PageWindow(h) == IntPtr.Zero; }
+
+    static bool Covered(IntPtr h)
+    {
+        RECT r;
+        GetWindowRect(h, out r);
+        var own = Rectangle.Intersect(Rectangle.FromLTRB(r.L, r.T, r.R, r.B), System.Windows.Forms.SystemInformation.VirtualScreen);
+        using (var left = new Region(own))
+        using (var g = Graphics.FromHwnd(IntPtr.Zero))
+        {
+            for (IntPtr w = GetWindow(h, 3); w != IntPtr.Zero; w = GetWindow(w, 3))
+            {
+                int hidden, look = GetWindowLong(w, -20);
+                if (!IsWindowVisible(w) || IsIconic(w) || (look & 0x20) != 0) continue;
+                if (DwmGetWindowAttribute(w, 14, out hidden, 4) == 0 && hidden != 0) continue;
+                uint key, how;
+                byte solid;
+                if ((look & 0x80000) != 0 && !(GetLayeredWindowAttributes(w, out key, out solid, out how) && how == 2 && solid == 255)) continue;  // can be seen through
+                GetWindowRect(w, out r);
+                left.Exclude(Rectangle.FromLTRB(r.L, r.T, r.R, r.B));
+            }
+            return left.IsEmpty(g);
+        }
+    }
+
+    // On top for the blink of an eye, without focus, and back to below the window that covered it.
+    static void Uncover(IntPtr h)
+    {
+        uint own, other;
+        GetWindowThreadProcessId(h, out own);
+        IntPtr above = GetWindow(h, 3);
+        for (; above != IntPtr.Zero; above = GetWindow(above, 3))
+        {
+            GetWindowThreadProcessId(above, out other);
+            if (other != own && IsWindowVisible(above)) break;  // its own little windows come along
+        }
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0013);  // above all others, and then no longer: the only way without focus
+        SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0013);
+        for (int i = 0; i < 150 && PageWindow(h) == IntPtr.Zero; i++)
+        {
+            if (i % 20 == 0) SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0033);  // "the frame has changed": that is when they look
+            Thread.Sleep(10);
+        }
+        if (above != IntPtr.Zero) SetWindowPos(h, above, 0, 0, 0, 0, 0x0013);
+    }
+
+    // Its page is to be there. may: whether the window may be shown for a moment, should it be covered.
+    static void Reveal(IntPtr h, bool may)
+    {
+        if (!PageAway(h)) return;
+        WakeDisplay();
+        if (!PageAway(h) || !Covered(h)) return;
+        if (!may) Finish(Fail(Arg("--op") != "" ? "needs_foreground" : "window_covered", "窗口被别的窗口完全盖住了"), 6);
+        Uncover(h);
+    }
+
     static void PutBack()
     {
         if (mouseUsed) { SetCursorPos(mouseWas.X, mouseWas.Y); mouseUsed = false; }
         if (frontWas != IntPtr.Zero) { ToFront(frontWas); frontWas = IntPtr.Zero; }
         if (liveWin != IntPtr.Zero) { ShowWindow(liveWin, 7); liveWin = IntPtr.Zero; }
+        if (pressedOn != IntPtr.Zero) pressedAt = Environment.TickCount;
+    }
+
+    // Some apps come to the front by themselves when one of their buttons is pressed from behind, at once or a moment later.
+    // Nobody asked for that: whoever was in front gets it back, unless a key or the mouse was used since.
+    static IntPtr pressedOn = IntPtr.Zero, inFront = IntPtr.Zero;
+    static int pressedAt, handedBack;
+
+    static void NoteFront(IntPtr h)
+    {
+        IntPtr now = GetForegroundWindow();
+        pressedOn = now == h ? IntPtr.Zero : h;
+        inFront = now;
+        pressedAt = Environment.TickCount;
+        handedBack = 0;
+    }
+
+    static void StayBehind()
+    {
+        if (pressedOn == IntPtr.Zero) return;
+        double since = unchecked((uint)(Environment.TickCount - pressedAt)) / 1000.0;
+        if (since > 12 || IdleSeconds() < since - 0.1 || handedBack > 3) { pressedOn = IntPtr.Zero; return; }
+        if (GetForegroundWindow() != pressedOn || !IsWindowVisible(inFront)) return;
+        if (idleBefore < 0) idleBefore = IdleSeconds();
+        ToFront(inFront);
+        handedBack++;
+        pressedAt = Environment.TickCount;
     }
 
     static bool ToFront(IntPtr h)
@@ -183,6 +278,7 @@ static class Program
 
     static void Finish(Dictionary<string, object> o, int code)
     {
+        if (Interlocked.Exchange(ref answered, 1) != 0) Thread.Sleep(Timeout.Infinite);  // the other one is at it, see Overdue()
         PutBack();
         o["frontmostUnchanged"] = !frontUsed;
         if (idleBefore >= 0) o["idleBefore"] = idleBefore;
@@ -757,18 +853,21 @@ static class Program
         return false;
     }
 
-    static void Key(ushort vk, bool down, uint extra)
+    static void Key(ushort vk, bool press, uint extra)
     {
+        if (press && cut) Thread.Sleep(Timeout.Infinite);
         var i = new INPUT[1];
         i[0].type = 1;
         i[0].u.ki.vk = vk;
-        i[0].u.ki.flags = (down ? 0u : 2u) | extra;
+        i[0].u.ki.flags = (press ? 0u : 2u) | extra;
+        lock (down) if (press) down.Add(vk); else down.Remove(vk);
         SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
         Thread.Sleep(12);
     }
 
     static void Mouse(uint flags)
     {
+        if (flags == 2 && cut) Thread.Sleep(Timeout.Infinite);
         var i = new INPUT[1];
         i[0].type = 0;
         i[0].u.mi.flags = flags;
@@ -781,6 +880,7 @@ static class Program
         var parts = key.ToLowerInvariant().Split('+');
         var mods = new List<ushort>();
         ushort vk = 0;
+        uint extra = 0;
         foreach (var k in parts)
         {
             if (k == "cmd" || k == "ctrl") mods.Add(0x11);
@@ -790,11 +890,12 @@ static class Program
             else if (k == "delete") vk = 0x08;
             else if (k == "v") vk = 0x56;
             else if (k == "a") vk = 0x41;
+            else if (k == "end") { vk = 0x23; extra = 1; }
         }
         if (vk == 0) Finish(Fail("bad_key", "不认识的按键"), 1);
         foreach (var m in mods) Key(m, true, 0);
-        Key(vk, true, 0);
-        Key(vk, false, 0);
+        Key(vk, true, extra);
+        Key(vk, false, extra);
         foreach (var m in mods) Key(m, false, 0);
     }
 
@@ -817,8 +918,9 @@ static class Program
         for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < ms; Thread.Sleep(15)) System.Windows.Forms.Application.DoEvents();
     }
 
-    // The clipboard is borrowed and given back; clipboard histories are told to ignore what we put there.
-    static void Paste(Ctl into, string text, string[] files)
+    // The clipboard is borrowed and given back; clipboard histories are told to ignore what we put there. Returns whether
+    // anybody came to fetch it (that may also have been a program that watches the clipboard).
+    static bool Paste(Ctl into, string text, string[] files)
     {
         var keep = new System.Windows.Forms.DataObject();
         bool had = false;
@@ -834,22 +936,61 @@ static class Program
         if (files != null) d.SetData("FileDrop", files);
         else d.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
         d.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
-        System.Windows.Forms.Clipboard.SetDataObject(d, false, 8, 60);
-        Pump(120);
-        string want = Squash(text), was = Squash(into.Text()), last = "";
-        d.Read = false;  // whoever looked so far only watches the clipboard
-        Chord("ctrl+v");
-        for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 6000; )
+        if (cut) Thread.Sleep(Timeout.Infinite);
+        owed = had ? keep : null;
+        lending = true;
+        try
         {
-            Pump(90);
-            if (files != null) { if (d.Read) break; continue; }
-            string now = Squash(into.Text());
-            if (now.Contains(want) || (d.Read && now != was && now == last)) break;  // rich boxes may turn "- " into a bullet
-            last = now;
+            System.Windows.Forms.Clipboard.SetDataObject(d, false, 8, 60);
+            Pump(120);
+            string want = Squash(text), was = Squash(into.Text()), last = "";
+            d.Read = false;  // whoever looked so far only watches the clipboard
+            Chord("ctrl+v");
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 6000; )
+            {
+                Pump(90);
+                if (files != null) { if (d.Read) break; continue; }
+                string now = Squash(into.Text());
+                if (now.Contains(want) || (d.Read && now != was && now == last)) break;  // rich boxes may turn "- " into a bullet
+                last = now;
+            }
+            Pump(files != null ? 700 : 60);
+            if (OleIsCurrentClipboard(d) != 0) lending = false;  // somebody copied something meanwhile: that is theirs
         }
-        Pump(files != null ? 700 : 60);
-        if (OleIsCurrentClipboard(d) != 0) return;  // somebody copied something meanwhile: that is theirs
-        try { if (had) System.Windows.Forms.Clipboard.SetDataObject(keep, true, 8, 60); else System.Windows.Forms.Clipboard.Clear(); } catch (Exception) { }
+        finally { ReturnClipboard(); }
+        return d.Read;
+    }
+
+    static void ReturnClipboard()
+    {
+        if (!lending) return;
+        try { if (owed != null) System.Windows.Forms.Clipboard.SetDataObject(owed, true, 8, 60); else System.Windows.Forms.Clipboard.Clear(); } catch (Exception) { }
+        lending = false;
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+
+    // The other side stops waiting in a moment and would end this program with everything still borrowed: put it back, say
+    // so, and go. The thread that is stuck in some call into the app does nothing more.
+    static void Overdue(Thread t)
+    {
+        cut = true;
+        t.Abort();
+        t.Join(500);
+        if (Thread.VolatileRead(ref answered) != 0)  // it was done at that very moment
+        {
+            if (!t.Join(800)) Environment.Exit(1);
+            cut = false;
+            return;
+        }
+        ushort[] held;
+        lock (down) held = down.ToArray();
+        foreach (var vk in held) Key(vk, false, 0);
+        uint owner;
+        GetWindowThreadProcessId(GetClipboardOwner(), out owner);
+        if (owner == (uint)Process.GetCurrentProcess().Id) ReturnClipboard();
+        serving = false;
+        Finish(Fail("ax_timeout", "软件没有反应"), 1);
     }
 
     static void ClickOn(IntPtr h, Ctl c)
@@ -886,8 +1027,11 @@ static class Program
         string op = Arg("--op");
         idleBefore = IdleSeconds();
         IntPtr h = FindWindowOf(Arg("--bundle"));
+        StayBehind();
+        NoteFront(h);
         WakeDisplay();
         MakeLive(h);
+        Reveal(h, Has("--allow-foreground"));
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         Ctl c;
         if (page != IntPtr.Zero) c = MsaaTarget(page);
@@ -940,7 +1084,8 @@ static class Program
             NeedScreen("图片只能粘贴进最前面的窗口");
             BringUp(h);
             TakeFocus(h, c);
-            Paste(c, null, files.ToArray());
+            Chord("ctrl+end");  // behind the words, not among them
+            if (!Paste(c, null, files.ToArray())) Finish(Fail("image_failed", "图片没能贴进输入框"), 5);
             ok["how"] = "paste";
             Finish(ok, 0);
         }
@@ -963,7 +1108,13 @@ static class Program
         IntPtr h = FindWindowOf(Arg("--bundle"));
         bool was = IsIconic(h);
         if (Arg("--op") == "off") { if (!was) ShowWindow(h, 7); }
-        else { WakeDisplay(); if (was) MakeLive(h); liveWin = IntPtr.Zero; }
+        else
+        {
+            WakeDisplay();
+            if (was) MakeLive(h);
+            if (Has("--uncover") && PageAway(h) && Covered(h)) Uncover(h);
+            liveWin = IntPtr.Zero;
+        }
         Finish(new Dictionary<string, object> { { "ok", true }, { "wasMinimized", was } }, 0);
     }
 
@@ -1059,6 +1210,7 @@ static class Program
     {
         var sw = Stopwatch.StartNew();
         IntPtr h = FindWindowOf(Arg("--bundle"));
+        StayBehind();
         int max;
         if (!int.TryParse(Arg("--max"), out max)) max = 9000;
         foreach (var part in (Arg("--leave") ?? "").Split('.')) { int k; if (int.TryParse(part, out k)) leave.Add(k); }
@@ -1067,6 +1219,7 @@ static class Program
         {
             if (IsWebApp(h) && PageWindow(h) == IntPtr.Zero) WakeDisplay();
             MakeLive(h);
+            Reveal(h, Has("--uncover"));
         }
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
@@ -1124,10 +1277,14 @@ static class Program
             leave.Clear();
             frontUsed = false;
             idleBefore = -1;
+            answered = 0;
+            double within;
+            if (!double.TryParse(Arg("--within"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out within)) within = 0;
             var t = new Thread(Run);
             t.SetApartmentState(ApartmentState.STA);
             t.Start();
-            t.Join();
+            if (within <= 0) t.Join();
+            else if (!t.Join((int)(within * 1000))) Overdue(t);
             if (keepOn) SetThreadExecutionState(0x80000003);  // for as long as this thread lives
             GC.Collect();  // wrappers hold on to the app's controls until they are collected
         }

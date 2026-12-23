@@ -34,6 +34,8 @@ class FakeApp:
         self.lit = ""  # a class name of its own for the open conversation
         self.divs = False  # nothing says that it can be pressed: boxes with text or an icon in them
         self.greets = ""  # what stands on an empty page
+        self.inline = False  # a picture is a tag among the words in the text box
+        self.loses = ""  # "pictures": pasted ones never arrive; "words": they take the place of the text
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
             {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
@@ -162,9 +164,12 @@ class FakeApp:
                 add(m, "AXButton", "复制", (300, y + 30, 24, 10))
             y += 50
         form = add(main, "AXGroup", box=(260, 640, 940, 140), cls="bottom")
-        shown = self.box or (self.hint if self.hint_as_value else "")
-        add(form, "AXTextArea", box=(280, 650, 860, 60), value=shown, hint="" if self.hint_as_value else self.hint, flags=FOCUSABLE, do=("box", None))
-        for f in self.files:
+        tags = ["a.png" for _ in self.files] if self.inline else []
+        shown = "\n".join([self.box, *tags]).strip() or (self.hint if self.hint_as_value else "")
+        field = add(form, "AXTextArea", box=(280, 650, 860, 60), value=shown, hint="" if self.hint_as_value else self.hint, flags=FOCUSABLE, do=("box", None))
+        for k, tag in enumerate(tags):
+            add(field, "AXButton", tag, (280 + 110 * k, 653, 103, 24), flags=FOCUSABLE)
+        for f in () if self.inline else self.files:
             add(form, "AXButton", IMAGE, (280, 720, 40, 40), flags=FOCUSABLE, do=("drop", f))
         if self.attach:
             add(form, "AXButton", "添加附件", (330, 720, 36, 36), flags=FOCUSABLE)
@@ -197,8 +202,11 @@ class FakeApp:
             return {"ok": True, "how": op}
         if op == "fill":
             self.box = str(text)
+            self.files = [] if self.inline else self.files
         elif op == "images":
-            self.files += list(images or [])
+            self.files += [] if self.loses == "pictures" else list(images or [])
+            if self.loses == "words":
+                self.box, self.loses = "", ""
         elif op == "key":
             if key == "return" and self.return_sends:
                 self._send()

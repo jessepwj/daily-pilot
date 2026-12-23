@@ -230,7 +230,7 @@ def tree(name: str, find_text: str = "", part: str = "", lines: int = 160) -> di
     elif part == "messages" and m.transcript is not None:
         top = m.transcript
     elif part == "box" and m.composer is not None:
-        top = uimap._composer_area(m.composer, max(1, m.root.h))
+        top = uimap.composer_area(m.composer, max(1, m.root.h))
     marks = {id(n): PARTS[p] for p in ("composer", "send", "stop", "new", "model", "transcript") if (n := getattr(m, p)) is not None}
     marks.update({id(r.node): "对话" + ("（正开着）" if r.current else "") for r in m.rows})
     for x in m.messages:

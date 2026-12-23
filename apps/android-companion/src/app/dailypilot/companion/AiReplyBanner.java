@@ -130,10 +130,10 @@ final class AiReplyBanner {
         final int statusBg;
         final int statusFg;
         final String statusTxt;
-        if ("waiting_user".equals(p.kind)) {
+        if ("waiting_user".equals(p.kind) || "silent".equals(p.kind)) {
             statusBg = dark ? 0x33F59E0B : 0x1ED97706;
             statusFg = dark ? 0xFFFBBF24 : 0xFFB45309;
-            statusTxt = "待确认";
+            statusTxt = "silent".equals(p.kind) ? "没写回复" : "待确认";
         } else if ("error".equals(p.kind)) {
             statusBg = dark ? 0x33EF4444 : 0x1ADC2626;
             statusFg = dark ? 0xFFF87171 : 0xFFB91C1C;

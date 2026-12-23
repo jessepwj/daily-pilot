@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -281,6 +282,10 @@ def _generic(adapter: Any) -> bool:
     return getattr(adapter, "generic", False) is True
 
 
+def _unsure(res: dict[str, Any]) -> dict[str, Any]:
+    return {**_UNSURE, **({"warning": res["warning"]} if res.get("warning") else {})}
+
+
 def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Call an adapter with the options it knows. (Retrying on TypeError could run a send twice.)"""
     params = inspect.signature(fn).parameters.values()
@@ -349,6 +354,7 @@ class HubService:
         self._stop_lock = threading.Lock()
         self._stop_locks: dict[tuple[int, str], threading.Lock] = {}
         self._last_stop: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+        self._went: deque[tuple[str, str, str, int, str]] = deque(maxlen=200)  # sent for certain: app, conversation, words, when, id
         self._actions_path = queue_path.with_name("hub_actions.jsonl") if queue_path else None
         self._actions_lock = threading.Lock()
         # What and for which app plus the message id from the phone -> (finished, result), so a repeated request never sends twice.
@@ -444,10 +450,11 @@ class HubService:
                 if _generic(ad):
                     ad.open = name in found
 
-    def _adapter(self, tool: str) -> Any:
-        """One it has not heard of may just have been opened."""
+    def _adapter(self, tool: str, max_age: float = 1.0) -> Any:
+        """One it has not heard of may just have been opened. max_age: how old the list of programs may be, which takes a
+        process of its own to make."""
         if tool and tool not in self.adapters:
-            self.refresh_agents(1.0)
+            self.refresh_agents(max_age)
         return self.adapters.get(tool)
 
     def use(self, tool: str) -> None:
@@ -522,8 +529,11 @@ class HubService:
         for line in rows:
             with contextlib.suppress(ValueError, TypeError, AttributeError, OverflowError):
                 r = json.loads(line)
-                if r.get("id") and r.get("ok") and r.get("do") in ("send", "new") and time.time() - time.mktime(time.strptime(r["at"], "%Y-%m-%d %H:%M:%S")) < _REMEMBER_S:
-                    self._is_done((r["do"], r["tool"], r["id"]), {"ok": True, "transport": "sent_before"})
+                do = {"queued_send": "send"}.get(r.get("do"), r.get("do"))
+                if r.get("queued") or not r.get("ok"):
+                    continue  # it only got into the queue, whose file tells what became of it
+                if r.get("id") and do in ("send", "new") and time.time() - time.mktime(time.strptime(r["at"], "%Y-%m-%d %H:%M:%S")) < _REMEMBER_S:
+                    self._is_done((do, r["tool"], r["id"]), {"ok": True, "transport": "sent_before"})
 
     def _is_done(self, key: tuple[str, str, str], res: dict[str, Any]) -> None:
         there = threading.Event()
@@ -553,9 +563,9 @@ class HubService:
         title = next((str(r.get("title") or "") for r in rows if r.get("id") == session_id), "") or title
         out: dict[str, Any] = {"title": title}
         if sum(1 for r in rows if uimap.norm(str(r.get("title") or "")) == uimap.norm(title)) > 1:
-            out["record"] = []
+            out["record"] = {}
             with contextlib.suppress(Exception):
-                out["record"] = self.adapters[tool].read_session(session_id, limit=30).get("messages") or []
+                out["record"] = self.adapters[tool].read_session(session_id, limit=30)
         return out
 
     def _cached_rows(self, tool: str, limit: int) -> list[dict[str, Any]] | None:
@@ -673,7 +683,7 @@ class HubService:
                 self._is_done(("send", it["tool"], it["client_id"]), {"ok": True, "queued": True, "queue_id": it["id"], "transport": f"{it['tool']}_queued"})
             if it.get("state") == "sending":
                 # Interrupted mid-send: ask the conversation itself whether the message arrived.
-                if self._delivered(it):
+                if self._delivered(it, later=True):
                     continue
                 self._hold(it, "submit_unconfirmed", "电脑端发送时中断了，先看一眼对话里有没有这条，再决定要不要发")
             elif time.time() - int(it.get("queued_at") or 0) / 1000 > _STALE_QUEUE_S:
@@ -707,16 +717,19 @@ class HubService:
                 force_clear=bool(item.get("force_clear")),
                 attachments=item.get("attachments") or None,
                 client_id=item.get("client_id") or "",
+                seen=item.get("seen"),
                 **options,
             )
         except Exception as exc:
             res = {"ok": False, "code": "exception", "error": str(exc)[:200]}
         self._last_stop.pop((id(adapter), item["session_id"]), None)  # what runs now is a new turn
         code = str(res.get("code") or "")
-        if res.get("ok") or code == "still_running" or code in focus.HOLD_REASONS:
+        if code == "still_running" or code in focus.HOLD_REASONS:
             return res
-        if self._delivered(item):
-            return {"ok": True, "transport": "confirmed_by_record"}
+        if not res.get("ok") and self._delivered(item):
+            res = {"ok": True, "transport": "confirmed_by_record", **({"warning": res["warning"]} if res.get("warning") else {})}
+        if res.get("ok"):
+            return self._arrived(item, res)
         window = self._by_window(item["tool"], code)
         there = self._in_window(item["tool"], item["session_id"], item.get("title") or "") if window is not None else {}
         if there.get("title"):
@@ -724,17 +737,27 @@ class HubService:
                 item["session_id"], item["text"], force_clear=bool(item.get("force_clear")), attachments=item.get("attachments") or None,
                 wait_turn=bool(options.get("wait_turn")), **there,
             )
-            if again.get("ok") or again.get("code") in {"submit_unconfirmed", "wrong_conversation", "still_running", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
-                return again if again.get("code") not in _LOST_ANSWER else dict(_UNSURE)
+            if again.get("ok"):
+                return self._arrived(item, again)
+            if again.get("code") in {"submit_unconfirmed", "wrong_conversation", "still_running", *focus.HOLD_REASONS} or code in _NO_OWN_WAY:
+                return again if again.get("code") not in _LOST_ANSWER else _unsure(again)
         # Not in the record either; but some write a message down only when they get to it.
-        return dict(_UNSURE) if code in _LOST_ANSWER else res
+        return _unsure(res) if code in _LOST_ANSWER else res
 
-    def _delivered(self, item: dict[str, Any]) -> bool:
+    def _arrived(self, item: dict[str, Any], res: dict[str, Any]) -> dict[str, Any]:
+        self._went.append((item["tool"], item["session_id"], uimap.squash(item["text"]), int(time.time() * 1000), item.get("client_id") or ""))
+        return res
+
+    def _delivered(self, item: dict[str, Any], later: bool = False) -> bool:
+        """later: not right after it was tried. Then only its own words in the conversation count, and not those of another
+        message that said the same."""
         fn = getattr(self.adapters.get(item["tool"]), "was_delivered", None)
         if not callable(fn):
             return False
+        since, mine = int(item.get("tried_ms") or 0), (item["tool"], item["session_id"], uimap.squash(item["text"]))
+        others = sum(1 for *what, at, cid in list(self._went) if tuple(what) == mine and at >= since and cid != item.get("client_id"))
         try:
-            return bool(fn(item["session_id"], item["text"], item.get("client_id") or "", int(item.get("tried_ms") or 0)))
+            return bool(_call(fn, item["session_id"], item["text"], item.get("client_id") or "", since, sure=later, others=others))
         except Exception:
             return False
 
@@ -744,7 +767,7 @@ class HubService:
 
     def _look_again(self, item: dict[str, Any]) -> None:
         """Nobody could tell whether it went out. Once the conversation shows it, it need not be asked about any more."""
-        if self._delivered(item):
+        if self._delivered(item, later=True):
             with self._queue_lock:
                 if item.get("state") == "held":
                     self._queue = [x for x in self._queue if x is not item]
@@ -790,20 +813,19 @@ class HubService:
                     threading.Thread(target=do, args=(item,), daemon=True, name="dp-hub-send").start()
 
     def _send_by_itself(self, item: dict[str, Any]) -> None:
-        started = time.monotonic()
         adapter = self.adapters.get(item["tool"])
         waits = item.get("after_turn") or not getattr(adapter, "joins_running_turn", False)  # else it is read at the next step, as if Enter was pressed there
         try:
+            if item.get("seen") and callable(getattr(adapter, "follow", None)):
+                item["seen"] = adapter.follow(item["session_id"], item["seen"])
             if waits and callable(getattr(adapter, "is_busy", None)) and adapter.is_busy(item["session_id"]):
                 return
-            res = self._send_queued(item, wait_turn=bool(waits))
+            self._send_queued(item, wait_turn=bool(waits))
         except Exception:
             return  # a failed look gives no permission to interrupt a running turn
         finally:
             with self._queue_lock:
                 self._asking.discard((item["tool"], item["session_id"]))
-        if res is not None:
-            self.note("queued_send", {**item, "client_msg_id": ""}, res, started)
 
     def _send_queued(self, item: dict[str, Any], title: str = "", first: Any = None, wait_turn: bool = False) -> dict[str, Any] | None:
         """Send one queued message. None when it is no longer there or its conversation is already sending.
@@ -811,7 +833,7 @@ class HubService:
         `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
         fails, the message goes back to waiting. Whatever happens, the conversation is free again afterwards.
         """
-        k = (item["tool"], item["session_id"])
+        k, started = (item["tool"], item["session_id"]), time.monotonic()
         with self._queue_lock:
             if k in self._inflight_sends or not any(x is item for x in self._queue):
                 return None
@@ -847,6 +869,7 @@ class HubService:
             self._save_queue()
         if res.get("ok"):
             self.invalidate_sessions(item["tool"])
+        self.note("queued_send", {**item, "client_msg_id": item.get("client_id")}, res, started)
         return res
 
     def queued_count(self, tool: str, session_id: str) -> int:
@@ -1382,6 +1405,9 @@ class HubService:
         }
         if after_turn:
             item["after_turn"] = True
+        seen = getattr(self.adapters.get(tool), "seen", None)
+        if callable(seen) and (now := seen(session_id)) is not None:
+            item["seen"] = now
         if hold:
             self._hold(item, hold, focus.HOLD_REASONS[hold], retry_in=5.0)
         with self._queue_lock:
@@ -1713,9 +1739,9 @@ class HubService:
             turn = self._watch_turn[phone] = self._watch_turn.get(phone, 0) + 1
         deadline = time.monotonic() + min(wait_s, _MAX_WATCH_S)
         items = [x for x in body.get("items") or [] if isinstance(x, dict)]
-        # Looking at some means reading their window.
-        pause = 3.0 if any(getattr(self._adapter(str(x.get("tool") or "")), "reads_screen", False) for x in items) else 1.0
         while True:
+            # Looking at some means reading their window.
+            pause = 3.0 if any(getattr(self.adapters.get(str(x.get("tool") or "").strip().lower()), "reads_screen", False) for x in items) else 1.0
             res = self.watch_check({"items": items})
             rows = res.get("results") or []
             left = deadline - time.monotonic()
@@ -1749,7 +1775,7 @@ class HubService:
             baseline_prev = str(raw.get("baseline_preview") or "").strip()
             norm_base_prev = _plain_preview(baseline_prev, 110) if baseline_prev else ""
             saw_running = bool(raw.get("saw_running"))
-            if not self._adapter(tool):  # not open since this program started: nothing to say yet, but no reason to ask all the time
+            if not self._adapter(tool, 20.0):  # not open since this program started: nothing to say yet, but no reason to ask all the time
                 results.append({
                     "watch_id": wid, "tool": tool, "session_id": sid, "title": title,
                     "status": "idle", "saw_running": saw_running, "done": False,
@@ -1847,6 +1873,7 @@ class HubService:
             else:
                 is_new_turn = False
 
+            silent = False
             if is_new_turn and has_md:
                 preview = cur_plain
             elif is_new_turn and has_thinking_or_steps and now_ms - int(sess.get("updated_ms") or 0) < 20_000:
@@ -1854,7 +1881,7 @@ class HubService:
                 status = STATUS_RUNNING
                 preview = ""
             elif is_new_turn and has_thinking_or_steps:
-                preview = "这一轮没有文字回复，点开看它做了什么"
+                silent, preview = True, "它停下了，这一轮一个字没写。想让它接着说，回一句「继续」"
             else:
                 preview = ""
 
@@ -1875,7 +1902,7 @@ class HubService:
             elif status in ("idle", "done"):
                 if is_new_turn and preview:
                     done = True
-                    kind = "done"
+                    kind = "silent" if silent else "done"  # an App that does not know the word takes it for "done"
 
             results.append({
                 "watch_id": wid,

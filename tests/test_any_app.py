@@ -9,7 +9,8 @@ import pytest
 
 from daily_pilot.hub import apps, uimap
 from daily_pilot.hub.adapters import any_app
-from daily_pilot.hub.adapters.any_app import AnyAppAdapter, _same_chat, merge_history
+from daily_pilot.hub.adapters.any_app import AnyAppAdapter, Seen, _same_chat, merge_history
+from daily_pilot.hub.server import HubService
 from daily_pilot.hub.uimap import Message
 from fake_app import IMAGE, FakeApp
 
@@ -327,8 +328,13 @@ def test_conversations_with_one_name_are_not_mixed_up(start):
     ("old", "new", "same"),
     [
         ("u:你好 a:好的", "u:你好 a:好的，马上", True),
-        ("u:你好 a:思考中", "u:你好 a:这里有三点", None),  # so little said: could be either
-        ("u:请帮我把这份周报改得更清楚 a:思考中", "u:请帮我把这份周报改得更清楚 a:这里有三点", True),
+        ("w u:你好 a:思考中", "u:你好 a:这里有三点", None),  # w: read while it was being written. So little said: could be either
+        ("w u:请帮我把这份周报改得更清楚 a:思考中", "u:请帮我把这份周报改得更清楚 a:这里有三点", True),
+        ("u:检查一下所有网站的状态 a:昨天全部正常", "u:检查一下所有网站的状态 a:今天官网打不开", False),  # every day the same task
+        ("u:检查一下所有网站的状态 a:全部正常", "u:检查一下所有网站的状态 a:全部正常 u:好 a:嗯", True),
+        ("u:检查一下所有网站的状态 a:先看看 a:全部正常", "u:检查一下所有网站的状态 a:全部正常", True),  # its steps were folded away
+        ("w u:检查一下所有网站的状态 a:昨天全部正常 u:再来 a:嗯", "u:检查一下所有网站的状态 a:今天官网打不开 u:再来 a:嗯", False),
+        ("u:列三点 a:1.**甲**[链接](http://x.cn/1)-乙", "u:列三点 a:1.甲链接-乙", True),  # Markdown out of a file, and as it is drawn
         ("u:甲甲甲 a:好的 u:乙乙乙 a:好的", "u:丙丙丙 a:好的 u:丁丁丁 a:好的", False),
         ("u:甲甲甲 a:一 u:乙乙乙 a:二", "u:乙乙乙 a:二 u:再来 a:三", True),
         ("", "u:你好", False),
@@ -338,9 +344,9 @@ def test_conversations_with_one_name_are_not_mixed_up(start):
 )
 def test_same_conversation_or_not(old, new, same):
     def chat(s):
-        return [({"u": "user", "a": "assistant"}[p[0]], p[2:]) for p in s.split()]
+        return any_app._said([Message({"u": "user", "a": "assistant"}[p[0]], p[2:]) for p in s.split() if ":" in p])
 
-    assert _same_chat(chat(old), chat(new)) is same
+    assert _same_chat(Seen(chat(old), old.startswith("w")), chat(new)) is same
 
 
 # ---- what somebody else left in the text box
@@ -550,9 +556,85 @@ def test_a_message_that_comes_back_on_stopping_goes_to_the_phone(start):
 
 def test_pictures_go_with_the_text(start):
     app, ad = start()
-    assert ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])["ok"]
+    res = ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])
+    assert res["ok"] and "warning" not in res
     assert app.sent == [("写一个排序函数", "看图", 1)]
     assert IMAGE not in [n.label for n in ad.driver.look().attached]
+
+
+@pytest.mark.parametrize("how", [{}, {"names": False}, {"presses_send": False, "deaf": {"send": 99}}, {"presses_send": False, "return_sends": False}])
+@pytest.mark.parametrize("text", ["看图", ""])
+def test_a_picture_that_is_a_tag_among_the_words(start, how, text):
+    app, ad = start(inline=True, **how)
+    app.box = "写了一半"
+    res = ad.send_message(ids(ad)["写一个排序函数"], text, attachments=["/tmp/a.png", "/tmp/b.png"])
+    assert res["ok"] and "warning" not in res
+    assert app.sent == [("写一个排序函数", text, 2)] and app.box == "写了一半"
+
+
+@pytest.mark.parametrize("inline", [True, False])
+@pytest.mark.parametrize("text", ["看图", ""])
+def test_a_picture_that_never_arrives_is_not_called_sent(start, inline, text):
+    app, ad = start(inline=inline, loses="pictures")
+    app.box = "写了一半"
+    res = ad.send_message(ids(ad)["写一个排序函数"], text, attachments=["/tmp/a.png"])
+    assert res["code"] == "image_failed" and app.sent == [] and app.box == "写了一半"
+
+
+def test_a_picture_that_takes_the_place_of_the_words(start):
+    app, ad = start(loses="words")
+    assert ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])["ok"]
+    assert app.sent == [("写一个排序函数", "看图", 1)]
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_nothing_of_a_picture_stays_behind_when_it_could_not_be_sent(start, inline):
+    app, ad = start(inline=inline, presses_send=False, return_sends=False, deaf={"send": 99})
+    res = ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])
+    assert res["code"] == "submit_failed" and "warning" not in res
+    assert app.sent == [] and app.files == [] and app.box == ""
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_a_picture_that_went_in_though_the_answer_was_lost(start, inline):
+    app, ad = start(inline=inline)
+    app.box = "写了一半"
+    act = app.act
+
+    def hangs(bundle, op, ref, **kw):
+        res = act(bundle, op, ref, **kw)
+        return {"ok": False, "code": "ax_timeout", "error": "软件没有反应"} if op == "images" else res
+
+    app.act = hangs
+    res = ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])
+    assert res["code"] == "image_failed" and "warning" not in res
+    assert app.sent == [] and app.files == [] and app.box == "写了一半"
+
+
+def test_what_could_not_be_taken_out_of_the_box_is_not_a_draft(start):
+    """The text went in from behind; for the picture the window would have to come to the front, where somebody is typing."""
+    app, ad = start()
+    act, busy = app.act, {"on": True}
+
+    def acts(bundle, op, ref, **kw):
+        if busy["on"] and (op == "images" or (op == "fill" and kw.get("text") == "")):
+            return {"ok": False, "code": "user_active"}
+        return act(bundle, op, ref, **kw)
+
+    app.act = acts
+    sid = ids(ad)["写一个排序函数"]
+    res = ad.send_message(sid, "看图", attachments=["/tmp/a.png"])
+    assert res["code"] == "user_active" and "还留在" in res["warning"] and app.box == "看图"
+    busy["on"] = False
+    assert ad.send_message(sid, "看图", attachments=["/tmp/a.png"])["ok"]
+    assert app.sent == [("写一个排序函数", "看图", 1)] and app.box == ""
+
+
+def test_a_tag_somebody_left_in_the_box_is_not_lost(start):
+    app, ad = start(inline=True)
+    app.files = ["private.png"]
+    assert ad.send_message(ids(ad)["写一个排序函数"], "只发这句", force_clear=True)["code"] == "draft_files"
+    assert app.files == ["private.png"] and app.sent == [] and not any(op == "fill" for op, _ in app.did)
 
 
 # ---- closed, and what was read before
@@ -641,7 +723,7 @@ def test_a_name_that_two_have_is_not_enough(start, marks):
     assert app.sent == [] and app.running
     app.running = False
     record = [{"role": "user", "markdown": "去杭州两天"}, {"role": "assistant", "markdown": "第一天西湖，第二天灵隐"}]
-    assert ad.send_message("0193-the-second-one", "再加一天", title="新对话", record=record)["ok"]  # what was said there tells
+    assert ad.send_message("0193-the-second-one", "再加一天", title="新对话", record={"messages": record})["ok"]  # what was said there tells
     assert app.chats[2]["said"][-1] == ("user", "再加一天")
 
 
@@ -743,6 +825,259 @@ def test_a_queued_message_waits_for_a_turn_out_of_sight(start):
     app.sleep(400)
     app.running = False
     assert ad.send_message(sid, "接着说", wait_turn=True)["ok"]
+
+
+# ---- which conversation a message was written for
+
+DAILY = "检查一下所有网站的状态，有问题告诉我"
+
+
+def _daily(app: FakeApp, *names: str) -> None:
+    """A task that runs every day: the same words to begin with, and by themselves they are the name."""
+    for i, (name, answer) in enumerate(zip(names, ("10 月 1 日：全部正常", "10 月 2 日：官网打不开，证书过期"))):
+        app.chats[2 * i] = {"title": name, "said": [("user", DAILY), ("assistant", answer)]}
+    app.open = app.chats[1]
+
+
+def test_the_same_question_is_not_the_same_conversation(start):
+    app, ad = start()
+    _daily(app, DAILY, DAILY)
+    first = ad.list_sessions()[0]["id"]
+    said(ad, first)
+    app.sleep(5)
+    app.chats.insert(0, {"title": DAILY, "said": [("user", DAILY), ("assistant", "10 月 3 日：数据库挂了")]})  # a new day
+    app.open = app.chats[2]
+    assert ad.send_message(first, "不用管")["ok"]
+    assert app.chats[1]["said"][-1] == ("user", "不用管") and app.chats[0]["said"][-1][0] == "assistant"
+
+
+@pytest.mark.parametrize("day", [0, 2])
+def test_the_record_of_one_day_finds_that_day(start, day):
+    app, ad = start()
+    _daily(app, DAILY, DAILY)
+    record = {"status": "idle", "messages": [{"role": r, "markdown": t.replace("：", "：**") + "**" if r == "assistant" else t} for r, t in app.chats[day]["said"]]}
+    assert ad.send_message("0193-its-own-number", "把证书续上", title=DAILY, record=record)["ok"]
+    assert app.chats[day]["said"][-1] == ("user", "把证书续上") and app.chats[2 - day]["said"][-1][0] == "assistant"
+
+
+def test_two_that_say_the_same_are_not_guessed_between(start):
+    app, ad = start()
+    _daily(app, DAILY, DAILY)
+    app.chats[2]["said"] = list(app.chats[0]["said"])
+    record = {"messages": [{"role": r, "markdown": t} for r, t in app.chats[0]["said"]]}
+    assert ad.send_message("0193-its-own-number", "发错就糟了", title=DAILY, record=record)["code"] == "wrong_conversation" and app.sent == []
+
+
+def test_another_day_in_an_app_that_marks_nothing(start):
+    app, ad = start(marks=False)
+    _daily(app, "十月一日", "十月二日")
+    app.open = app.chats[0]
+    said(ad, "active")
+    app.open = app.chats[2]
+    app.sleep(5)
+    assert ad.send_message("active", "不用管了")["code"] == "wrong_conversation"
+    assert ad.send_message(ids(ad)["十月一日"], "好")["ok"] and app.sent == [("十月一日", "好", 0)]
+
+
+def _hub(ad: AnyAppAdapter, tmp_path, **how) -> HubService:
+    return HubService(adapters={"chatter": ad, **how}, queue_path=tmp_path / "q.json")
+
+
+def _wait_in_line(hub: HubService, sid: str, text: str, **more) -> dict:
+    assert hub.send_message({"tool": "chatter", "session_id": sid, "text": text, "mode": "queue", **more})["queued"]
+    return hub._queue[-1]
+
+
+def test_a_queued_message_goes_where_it_was_written(start, tmp_path):
+    app, ad = start(marks=False)
+    app.running = True
+    hub = _hub(ad, tmp_path)
+    hub.read_session("chatter", "active")
+    item = _wait_in_line(hub, "active", "再快一点")
+    app.sleep(5)
+    app.open, app.running = app.chats[2], False  # somebody at the computer goes elsewhere, and the phone follows
+    app.sleep(5)
+    hub.read_session("chatter", "active")
+    app.sleep(5)
+    hub._send_by_itself(item)
+    assert app.sent == [] and hub._queue[0]["code"] == "wrong_conversation"
+    app.open = app.chats[0]
+    app.sleep(5)
+    assert hub.queue_action({"tool": "chatter", "session_id": "active", "queue_id": item["id"], "action": "send_now"})["ok"]
+    assert app.sent == [("写一个排序函数", "再快一点", 0)]
+
+
+def test_a_queued_message_goes_out_after_a_restart(start, tmp_path):
+    app, ad = start(marks=False)
+    app.running = True
+    hub = _hub(ad, tmp_path)
+    hub.read_session("chatter", "active")
+    _wait_in_line(hub, "active", "再快一点")
+    app.answer("，用三路划分")
+    app.sleep(5)
+    later = _hub(AnyAppAdapter(ad.app), tmp_path)
+    later._load_queue()
+    app.sleep(5)
+    later._send_by_itself(later._queue[0])
+    assert app.sent == [("写一个排序函数", "再快一点", 0)] and later._queue == []
+
+
+def test_two_messages_on_an_empty_page(start, tmp_path):
+    """The second one waits while the phone is locked: nobody reads the page any more."""
+    app, ad = start(marks=False)
+    app.open = None
+    hub = _hub(ad, tmp_path)
+    hub.read_session("chatter", "active")
+    assert hub.send_message({"tool": "chatter", "session_id": "active", "text": "写个提纲"})["ok"]
+    item = _wait_in_line(hub, "active", "再补一句")
+    app.sleep(5)
+    app.answer("第一部分写成绩")
+    app.sleep(20)
+    ad.read_shown("active")
+    app.sleep(5)
+    hub._send_by_itself(item)
+    assert [t for _, t, _ in app.sent] == ["写个提纲", "再补一句"] and hub._queue == []
+
+
+def test_a_conversation_opened_for_a_message_is_not_busy_for_that(start, tmp_path):
+    """Its end is another one than that of the conversation before, which says nothing in an app whose stop button is not known."""
+    app, ad = start(names=False)
+    hub = _hub(ad, tmp_path)
+    item = _wait_in_line(hub, ids(ad)["旅行计划"], "再加一天")
+    hub._send_by_itself(item)
+    assert app.sent == [("旅行计划", "再加一天", 0)] and app.did.count(("press", "chat")) == 1
+
+
+def test_one_that_is_written_when_it_is_opened_is_waited_for(start, tmp_path):
+    app, ad = start(names=False)
+    app.chats[2]["said"] += [("user", "第三天呢"), ("assistant", "")]
+
+    def write() -> None:
+        role, text = app.chats[2]["said"][-1]
+        if role == "assistant" and len(text) < 40:
+            app.chats[2]["said"][-1] = (role, text + "去")
+            app.after(0.3, write)
+
+    write()
+    hub = _hub(ad, tmp_path)
+    item = _wait_in_line(hub, ids(ad)["旅行计划"], "再加一天")
+    hub._send_by_itself(item)
+    assert app.sent == [] and item["state"] == "waiting"
+    app.chats[2]["said"][-1] = ("assistant", "去灵隐" * 20)
+    app.sleep(60)
+    for _ in range(8):  # the queue looks about once a second
+        if hub._queue:
+            hub._send_by_itself(item)
+            app.sleep(0.8)
+    assert app.sent == [("旅行计划", "再加一天", 0)]
+
+
+def test_a_mere_look_does_not_search_for_a_conversation(start):
+    app, ad = start()
+    for c in app.chats:
+        c["title"] = "新对话"
+    third = ad.list_sessions()[2]["id"]
+    before = said(ad, third)
+    del app.chats[2]
+    app.open = app.chats[0]
+    app.did.clear()
+    for _ in range(5):
+        app.sleep(5)
+        got = ad.read_session(third)
+    assert app.did == [] and "分不清" in got["note"] and [(m["role"], m["markdown"]) for m in got["messages"]] == before
+
+
+def test_nothing_is_switched_under_somebodys_hands(start):
+    app, ad = start()
+    sid = ids(ad)["旅行计划"]
+    app.idle, app.front = 0.5, app.bundle
+    app.sleep(5)
+    assert ad.send_message(sid, "再加一天")["code"] == "user_active" and ad.read_session(sid)["code"] == "user_active"
+    assert app.did == [] and app.open is app.chats[0]
+    app.idle = 30.0
+    assert ad.send_message(sid, "再加一天")["ok"]
+
+
+def test_messages_that_are_drawn_late_were_said_before(start, tmp_path):
+    app, ad = start(presses_send=False, return_sends=False, deaf={"send": 99})
+    app.chats[1]["said"] = [("user", "继续"), ("assistant", "好的")]
+    tree, act, late = app.tree, app.act, {"until": 0.0, "hang": 1}
+
+    def acts(bundle, op, ref, **kw):
+        was = app.open
+        res = act(bundle, op, ref, **kw)
+        if app.open is not was:
+            late["until"] = app.now + 0.8
+        return res
+
+    def looks(*a, **k):
+        if app.did[-1:] == [("press", "send")] and late.pop("hang", 0):
+            return {"ok": False, "code": "ax_timeout"}
+        if app.now >= late["until"]:
+            return tree(*a, **k)
+        chat, app.open = app.open, {**app.open, "said": []}
+        app.chats[1] = app.open
+        try:
+            return tree(*a, **k)
+        finally:
+            app.chats[1] = app.open = chat
+
+    app.act, app.tree = acts, looks
+    hub = _hub(ad, tmp_path)
+    item = _wait_in_line(hub, ids(ad)["周报怎么写"], "继续", client_msg_id="m1")
+    hub._send_by_itself(item)
+    app.sleep(3)
+    hub._look_again(item)
+    assert app.sent == [] and [q["code"] for q in hub._queue] == ["submit_unconfirmed"]
+
+
+def test_the_same_words_sent_later_do_not_confirm_the_first(start, tmp_path):
+    app, ad = start()
+    hub = _hub(ad, tmp_path)
+    sid = ids(ad)["写一个排序函数"]
+    item = _wait_in_line(hub, sid, "继续", client_msg_id="m1")
+    tree, lost = app.tree, {"on": True}
+    app.presses_send = app.return_sends = False
+    app.tree = lambda *a, **k: {"ok": False, "code": "ax_timeout"} if lost["on"] and app.did[-1:] == [("press", "send")] else tree(*a, **k)
+    hub._send_by_itself(item)
+    assert item["code"] == "submit_unconfirmed" and app.sent == []
+    lost["on"], app.presses_send, app.return_sends, app.box = False, True, True, ""
+    assert hub.send_message({"tool": "chatter", "session_id": sid, "text": "继续", "client_msg_id": "m2"})["ok"]
+    hub._look_again(item)
+    assert hub._queue == [item] and len(app.sent) == 1
+
+
+def test_a_question_with_a_clock_in_it(start):
+    app, ad = start(marks=False)
+    tree = app.tree
+
+    def asking(*a, **k):
+        t = tree(*a, **k)
+        rows = t["rows"]
+        box = len(rows)
+        rows.append([0, 9, "AXGroup", "", "", "", "", "", "", "", "ask", "", "", 300, 450, 600, 60, 0])
+        rows.append([box, 0, "AXStaticText", "", "", "", app.wants.format(int(app.now)), "", "", "", "", "", "", 300, 450, 400, 20, 0])
+        rows.append([box, 1, "AXButton", "", "允许", "", "", "", "", "", "", "", "", 300, 480, 60, 24, 64])
+        rows.append([box, 2, "AXButton", "", "拒绝", "", "", "", "", "", "", "", "", 400, 480, 60, 24, 64])
+        app._at["9.1"] = ("AXButton", "允许", ("allow", None))
+        return t
+
+    app.tree, app.wants = asking, "删除 3 个文件？已等待 {} 秒"
+    ad.read_session("active")
+    app.sleep(4)
+    assert ad.desktop_action("active", "允许")["ok"]
+    ad.read_session("active")
+    app.wants = "删除 300 个文件？已等待 {} 秒"
+    app.sleep(4)
+    assert ad.desktop_action("active", "允许")["code"] == "action_changed"
+
+
+def test_history_with_the_same_words_again_and_again():
+    say = [("user", "写一篇长文"), ("assistant", "第一段"), ("user", "继续"), ("assistant", "第二段"), ("user", "继续"), ("assistant", "第三段"), ("user", "继续")]
+    old = [Message(r, t) for r, t in say]
+    assert merge_history(old, old[-3:]) == old
+    assert merge_history(old, [*old[-3:], Message("assistant", "第四段")]) == [*old, Message("assistant", "第四段")]
+    assert merge_history(old, old[2:5], at_end=False) == old
 
 
 def test_several_readers_at_once_see_the_same_history(monkeypatch, tmp_path):

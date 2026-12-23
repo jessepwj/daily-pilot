@@ -97,7 +97,8 @@ class _Helper:
         """None: it is gone, and may or may not have done it. TimeoutExpired: it was stuck and had to go."""
         with self.lock:
             try:
-                self.proc.stdin.write(json.dumps(args).encode() + b"\n")
+                # It is told to be done a little earlier, so that it can still give back the clipboard and the front of the screen.
+                self.proc.stdin.write(json.dumps([*args, "--within", f"{max(1.0, timeout - 1.5):.1f}"]).encode() + b"\n")
                 self.proc.stdin.flush()
                 return json.loads(self.said.get(timeout=timeout) or b"null")
             except queue.Empty:
@@ -181,7 +182,11 @@ def apps() -> list[dict[str, Any]]:
 def tree(bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> dict[str, Any]:
     """via: which of two Windows interfaces answered last time ("via" in the answer); saves finding out again.
     leave: path of a control whose contents are of no interest; reading takes as long as there are controls."""
-    return run("ui-tree", "--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []), *(["--leave", leave] if leave else []))
+    args = ["--bundle", bundle, "--max", str(max_nodes), *(["--via", via] if via else []), *(["--leave", leave] if leave else [])]
+    res = run("ui-tree", *args)
+    if res.get("code") == "window_covered" and float(presence().get("idleSeconds") or 0.0) >= focus.ALONE_S:
+        res = run("ui-tree", *args, "--uncover")  # it is on top for the blink of an eye: not while somebody sits there
+    return res
 
 
 class _Person:
@@ -264,7 +269,8 @@ def act(bundle: str, op: str, ref: dict[str, str], *, text: str | None = None, k
 def live(bundle: str, on: bool = True) -> bool:
     """Show a minimized window without focus (its contents are frozen otherwise), or minimize it again. Returns whether
     it was minimized."""
-    return bool(run("ui-live", "--bundle", bundle, "--op", "on" if on else "off", timeout=8.0).get("wasMinimized"))
+    alone = on and platform.system() == "Windows" and float(presence().get("idleSeconds") or 0.0) >= focus.ALONE_S
+    return bool(run("ui-live", "--bundle", bundle, "--op", "on" if on else "off", *(["--uncover"] if alone else []), timeout=8.0).get("wasMinimized"))
 
 
 def open_app(bundle: str, path: str = "") -> bool:

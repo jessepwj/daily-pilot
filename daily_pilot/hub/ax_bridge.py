@@ -99,11 +99,14 @@ def run_ax(cmd: str, *args: str, timeout: float = 12.0) -> dict[str, Any]:
     except subprocess.TimeoutExpired:
         proc.terminate()  # it still gives back what it borrowed: the clipboard, somebody's draft, the front of the screen
         try:
-            proc.communicate(timeout=_GIVE_BACK_S)
+            said, _ = proc.communicate(timeout=_GIVE_BACK_S)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.communicate()
-        res = {"ok": False, "code": "ax_timeout", "error": f"AX 命令超时：{cmd}"}
+            said, _ = proc.communicate()
+        try:  # what it is sure of: that nothing went out, or what it was about to say
+            res = json.loads(said)
+        except ValueError:
+            res = {"ok": False, "code": "ax_timeout", "error": f"AX 命令超时：{cmd}"}
         left = list(Path(tempfile.gettempdir()).glob(f"daily-pilot-draft-*-{proc.pid}.txt"))
         return {**res, "warning": _keep_draft(left[0])} if left else res
     raw = (said or "").strip()

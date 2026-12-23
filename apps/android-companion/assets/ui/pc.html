@@ -246,6 +246,7 @@ html.tk .work .dot.run{opacity:.35}
 .work .tool-body{border:1px solid var(--line);border-radius:9px;margin:2px 0 5px;overflow:hidden}
 .note{align-self:center;display:flex;align-items:center;gap:9px;color:var(--dim);font-size:11.5px}
 .note:before,.note:after{content:"";width:26px;height:1px;background:var(--line)}
+.go-on{border:1px solid var(--line);background:none;color:var(--ink);border-radius:999px;font-size:12px;padding:6px 12px;min-height:32px}
 
 /* Safe Markdown */
 .md h1,.md h2,.md h3,.md h4{margin:11px 0 5px;line-height:1.34;font-weight:800}
@@ -768,13 +769,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var optimisticByKey = {}; // key: hk() -> [{_optId, markdown, images, ts_ms, state, errText, attLocalIds, isInterrupt, queue}]
   var sentThumbsBySeq = {}; // key: hk() + ':' + seq -> [dataUrl, ...]
   var queuePics = {}; // tmpId or queue_id -> {ids, thumbs}: the pictures of a waiting message, for when it is taken back
-  var againById = {}; // key: hk() -> {sig, cid}: a message that may have arrived, taken back to be looked at
+  var againById = {}; // key: hk() -> {sig, cid, text, after}: a message that may have arrived, taken back to be looked at
   var optSeq = 1;
   var tmpQSeq = 1;
   var lastSendAt = 0;
   var opening = ''; // the conversation on its way to the screen: what is written meanwhile is for it
   var goal = null; // {id, title} asked for by a notification: no other one is shown in its place
-  var openedWith = ''; // the text box as it was when that began
+  var openedWith = { text: '', pics: [] }; // the text box as it was when that began
   var loadingApp = 0; // the loadEpoch whose first answer is still awaited
   var emptyTries = 0;
   var cancelledTmpIds = {}; // tmpId -> 'edit' or 'cancel'
@@ -810,7 +811,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
   }
   function sameSig(text, localIds) { return JSON.stringify([String(text || '').trim(), localIds || []]); }
-  function writtenNow() { return document.getElementById('chatInput').value + '|' + pendingAtts.length; }
+  function boxNow() { return { text: document.getElementById('chatInput').value, pics: pendingAtts.map(function (a) { return a.local_id; }).filter(Boolean) }; }
+  function wroteSince(was) { return JSON.stringify(boxNow()) !== JSON.stringify(was); }
+  // Changed by as much as a letter it is another message, even should it come to say the same again.
+  function forgetAgain() {
+    var k = currentDetail && hk(currentDetail.tool, currentDetail.id), a = k && againById[k], now = boxNow();
+    if (a && a.sig !== sameSig(now.text, now.pics)) delete againById[k];
+  }
   function keepPics(id, ids, thumbs) {
     if (!id || !ids || !ids.length) return;
     queuePics[id] = { ids: ids, thumbs: thumbs };
@@ -851,7 +858,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         pics.forEach(function (p) { if (p.up) uploadedAs[p.id] = p.up; });
         (optimisticByKey[key] = optimisticByKey[key] || []).push({ _optId: 'opt_' + (optSeq++), cid: o.cid || newMsgId(), host: host, markdown: o.markdown || '',
           ts_ms: o.ts_ms, afterSeq: o.afterSeq || 0, queue: !!o.queue,
-          images: pics.map(function (p) { return p.thumb; }).filter(Boolean), attLocalIds: pics.map(function (p) { return p.id; }),
+          images: pics.map(function (p) { return p.thumb || ''; }), attLocalIds: pics.map(function (p) { return p.id; }),
           state: 'failed', maybeSent: !o.err, errText: o.err || '上次没收到电脑确认' });
       });
     });
@@ -871,11 +878,19 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     optimisticByKey[hk(tool, sid)] = list.filter(function (op) { return !(op.maybeSent && there.indexOf(op.cid) >= 0); });
     if (optimisticByKey[hk(tool, sid)].length !== list.length) saveUnsent();
   }
+  function saysThis(m, om) {
+    var um = normMatch(m.markdown);
+    return !!um && (um === om || (Math.min(um.length, om.length) > 4 && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)));
+  }
   function pruneMatchedOptimistic(tool, sid, serverMsgs) {
     var k = hk(tool, sid);
     var list = optimisticByKey[k];
-    if (!list || !list.length || !Array.isArray(serverMsgs)) return;
+    if (!Array.isArray(serverMsgs)) return;
     var mine = serverMsgs.filter(function (m) { return m.role === 'user'; }).slice(-10);
+    var back = againById[k];
+    // It had arrived after all: what stands in the text box now would be one more.
+    if (back && mine.some(function (u) { return Number(u.seq) > back.after && (!normMatch(back.text) || saysThis(u, normMatch(back.text))); })) delete againById[k];
+    if (!list || !list.length) return;
     var past = 0; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
     optimisticByKey[k] = list.filter(function (op) {
       op.afterSeq = Math.max(op.afterSeq || 0, past);
@@ -887,12 +902,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var hit = mine.find(function (u) {
         if (Number(u.seq) <= op.afterSeq) return false;
         if (!om) return String(u.markdown || '').indexOf('[已附图片]') >= 0 && (!u.ts_ms || Math.abs(u.ts_ms - (op.ts_ms || 0)) < 120000);
-        var um = normMatch(u.markdown);
-        return um && (um === om || (Math.min(um.length, om.length) > 4 && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)));
+        return saysThis(u, om);
       });
       if (!hit) return !!om;
       past = Math.max(past, Number(hit.seq));
-      if (op.images && op.images.length) stashSentThumbs(k, hit.seq, op.images);
+      if (op.images && op.images.length && op.images.every(Boolean)) stashSentThumbs(k, hit.seq, op.images);
       return false;
     });
   }
@@ -918,11 +932,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
     var opts = optimisticByKey[k] || [];
     opts.forEach(function (op) {
+      var pics = (op.images || []).filter(Boolean);
       base.push({
         seq: 900000 + (op.ts_ms % 90000),
         role: 'user',
-        markdown: op.markdown || ((op.attLocalIds || []).length && !(op.images || []).length ? '[图片]' : ''),
-        images: op.images || [],
+        markdown: op.markdown || ((op.attLocalIds || []).length && !pics.length ? '[图片]' : ''),
+        images: pics,
         ts_ms: op.ts_ms,
         _optId: op._optId,
         _optState: op.state,
@@ -1582,8 +1597,6 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     document.getElementById('ldTitle').textContent = labelOf(activeTool);
     document.getElementById('ldIcon').innerHTML = iconOf(activeTool);
     document.getElementById('chatInput').placeholder = PLACEHOLDER[activeTool] || '给 ' + labelOf(activeTool) + ' 发消息…';
-    document.getElementById('newModalTitle').textContent = '新建 ' + labelOf(activeTool) + ' 对话';
-    document.getElementById('newTitleWrap').style.display = activeTool === 'antigravity' ? 'block' : 'none';
     if (HAS && window.DP_PC.setBarColor) {
       var col = (BAR_COLOR[mode] && BAR_COLOR[mode][look]) || 0xFFFAF9F5;
       try { window.DP_PC.setBarColor(col | 0); } catch (e) { }
@@ -2163,14 +2176,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var tail = seg[seg.length - 1];
       close(tail.ts_ms, asks ? 'ask' : going && isLast ? 'run' : '');
       if (words) rows.push(words);
-      if (isLast && !going && !asks && !said.length && seg.some(function (x) { return x.role === 'assistant'; })) rows.push({ id: 'none', kind: 'note', text: '这一轮没有文字回复' });
+      if (isLast && !going && !asks && !said.length && seg.some(function (x) { return x.role === 'assistant'; })) rows.push({ id: 'none', kind: 'note', text: '它停下了，这一轮一个字没写', go: true });
       seg = [];
     }
     msgs.forEach(function (x, i) {
       // What the app itself puts in (it shortened its memory, a remark for the model) does not end a turn either.
       if (x.role === 'assistant' || (x.role === 'user' && x.tag === '系统')) {
         seg.push(x);
-        if (x.end) { flush(false, false); since = 0; }
+        if (x.end) { flush(false, i === msgs.length - 1 && !running && m.status !== 'waiting_user'); since = 0; }
         return;
       }
       var thinks = x._optId && i === lastReal + 1 && running && !seg.length && msgs[lastReal] && msgs[lastReal].role === 'user' && msgs[lastReal].tag !== '中断';
@@ -2255,7 +2268,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   function buildRowHtml(row, m) {
-    if (row.kind === 'note') return '<div class="note" data-row="' + esc(row.id) + '" data-sig="' + esc(row.text) + '">' + esc(row.text) + '</div>';
+    if (row.kind === 'note') return '<div class="note" data-row="' + esc(row.id) + '" data-sig="' + esc(row.text) + '">' + esc(row.text) + (row.go ? '<button type="button" class="go-on" data-go-on="1">让它继续</button>' : '') + '</div>';
     if (row.kind === 'msg') return buildMessageHtml(row, m);
     if (row.kind === 'mail') {
       var said = String(row.msg.markdown || '');
@@ -2460,6 +2473,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       var target = ev.target;
       if (!target || !target.closest) return;
       if (target.closest('#btnLoadMore')) { loadEarlier(); return; }
+      if (target.closest('[data-go-on]')) {
+        var box0 = document.getElementById('chatInput');
+        if (box0.value.trim() || pendingAtts.length) { toast('输入框里还有没发的，先发掉或清空'); box0.focus(); return; }
+        box0.value = '继续';
+        onSendOrStop();
+        return;
+      }
       var rb = target.closest('[data-opt-retry]');
       if (rb) { retryOptimisticMsg(rb.getAttribute('data-opt-retry')); return; }
       var eb = target.closest('[data-opt-edit],[data-opt-drop]');
@@ -2474,7 +2494,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             saveDraft(); autoGrow(inp); inp.focus();
             putBackPictures(currentDetail.tool, currentDetail.id, hit.attLocalIds, hit.images);
             // Sent again word for word it is the same message: should the first one have arrived, there are not two.
-            if (hit.maybeSent) againById[hk(currentDetail.tool, currentDetail.id)] = { sig: sameSig(hit.markdown, hit.attLocalIds), cid: hit.cid };
+            if (hit.maybeSent) againById[hk(currentDetail.tool, currentDetail.id)] = { sig: sameSig(hit.markdown, hit.attLocalIds), cid: hit.cid, text: hit.markdown || '', after: hit.afterSeq || 0 };
+            forgetAgain();
           } else dropPictures(hit.attLocalIds);
           dropOpt(currentDetail.tool, currentDetail.id, activeHostId, hit);
           saveUnsent();
@@ -3127,7 +3148,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         document.getElementById('metaMode').style.display = 'none';
         if (cachedRows.length) renderSidebar();
         restoreDraft(tool, opening || '_pending');
-        openedWith = writtenNow();
+        openedWith = boxNow();
         showSkeleton();
       }
     }
@@ -3163,7 +3184,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
         }
         takeAgents(bRes.agents);
         if (bRes.tools_status) updateTabDotsFromStatus(bRes.tools_status);
-        if (!bRes.active_id && !hadCache && !want && agents.length && !agentOf(tool)) { switchApp(agents[0].tool); return; } // not on this computer
+        // Not open on this computer: another one is shown, unless somebody is writing for this one.
+        if (!bRes.active_id && !hadCache && !want && agents.length && !agentOf(tool) && !document.querySelector('.mask.on') && !wroteSince(openedWith)) { switchApp(agents[0].tool); return; }
         if (want && bRes.active_id !== want.id && !bRes.trouble && agentOf(tool)) { // not among the newest: asked for by its own name
           renderSidebar();
           selectSession(tool, want.id, want.title);
@@ -3177,8 +3199,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
           renderSidebar();
           if (updatedDetail) {
             goal = null;
-            // The one expected is not there any more: what was written just now goes on with the one that is.
-            if (!hadCache && opening && opening !== updatedDetail.id && writtenNow() !== openedWith) { saveDraft(); moveSession(tool, opening, updatedDetail.id); }
+            if (!hadCache && opening && opening !== updatedDetail.id && wroteSince(openedWith)) carryOver(tool, opening, updatedDetail.id);
             pruneQueued(tool, updatedDetail.id, updatedDetail.queued_items);
             updatedDetail.messages = mergeOptimisticMsgs(tool, updatedDetail.id, updatedDetail.messages);
             var changed = !hadCache || !currentDetail || currentDetail._snapshot || detailSummarySig(updatedDetail) !== detailSummarySig(currentDetail);
@@ -3201,6 +3222,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
             drawLink();
             drawEmpty(want ? want.title : labelOf(tool), !agents.length
               ? '<h2>电脑上没看到 AI 软件</h2><p>在电脑上打开一个，这里就会出现。认不出来的，点左上角菜单里的「管理软件」加进来。</p>'
+              : !agentOf(tool)
+                ? '<h2>电脑上没有打开 ' + esc(labelOf(tool)) + '</h2><p>打开以后，这里会自己出来。</p>'
               : wrong
                 ? '<h2>' + esc(labelOf(tool)) + '</h2><p>' + esc(wrong) + '</p><button type="button" class="btn pri" id="btnRetry">重试</button>'
                 : '<h2>暂无对话</h2><p>点右上角「＋」在电脑端新建对话。</p>');
@@ -3505,12 +3528,28 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     }
   }
 
+  // The conversation expected is not there any more. What was written while the page was loading goes on with the one that
+  // came up; all that was kept for the other one stays with it.
+  function carryOver(tool, from, to) {
+    var inp = document.getElementById('chatInput'), now = inp.value, had = openedWith.text, a = hk(tool, from), b = hk(tool, to);
+    var fresh = now.indexOf(had) === 0 ? now.slice(had.length).replace(/^\s+/, '') : now;
+    if (had) draftsByKey[a] = had; else delete draftsByKey[a];
+    if (fresh) draftsByKey[b] = [draftsByKey[b], fresh].filter(Boolean).join('\n');
+    persistDrafts();
+    function chosenNow(x) { return openedWith.pics.indexOf(x.local_id) < 0; }
+    var pics = pendingAtts.filter(chosenNow);
+    pendingAtts = pendingAtts.filter(function (x) { return !chosenNow(x); });
+    if (pics.length) attsByKey[b] = (attsByKey[b] || []).concat(pics).slice(0, 4);
+    inp.value = had; // restoreDraft then puts in what belongs to the one shown
+  }
+
   // Many apps name a conversation after its first answer, and the name is all there is to tell it by: it goes on under the
   // new one, with everything the phone keeps for it.
   function moveSession(tool, from, to) {
     var a = tool + ':' + from, b = tool + ':' + to, ha = hk(tool, from), hb = hk(tool, to);
     function move(map, x, y) {
-      if (map[x] !== undefined && map[y] === undefined) map[y] = map[x];
+      if (Array.isArray(map[x]) && Array.isArray(map[y])) map[y] = map[x].concat(map[y]);
+      else if (map[x] !== undefined && map[y] === undefined) map[y] = map[x];
       delete map[x];
     }
     [detailCache, hasMoreByKey, etagCache, deltaEtagCache].forEach(function (m) { move(m, a, b); });
@@ -3743,7 +3782,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var title = currentDetail.title;
     var host = activeHostId;
     function here() { return host === activeHostId && currentDetail && currentDetail.tool === tool && currentDetail.id === sid; }
-    var previewThumbs = atts.map(function (a) { return a.thumb; }).filter(Boolean);
+    var previewThumbs = atts.map(function (a) { return a.thumb || ''; }); // one each, or they would be taken for another picture's
     var attLocalIds = atts.map(function (a) { return a.local_id; }).filter(Boolean);
     var isRunning = currentDetail.status === 'running';
     var sinceSeq = lastSaidSeq(currentDetail);
@@ -4253,7 +4292,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   btnSendEl.addEventListener('mousedown', keepImeFocus);
   btnSendEl.onclick = onSendOrStop;
   var inpEl = document.getElementById('chatInput');
-  inpEl.oninput = function () { autoGrow(inpEl); saveDraft(); syncSendBtn(); };
+  inpEl.oninput = function () { forgetAgain(); autoGrow(inpEl); saveDraft(); syncSendBtn(); };
   inpEl.onchange = inpEl.onblur = function () { saveDraft(); };
 
   var streamEl = document.getElementById('stream');
@@ -4395,10 +4434,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (live) toast((res && res.error) || '刷新模型失败');
     }
   }
+  var newFor = { tool: '', host: '' }; // what the dialog says is what it is for, whatever the page behind it goes on to show
   function openNew() {
     var saved = {};
     try { saved = JSON.parse(safeGet('dp_ai_new_draft_v1', '{}')) || {}; } catch (e) { saved = {}; }
+    newFor = { tool: activeTool, host: activeHostId };
     document.getElementById('newModalTitle').textContent = '新建 ' + labelOf(activeTool) + ' 对话';
+    document.getElementById('newTitleWrap').style.display = activeTool === 'antigravity' ? 'block' : 'none';
     document.getElementById('newPrompt').value = saved.prompt || '';
     document.getElementById('newTitle').value = saved.title || '';
     newSelectedMode = 'task';
@@ -4431,21 +4473,22 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   document.getElementById('btnNewSubmit').onclick = async function () {
     var txt = document.getElementById('newPrompt').value.trim();
     if (!txt) { toast('请输入内容'); return; }
+    var tool = newFor.tool, host = newFor.host;
     var selModel = document.getElementById('newModel').value;
-    saveNewModelPref(activeTool, selModel);
-    var payload = { tool: activeTool, title: document.getElementById('newTitle').value.trim(), text: txt };
+    saveNewModelPref(tool, selModel);
+    var payload = { tool: tool, title: document.getElementById('newTitle').value.trim(), text: txt };
     if (selModel) payload.model = selModel;
-    if (activeTool === 'gemini') {
+    if (tool === 'gemini') {
       payload.mode = newSelectedMode || 'task';
       var chkM = document.getElementById('newAutoMentions');
       payload.auto_mentions = chkM ? !!chkM.checked : true;
     }
     // The same again after a lost answer is the same conversation, not a second one. Another app or model is another one.
-    var tool = activeTool, host = activeHostId, sig = JSON.stringify([host, payload]);
+    var sig = JSON.stringify([host, payload]);
     if (!newChatId || newChatSig !== sig) { newChatId = newMsgId(); newChatSig = sig; }
     payload.client_msg_id = newChatId;
     var btn = this; btn.disabled = true; btn.textContent = '发送中…';
-    var res = await callHub('POST', '/hub/new', payload);
+    var res = await callHub('POST', '/hub/new', payload, null, host);
     if (res && (res.ok || res.code === 'submit_unconfirmed')) newChatId = '';
     btn.disabled = false; btn.textContent = '发送';
     if (res && res.ok) {

@@ -15,6 +15,7 @@ import time
 
 PAUSE_S = 3.0
 MAX_WAIT_S = 6.0
+ALONE_S = 20.0  # so long after the last key or move of the mouse, nobody minds a window that shows up for a moment
 
 # "Nothing was sent, it can still be sent later": such a message stays in the queue and is never dropped.
 HOLD_REASONS = {

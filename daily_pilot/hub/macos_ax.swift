@@ -17,6 +17,21 @@ let codexBundleId = "com.openai.codex"
 let geminiBundleId = "com.google.GeminiMacOS"
 let antigravityBundleId = "com.google.antigravity"
 
+// Cut off half way (see giveBackWhenCutOff), the main thread goes no further, while another one puts things back: whatever
+// it does to the computer passes here first.
+var cut = false
+func stay() { while cut && Thread.isMainThread { sleep(1) } }
+
+@discardableResult func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError {
+    stay()
+    return ApplicationServices.AXUIElementPerformAction(el, action)
+}
+
+@discardableResult func AXUIElementSetAttributeValue(_ el: AXUIElement, _ name: CFString, _ value: CFTypeRef) -> AXError {
+    stay()
+    return ApplicationServices.AXUIElementSetAttributeValue(el, name, value)
+}
+
 func jsonPrint(_ obj: Any) {
     do {
         let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
@@ -176,6 +191,7 @@ func screenLocked() -> Bool {
 }
 
 func activateAndWait(_ app: NSRunningApplication) {
+    stay()
     app.activate(options: .activateIgnoringOtherApps)
     for _ in 0..<24 {
         if frontApp()?.processIdentifier == app.processIdentifier { return }
@@ -280,23 +296,43 @@ func takeFilesOut(_ comp: AXUIElement) {
 // The sidebar entry of the conversation that was on screen before we showed another one, and the window it is in.
 var returnTo: (entry: AXUIElement, win: AXUIElement)? = nil
 
+// A message on its way: the text box our text and pictures are in, and whether "send" has been pressed.
+var sending = false
+var pressed = false
+var inBox: (comp: AXUIElement, text: String, pictures: Bool)? = nil
+
 // Whoever started this program ends it when it takes too long. The app it works with is most likely hanging then, and the
 // main thread in a call to it; so another thread gives back what was borrowed, first what needs no answer from that app.
 var lentNow: Lent? = nil
-var closing = false
+var lastWord: [String: Any]? = nil  // what finish() is about to say, should it be cut off itself
+var said = false
 let cutOff = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
 
 func giveBackWhenCutOff() {
     signal(SIGTERM, SIG_IGN)
     cutOff.setEventHandler {
-        if closing { return }
-        closing = true
+        cut = true
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3.4) { exit(7) }  // it is waited for four seconds
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.7)
         lentNow?.giveBack()
         let small = screen.reminimize
         screen.reminimize = nil
         restoreScreen()
+        if !said {
+            said = true
+            if let w = lastWord { jsonPrint(w) }
+            else if sending && !pressed { jsonPrint(["ok": false, "code": "too_slow", "error": "电脑上的软件没有反应，这条没有发出去"]) }
+            fflush(stdout)
+        }
+        if let b = inBox {  // what was in there before is aside; so this is ours, if it looks like it
+            let there = squash(copyString(b.comp, kAXValueAttribute) ?? ""), ours = squash(b.text)
+            if !there.isEmpty && (there.contains(ours) || ours.hasPrefix(there)) {
+                AXUIElementSetAttributeValue(b.comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+            }
+            if b.pictures { takeFilesOut(b.comp) }
+        }
         _ = putDraftBack()  // it stays in its file when this fails
+        if let b = returnTo { AXUIElementPerformAction(b.entry, kAXPressAction as CFString) }
         if let w = small { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
         exit(7)
     }
@@ -304,10 +340,12 @@ func giveBackWhenCutOff() {
 }
 
 func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
-    while closing { sleep(1) }  // cut off a moment ago: the other thread ends this
-    closing = true
+    stay()
+    lastWord = obj
+    lentNow?.giveBack()
     let draftFile = putDraftBack()  // while its own conversation is still the one on screen
     if let b = returnTo {
+        returnTo = nil
         let ours = shownSessionId(b.win)
         usleep(250_000)
         // The page changes a moment after the press. Until it has, its address still names the conversation we are
@@ -323,6 +361,8 @@ func finish(_ obj: [String: Any], _ code: Int32 = 0) -> Never {
     var out = obj
     if !draftFile.isEmpty { out["draftFile"] = draftFile }
     out["frontmostUnchanged"] = !screen.used
+    stay()
+    said = true
     jsonPrint(out)
     exit(code)
 }
@@ -447,6 +487,7 @@ func postKey(_ pid: pid_t, keyCode: CGKeyCode, flags: CGEventFlags = []) {
        let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
         down.flags = flags
         up.flags = flags
+        stay()
         down.postToPid(pid)
         usleep(18_000)
         up.postToPid(pid)
@@ -464,6 +505,7 @@ func typeUnicodeToPid(_ pid: pid_t, _ str: String) {
                let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false) {
                 down.flags = .maskShift
                 up.flags = .maskShift
+                stay()
                 down.postToPid(pid)
                 usleep(8_000)
                 up.postToPid(pid)
@@ -489,6 +531,7 @@ func typeUnicodeToPid(_ pid: pid_t, _ str: String) {
            let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
             down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
             up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+            stay()
             down.postToPid(pid)
             usleep(6_000)
             up.postToPid(pid)
@@ -586,6 +629,7 @@ final class Lent: NSObject, NSPasteboardItemDataProvider {
     private var data: [NSPasteboard.PasteboardType: Data] = [:]
     private var mark: Int
     private var taken = false
+    private let lock = NSLock()
 
     init(_ pb: NSPasteboard = .general) {
         self.pb = pb
@@ -608,9 +652,12 @@ final class Lent: NSObject, NSPasteboardItemDataProvider {
         item.setDataProvider(self, forTypes: Array(what.keys))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        lock.lock()
+        if cut { lock.unlock(); stay() }
         pb.prepareForNewContents(with: .currentHostOnly)  // not to the user's other devices either
         pb.writeObjects([item])
         mark = pb.changeCount
+        lock.unlock()
         taken = false
         usleep(80_000)
         if let mi = findPasteMenuItem(appEl), copyBool(mi, kAXEnabledAttribute) ?? true,
@@ -632,8 +679,10 @@ final class Lent: NSObject, NSPasteboardItemDataProvider {
     // Someone copied something meanwhile: that is theirs, leave it.
     func giveBack() {
         lentNow = nil
+        lock.lock()
         if pb.changeCount == mark { restorePasteboard(pb, own) }
         mark = -1
+        lock.unlock()
     }
 }
 
@@ -654,6 +703,7 @@ func postGlobalCmdV() {
        let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) {
         down.flags = .maskCommand
         up.flags = .maskCommand
+        stay()
         down.post(tap: .cghidEventTap)
         usleep(25_000)
         up.post(tap: .cghidEventTap)
@@ -671,6 +721,7 @@ func clickCenter(_ comp: AXUIElement) {
     let pt = CGPoint(x: f.midX, y: f.midY)
     if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+        stay()
         down.post(tap: .cghidEventTap)
         usleep(20_000)
         up.post(tap: .cghidEventTap)
@@ -705,6 +756,20 @@ func requireLiveWindow(_ app: NSRunningApplication, _ win: AXUIElement, label: S
     }
 }
 
+/// Behind the words that are in the box already: a click puts the caret among them.
+func caretToEnd(_ pid: pid_t, _ el: AXUIElement) {
+    let n = ((copyString(el, kAXValueAttribute) ?? "") as NSString).length
+    if n == 0 { return }
+    var end = CFRange(location: n, length: 0)
+    if let v = AXValueCreate(.cfRange, &end), AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, v) == .success {
+        usleep(40_000)
+        var now = CFRange()
+        if let got = copyAttr(el, kAXSelectedTextRangeAttribute), CFGetTypeID(got) == AXValueGetTypeID(), AXValueGetValue(got as! AXValue, .cfRange, &now), now.location >= n - 1 { return }
+    }
+    postKey(pid, keyCode: 125, flags: .maskCommand)
+    usleep(40_000)
+}
+
 func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, comp: AXUIElement, imagePaths: [String]) -> (pasted: Int, method: String) {
     if imagePaths.isEmpty { return (0, "none") }
     needScreen("粘贴图片要弹出一下电脑窗口")
@@ -716,6 +781,7 @@ func pasteImagesIntoApp(app: NSRunningApplication, appEl: AXUIElement, win: AXUI
     AXUIElementSetAttributeValue(comp, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     clickCenter(comp)
     usleep(120_000)
+    caretToEnd(app.processIdentifier, comp)
     var pasted = 0
     var method = "none"
     for path in imagePaths {
@@ -1227,6 +1293,7 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
         refuseIfInUse(app, label: label)
         setDraftAside(comp, restore: electronDraftRestorer(app, win, composer))
     }
+    inBox = (comp, text, !images.isEmpty)
     if !images.isEmpty {
         let pr = pasteImagesIntoApp(app: app, appEl: appEl, win: win, comp: comp, imagePaths: images)
         d.pasted = pr.pasted
@@ -1249,11 +1316,13 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
             AXUIElementSetAttributeValue(c, kAXValueAttribute as CFString, "" as CFTypeRef)
         }
         if d.pasted > 0 { takeFilesOut(comp) }
+        inBox = nil
         d.strayed = true
         return d
     }
     if !stillThere() { return takeBack() }
     if typed {
+        pressed = true
         let sub = submitElectronComposer(app.processIdentifier, win, comp, text, hasImages: d.pasted > 0)
         d.sent = sub.submitted
         d.submit = sub.submitMethod
@@ -1267,6 +1336,7 @@ func deliver(_ app: NSRunningApplication, _ appEl: AXUIElement, _ win: AXUIEleme
             needScreen("\(label) 没有在后台接收，要弹出一下电脑窗口")
         }
         if !stillThere() { return takeBack() }
+        pressed = true
         let fb = pasteTextFallbackAndSubmit(app: app, appEl: appEl, win: win, comp: comp, text: text, hasImages: d.pasted > 0, stillThere: stillThere)
         if fb.method == "strayed" { return takeBack() }
         if fb.method == "paste_failed" {
@@ -1329,6 +1399,7 @@ func runClaudeSend() {
     let text = readTextArg(allowEmpty: !images.isEmpty)
     let id = argText("--session")
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    sending = true
     let (app, appEl, win) = openWindow(claudeBundleId, label: "Claude", manualAX: true)
     requireLiveWindow(app, win, label: "Claude")
     let d = deliverInto(id, app, appEl, win, label: "Claude", composer: findElectronComposer, text: text, images: images)
@@ -1427,6 +1498,7 @@ func runClaudeNew() {
     let label = "Claude", tool = "claude"
     let images = imageArgs()
     let text = readTextArg(allowEmpty: !images.isEmpty)
+    sending = true
     let (app, appEl, win) = openWindow(claudeBundleId, label: label, manualAX: true)
     requireLiveWindow(app, win, label: label)
     refuseIfInUse(app, label: label)
@@ -1480,6 +1552,7 @@ func runCodexSend() {
     let images = imageArgs()
     let text = readTextArg(allowEmpty: !images.isEmpty)
     let title = argText("--title")
+    sending = true
     let (app, appEl, win) = openWindow(codexBundleId, label: "Codex", manualAX: true)
     requireLiveWindow(app, win, label: "Codex")
     // Codex shows no conversation id; only the very conversation on screen, by exact title, is safe.
@@ -1495,6 +1568,7 @@ func runAntigravitySend() {
     let text = readTextArg(allowEmpty: !images.isEmpty)
     let id = argText("--session")
     if id.isEmpty { finish(["ok": false, "code": "missing_session", "error": "缺少会话编号"], 1) }
+    sending = true
     let (app, appEl, win) = openWindow(antigravityBundleId, label: "Antigravity", manualAX: true)
     requireLiveWindow(app, win, label: "Antigravity")
     let d = deliverInto(id, app, appEl, win, label: "Antigravity", composer: findAntigravityComposer, text: text, images: images)
@@ -3057,6 +3131,7 @@ func runUiAct() {
 }
 
 func clickCenterAlways(_ pt: CGPoint) {
+    stay()
     for t in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(30_000)

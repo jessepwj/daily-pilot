@@ -183,7 +183,14 @@ for line in sys.stdin:
 def test_one_helper_answers_many_questions_and_each_app_has_its_own(helper):
     a, b = ui_bridge.run("ui-tree", "--bundle", "A"), ui_bridge.run("ui-tree", "--bundle", "A")
     c = ui_bridge.run("ui-tree", "--bundle", "B", "--find", "你好")
-    assert a["how"] == "serving" and a["pid"] == b["pid"] != c["pid"] and c["args"][-1] == "你好"
+    assert a["how"] == "serving" and a["pid"] == b["pid"] != c["pid"] and c["args"][3:5] == ["--find", "你好"]
+
+
+def test_a_helper_is_told_to_be_done_before_it_is_ended(helper):
+    """It has the clipboard and the front of the screen to give back."""
+    for given, told in ((20.0, "18.5"), (2.0, "1.0")):
+        args = ui_bridge.run("ui-act", "--bundle", "A", timeout=given)["args"]
+        assert args[-2:] == ["--within", told]
 
 
 def test_a_helper_that_died_is_replaced_but_nothing_is_done_twice(helper):

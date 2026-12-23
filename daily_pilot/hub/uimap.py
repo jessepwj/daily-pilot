@@ -425,7 +425,7 @@ def _unlabelled_box(root: Node, words: Words, W: int, H: int) -> tuple[Node | No
     return None, ""
 
 
-def _composer_area(c: Node, H: int) -> Node:
+def composer_area(c: Node, H: int) -> Node:
     """The frame around the text box that also holds its buttons."""
     area = c
     for p in c.up():
@@ -442,7 +442,7 @@ _ICON_BOX = re.compile(r"(?:^|[\s_-])(?:send|stop|submit)(?:[\s_-]|(?=[A-Z])|$)|
 
 
 def _buttons_near(root: Node, c: Node, H: int) -> list[Node]:
-    area = _composer_area(c, H)
+    area = composer_area(c, H)
     near = [n for n in area.below("button", "menubutton") if n.w > 1]
     seen = {id(n) for n in near}
     # Some apps draw the buttons beside the text box, not inside the same frame.

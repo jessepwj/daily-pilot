@@ -984,20 +984,24 @@ class ClaudeAdapter:
         res = ax_bridge.claude_waiting(app_id, title, do="send" if action == "send_now" else "remove", text=text)
         return {**res, "cancelled_text": text} if res.get("ok") and action == "cancel" else res
 
-    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int) -> bool:
+    def was_delivered(self, session_id: str, text: str, client_id: str, since_ms: int, sure: bool = False, others: int = 0) -> bool:
+        """sure: some time later, when its length alone may be that of another message. others: how many with the same words
+        have gone there since for certain."""
         del client_id
         head = re.sub(r"\s+", "", text)[:60]
         if not head:
             return False
         # While a turn runs, the record gets a message only at the next step. The app's own log has it at once.
         app_id = str((self._load_registry().get(session_id) or {}).get("app_session") or "")
-        if app_id and any(r["session"] == app_id and abs(r["size"] - size_of(text)) <= 1 for r in self.app_log.sent(since_ms)):
+        if not sure and app_id and any(r["session"] == app_id and abs(r["size"] - size_of(text)) <= 1 for r in self.app_log.sent(since_ms)):
             return True
-        res = self.read_session(session_id, limit=12)
-        return any(
-            m.get("role") == "user" and int(m.get("ts_ms") or 0) >= since_ms - 1500 and head in re.sub(r"\s+", "", str(m.get("markdown") or ""))
-            for m in res.get("messages") or []
-        )
+
+        def says(m: dict[str, Any]) -> bool:
+            md = re.sub(r"\s+", "", str(m.get("markdown") or ""))
+            return head == md if sure and len(head) < 20 else head in md  # "no" also stands in "no problem"
+
+        res = self.read_session(session_id, limit=40 if sure else 12)
+        return sum(1 for m in res.get("messages") or [] if m.get("role") == "user" and int(m.get("ts_ms") or 0) >= since_ms - 1500 and says(m)) > others
 
     def _wait_delivered(self, session_id: str, text: str, since_ms: int, wait_s: float = 3.0) -> bool:
         deadline = time.monotonic() + wait_s

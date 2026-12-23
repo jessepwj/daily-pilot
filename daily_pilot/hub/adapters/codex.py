@@ -732,15 +732,19 @@ class CodexAdapter:
             return res
         done = {"ok": True, "transport": "codex_native", "queued": False, "status": STATUS_RUNNING, "frontmost_unchanged": True}
         handed_over = {**done, "queued": True, "message": "已交给 Codex，会话在电脑上打开后发送"}
+        ours: list[bool] = []
         try:
-            return self._see_through(session_id, qid, text, title, force_clear, attachments, done, handed_over)
-        except (sqlite3.Error, OSError, subprocess.SubprocessError):
+            return self._see_through(session_id, qid, text, title, force_clear, attachments, done, handed_over, ours)
+        except (sqlite3.Error, OSError, subprocess.SubprocessError) as exc:
+            if ours:
+                return {"ok": False, "code": "exception", "error": f"没能把这条填进 Codex：{str(exc)[:120]}"}
             return handed_over  # it is in Codex's queue; that this could not be watched changes nothing
 
     def _see_through(
-        self, session_id: str, qid: str, text: str, title: str, force_clear: bool, attachments: list[str] | None, done: dict[str, Any], handed_over: dict[str, Any]
+        self, session_id: str, qid: str, text: str, title: str, force_clear: bool, attachments: list[str] | None, done: dict[str, Any], handed_over: dict[str, Any],
+        ours: list[bool],
     ) -> dict[str, Any]:
-        """A message is in Codex's queue: have it taken out and answered."""
+        """A message is in Codex's queue: have it taken out and answered. ours gets an entry when it was taken back instead."""
         # A running conversation takes it when its turn ends; anything else is woken up, which shows no window.
         if codex_queue.wait_taken(self.codex_home, qid, 0.6) or self.is_busy(session_id):
             return done
@@ -764,6 +768,7 @@ class CodexAdapter:
                 taken_back = False
             if not taken_back:
                 return done if codex_queue.wait_taken(self.codex_home, qid, 0.5) else handed_over
+            ours.append(True)
             if scr.hold:
                 return ax_bridge.held(scr.hold)
             res = ax_bridge.codex_send(

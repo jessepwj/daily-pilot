@@ -81,6 +81,33 @@ def test_taken_back_and_sent_again_unchanged_it_is_the_same_message(phone):
     assert first["client_msg_id"] == again["client_msg_id"] != other["client_msg_id"]
 
 
+def test_taken_back_and_deleted_it_is_another_message_the_next_time(phone):
+    """The computer sends an id only once, and would have said "sent" to the second one without sending it."""
+    mac = computer()
+    lost = [True]
+    mac.instead = lambda m, path, b: dict(LOST) if path == "/hub/send" and lost.pop(0) else None
+    for wipe in (True, False):  # deleted, or left in the box while the conversation shows that it had arrived
+        lost[:] = [True, False]
+        p = phone(mac=mac).load()
+        p.go("claude", "m1", "对话甲")
+        p.shows("答：甲")
+        n = len(p.sent())
+        p.send("继续")
+        p.until_sent(n + 1)
+        p.tap("[data-opt-edit]")
+        says(mac, "m1", "继续")
+        says(mac, "m1", "写完了" + str(wipe), role="assistant")
+        p.js("dpPcRefresh()")
+        p.shows("写完了" + str(wipe))
+        if wipe:
+            p.write("")
+        time.sleep(0.8)
+        p.send("继续")
+        p.until_sent(n + 2)
+        first, second = [b["client_msg_id"] for _, b in p.sent()][-2:]
+        assert first != second
+
+
 def test_a_queued_message_without_an_answer_stays_one_message(phone):
     """Put back into the text box it was sent a second time under another id, and the computer had two."""
     mac = computer()
@@ -298,6 +325,93 @@ def test_what_is_written_while_it_loads_is_kept_where_it_belongs(phone):
 
 
 # ---- the computer or the app is not there
+
+
+def test_what_did_not_go_stays_in_its_conversation(phone):
+    """The one looked at last is not among the newest any more. Only what is written while the page loads goes to the one shown."""
+    mac = computer()
+    mac.instead = lambda m, path, b: {"ok": False, "code": "submit_failed", "error": "没发出去"} if path == "/hub/send" else None
+    p = phone(mac=mac).load()
+    p.go("claude", "m2", "对话乙")
+    p.shows("答：乙")
+    p.send("给乙的")
+    p.shows("没发出去")
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.send("只给甲的一句话")
+    p.shows("没发出去")
+    p.write("甲的草稿")
+    mac.rows["claude"] = [r for r in mac.rows["claude"] if r["id"] != "m1"]
+    mac.slow = {"/hub/bootstrap": 1.0}
+    p.load("claude", forget=True)
+    p.write("甲的草稿\n加载时打的字")
+    p.shows("答：乙")
+    p.until("document.getElementById('chatInput').value === '加载时打的字'")
+    assert "只给甲的一句话" not in p.stream and "给乙的" in p.stream
+    p.go("claude", "m1", "对话甲")
+    p.shows("只给甲的一句话")
+    assert p.text == "甲的草稿" and "给乙的" not in p.stream
+
+
+def test_the_dialog_for_a_new_conversation_stays_with_its_app(phone):
+    mac = computer()
+    mac.away = True
+    p = phone(mac=mac).load("claude", forget=True)
+    p.shows("暂时连不上")
+    p.tap("#btnNew")
+    p.js("(() => { const e = document.getElementById('newPrompt'); e.value = '给 Claude 的新任务'; e.oninput(); })()")
+    mac.agents = [a for a in OWN if a["tool"] != "claude"]
+    mac.rows["claude"] = []
+    mac.away = False
+    p.shows("没有打开 Claude", seconds=20)
+    assert "Claude" in p.js("document.getElementById('newModalTitle').textContent")
+    p.tap("#btnNewSubmit")
+    p.until_sent(1, "/hub/new")
+    assert p.sent("/hub/new")[0][1]["tool"] == "claude"
+
+
+def test_a_picture_keeps_its_own_small_one(phone):
+    mac = computer()
+    mac.talks["m1"]["status"] = "running"
+    mac.talks["m1"]["queued"] = [{"id": "q1", "text": "看图", "attachment_count": 1}]
+
+    def answer(method, path, body):
+        if path == "/hub/queue/action":
+            mac.talks["m1"]["queued"] = []
+            return {"ok": True, "cancelled_text": "看图", "attachment_ids": ["old.jpg"]}
+        if path == "/hub/send":
+            return {"ok": False, "code": "x", "error": "没发出去"}
+
+    mac.instead = answer
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.tap("[data-qact=edit]")
+    p.until("document.querySelectorAll('.att-chip').length === 1")
+    p.pick("new1")
+    small = "[...document.querySelectorAll('.att-chip')].map(c => !!c.querySelector('img')).join()"
+    p.until(f"{small} === 'false,true'")
+    p.send()
+    p.until_sent(1)
+    p.until("document.querySelectorAll('.att-chip').length === 2")
+    assert p.js(small) == "false,true"
+
+
+def test_a_turn_without_a_word_can_be_told_to_go_on(phone):
+    mac = computer()
+    rows = mac.talks["m1"]["messages"]
+    rows += [{"seq": rows[-1]["seq"] + 1, "role": "user", "markdown": "查一下", "ts_ms": 1}, {"seq": rows[-1]["seq"] + 2, "role": "assistant", "markdown": "", "thinking": "想了很多", "ts_ms": 2, "end": True}]
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("一个字没写")
+    p.write("别的")
+    p.tap("[data-go-on]")
+    time.sleep(0.3)
+    assert p.sent() == [] and p.text == "别的"
+    p.write("")
+    p.tap("[data-go-on]")
+    p.until_sent(1)
+    assert p.sent()[0][1]["text"] == "继续"
 
 
 def test_an_empty_page_looks_again_by_itself(phone):
