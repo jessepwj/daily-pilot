@@ -992,8 +992,8 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
             else:
                 if run and not (prev is not None and prev.kind == "text" and _goes_on(prev, k, left, right)):
                     yield from flush()
-                if not run:
-                    run_at = k
+                if not squash("".join(run)):
+                    run_at = k  # not at a character nobody sees before it
                 run.append(t)
             prev = k
             continue
@@ -1124,7 +1124,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     def alone(p: Node) -> bool:
         """Nothing is written to the left of it: it is no column of a table or a card beside another."""
         x0, y0, _, y1 = p.box()
-        return not any(b.kind == "text" and b.node.box()[2] <= x0 + 8 and b.node.box()[1] < y1 and b.node.box()[3] > y0 and not _AGE.match(norm(b.text)) for b in blocks)
+        return not any(b.kind == "text" and b.node.box()[2] <= x0 + 8 and b.node.box()[1] < y1 and b.node.box()[3] > y0 and not _AGE.match(norm(b.text)) and not b.node.within(p) for b in blocks)
 
     def shape_who(n: Node) -> str:
         if wide < 200:

@@ -225,8 +225,8 @@ def _bubbles(p: Page, *said: tuple[str, list[tuple[str, int]]]) -> None:
         m = p.add(log, "AXGroup", box=(840, y, 300, high) if who == "user" else (300, y, 840, high))
         for k, (text, w) in enumerate(lines):
             line = p.add(m, "AXGroup", box=(840 if who == "user" else 300, y + 30 * k, 300 if who == "user" else 840, 30))
-            p.add(line, "AXStaticText", value="\ufeff", box=(850 if who == "user" else 300, y + 30 * k, 0, 20))
-            p.add(line, "AXStaticText", value=text, box=(850 if who == "user" else 300, y + 30 * k, w, 20))
+            p.add(line, "AXStaticText", value="\ufeff", box=(840 if who == "user" else 300, y + 30 * k, 0, 20))
+            p.add(line, "AXStaticText", value=text, box=(840 if who == "user" else 300, y + 30 * k, w, 20))
         y += high + 30
     p.composer("输入消息")
 
