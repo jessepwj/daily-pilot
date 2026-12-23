@@ -605,6 +605,7 @@ def test_a_picture_shown_by_the_name_of_its_file_is_shown_as_one(start, text, pl
     m = ad.read_session(sid)["messages"][-1]
     assert (m["role"], m["markdown"], m["image_refs"]) == ("user", f"[已附图片] {text}".strip(), [f"{n}:0" for n in names])
     assert [ad.load_image(sid, n, 0) for n in names] == [b"\x89PNG0", b"\x89PNG1"]
+    assert next(r for r in ad.list_sessions() if r["id"] == sid)["last_preview"] == f"[已附图片] {text}".strip()
     assert ad.load_image(sid, "20261223-133434-ffffffff", 0) is None and ad.load_image(sid, "..", 0) is None
     app.open["said"].append(("assistant", f"我看了 {names[0]}.png，是绿色"))
     app.running, app.now = False, app.now + 60

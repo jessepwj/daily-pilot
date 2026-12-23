@@ -1515,7 +1515,7 @@ class AnyAppAdapter:
 
     def _session(self, key: str, title: str, status: str, m: UIMap, **extra: Any) -> dict[str, Any]:
         chat = self.history.chats.get(key) or {}
-        last = next((x.markdown for x in reversed(chat.get("messages") or []) if x.markdown), "")
+        last = next((self._with_pictures(x)["markdown"] for x in reversed(chat.get("messages") or []) if x.markdown), "")
         return make_session(
             tool=self.tool,
             session_id=self.driver.sid(key),
