@@ -34,7 +34,7 @@ from typing import Any
 
 from daily_pilot import REPO_ROOT, __version__
 from daily_pilot.config import atomic_write_text, home_dir, load_config, load_secrets, save_secrets
-from daily_pilot.hub import apps, ax_bridge, focus, images, selfcert
+from daily_pilot.hub import apps, ax_bridge, focus, images, screen, selfcert
 from daily_pilot.hub.adapters import AntigravityAdapter, AnyAppAdapter, ClaudeAdapter, CodexAdapter, GeminiAdapter
 from daily_pilot.hub.adapters.any_app import Trouble
 from daily_pilot.hub.images import detect_image_type
@@ -242,19 +242,9 @@ def capture_peek_jpeg(max_width: int = 1080, quality: int = 72) -> tuple[bytes |
         os.close(fd2)
         try:
             t0 = time.monotonic()
-            proc = subprocess.run(
-                ["screencapture", "-x", "-t", "jpg", raw_path],
-                capture_output=True,
-                text=True,
-                timeout=6,
-            )
-            if proc.returncode != 0 or not Path(raw_path).is_file() or Path(raw_path).stat().st_size == 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                return None, {
-                    "ok": False,
-                    "code": "screen_permission_required",
-                    "error": err or "当前宿主进程没有屏幕录制权限，已自动改用 OpenUU 单帧抓取",
-                }
+            no = screen.shoot(raw_path)
+            if no:
+                return None, no
             # Resize & recompress via built-in macOS sips
             sips_cmd = [
                 "sips",
@@ -269,8 +259,6 @@ def capture_peek_jpeg(max_width: int = 1080, quality: int = 72) -> tuple[bytes |
             data = src.read_bytes()
             ms = int((time.monotonic() - t0) * 1000)
             return data, {"ok": True, "source": "http_screencapture", "ms": ms, "bytes": len(data)}
-        except subprocess.TimeoutExpired:
-            return None, {"ok": False, "code": "peek_timeout", "error": "静图抓取超时"}
         except Exception as exc:
             return None, {"ok": False, "code": "peek_failed", "error": str(exc)}
         finally:
@@ -839,8 +827,7 @@ class HubService:
         now = time.monotonic()
         if self._peek_probe_cache[0] and now - self._peek_probe_cache[0] < 60.0:
             return self._peek_probe_cache[1]
-        data, _ = capture_peek_jpeg(max_width=480, quality=40)
-        ok = data is not None and len(data) > 0
+        ok = bool(screen.state().get("allowed"))
         self._peek_probe_cache = (now, ok)
         return ok
 
