@@ -232,13 +232,22 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
                     engine.connectHost(targetHost, startFullDesktop, initialBundleId);
                 }
             };
-            // Nobody is at the computer, so its display is mostly off, and an off display has no picture to send.
+            // Nobody is at the computer, so its display is mostly off, and an off display has no picture to send. Some
+            // computers want to hear every now and then that somebody still looks.
             final String id = targetHost.optString("id", "");
             if (!targetHost.optString("hub_token", "").isEmpty()) {
-                new Thread(() -> {
-                    PcHubClient.requestJson(getApplicationContext(), id, "POST", "/hub/wake", "{}");
-                    main.post(go);
-                }, "pc-wake").start();
+                new Runnable() {
+                    int again;
+                    @Override public void run() {
+                        new Thread(() -> {
+                            again = PcHubClient.requestJson(getApplicationContext(), id, "POST", "/hub/wake", "{}").optInt("again_s", again);
+                            main.post(() -> {
+                                go.run();
+                                if (again > 0 && engine != null) main.postDelayed(this, again * 1000L);
+                            });
+                        }, "pc-wake").start();
+                    }
+                }.run();
                 main.postDelayed(go, 2500);
             } else canvasHost.post(go);
         }

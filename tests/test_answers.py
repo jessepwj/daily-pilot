@@ -333,8 +333,9 @@ def test_the_display_is_switched_on_when_the_phone_is_about_to_look(monkeypatch)
     hub = server.HubService(adapters={}, token="t")
     monkeypatch.setattr(server.platform, "system", lambda: "Darwin")
     assert hub.wake({})["ok"] and woke
+    monkeypatch.setattr(server.ui_bridge, "wake", lambda: woke.append(2) or True)
     monkeypatch.setattr(server.platform, "system", lambda: "Windows")
-    assert hub.wake({})["ok"] and len(woke) == 1
+    assert hub.wake({}) == {"ok": True, "again_s": 60} and woke == [1, 2]  # there it stays on for as long as the phone says so
 
 
 def test_stopping_the_hub_leaves_strangers_alone(tmp_path, monkeypatch):

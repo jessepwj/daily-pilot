@@ -988,7 +988,10 @@ class HubService:
         }
 
     def wake(self, _body: dict[str, Any]) -> dict[str, Any]:
-        """Switch the display on: the phone is about to look at it, and nobody is at the computer to do so."""
+        """Switch the display on: the phone is about to look at it, and nobody is at the computer to do so. again_s: call
+        this that often while you look. Only on Windows, where the program that sends the picture does not see to it."""
+        if platform.system() == "Windows":
+            return {"ok": ui_bridge.wake(), "again_s": 60}
         return {"ok": platform.system() != "Darwin" or screen.wake()}
 
     def permissions(self, body: dict[str, Any]) -> dict[str, Any]:

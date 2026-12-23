@@ -163,6 +163,7 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         copied, compared, unpacked = s.index("Copy-Item"), s.index("Get-FileHash"), s.index("ExtractToDirectory($zip")
         self.assertTrue(copied < compared < unpacked)
         self.assertIn("-LiteralPath $zip).Hash -ne '" + "AB" * 32, s)
+        self.assertIn("PreventDisplaySleep = $false", s)  # or the screen would never go off again
         asked: list[list[str]] = []
         with patch.object(win_host.subprocess, "run", side_effect=lambda cmd, **kw: asked.append(cmd) or subprocess.CompletedProcess(cmd, 90)):
             res = win_host.install(Path("a.zip"), "ab" * 32, "0.12.3", Path("secrets.env"), "OPENUU_HOST_PIN", 39481)

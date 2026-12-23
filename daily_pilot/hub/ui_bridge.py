@@ -273,6 +273,11 @@ def live(bundle: str, on: bool = True) -> bool:
     return bool(run("ui-live", "--bundle", bundle, "--op", "on" if on else "off", *(["--uncover"] if alone else []), timeout=8.0).get("wasMinimized"))
 
 
+def wake() -> bool:
+    """Windows: switch the display on, and keep it on until this has not been called for a minute and a half."""
+    return bool(run("ui-wake", "--bundle", " display", timeout=8.0).get("ok"))  # a helper of its own: the others are asked all the time
+
+
 def open_app(bundle: str, path: str = "") -> bool:
     """Start the app, or bring back the window it was closed to, behind the others where the system allows it."""
     try:

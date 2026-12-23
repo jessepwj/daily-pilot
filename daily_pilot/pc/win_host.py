@@ -94,7 +94,8 @@ try {{
   $dir = Join-Path $env:ProgramData 'OpenUU'
   New-Item -ItemType Directory -Force $dir | Out-Null
   icacls $dir /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-  $set = [ordered]@{{ AutoStartHost = $true; HostPort = {int(port)}; HostPin = $pin; MuteHostAudioDuringRemote = $false; NotificationSyncEnabled = $false;
+  # PreventDisplaySleep would hold as long as the service runs, which is always. The phone says when it looks: /hub/wake
+  $set = [ordered]@{{ AutoStartHost = $true; HostPort = {int(port)}; HostPin = $pin; PreventDisplaySleep = $false; MuteHostAudioDuringRemote = $false; NotificationSyncEnabled = $false;
     WanConfig = @{{ coord_url = ''; relay_url = ''; relay_auth_token = ''; enable_public_fallback = $false }} }}
   [IO.File]::WriteAllText((Join-Path $dir 'service_host_config.json'), ($set | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
   $step = 14

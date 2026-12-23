@@ -115,9 +115,9 @@ static class Program
         return display == 0;
     }
 
-    static void WakeDisplay()
+    static void WakeDisplay(bool stay = true)
     {
-        keepOn = true;
+        keepOn |= stay;
         if (!DisplayOff()) return;
         if (idleBefore < 0) idleBefore = IdleSeconds();
         var move = new INPUT[1];
@@ -1129,7 +1129,7 @@ static class Program
     static void Shot()
     {
         if (Locked()) Finish(Fail("screen_locked", "电脑锁着屏，看不到桌面"), 1);
-        WakeDisplay();
+        WakeDisplay(false);
         var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         int w;
         if (!int.TryParse(Arg("--width"), out w) || w > b.Width) w = b.Width;
@@ -1177,6 +1177,14 @@ static class Program
             SaveSmall(full, Math.Min(1.0, scale));
         }
         Finish(new Dictionary<string, object> { { "ok", true } }, 0);
+    }
+
+    // The phone shows this screen, live. It asks again every minute; when it no longer does, this program ends, and the
+    // display may go off.
+    static void Wake()
+    {
+        WakeDisplay();
+        Finish(new Dictionary<string, object> { { "ok", !DisplayOff() } }, 0);
     }
 
     static void Presence()
@@ -1279,6 +1287,7 @@ static class Program
             else if (cmd == "ui-act") Act();
             else if (cmd == "ui-live") Live();
             else if (cmd == "ui-shot") Shot();
+            else if (cmd == "ui-wake") Wake();
             else if (cmd == "picture") Picture();
             else if (cmd == "presence") Presence();
             Finish(Fail("bad_command", cmd), 1);
