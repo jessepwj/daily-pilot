@@ -1672,7 +1672,7 @@ class AnyAppAdapter:
         """The user has the conversation on the phone and says "now": what is shown there counts from then on, unless it plainly
         is another one than the message was written for."""
         was, now = self._known(session_id, seen=seen), self._known(session_id)
-        if was is None or now is None or _same_chat(was, now.said) is False:
+        if was is None or now is None or (was.said and not now.said) or _same_chat(was, now.said) is False:
             return seen
         return self.seen(session_id) or seen
 

@@ -1422,6 +1422,20 @@ def test_what_the_phone_shows_counts_when_the_user_says_now(start, tmp_path, mar
         assert hub.queue_action({**now, "queue_id": item["id"]})["code"] == "wrong_conversation" and len(app.sent) == 1
 
 
+def test_an_empty_page_is_another_conversation(start, tmp_path):
+    app, ad = start(marks=False)
+    app.running = True
+    hub = _hub(ad, tmp_path)
+    hub.read_session("chatter", "active")
+    item = _wait_in_line(hub, "active", "再快一点")
+    app.open, app.running = None, False  # "new chat" on the computer, and the phone follows
+    for _ in range(3):
+        app.sleep(5)
+        hub.read_session("chatter", "active")
+    res = hub.queue_action({"tool": "chatter", "session_id": "active", "queue_id": item["id"], "action": "send_now"})
+    assert res["code"] == "wrong_conversation" and app.sent == []
+
+
 # ---- ids
 
 @pytest.mark.parametrize("restart", [False, True])

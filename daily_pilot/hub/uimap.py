@@ -1136,7 +1136,9 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             if p is top:
                 break
             if id(p) not in bubbles:
-                bubbles[id(p)] = alone(p) if at_right(p) else None
+                # A bubble is as wide as its longest line; an indented part of an answer goes on to the right however short it is.
+                tight = at_right(p) and max((t.right for t in p.below("text") if squash(t.text)), default=0) >= p.box()[2] - 48
+                bubbles[id(p)] = alone(p) if tight else None
             if bubbles[id(p)] is not None:
                 return "user" if bubbles[id(p)] else ""
         return ""

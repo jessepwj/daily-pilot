@@ -249,3 +249,18 @@ def test_the_right_one_of_two_cards_in_an_answer_is_not_mine():
         p.add(p.add(cards, "AXGroup", box=(x, 200, 300, 90)), "AXStaticText", value=words, box=(x + 10, 210, 90, 20))
     p.composer("输入消息")
     assert [m.role for m in p.read().messages] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("x, words", [(388, ["季度报告.pdf", "2.3 MB"]), (380, ["引用的一句"]), (640, ["此致"]), (372, ["第三层甲项", "第三层乙项"])])
+def test_an_indented_part_of_an_answer_is_not_mine(x, words):
+    """What stands before it says nothing: a small picture, an icon, an empty cell. It goes on to the right edge all the same."""
+    p = Page()
+    log = p.add(p.win, "AXGroup", box=(300, 60, 680, 700), cls="log")
+    p.add(p.add(log, "AXGroup", box=(820, 80, 160, 30)), "AXStaticText", value="给我一个计划", box=(825, 80, 150, 20))
+    answer = p.add(log, "AXGroup", box=(300, 120, 680, 300))
+    p.add(p.add(answer, "AXGroup", box=(300, 120, 680, 24)), "AXStaticText", value="可以，下面按阶段说，先列目标，再列要做的事和负责人", box=(300, 120, 670, 20))
+    part = p.add(p.add(answer, "AXGroup", box=(300, 160, 680, 80)), "AXGroup", box=(x, 160, 980 - x, 80))
+    for k, w in enumerate(words):
+        p.add(part, "AXStaticText", value=w, box=(x, 165 + 30 * k, 14 * len(w), 20))
+    p.composer("输入消息")
+    assert [m.role for m in p.read().messages] == ["user", "assistant"]
