@@ -13,6 +13,7 @@ import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.Settings;
 
 /**
  * AI 回复完成统一提醒器：
@@ -70,6 +71,15 @@ final class AiReplyNotifier {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm != null) nm.cancel(tagFor(hostId, tool, sessionId), NID);
         } catch (Throwable ignored) { }
+    }
+
+    /** 系统开着「勿扰」：不震、不点亮屏幕、不盖住锁屏，只在通知栏留一条，由系统按他的设置处理。手机正拿在手里用，横幅照弹。 */
+    static boolean hushed(Context ctx) {
+        try {
+            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+            int f = nm == null ? NotificationManager.INTERRUPTION_FILTER_UNKNOWN : nm.getCurrentInterruptionFilter();
+            return f != NotificationManager.INTERRUPTION_FILTER_UNKNOWN && f != NotificationManager.INTERRUPTION_FILTER_ALL;
+        } catch (Throwable t) { return false; }
     }
 
     static void vibrateWeChat(Context ctx) {
@@ -130,7 +140,8 @@ final class AiReplyNotifier {
             if (km != null) locked = km.isKeyguardLocked();
         } catch (Throwable ignored) { }
 
-        vibrateWeChat(app);
+        boolean hushed = hushed(app);
+        if (!hushed) vibrateWeChat(app);
 
         Intent openIntent = buildOpenIntent(app, p.hostId, p.tool, p.sessionId, p.title);
         PendingIntent openPi = PendingIntent.getActivity(app, code, openIntent,
@@ -148,11 +159,15 @@ final class AiReplyNotifier {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         boolean popupOk = false;
-        if (!interactive || locked) {
+        if ((!interactive || locked) && hushed) {
+            Store.log(app, "AiReplyNotifier 勿扰，只留通知");
+        } else if (!interactive || locked) {
             wakeScreenBriefly(app);
             try {
-                app.startActivity(popupIntent);
-                popupOk = true;
+                if (Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(app)) {   // 没这个权限，系统从后台拦下来也不说一声：走下面的醒目通知
+                    app.startActivity(popupIntent);
+                    popupOk = true;
+                }
             } catch (Throwable t) {
                 Store.log(app, "AiReplyNotifier startActivity 锁屏弹框回退全屏通知: " + t.getMessage());
             }
@@ -182,7 +197,7 @@ final class AiReplyNotifier {
                         .setColor(AiReplyBanner.toolColor(p.tool))
                         .setShowWhen(true)
                         .setWhen(System.currentTimeMillis());
-                if ((!interactive || locked) && !popupOk) {
+                if ((!interactive || locked) && !popupOk && !hushed) {
                     b.setFullScreenIntent(fullPi, true);
                 }
                 nm.notify(tag, NID, b.build());
