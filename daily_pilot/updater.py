@@ -279,6 +279,8 @@ def _sync_python_deps(include_wechat: bool = False) -> dict[str, Any]:
     for r in reqs:
         cmd.extend(["-r", str(r)])
     proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=300)
+    if proc.returncode != 0 and "No module named pip" in proc.stderr and (uv := shutil.which("uv")):  # uv makes environments without it
+        proc = subprocess.run([uv, "pip", "install", "--quiet", "--python", sys.executable, *cmd[5:]], capture_output=True, text=True, errors="replace", timeout=300)
     if proc.returncode != 0:
         return {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
     update_state(deps_hash=new_hash)

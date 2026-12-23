@@ -564,3 +564,22 @@ def test_update_does_not_guess_device_or_downgrade(home, tmp_path, monkeypatch, 
     else:
         assert report["pending"] and state["pending_phone_apk_update"] == "2.0.0"
         assert not state.get("installed_apk_version")
+
+
+def test_an_environment_without_pip_gets_its_packages_from_uv(home, tmp_path, monkeypatch):
+    """uv makes environments that have no pip: on Windows, where packages are needed, the whole update stopped there."""
+    (tmp_path / "requirements.txt").write_text("x==1\n", encoding="utf-8")
+    monkeypatch.setattr(updater, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(updater, "compute_deps_hash", lambda: "new")
+    ran = []
+
+    def run(cmd, **kw):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1 if "-m" in cmd else 0, "", f"{cmd[0]}: No module named pip" if "-m" in cmd else "")
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    monkeypatch.setattr(updater.shutil, "which", lambda name: None)
+    assert "No module named pip" in updater._sync_python_deps()["error"]
+    monkeypatch.setattr(updater.shutil, "which", lambda name: "/bin/uv")
+    assert updater._sync_python_deps() == {"ok": True, "skipped": False, "deps_hash": "new"}
+    assert ran[-1] == ["/bin/uv", "pip", "install", "--quiet", "--python", sys.executable, "-r", str(tmp_path / "requirements.txt")]
