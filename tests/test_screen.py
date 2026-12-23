@@ -98,6 +98,7 @@ def test_asking_whether_it_would_work_takes_no_picture(monkeypatch, allowed):
     from daily_pilot.hub import server
 
     mac = Mac(monkeypatch, on=False, allowed=allowed)
+    monkeypatch.setattr(server.platform, "system", lambda: "Darwin")
     hub = server.HubService(adapters={})
     assert hub._peek_available() is allowed
     assert (mac.shots, mac.on) == (0, False)

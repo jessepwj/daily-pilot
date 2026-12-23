@@ -627,7 +627,7 @@ def test_without_the_app_log_silence_means_idle_after_a_while(tmp_path, monkeypa
 def test_long_records_are_read_piece_by_piece(tmp_path):
     path = tmp_path / "r.jsonl"
     rows = [json.dumps({"n": i, "text": "甲\u2028乙" * (i % 7)}, ensure_ascii=False) for i in range(60)]
-    path.write_text("\n".join(rows) + '\n{"half": ', encoding="utf-8")
+    path.write_bytes(("\n".join(rows) + '\n{"half": ').encode())  # as text, Windows would make \r\n of it
     pieces = list(new_lines(path, 0, block=97))
     assert len(pieces) > 5 and [ln for p in pieces for ln in p.decode("utf-8").split("\n") if ln] == rows
     end = sum(map(len, pieces))
@@ -907,6 +907,10 @@ def test_files_left_in_the_box_wait_for_somebody(hub):
     assert svc.queue_action({"queue_id": qid, "action": "send_now"})["ok"]
 
 
+SHELL = pytest.mark.skipif(os.name == "nt", reason="a shell script stands in for the Mac's helper")
+
+
+@SHELL
 def test_draft_that_could_not_go_back_is_kept(tmp_path, monkeypatch):
     left = tmp_path / "daily-pilot-draft-1.txt"
     left.write_text("写了一半", encoding="utf-8")
@@ -1172,6 +1176,7 @@ def test_an_answer_that_cannot_be_copied_is_left_alone_for_a_while(tmp_path, mon
     assert tried == [2]  # each try borrows somebody's clipboard
 
 
+@SHELL
 def test_a_helper_that_is_cut_off_says_where_the_draft_is(tmp_path, monkeypatch):
     monkeypatch.setattr(ax_bridge, "home_dir", lambda: tmp_path / "home")
     helper = tmp_path / "ax"

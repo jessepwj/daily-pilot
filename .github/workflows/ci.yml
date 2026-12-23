@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]   # push to ci/something to see all three systems before main gets it
   pull_request:
 
 jobs:

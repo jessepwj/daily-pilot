@@ -299,7 +299,7 @@ def test_fix_writes_a_correction_and_looks_again(world):
     before = agent_tool.check("grok-bot")
     assert not before["parts"]["send"]["found"]
     after = agent_tool.fix("grok-bot", {"send": {"kind": "button", "under": "bottom", "nth": -1}}, {"new": ["开个新的"]})
-    assert after["parts"]["send"]["how"] == "按配置" and json.loads((world.home / "hub/agents/grok-bot.json").read_text())["words"]["new"] == ["开个新的"]
+    assert after["parts"]["send"]["how"] == "按配置" and json.loads((world.home / "hub/agents/grok-bot.json").read_text(encoding="utf-8"))["words"]["new"] == ["开个新的"]
     assert "没有「sned」这一项" in agent_tool.fix("grok-bot", {"sned": {"name": "x"}})["error"]
     assert "正则" in agent_tool.fix("grok-bot", {"send": {"name": "("}})["error"]
     assert "没找到" in agent_tool.fix("grok-bot", {"new": {"name": "根本没有"}})["note"]
