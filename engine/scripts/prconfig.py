@@ -124,6 +124,8 @@ DEFAULTS = {
     },
     "notify": {
         "kind": "file",                                             # none | file | lark：file = 消息写进数据目录、网页 messages.html 能看到；lark = 发飞书；none = 只写日志
+        "brief": False,                                             # True = 一屏幕僚简报模式（过滤「先等」、待办≤5、压短建议、折叠在等别人与定下的事）；False = 完整版
+        "brief_max_todos": 5,                                       # 简报模式「要你做的」最多显示条数
         "prefix": "【个人记录整理】",
         "reply_prefixes": ["日报", "个人记录"],                       # 飞书里回答时可以用的开头词
         "lark": {

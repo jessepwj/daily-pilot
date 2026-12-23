@@ -507,7 +507,124 @@ TRIM_LEVELS = [
 ]
 
 
-def feishu_markdown_edit(day, mode, cutoff, ed, link, problems, budget=FEISHU_BUDGET, report=None, ledger=None, owner_said=None):
+def _brief_todo_key(t):
+    j = t.get("judge") or {}
+    adv = j.get("advice") or {}
+    owner_decides = bool(adv.get("owner_decides"))
+    when = str(t.get("when") or "").strip()
+    has_when = bool(when and when != "未定")
+    return (0 if owner_decides else 1, 0 if has_when else 1)
+
+
+def _brief_advice_part(t, cap=42):
+    j = t.get("judge") or {}
+    adv = j.get("advice") or {}
+    if not adv.get("do"):
+        return ""
+    v = VERDICT_SHOW.get(j.get("verdict") or "", "建议")
+    return "　→ " + v + "：" + _clean(shrink(adv["do"].rstrip("。"), cap, hard=True)) + ("（你来定）" if adv.get("owner_decides") else "")
+
+
+def _brief_question_line(q, titles):
+    head = f"〔{_clean(titles.get(q.get('thread', ''), ''))}〕" if titles.get(q.get("thread", "")) else ""
+    guess = str(q.get("guess") or "").strip()
+    tail = f"　我猜：{_clean(shrink(guess, 48, hard=True))}" if guess else ""
+    return f"{head}{_clean(q.get('q', ''))}{tail}"
+
+
+def _build_brief_feishu(day, mode, cutoff, ed, link, problems, *, ts, todos_all, brd, wait_all,
+                        agent_on, said_skipped, cr_lines, dream_lines, dream_ids, n_fold, n_minor,
+                        budget, report, brief_max_todos):
+    title = mode_title(mode, cutoff)
+    titles = {t["id"]: t["title"] for t in ed.get("threads") or []}
+    qs = question_strings(ed)
+    decs = [d for d in ed.get("decisions") or [] if d.get("show") and not (d.get("reconcile") or {}).get("settled")]
+    n_decs = len(decs)
+    active_todos = [t for t in todos_all if (t.get("judge") or {}).get("verdict") not in ("先等", "不用你管")]
+    n_defer = len(todos_all) - len(active_todos)
+    ordered = sorted(active_todos, key=_brief_todo_key)
+    max_t = max(1, int(brief_max_todos or MAX_TODOS))
+    todos = ordered[:max_t]
+    extra = len(ordered) - len(todos)
+
+    adv_items = []
+    reported = [r["ledger_id"] for r in said_skipped if r.get("ledger_id")]
+    msg = [f"【个人记录日报】{day} {title}"]
+    if problems:
+        msg.append("⚠️ " + "；".join(problems))
+    msg += ["", f"**{_clean(cut(ed['headline'], 44, hard=True))}**", "", "**今天的事**"]
+    msg += [f"{k}. **{_clean(t['title'])}**　{_clean(anchor_text(t))}：{_clean(thread_result(t))}" for k, t in enumerate(ts, 1)] or ["（今天没有串出主要的事）"]
+    if todos:
+        lines = []
+        for k, t in enumerate(todos, 1):
+            ap = _brief_advice_part(t, cap=42)
+            if ap:
+                j = t["judge"]
+                adv_items.append({"n": k, "text": t["text"], "do": j["advice"]["do"], "verdict": j.get("verdict", ""),
+                                  "judge_id": j.get("id", ""), "ledger_id": t.get("ledger_id", ""),
+                                  "owner_decides": bool(j["advice"].get("owner_decides"))})
+            lines.append(f"{k}. {todo_line(t, cap=44, with_when=True, hard=True)}{ap}" + (_rc().rc_hint(t, 0) if t.get("reconcile") else ""))
+        msg += ["", "**要你做的**"] + lines + ([advice_hint()] if adv_items else [])
+    n_ai_doing = 0
+    if agent_on and brd:
+        n_next = len(todos)
+        ai_lines = []
+        for r in brd:
+            if r["state"] == "等你同意":
+                n_next += 1
+                row = r["row"]
+                adv_items.append({"n": n_next, "text": r["text"], "do": row.get("do") or A.describe(r["action"]),
+                                  "verdict": row.get("verdict", ""), "judge_id": row.get("id", ""),
+                                  "ledger_id": row.get("ledger_id", ""), "owner_decides": False})
+                ai_lines.append(ai_line(r, 32, n_next, hard=True))
+            elif r["state"] in ("已备好", "没办成", "已设提醒"):
+                ai_lines.append("· " + ai_line(r, 30, hard=True))
+                if r.get("ledger_id") and r["state"] in ("已备好", "没办成"):
+                    reported.append(r["ledger_id"])
+            else:
+                n_ai_doing += 1
+        if ai_lines:
+            msg += ["", "**AI 替你办**"] + ai_lines
+    raw_qs = (ed.get("questions") or [])[:3]
+    if raw_qs:
+        msg += ["", "**要你确认**（**引用这条消息**回答，一句话就行）："] + [f"{k}. {_brief_question_line(q, titles)}" for k, q in enumerate(raw_qs, 1)]
+    cr_obj = ed.get("close_review")
+    if cr_obj and (cr_obj.get("rows") or []):
+        brief_cr = ["**我看已经办完了**（回复「都对」全收，或「1 还没」）"]
+        for r in cr_obj.get("rows") or []:
+            tag_k = f"〔{r['kind_zh']}，不自动关〕" if r.get("kind_zh") else ""
+            brief_cr.append(f"{r['n']}. {tag_k}{_clean(shrink(r.get('text', ''), 40, hard=True))}")
+        msg += [""] + brief_cr
+    elif cr_lines:
+        msg += [""] + cr_lines
+    if dream_lines:
+        msg += [""] + dream_lines
+    n_wait = len(wait_all)
+    bits = (
+        ([f"{n_decs} 条定下的事"] if n_decs else [])
+        + ([f"{n_defer} 条先等/暂缓"] if n_defer else [])
+        + ([f"{n_wait} 条在等别人"] if n_wait else [])
+        + ([f"{n_ai_doing} 件 AI 在办"] if n_ai_doing else [])
+        + ([f"{n_fold} 条已折叠"] if n_fold else [])
+        + ([f"{n_minor} 件次要的事"] if n_minor else [])
+        + ([f"{extra} 条待办放不下"] if extra else [])
+    )
+    msg += ["", (f"另有 {'、'.join(bits)}，完整时间线见：{link}" if bits else f"完整时间线见：{link}")]
+    md = "\n".join(msg)
+    if report is not None:
+        report.update(brief=True, trim_level="B", chars=visible_len(md, link), budget=budget, over_budget=False)
+        if said_skipped:
+            report["said_skipped"] = [r["ledger_id"] for r in said_skipped if r.get("ledger_id")]
+        if adv_items:
+            report["advice_items"] = [dict(x) for x in adv_items]
+        if reported:
+            report["agent_reported"] = list(reported)
+        if dream_lines:
+            report["dream_reported"] = list(dream_ids)
+    return md, qs
+
+
+def feishu_markdown_edit(day, mode, cutoff, ed, link, problems, budget=FEISHU_BUDGET, report=None, ledger=None, owner_said=None, brief=False, brief_max_todos=MAX_TODOS):
     """新格式飞书正文：一句话 → 今天的事（只列 main，每件一行「时间 地点 和谁：result」）→ 要你做的（≤5，show 且不是待确认）→ 要你确认（≤3，带那件事的标题）
     → 最后一行「另有 N 条已折叠、M 件次要的事，在网页里」。正文超过 budget 字就按 TRIM_LEVELS 一档档砍 result 以外的东西。report（dict）有就写进用了哪一档、多少字。
     link 是网页地址（webcfg.page_url，默认 http://127.0.0.1:端口/<日期>.html，只在这台 Mac 上能开；webcfg.REMOTE 开了才是 Tailscale 地址），不算进字数预算。
@@ -538,6 +655,15 @@ def feishu_markdown_edit(day, mode, cutoff, ed, link, problems, budget=FEISHU_BU
             dream_lines, dream_ids = _ld().feishu_lines(full)
         except Exception as e:  # noqa: BLE001  读不出来不挡发布
             log(f"账本核对那一节没写成：{type(e).__name__}: {e}")
+
+    if brief:
+        return _build_brief_feishu(
+            day, mode, cutoff, ed, link, problems,
+            ts=ts, todos_all=todos_all, brd=brd, wait_all=wait_all,
+            agent_on=agent_on, said_skipped=said_skipped, cr_lines=cr_lines,
+            dream_lines=dream_lines, dream_ids=dream_ids, n_fold=n_fold, n_minor=n_minor,
+            budget=budget, report=report, brief_max_todos=brief_max_todos,
+        )
 
     def build(level, hard=False):
         place, who_n, cap, when, max_t = (True, 9, None, True, len(todos_all)) if full else TRIM_LEVELS[level]
@@ -955,10 +1081,17 @@ def publish(day, mode, dry_run=False, force=False, problems=()):
             problems.append(f"{n} 条放出的原话在原文没找到（网页有✗）")
         problems += unquoted_problems(unquoted_shown(edit_idx, edit))      # 放出的待办、决定没写原话：核对不了，也要让本人看到
         trim = {}
-        md, qs = feishu_markdown_edit(day, mode, cutoff, edit, link, problems, report=trim, owner_said=owner_said_today(day))
+        md, qs = feishu_markdown_edit(
+            day, mode, cutoff, edit, link, problems, report=trim, owner_said=owner_said_today(day),
+            brief=bool(prconfig.get("notify.brief")),
+            brief_max_todos=int(prconfig.get("notify.brief_max_todos") or MAX_TODOS),
+        )
         adv_items = trim.get("advice_items") or []
-        log((f"{push_name()}正文 {trim['chars']} 字（完整版，不限字数）" if trim['budget'] is None else f"{push_name()}正文 {trim['chars']} 字（预算 {trim['budget']}），砍到第 {trim['trim_level']} 档") + ("，AI 代办行硬截" if trim.get("hard_cut") else "") + ("，仍超预算" if trim["over_budget"] else "")
-            + (f"；{len(trim['said_skipped'])} 条已备好本人当天已说过，没再列" if trim.get("said_skipped") else ""))
+        if trim.get("brief"):
+            log(f"{push_name()}正文 {trim['chars']} 字（一屏幕僚简报）" + (f"；{len(trim['said_skipped'])} 条已备好本人当天已说过，没再列" if trim.get("said_skipped") else ""))
+        else:
+            log((f"{push_name()}正文 {trim['chars']} 字（完整版，不限字数）" if trim['budget'] is None else f"{push_name()}正文 {trim['chars']} 字（预算 {trim['budget']}），砍到第 {trim['trim_level']} 档") + ("，AI 代办行硬截" if trim.get("hard_cut") else "") + ("，仍超预算" if trim["over_budget"] else "")
+                + (f"；{len(trim['said_skipped'])} 条已备好本人当天已说过，没再列" if trim.get("said_skipped") else ""))
     else:
         if chk.get("missing"):
             problems.append(f"{chk['missing']} 条决定/待办的原话在原文里没找到（成稿里有「✗」标记）")
