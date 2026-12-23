@@ -41,8 +41,10 @@ function hosts(l) { if (l) localStorage.hosts = JSON.stringify(l); return JSON.p
 
 
 def browser():
-    names = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
-    places = (shutil.which(n) for n in names)
+    # First the one without a window of its own: on a Mac the usual Chrome shows in the Dock for a moment each time, --headless or not.
+    names = ("chrome-headless-shell", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+    places = [shutil.which(n) for n in names]
+    places.insert(1, os.path.expanduser("~/.cache/chrome-headless-shell/chrome-headless-shell"))
     return next(
         (p for p in (*places, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium") if p and os.path.exists(p)),
         None,
