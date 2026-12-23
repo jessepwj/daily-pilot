@@ -22,7 +22,7 @@
 ## 怎么做
 
 1. **看现状**：`daily-pilot pc hub apps` 列出开着的软件和短名；`daily-pilot pc hub check <短名>` 说每一部分认成了什么，只看不动。软件要开着，窗口可以在别的窗口后面。没自动出现的软件：`pc hub apps --show "<软件名>"`。
-2. **找到真正的控件**：`daily-pilot pc hub tree <短名>` 列出窗口里的控件；`--part box` 只看输入框一带，`--part list` 左边一栏（功能入口和对话都在），`--part messages` 消息区，`--find '发送|send'` 按字找。每行是：种类、名字、类名、id、位置大小（`@左,上 宽x高`）；已经认出来的后面带 `←`，消息区里每一段写着当成了「我说的」「它说的」还是「步骤」。
+2. **找到真正的控件**：`daily-pilot pc hub tree <短名>` 列出窗口里的控件；`--part box` 只看输入框一带，`--part list` 左边一栏（功能入口和对话都在），`--part messages` 消息区，`--find 发送 send` 按字找（写几个找几个）。每行是：种类、名字、类名、id、位置大小（`@左,上 宽x高`）；已经认出来的后面带 `←`，消息区里每一段写着当成了「我说的」「它说的」还是「步骤」。
    - 列表里看着像功能的条目（广场、回收站……）混进了对话，或者真的对话没列出来，也算没认对。
    - 框里没字时，很多软件的发送按钮不出现或没有名字；正在回复时才有停止按钮。
 3. **写修正**：`daily-pilot pc hub fix <短名> --part <部分> --class '...'`。写完它会马上再看一遍，把新结果打印出来（改对一处，别的部分常常跟着变对，比如「新建对话」认出来以后，功能入口就和对话分开了）。第一行说「这条规则在现在的界面上没找到东西」，就是没写中，用的还是原来的办法。
@@ -45,6 +45,7 @@
 
 `--name --class --id --hint --under` 都是正则表达式，不分大小写，写了几个就要同时满足。`--under` 是外面任意一层的类名、id 或名字；`--kind` 限定种类（就是 `tree` 每行的第一个词，可以 `button|link`）。`--nth` 只给「只有一个」的部分用（输入框、按钮、消息区）：`0` 取第一个，`-1` 取最后一个；`conversation user assistant ignore` 要匹配全部，不要写它。
 
+- Windows 上规则里有 `|`、`^`、`&`、`<`、`>` 时，`daily-pilot` 这个命令会先把它们吃掉。同一条命令改成直接用它的 Python 跑：`& "<装 Daily Pilot 的文件夹>\.venv\Scripts\python.exe" -m daily_pilot pc hub fix …`，规则照旧放在单引号里。写完看打印出来的规则和你写的是不是一样。
 - 先用名字，再用类名、id，最后才用第几个。类名里像 `css-1x2y3z`、`_a8f3` 这种随机的一段，更新一次就变，不要用。
 - 目标本身什么都没有时，看它外面那层：`--part conversation --kind group --under 'chat-list'`。
 - 按钮只是叫法没见过时，加一个词更好，软件更新了也还认得：`fix <短名> --word send=发射`，`--word nav=百宝箱`（列表里不是对话的入口）。全部的类：`send stop new nav search login attach voice model`（框边和侧栏的按钮），`copy edit rate again other_action`（消息下面的按钮），`approve deny`（要用户点头的），`running waiting failed unread row_menu history_head`（列表里的状态、菜单、分组标题），`to_bottom earlier`（消息区里的），`composer`（空框里的提示语）。

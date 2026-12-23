@@ -401,6 +401,10 @@ def test_commands(world, capsys):
     assert cli.main(["--json", "pc", "hub", "fix", "grok-bot", "--part", "send", "--name", "^发送$", "--word", "send=发射"]) == 0
     r = json.loads(capsys.readouterr().out)
     assert r["parts"]["send"]["how"] == "按配置" and "update_notice" not in r
+    assert cli.main(["pc", "hub", "fix", "grok-bot", "--part", "send", "--name", "^发送$"]) == 0
+    assert '：send {"name": "^发送$"}' in capsys.readouterr().out  # as it got here, whatever the command line made of it
+    assert cli.main(["pc", "hub", "tree", "grok-bot", "--find", "发送", "没有的"]) == 0
+    assert '"发送"' in capsys.readouterr().out
     answers(world.app)
     assert cli.main(["pc", "hub", "check", "grok-bot", "--send"]) == 0
     out = capsys.readouterr().out

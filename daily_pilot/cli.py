@@ -142,7 +142,7 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
         told = r.get("ask_user") or (f"修正已提交：{shared['url']}" if shared.get("url") else f"修正没交上去：{shared.get('why') or shared.get('error')}" if shared else "")
         return say(r, agent_tool.write_text_report(r) + (f"\n{told}" if told else ""))
     if cmd == "tree":
-        r = agent_tool.tree(args.app, find_text=args.find, part=args.part, lines=args.lines)
+        r = agent_tool.tree(args.app, find_text="|".join(args.find), part=args.part, lines=args.lines)
         return say(r, "\n".join(r.get("lines") or []) + (f"\n……还有 {r['more']} 行（--lines 加大，或用 --find、--part 缩小）" if r.get("more") else "") if r.get("ok") else f"✗ {r.get('error')}")
     if cmd == "fix":
         rule = {k: v for k in ("name", "class", "id", "hint", "under", "kind") if (v := getattr(args, f"rule_{k}"))}
@@ -155,7 +155,8 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
             kind, _, word = w.partition("=")
             words.setdefault(kind.strip(), []).append(word.strip())
         r = agent_tool.fix(args.app, {args.part: None if args.clear else rule} if args.part else {}, words, args.send_by)
-        head = (f"! {r['note']}\n" if r.get("note") else "") + (f"写进了 {r['saved']}\n" if r.get("saved") else "")
+        told = f"：{args.part} {json.dumps(rule, ensure_ascii=False)}" if rule else ""  # a Windows command line may have changed it on the way
+        head = (f"! {r['note']}\n" if r.get("note") else "") + (f"写进了 {r['saved']}{told}\n" if r.get("saved") else "")
         return say(r, head + agent_tool.write_text_report(r))
     if args.yes or args.never:
         agent_tool.consent(bool(args.yes))
@@ -609,7 +610,7 @@ def build_parser() -> argparse.ArgumentParser:
     hub_tree = hub_sub.add_parser("tree", help="把软件窗口里的控件列成文字，找没认出来的那个")
     hub_tree.add_argument("app")
     hub_tree.add_argument("--part", default="", choices=["", "box", "list", "messages"], help="只看输入框一带、对话列表或消息区")
-    hub_tree.add_argument("--find", default="", metavar="正则", help="只列名字、类名、id 里有这些字的")
+    hub_tree.add_argument("--find", nargs="+", default=[], metavar="正则", help="只列名字、类名、id 里有这些字的；写几个就找几个")
     hub_tree.add_argument("--lines", type=int, default=160)
     hub_fix = hub_sub.add_parser("fix", help="写一条修正，马上再看一遍；运行中的 AI Hub 立即生效")
     hub_fix.add_argument("app")
