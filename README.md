@@ -15,7 +15,7 @@
 3. **让 AI 真正接管日常：随时查记录 + 帮你操作手机**
    基于你的个人知识库，随时可以问 AI「我最近答应过谁什么」「上周三跟谁聊了什么」「还有什么没做」；连上手机后，还能直接让 AI 替你在手机上查东西、点操作、发消息。它一动手，你的电脑上就会弹出一个窗口，实时显示手机画面，看得见它点了什么；窗口只能看、不能点，你自己关就行。
 4. **在手机上继续用电脑里的 AI**
-   躺着、在路上，打开手机 App 的「电脑」页，就能看电脑上 Claude、Codex、Antigravity、Gemini 的对话，发消息、发图、停下、新建，也能看一眼电脑桌面。别的 AI 对话软件（Cursor、WorkBuddy、豆包、Kimi……）在电脑上打开，大多会自动出现；没出现的可以自己加，认错了点「让 AI 修」。Mac 和 Windows 都行，一部手机可以配多台电脑。手机和电脑直接加密连接，不经过我们的任何服务器。对 AI 助手说「我想在手机上用电脑里的 AI」就会帮你开好。
+   躺着、在路上，打开手机 App 的「电脑」页，就能看电脑上 Claude、Codex、Antigravity、Gemini 的对话，发消息、发图、停下、新建，也能看一眼电脑桌面。别的 AI 对话软件（Cursor、WorkBuddy、豆包、Kimi……）在电脑上打开，大多会自动出现；没出现的可以自己加，认错了点「让 AI 修」。Mac 和 Windows 都行，一部手机可以配多台电脑。手机和电脑直接加密连接，不经过我们的任何服务器。对 AI 助手说「我想在手机上用电脑里的 AI」就会帮你开好，手机扫一下电脑屏幕上的二维码就连上。
 
 ## 怎么装：把这句话发给你的 AI 助手
 
@@ -150,7 +150,8 @@ daily-pilot phone tap "发送"            # 在手机上点（电脑上会同时
 daily-pilot phone do '[{"open":"设置"},{"click":"WLAN"}]'   # 几步一次做完
 daily-pilot phone mirror status         # 手机画面投到电脑（AI 动手机时强制开着，开不起来就拒绝操作）
 daily-pilot pc hub start                # 开「在手机上用电脑里的 AI」：开机自启，掉了自己拉起（Windows 还要 open-firewall）
-daily-pilot pc pair                     # 把这台电脑配到手机上；多台电脑各跑一次
+daily-pilot pc link                     # 电脑上打开一个二维码，手机扫一下就连上这台电脑；多台电脑各扫一次
+daily-pilot pc pair                     # 手机插着线或已经无线连着时，不用扫，直接配上
 daily-pilot pc hub apps                 # 电脑上开着哪些 AI 软件；--show 加一个，--hide 隐藏一个
 daily-pilot pc hub check <软件>          # 看一个软件认得对不对；认错了怎么修见 docs/ANY_AGENT.md
 daily-pilot wechat pull --hours 24      # 读最近 24 小时的微信（仅 Windows）
@@ -162,7 +163,7 @@ daily-pilot update                      # 立刻更新程序、使用说明和�
 - **回顾、人物和放映**：每发布一天就重画它所在的那一周（`story/week/`）、那个月（`story/month/`，一个月里记了三天以上才有）、人物页（`story/people.html`）和放映页（`story/play/`），纯计算，不调用 AI。
 - **换主角和画风**：画面包是一个文件夹的图片加一份清单，放进 `~/.daily-pilot/story_packs/`，`daily-pilot story pack <id>` 切换。
 - **四份使用说明**：`daily-pilot-setup`（安装和修理）、`daily-pilot-record`（每日整理和查询）、`daily-pilot-phone`（操作手机）、`daily-pilot-wechat`（读微信）。`daily-pilot skill install` 会同步到本机各个 AI 助手的目录。
-- **手机遥控电脑里的 AI**：电脑上的 AI Hub（默认端口 18766，令牌加自签证书指纹，只接受局域网和 Tailscale）读写 AI 软件的窗口。让它认得一个新软件，写的是一条识别规则，不用改代码，说明见 [docs/ANY_AGENT.md](docs/ANY_AGENT.md)，修好可以提交给大家用。
+- **手机遥控电脑里的 AI**：电脑上的 AI Hub（默认端口 18766，令牌加自签证书指纹，只接受局域网和 Tailscale；连的时候扫一次性二维码，10 分钟有效，里面没有令牌）读写 AI 软件的窗口。让它认得一个新软件，写的是一条识别规则，不用改代码，说明见 [docs/ANY_AGENT.md](docs/ANY_AGENT.md)，修好可以提交给大家用。
 - **手机端**：伴侣 App 负责全天录音、通知、位置、通话录音拉取，以及拔线后的无线连接；安装包在 `prebuilt/`，源码在 `apps/android-companion/`。
 - **语音转文字**：MiniMax、任何兼容 OpenAI 接口的服务，或本地 `faster-whisper`；可选轻量声纹识别，标出哪句是你本人说的。
 - **网络**：安装不需要联网。更新时 GitHub 连不上会自动换镜像再试（`update.github_mirrors`，设成 `[]` 可关闭）。

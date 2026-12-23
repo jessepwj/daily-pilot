@@ -1,6 +1,6 @@
 ---
 name: daily-pilot-setup
-description: 安装、配置和修理 Daily Pilot（日知：把手机、微信、电脑上的一天整理成待办和连环画）。用户说「帮我装 / 配置 Daily Pilot」「连接我的手机」「给手机装 App」「接上微信」「配录音转文字」「在手机上用电脑里的 Claude、Codex」「手机上连不上电脑、看不到电脑的 AI」「再加一台电脑」「检查哪里坏了」「它怎么不整理了」「更新 / 卸载 Daily Pilot」时用。已经装好、只是要整理或查记录用 daily-pilot-record，让 AI 操作手机用 daily-pilot-phone，查微信聊天用 daily-pilot-wechat。
+description: 安装、配置和修理 Daily Pilot（日知：把手机、微信、电脑上的一天整理成待办和连环画）。用户说「帮我装 / 配置 Daily Pilot」「连接我的手机」「给手机装 App」「接上微信」「配录音转文字」「在手机上用电脑里的 Claude、Codex」「手机上连不上电脑、看不到电脑的 AI」「给我连接手机的二维码」「放行 Daily Pilot 的防火墙」「再加一台电脑」「检查哪里坏了」「它怎么不整理了」「更新 / 卸载 Daily Pilot」时用。已经装好、只是要整理或查记录用 daily-pilot-record，让 AI 操作手机用 daily-pilot-phone，查微信聊天用 daily-pilot-wechat。
 ---
 
 # Daily Pilot 安装向导
@@ -133,7 +133,7 @@ daily-pilot verify --module wechat --json
 
 | 他想要 | 你做 |
 |---|---|
-| **在手机上用电脑里的 AI**（Claude、Codex、Cursor、豆包……）、在手机上看电脑桌面、再加一台电脑，或者这些坏了 | 读 `references/computer-remote.md` |
+| **在手机上用电脑里的 AI**（Claude、Codex、Cursor、豆包……）、在手机上看电脑桌面、再加一台电脑、要连接手机的二维码（`daily-pilot pc link`），或者这些坏了 | 读 `references/computer-remote.md` |
 | 认出录音里哪句是他说的 | `daily-pilot voiceprint setup --json`，请他录 30 秒，`daily-pilot voiceprint enroll <音频> --name 本人 --json` |
 | 在家不录 | 他在家时 `daily-pilot phone privacy set --home-here --json` |
 | 出门在外也能连 | `daily-pilot phone remote-setup --json`。流量下很慢时读 `references/remote-derp-acceleration.md`，不用买 Tailscale 会员 |
