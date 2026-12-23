@@ -123,7 +123,7 @@ daily-pilot verify --module wechat --json
 - 下面带 JSON 的命令，Windows 上先把 JSON 存成文件，`--json-data` 后面写文件路径（PowerShell 会吃掉双引号）。
 - A：带他打开 `https://platform.minimax.cn` 订 M Plan 最便宜的一档，在「订阅 Key」复制密钥发给你。`daily-pilot setup apply --json-data '{"asr.provider":"minimax","secrets":{"MINIMAX_API_KEY":"<密钥>"}}'`
 - B：在仓库自己的环境里装 `requirements-local-asr.txt`（写法见 `references/troubleshooting.md`），`daily-pilot setup set asr.provider=local`
-- C：别家：`daily-pilot setup apply --json-data '{"asr.provider":"openai_compat","asr.openai_base_url":"<地址>","asr.openai_model":"<模型>","secrets":{"ASR_API_KEY":"<密钥>"}}'`；先不配：`daily-pilot setup apply --json-data '{"asr.provider":"none"}'`（别用 `setup set`，它会把 none 存成空的，等于没设），到此为止，不追问。
+- C：别家：`daily-pilot setup apply --json-data '{"asr.provider":"openai_compat","asr.openai_base_url":"<地址>","asr.openai_model":"<模型>","secrets":{"ASR_API_KEY":"<密钥>"}}'`；先不配：`daily-pilot setup set asr.provider=none`，到此为止，不追问。
 - 选了 A、B、C 里要转写的，缺 ffmpeg 你来装（Windows `winget install Gyan.FFmpeg`，macOS `brew install ffmpeg`），再 `daily-pilot verify --module asr --json` 实测。
 - 核对录音：`daily-pilot phone rec status --json`、`daily-pilot phone privacy show --json`。他同意过、又确实没开起来，才 `daily-pilot phone rec on --json` 和 `daily-pilot phone privacy set --night 23:00-07:00 --night-home-only false --json`。
 - 通话录音：照 `daily-pilot phone call-rec --json` 的 `ai_auto_configure_plan`，**由你操作手机打开**；机型没有这个功能就如实说。

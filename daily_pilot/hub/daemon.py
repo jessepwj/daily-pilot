@@ -60,7 +60,7 @@ def _local_ping(port: int) -> dict[str, Any] | None:
     return _ask(port, "/hub/ping")
 
 
-def _ask(port: int, path: str, body: bytes | None = None) -> dict[str, Any] | None:
+def _ask(port: int, path: str, body: bytes | None = None, timeout: float = 8.0) -> dict[str, Any] | None:
     tok = str(load_secrets().get(HUB_TOKEN_SECRET_KEY, "")).strip()
     if not tok:
         return None
@@ -71,7 +71,7 @@ def _ask(port: int, path: str, body: bytes | None = None) -> dict[str, Any] | No
         method="GET" if body is None else "POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=8.0) as resp:  # the first one after a while asks every app
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # the first one after a while asks every app
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -132,6 +132,20 @@ def _loaded() -> bool:
     """Does launchd have it right now? The file alone says little: loading it may have failed."""
     p = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"], capture_output=True, timeout=8)
     return p.returncode == 0
+
+
+def permissions(ask: bool = False) -> dict[str, Any]:
+    """What the running Hub may do on this Mac, and with ask=True: macOS asks the user for what is missing."""
+    got = _ask(hub_port(), "/hub/permissions", json.dumps({"ask": ask}).encode(), timeout=60.0)  # the very first time it builds its helper
+    if got is None:
+        return {"ok": False, "error": "AI Hub 没在运行，先 `daily-pilot pc hub start`"}
+    missing = [name for key, name in (("accessibility", "辅助功能"), ("screen_recording", "屏幕录制")) if not got.get(key)]
+    if not missing:
+        return got
+    where = "、".join(f"「{m}」" for m in missing)
+    say = (f"请用户在电脑弹出的窗口里点「打开系统设置」，把 Python 那一行的开关打开（{where}）；没弹窗就自己打开「系统设置 → 隐私与安全性 → {missing[0]}」。"
+           "开完 `daily-pilot pc hub stop` 再 `pc hub start`" if ask else f"缺 {where} 权限：用户在电脑前时运行 `daily-pilot pc hub permissions --ask`")
+    return {**got, "ok": False, "missing": missing, "next": say}
 
 
 def rotate_token() -> dict[str, Any]:
@@ -196,7 +210,10 @@ def install_service(port: int | None = None) -> dict[str, Any]:
     if boot.returncode != 0:
         return {"ok": False, "error": f"launchctl bootstrap 失败：{(boot.stderr or boot.stdout).strip()}", "plist": str(plist_file)}
     # RunAtLoad=True already spawns the agent on bootstrap; no extra kickstart -k needed.
-    return _wait_started(p, method="launch_agent", extra={"plist": str(plist_file)})
+    out = _wait_started(p, method="launch_agent", extra={"plist": str(plist_file)})
+    if out["ok"] and (told := permissions().get("next")):
+        out["next"] = told
+    return out
 
 
 # ---- Windows

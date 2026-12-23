@@ -723,16 +723,21 @@ def _normalize_skill_command(raw: str) -> str:
     for k, v in _SKILL_PLACEHOLDERS.items():
         raw = raw.replace(k, v)
     raw = re.sub(r"<([^<>|]+)\|[^<>]*>", r"\1", raw)  # <a|b|c> -> a
+    if "{" not in raw:
+        raw = re.sub(r"\[([^\[\]]+)\]", r"\1", raw)  # [--maybe this]
+        raw = re.sub(r"([^\s|]+)(?:\|[^\s|]+)+", r"\1", raw)  # a|b|c -> a
     return re.sub(r"<[^<>]+>", "x", raw)  # any other fill-in-the-blank
 
 
 def test_all_skill_cli_commands_are_valid() -> None:
-    """Parse every `daily-pilot ...` command mentioned in the 4 SKILL.md files against cli.build_parser()."""
+    """Parse every `daily-pilot ...` command in the skills, their references and the guides against cli.build_parser()."""
     parser = build_parser()
     cmd_re = re.compile(r"`(daily-pilot [^`]+)`")
     block_re = re.compile(r"```bash\n(.*?)```", re.DOTALL)
     checked = 0
-    for sk in (REPO_ROOT / "skills").glob("*/SKILL.md"):
+    guides = [*(REPO_ROOT / "skills").glob("*/SKILL.md"), *(REPO_ROOT / "skills").glob("*/references/*.md"),
+              REPO_ROOT / "README.md", REPO_ROOT / "AGENTS.md", REPO_ROOT / "docs" / "ANY_AGENT.md"]
+    for sk in guides:
         text = sk.read_text(encoding="utf-8")
         # 1. Every full command inside ```bash blocks must parse as-is
         for bm in block_re.finditer(text):

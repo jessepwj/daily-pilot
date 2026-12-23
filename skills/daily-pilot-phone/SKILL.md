@@ -27,7 +27,7 @@ description: 替用户操作已经连好的安卓手机，管手机上的录音�
   ```bash
   daily-pilot phone do '[{"open":"设置"},{"click":"WLAN"},{"wait":"已连接"}]' --json
   ```
-  步骤：`open` `click`（文字或 `[x,y]`）`hold` `type` `key` `swipe`（`"up"` 或四个坐标）`wait` `gone` `sleep`，最多 30 步。哪步没成就停在那里，返回 `done` 和当时的屏幕。要看了结果才知道下一步的，就先停下看。提示「没等到回音，不知道做没做」时先看屏幕，不要直接重做。Windows 上传这段 JSON 的写法见 `daily-pilot-setup` 技能的 `references/troubleshooting.md`。
+  步骤：`open` `click`（文字或 `[x,y]`）`hold` `type` `key` `swipe`（`"up"` 或四个坐标）`wait` `gone` `sleep`，最多 30 步。哪步没成就停在那里，返回 `done` 和当时的屏幕。要看了结果才知道下一步的，就先停下看。提示「没等到回音，不知道做没做」时先看屏幕，不要直接重做。Windows 上把这段 JSON 存成文件，写 `phone do <文件>`（PowerShell 会吃掉双引号）。
 - **屏幕上的字读不到**（弹窗、网页、游戏）时，用 `look` 返回的 `ocr_rows` 或直接看 `screenshot` 图片定位；要图标的说明文字加 `--full`，慢几秒。
 - 人在外面时每次看屏要几秒，是网络决定的，少看、多用 `do`。
 

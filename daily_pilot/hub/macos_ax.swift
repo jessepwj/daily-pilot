@@ -1523,6 +1523,13 @@ func runPresence() {
     jsonPrint(["ok": true, "idleSeconds": userIdleSeconds(), "locked": screenLocked(), "frontmost": frontmostInfo()])
 }
 
+// With --ask macOS shows its own window when the permission is missing, and puts the program on the list in System
+// Settings, where only the switch is left to be turned on.
+func runTrust() {
+    let ask = CommandLine.arguments.contains("--ask")
+    jsonPrint(["ok": true, "trusted": AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: ask] as CFDictionary)])
+}
+
 func runRunning() {
     let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleIdentifier }
     jsonPrint(["ok": true, "trusted": AXIsProcessTrusted(), "apps": apps])
@@ -3026,6 +3033,7 @@ case "ui-tree": runUiTree()
 case "ui-act": runUiAct()
 case "ui-live": runUiLive()
 case "presence": runPresence()
+case "trust": runTrust()
 case "running": runRunning()
 case "screen-save": runScreenSave()
 case "screen-restore": runScreenRestore()

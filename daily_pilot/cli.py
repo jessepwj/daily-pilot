@@ -589,6 +589,8 @@ def build_parser() -> argparse.ArgumentParser:
     hub_sub.add_parser("stop", help="停止 AI Hub（下次登录电脑还会自己启动）")
     hub_sub.add_parser("uninstall-service", help="停止 AI Hub，以后也不再自己启动")
     hub_sub.add_parser("open-firewall", help="Windows：让手机能连进来（会弹一次系统确认）")
+    hub_perm = hub_sub.add_parser("permissions", help="Mac：AI Hub 有没有「辅助功能」和「屏幕录制」权限")
+    hub_perm.add_argument("--ask", action="store_true", help="缺的让系统弹窗问用户（人要在电脑前）")
     hub_inst = hub_sub.add_parser("install-service", help="开机自动运行，掉了自动拉起（Mac、Windows）")
     hub_inst.add_argument("--port", type=int, default=None)
     hub_sub.add_parser("rotate-token", help="换一个 AI Hub 访问令牌：旧的立刻失效，手机要重新配对")
@@ -1061,6 +1063,10 @@ def _main(argv: list[str] | None = None) -> int:
                 return _emit(open_firewall(), as_json)
             if hcmd == "install-service":
                 return _emit(install_service(port=args.port), as_json)
+            if hcmd == "permissions":
+                from daily_pilot.hub.daemon import permissions
+
+                return _emit(permissions(ask=args.ask), as_json)
             if hcmd == "rotate-token":
                 return _emit(rotate_token(), as_json)
             if hcmd in ("apps", "check", "tree", "fix", "submit"):

@@ -127,6 +127,23 @@ def test_stopping_the_hub_for_now_and_for_good(launchd):
     assert got["ok"] and not got["autostart"] and "note" not in got and not f.exists()
 
 
+def test_what_macos_does_not_allow_is_told_by_the_hub_itself(monkeypatch):
+    said: list[Any] = []
+    monkeypatch.setattr(server.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(server.ax_bridge, "run_ax", lambda *a, **k: (said.append(a), {"ok": True, "trusted": False})[1])
+    monkeypatch.setattr(server.screen, "state", lambda ask=False: (said.append(ask), {"allowed": True})[1])
+    hub = server.HubService(adapters={}, token="t")
+    monkeypatch.setattr(daemon, "_ask", lambda port, path, body=None, timeout=8.0: hub.permissions(json.loads(body)))
+    got = daemon.permissions()
+    assert got["ok"] is False and got["missing"] == ["辅助功能"] and "permissions --ask" in got["next"]
+    assert said == [("trust",), False]  # nothing pops up by itself
+    assert "打开系统设置" in daemon.permissions(ask=True)["next"] and said[2:] == [("trust", "--ask"), True]
+    monkeypatch.setattr(daemon, "hub_status", lambda: {"token_configured": True, "listening": True, "port": 1, "log_file": ""})
+    assert doctor._remote_control()["level"] == "red"
+    monkeypatch.setattr(daemon, "_ask", lambda *a, **k: None)
+    assert "没在运行" in daemon.permissions()["error"]
+
+
 def test_a_hub_that_only_runs_for_now_says_so(launchd, monkeypatch):
     monkeypatch.setattr(daemon, "install_service", lambda port=None: {"ok": False, "error": "launchctl bootstrap 失败：5"})
     monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: types.SimpleNamespace(pid=4711))
@@ -247,6 +264,7 @@ def test_the_other_computer_may_only_know_the_command(monkeypatch):
 def test_a_terminal_that_may_not_look_is_no_fault_of_the_app(monkeypatch):
     monkeypatch.setattr(daemon, "hub_status", lambda: {"token_configured": True, "listening": True, "port": 1, "log_file": ""})
     monkeypatch.setattr(daemon, "_local_ping", lambda port: {"tools": [{"tool": "claude", "running": True, "can_send": True}]})
+    monkeypatch.setattr(daemon, "permissions", lambda ask=False: {"ok": True})
     monkeypatch.setattr(apps, "find_apps", lambda: [apps.App("cherry", "Cherry Studio", "x")])
     monkeypatch.setattr("daily_pilot.hub.adapters.AnyAppAdapter.detect", lambda self: {"error": "没给权限", "code": "ax_not_trusted"})
     got = doctor._remote_control()

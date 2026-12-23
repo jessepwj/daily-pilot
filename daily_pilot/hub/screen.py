@@ -32,20 +32,21 @@ def _ask() -> dict[str, Any]:
 
     cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     cg.CGMainDisplayID.restype = ctypes.c_uint32
-    cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+    may = cg.CGRequestScreenCaptureAccess if sys.argv[1:] == ["ask"] else cg.CGPreflightScreenCaptureAccess
+    may.restype = ctypes.c_bool
     for fn in (cg.CGDisplayIsAsleep, cg.CGDisplayIsActive):
         fn.argtypes, fn.restype = [ctypes.c_uint32], ctypes.c_uint32
     ids, n = (ctypes.c_uint32 * 16)(), ctypes.c_uint32(0)
     cg.CGGetOnlineDisplayList(16, ids, ctypes.byref(n))
     main = cg.CGMainDisplayID()
     on = [i for i in ids[: n.value] if cg.CGDisplayIsActive(i) and not cg.CGDisplayIsAsleep(i)]
-    return {"allowed": bool(cg.CGPreflightScreenCaptureAccess()), "on": main in on, "displays": n.value}
+    return {"allowed": bool(may()), "on": main in on, "displays": n.value}
 
 
-def state() -> dict[str, Any]:
-    """{"allowed", "on", "displays"}; empty when it cannot be told."""
+def state(ask: bool = False) -> dict[str, Any]:
+    """{"allowed", "on", "displays"}; empty when it cannot be told. ask: when it is not allowed, macOS asks the user."""
     try:
-        p = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve())], capture_output=True, text=True, timeout=5)
+        p = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), *(["ask"] if ask else [])], capture_output=True, text=True, timeout=5)
         return json.loads(p.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}

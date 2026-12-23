@@ -1373,10 +1373,13 @@ def test_hub_models_mode_and_new_forwarding():
         server.server_close()
 
 
-def test_gemini_adapter_defaults_task_mode_and_exposes_mode(monkeypatch):
+def test_gemini_adapter_defaults_task_mode_and_exposes_mode(monkeypatch, tmp_path):
+    from daily_pilot.config import apply_answers
     from daily_pilot.hub import ax_bridge
     from daily_pilot.hub.adapters.gemini import GeminiAdapter
 
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "home"))
+    apply_answers({"pc_remote.gemini_task_mentions": ["@LocalHub"]})  # otherwise the app's own settings are asked
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     calls = {"new": [], "send": []}
 

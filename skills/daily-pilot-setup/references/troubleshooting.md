@@ -19,10 +19,9 @@
 | 不认识 `daily-pilot` | 当前终端还没拿到新的 PATH | 用完整路径：Mac、Linux `~/.local/bin/daily-pilot`；Windows `<仓库>\.venv\Scripts\daily-pilot.cmd` |
 | 不知道仓库在哪 | | 各 AI 技能目录里 `daily-pilot-setup/.daily-pilot-skill.json` 的 `source_repo` |
 | 中文是乱码（Windows） | 外壳按 GBK 读输出，命令输出的是 UTF-8 | 先设环境变量 `DAILY_PILOT_OUTPUT_ENCODING=gbk` |
-| Windows 上传 JSON 报 `JSONDecodeError` | PowerShell 5.1 会吃掉参数里的双引号 | 单个设置用 `setup set 键=值`；一整段就存成 UTF-8 文件，`setup apply --json-data <文件>`、`record publish --input <文件>` 都收文件路径；手机连做几步把 JSON 存成不带 BOM 的 UTF-8 文件，设 `PYTHONUTF8=1` 后用 `cmd /c "daily-pilot phone do - < steps.json"` |
+| `ERR_BAD_JSON`、`ERR_BAD_STEPS` | 多半是 PowerShell 5.1 吃掉了参数里的双引号 | 单个设置用 `setup set 键=值`；一整段存成 UTF-8 文件，把路径给它：`setup apply --json-data <文件>`、`record publish --input <文件>`、`phone do <文件>` 都收 |
 | `pip` 装可选组件没效果 | 装到了别的 Python 里 | 用仓库自己的：Mac `<仓库>/.venv/bin/python -m pip install -r <仓库>/requirements-….txt`；Windows `<仓库>\.venv\Scripts\python.exe -m pip …`。国内慢就加 `-i https://mirrors.aliyun.com/pypi/simple/` |
 | Mac 上后台收集一直没动静、没日志 | 仓库放在「文稿」「桌面」「下载」里，系统隐私保护拦住了后台任务 | 搬到 `~/DailyPilot/daily-pilot`，重跑 `bash scripts/install.sh` 和 `daily-pilot collect --install-schedule` |
-| `collect --install-schedule` 返回 `ok: false`，`doctor` 却说装好了 | 体检只看配置文件在不在 | 以安装命令的返回为准；Mac 用 `launchctl print gui/$(id -u)/app.dailypilot.collect` 看有没有真的加载 |
 | 下载慢或连不上 GitHub | | 网址前加 `https://ghfast.top/`；程序自己的更新会自动换镜像 |
 
 ## 手机
@@ -55,4 +54,4 @@
 
 ## 卸载
 
-先问要不要留下记录。依次：`daily-pilot collect --uninstall-schedule`；你自己设的定时整理删掉；开过电脑遥控的，按 `computer-remote.md` 最后一段去掉自启；装过完整档的 `daily-pilot full schedule remove`；手机上卸载 Daily Pilot App；删仓库文件夹、`~/.local/bin/daily-pilot` 和 `dp`（Windows 是用户 PATH 里那一项）、各 AI 技能目录里的四个 `daily-pilot-*`。记录在 `daily-pilot vault info --json` 说的文件夹里，素材在 `~/DailyPilotData`，设置在 `~/.daily-pilot`；这三处用户明确说删才删。
+先问要不要留下记录。依次：`daily-pilot collect --uninstall-schedule`；你自己设的定时整理删掉；开过电脑遥控的，`daily-pilot pc hub uninstall-service`；装过完整档的 `daily-pilot full schedule remove`；手机上卸载 Daily Pilot App；删仓库文件夹、`~/.local/bin/daily-pilot` 和 `dp`（Windows 是用户 PATH 里那一项）、各 AI 技能目录里的四个 `daily-pilot-*`。记录在 `daily-pilot vault info --json` 说的文件夹里，素材在 `~/DailyPilotData`，设置在 `~/.daily-pilot`；这三处用户明确说删才删。

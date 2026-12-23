@@ -46,7 +46,7 @@ description: 只读查看 Windows 电脑微信（4.x）里的聊天记录和附�
 | `ERR_KEY_EXTRACT_FAILED` | 微信锁着、没登录完，或安全软件拦了；刚升级过微信就先 `daily-pilot update` 再试 |
 | `ERR_WECHAT_DATA_NOT_FOUND` | 改过存储位置：找到 `xwechat_files\<账号>\db_storage`，`wechat setup --db-dir <路径>` |
 | `ERR_WECHAT_3X_UNSUPPORTED` | 还是老版 3.x，请他到官网升级到 4.x |
-| `ERR_NOT_WINDOWS`、`ERR_WECHAT_REMOTE_NOT_CONFIGURED` | Mac 读不了本机微信。有一台能用 SSH 密钥连上、也装好 Daily Pilot 并接好微信的 Windows，可以配 `wechat.mode=remote`、`wechat.remote_host`、`wechat.remote_user`、`wechat.remote_key`，`wechat.remote_python` 写那边的 `<仓库>\.venv\Scripts\python.exe`；没有就只有手机通知里的「谁发来过消息」 |
+| `ERR_NOT_WINDOWS`、`ERR_WECHAT_REMOTE_NOT_CONFIGURED` | Mac 读不了本机微信。有一台能用 SSH 密钥连上、也装好 Daily Pilot 并接好微信的 Windows，可以配 `wechat.mode=remote`、`wechat.remote_host`、`wechat.remote_user`、`wechat.remote_key`；没有就只有手机通知里的「谁发来过消息」 |
 | `ERR_WECHAT_REMOTE_TIMEOUT` | 那边聊天多、读得慢：`daily-pilot setup set wechat.remote_timeout=1200` |
 
 表里没有的，读返回的 `raw`、`user_action`，按这台电脑的实际情况（微信版本、装在哪个盘、权限、安全软件）自己排查，在只读的前提下修好再验证，不要只回一句「失败了」。新坑记进 `~/.daily-pilot/local-notes.md`。输出里有 `[daily-pilot:update]` 时，先做完手上的事再告诉用户更新到了哪一版。

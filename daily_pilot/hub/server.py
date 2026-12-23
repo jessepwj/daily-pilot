@@ -847,6 +847,14 @@ class HubService:
             "uptime_s": int(time.time() - self.started_at),
         }
 
+    def permissions(self, body: dict[str, Any]) -> dict[str, Any]:
+        """What macOS lets this process do; a terminal would only learn about itself. ask: have macOS ask the user."""
+        if platform.system() != "Darwin":
+            return {"ok": True, "accessibility": True, "screen_recording": True}
+        ask = bool(body.get("ask"))
+        return {"ok": True, "accessibility": bool(ax_bridge.run_ax("trust", *(["--ask"] if ask else []), timeout=8.0).get("trusted")),
+                "screen_recording": bool(screen.state(ask).get("allowed"))}
+
     def rotate_token(self) -> dict[str, Any]:
         new_tok = rotate_hub_token()
         self.token = new_tok
@@ -2076,6 +2084,7 @@ def make_handler(service: HubService):
                 "/hub/desktop/action": service.desktop_action,
                 "/hub/watch_check": (lambda b: service.watch_wait(b, wait_s, self.client_address[0])) if wait_s else service.watch_check,
                 "/hub/rotate_token": lambda _body: service.rotate_token(),
+                "/hub/permissions": service.permissions,
             }.get(path)
             if not do:
                 self._send_json(404, {"ok": False, "error": f"unknown route: {path}"})

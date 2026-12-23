@@ -31,13 +31,16 @@ def _remote_control() -> dict[str, Any]:
     """The phone's "computer" page: is the service up, and which AI apps does it get on with?"""
     from daily_pilot.hub import agent_tool, apps
     from daily_pilot.hub.adapters import AnyAppAdapter
-    from daily_pilot.hub.daemon import _local_ping, hub_status
+    from daily_pilot.hub.daemon import _local_ping, hub_status, permissions
 
     st = hub_status()
     if not st["token_configured"] and not st["listening"]:
         return _item("remote_control", "green", "没开「在手机上用电脑里的 AI」（想要时运行 `daily-pilot pc hub start`）")
     if not st["listening"]:
         return _item("remote_control", "red", "手机连不上电脑里的 AI：AI Hub 没在运行", fix="运行 `daily-pilot pc hub start`；起不来看日志 " + st["log_file"])
+    may = permissions()
+    if may.get("missing"):
+        return _item("remote_control", "red" if "辅助功能" in may["missing"] else "yellow", f"电脑没给 AI Hub 权限：{'、'.join(may['missing'])}", fix=may["next"])
     own = [t for t in (_local_ping(st["port"]) or {}).get("tools", []) if t.get("running") and not t.get("generic")]
     good = [apps.LABELS.get(t["tool"], t["tool"]) for t in own if t.get("can_send")]
     bad = [f"{apps.LABELS.get(t['tool'], t['tool'])}：{t.get('error') or '发不了消息'}" for t in own if not t.get("can_send")]
