@@ -25,7 +25,9 @@ TOOL_LABELS: dict[str, str] = {
     "gemini": "Gemini",
 }
 
-_PREVIEW_NOISE_RE = re.compile(r"[`*#_~>|]+")
+# What marks a text up, not what belongs to it: made_by_test.txt, C#, ~/dev, *.py and a > b stay as they are.
+_MARKS_RE = re.compile(r"^[ \t]*(?:#{1,6}(?=[ \t])|>+|[*+](?=[ \t])|\|?[ \t]*:?-{3,}[-:| \t]*$)|`+|(?<!/)\*\*+(?!/)|~~+", re.M)
+_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*$", re.M)
 _MULTI_WS_RE = re.compile(r"\s+")
 _XML_BLOCK_RE = re.compile(
     r"<(?:system-reminder|local-command-caveat|environment_context|permissions instructions|collaboration_mode|AGENTS\.md instructions|heartbeat)[^>]*>.*?</[^>]+>",
@@ -80,7 +82,7 @@ def count_diff_stats(diff_text: str) -> tuple[int, int]:
 
 
 def clean_preview(text: str, limit: int = 120) -> str:
-    """Produce a concise, plain-text single-line preview for session rows."""
+    """One line of plain text: for the rows of the list and for what a notification says."""
     if not text:
         return ""
     s = _XML_BLOCK_RE.sub(" ", str(text))
@@ -88,7 +90,7 @@ def clean_preview(text: str, limit: int = 120) -> str:
     s = re.sub(r"```.*?```", " [代码块] ", s, flags=re.S)
     s = re.sub(r"!\[[^\]]*\]\([^)]+\)", "[图片]", s)
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-    s = _PREVIEW_NOISE_RE.sub(" ", s)
+    s = _TABLE_ROW_RE.sub(lambda m: m[0].replace("|", " "), _MARKS_RE.sub("", s))
     s = _MULTI_WS_RE.sub(" ", s).strip()
     if len(s) > limit:
         return s[: limit - 1].rstrip() + "…"

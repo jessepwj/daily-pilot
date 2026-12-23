@@ -45,6 +45,7 @@ from daily_pilot.hub.models import (
     STATUS_IDLE,
     STATUS_RUNNING,
     STATUS_WAITING_USER,
+    clean_preview,
     compact_messages,
     message_key,
     slice_messages,
@@ -91,23 +92,10 @@ def _cleanup_old_uploads(max_age_s: float = 7 * 86400.0, max_files: int = 100, m
                 pass
 
 
-_MD_FENCE_RE = re.compile(r"```[\s\S]*?```")
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-_MD_DECOR_RE = re.compile(r"[#*_>`~]+")
-
-
-def _plain_preview(markdown: str, max_len: int = 100) -> str:
-    """Strip markdown syntax into a clean single-line preview snippet for notifications."""
-    s = str(markdown or "").strip()
-    if not s:
-        return ""
-    s = _MD_FENCE_RE.sub(" [代码] ", s)
-    s = _MD_LINK_RE.sub(r"\1", s)
-    s = _MD_DECOR_RE.sub("", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    if len(s) > max_len:
-        return s[: max_len - 1].rstrip() + "…"
-    return s
+def _same_answer(text: str, before: str) -> bool:
+    """before: the answer the phone had when it sent something, line breaks gone and cut after 100 or 120 characters."""
+    a, b = (re.sub(r"\W+", "", x) for x in (text, before))
+    return a.startswith(b) if len(before) > 90 else a == b
 
 
 def is_private_or_tailscale(ip_str: str) -> bool:
@@ -1823,7 +1811,6 @@ class HubService:
             baseline_seq = int(raw.get("baseline_seq") or 0)
             baseline_user_seq = int(raw.get("baseline_user_seq") or 0)
             baseline_prev = str(raw.get("baseline_preview") or "").strip()
-            norm_base_prev = _plain_preview(baseline_prev, 110) if baseline_prev else ""
             saw_running = bool(raw.get("saw_running"))
             if not self._adapter(tool, 20.0):  # not open since this program started: nothing to say yet, but no reason to ask all the time
                 results.append({
@@ -1911,7 +1898,7 @@ class HubService:
             age_ms = max(0, now_ms - sent_at_ms) if sent_at_ms > 0 else 0
             is_after_user = latest_seq >= last_user_seq
             has_new_user = baseline_user_seq > 0 and last_user_seq > baseline_user_seq
-            cur_plain = _plain_preview(raw_md, 110) if has_md else ""
+            cur_plain = clean_preview(raw_md, 110) if has_md else ""
             if baseline_seq == 0 and baseline_user_seq == 0:
                 is_new_turn = bool(latest_asst_any) and is_after_user
             elif latest_seq > baseline_seq and is_after_user:
@@ -1920,7 +1907,7 @@ class HubService:
                 tool == "gemini"
                 and is_after_user
                 and has_md
-                and cur_plain[:80] != norm_base_prev[:80]
+                and not _same_answer(raw_md, baseline_prev)
                 and (saw_running or age_ms >= 5500)
             ):
                 is_new_turn = True

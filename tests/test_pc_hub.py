@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -43,6 +44,10 @@ def test_clean_preview_and_native_sort_sessions():
     assert "[代码块]" in pv
     assert "hide" not in pv
     assert "https://example.com" not in pv
+
+    # Only what marks a text up goes; names of files, paths and signs of their own stay.
+    raw = "## 结果\n> 引一句\n改好了 `made_by_test.txt`，__init__.py 和 ~/dev/*.py 没动；**C# 部分** a > b，2*3，~~旧的~~\n* 第一条\n- 第二条\n\n| 名字 | 数 |\n|---|:--:|\n| x_y | 1 |\n---\n完"
+    assert clean_preview(raw, 500) == "结果 引一句 改好了 made_by_test.txt，__init__.py 和 ~/dev/*.py 没动；C# 部分 a > b，2*3，旧的 第一条 - 第二条 名字 数 x_y 1 完"
 
     # Native recency order with pinned first (no task-triage reshuffling)
     rows = [
@@ -768,7 +773,7 @@ def test_hub_watch_check_and_codex_image_header_cleanup():
         fake.msgs.append({"seq": 2, "role": "assistant", "markdown": "**已经改完**\n```py\nprint(1)\n```\n请看 [文档](https://example.com) 效果"})
         r3 = check([dict(base_item, saw_running=True)])[0]
         assert r3["done"] is True and r3["kind"] == "done"
-        assert "**" not in r3["preview"] and "[代码]" in r3["preview"] and "文档" in r3["preview"]
+        assert "**" not in r3["preview"] and "[代码块]" in r3["preview"] and "文档" in r3["preview"]
 
         # Waiting user & error trigger immediately
         fake.st = "waiting_user"
@@ -1758,7 +1763,7 @@ def test_gemini_watch_check_normalizes_markdown_baseline_and_claude_sticky_err(t
     from daily_pilot.hub.adapters.claude import ClaudeAdapter
 
     # 1. Gemini markdown baseline_prev > 100 chars must NOT false-alert after 5.5s
-    long_md = "**加粗标题** " + ("这是一段很长的中文内容用来测试前缀超过一百字时的归一化比较，" * 5) + "[参考](https://example.com)"
+    long_md = "## 结果\n\n* **加粗标题**\n* `a_b.txt`\n\n| 名 | 数 |\n|---|---|\n" + ("这是一段很长的中文内容用来测试前缀超过一百字时的归一化比较，" * 5) + "[参考](https://example.com)"
 
     class _GemFake(_FakeAdapter):
         def __init__(self):
@@ -1785,15 +1790,15 @@ def test_gemini_watch_check_normalizes_markdown_baseline_and_claude_sticky_err(t
             "/hub/watch_check",
             body=json.dumps({
                 "items": [{
-                    "watch_id": "g1", "tool": "gemini", "session_id": "active", "title": "G",
+                    "watch_id": str(n), "tool": "gemini", "session_id": "active", "title": "G",
                     "sent_at_ms": now_ms - 8000, "baseline_seq": 2, "baseline_user_seq": 1,
-                    "baseline_preview": long_md[:100], "saw_running": False,
-                }]
+                    "baseline_preview": before, "saw_running": False,
+                } for n, before in enumerate((re.sub(r"\s+", " ", long_md)[:100], re.sub(r"\s+", " ", long_md)[:120], "上一句回答"))]
             }).encode("utf-8"),
             headers=hdr,
         )
-        res = json.loads(conn.getresponse().read().decode("utf-8"))["results"][0]
-        assert res["done"] is False
+        res = json.loads(conn.getresponse().read().decode("utf-8"))["results"]
+        assert [r["done"] for r in res] == [False, False, True]
         conn.close()
     finally:
         service.stop_worker()
