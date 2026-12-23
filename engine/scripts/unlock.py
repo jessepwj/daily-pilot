@@ -160,6 +160,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if set(sys.argv[1:]) - {"--sleep"}:      # --help、写错的参数：只说用法，不动手机（以前照样解锁，误动过三次）
+        print(__doc__.split("\n设备跟")[0]); sys.exit(0 if {"-h", "--help"} & set(sys.argv) else 2)
     import phone_conf
     import phone_mirror
     phone_conf.need_phone("unlock")          # 没配手机：「[跳过] …没配手机」退出码 0
