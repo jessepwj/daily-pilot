@@ -28,6 +28,7 @@ class FakeApp:
         self.list_lags = 0.0  # seconds until a new name is in the list as well
         self.minimized = False
         self.blank = 0  # how many looks find an empty page: it slept minimized for hours
+        self.bare = 0  # how many looks find no more than the frame: a menu, buttons to close it
         self.__dict__.update(how)
         self.chats: list[dict[str, Any]] = [
             {"title": "写一个排序函数", "said": [("user", "写一个快速排序"), ("assistant", "可以，代码如下")]},
@@ -99,8 +100,9 @@ class FakeApp:
         return {"ok": True, "idleSeconds": self.idle, "locked": False, "frontmost": {"bundleId": self.front}}
 
     def live(self, bundle: str, on: bool = True) -> bool:
+        was, self.minimized = self.minimized, not on
         self.lived.append(on)
-        return self.minimized
+        return was
 
     def tree(self, bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> dict[str, Any]:
         self.reads += 1
@@ -125,6 +127,12 @@ class FakeApp:
             return i
 
         win = add(-1, "AXWindow", self.name, (0, 0, 1200, 800))
+        if self.bare > 0:
+            self.bare -= 1
+            page = add(win, "AXWebArea", self.name, (0, 0, 1200, 800))
+            for k, name in enumerate(("最小化", "还原", "关闭")):
+                add(page, "AXButton", name, (1060 + 46 * k, 0, 46, 30), flags=FOCUSABLE)
+            return {"ok": True, "os": "macos", "window": self.name, "pid": 7, "minimized": self.minimized, "rows": rows}
         side = add(win, "AXGroup", box=(0, 0, 260, 800), cls="sidebar")
         add(side, "AXButton", "新建对话", (10, 40, 240, 32), flags=FOCUSABLE, do=("new", None))
         listed = add(side, "AXList", box=(0, 90, 260, 600), cls="history")

@@ -35,6 +35,7 @@ from daily_pilot.hub.models import (
 )
 from daily_pilot.hub.uimap import Message, UIMap, norm, squash
 
+_NOT_SHOWN = {"user_active": "电脑正有人在用，没有切到这个对话", "screen_locked": "电脑锁屏了，切不到这个对话"}  # there is nothing to send later
 _LOOK_AGAIN = "没认出来，可以让电脑上的 AI 按说明修（docs/ANY_AGENT.md）"
 _BLANK_S = 7.0  # the phone gives up on an answer after twelve
 
@@ -142,8 +143,10 @@ class Driver:
         self._profile: dict[str, Any] = {}
         self._stamp: tuple | None = None
         self._last: tuple[float, UIMap] | None = None
-        self._revived = False
+        self._revived = False  # it was minimized, and is shown because of us
         self._read_at = 0.0
+        self._bare = -1e9  # when it was last found to have nothing of a chat, after waiting for it
+        self._odd: set[str] = set()  # what is not recognized in this window, after looking twice
         self._tail = ("", 0.0)  # the end of the conversation, and when it last changed
         self._stop_at = -1e9  # when a stop button was last seen
         self._via, self._pid = "", None
@@ -180,22 +183,41 @@ class Driver:
             }.get(code) or str(t.get("error") or "读不到窗口")
             raise Trouble(code, text)
         self.minimized = bool(t.get("minimized"))
+        if t.get("pid") != self._pid:
+            self._bare, self._odd = -1e9, set()
         self._via, self._pid = str(t.get("via") or ""), t.get("pid")
-        return self._filled(t) if uimap.blank(t) else t
+        return t
 
-    def _filled(self, t: dict[str, Any]) -> dict[str, Any]:
-        """The same window once something is on its page. After hours of being minimized that takes some seconds, and it
-        only gets there while it is shown."""
-        if self.minimized and not self._revived:
-            self._revived = ui_bridge.live(self.app.bundle, True)
-            self._read_at = time.monotonic() - 60.0  # minimize again soon, nobody may be reading
+    def _seen(self, messages: bool) -> UIMap:
+        """The window, once something of a chat is on it. Right after a start, or after hours of being minimized, it fills
+        up bit by bit for some seconds, and only while it is shown. One that has none of it (signing in, settings) is not
+        waited for every time."""
         end = time.monotonic() + _BLANK_S
-        while time.monotonic() < end:
+        while True:
+            start = time.monotonic()
+            t = self.raw()
+            m = uimap.analyse(t, app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
+            now = time.monotonic()
+            self._took = now - start
+            if m.composer is not None or m.new is not None or m.rows or m.messages:
+                self._bare = -1e9
+                return m
+            if now > end or now - self._bare < 90.0:
+                self._bare = max(self._bare, now if now > end else -1e9)
+                if uimap.blank(t):
+                    raise Trouble("still_blank", f"电脑上的 {self.app.name} 窗口还是空白的，可能刚启动，过几秒再试")
+                return m
+            if self.minimized:
+                self._unfold()
             time.sleep(0.4)
-            t = ui_bridge.tree(self.app.bundle, via=self._via)
-            if t.get("ok") and not uimap.blank(t):
-                return t
-        raise Trouble("still_blank", f"电脑上的 {self.app.name} 窗口还是空白的，可能刚启动，过几秒再试")
+
+    def _until(self, m: UIMap, there: Callable[[UIMap], Any], wait_s: float = 3.0) -> UIMap:
+        """Before saying that something is missing: it may only not be drawn yet."""
+        end = time.monotonic() + wait_s
+        while not there(m) and time.monotonic() < end:
+            time.sleep(0.4)
+            m = self.look()
+        return m
 
     def _without_log(self) -> UIMap | None:
         """The window but for the messages, when these are many and still where they were."""
@@ -217,8 +239,7 @@ class Driver:
                 return self._last[1]
             m = None if messages else self._without_log()
             if m is None:
-                m = uimap.analyse(self.raw(), app=self.app.name, profile=self.profile, sent=self.sent, messages=messages)
-                self._took = time.monotonic() - start
+                m = self._seen(messages)
                 log = m.transcript
                 if messages:
                     self._log = (log.path(), log.role, log.x, log.w) if log is not None and sum(1 for _ in log.below()) > 150 else ("", "", 0, 0)
@@ -238,6 +259,17 @@ class Driver:
                     self._tail = (tail, time.monotonic() if self._tail[1] else -1e9)  # nothing is known at first sight
                 self._last = (time.monotonic(), m)
             return m
+
+    def sure(self, m: UIMap) -> UIMap:
+        """The same window, once it is certain that what is not recognized in it is not merely still to come."""
+        def odd(m: UIMap) -> set[str]:
+            return {p["part"] for p in m.problems} - self._odd
+
+        if odd(m):
+            with self.lock:
+                m = self._until(m, lambda m: not odd(m))
+                self._odd |= odd(m)
+        return m
 
     def busy(self, m: UIMap) -> bool:
         """Is it answering? The stop button says so. An app in which none was ever seen is answering while its text grows."""
@@ -320,8 +352,6 @@ class Driver:
         keys = {r.key for r in m.rows}
         was, said, before = self._was
         cur = m.current()
-        if cur is not None:
-            self.learned.put("marks", True)
         if was and keys:
             fresh = [r for r in m.rows if r.key not in before]
             new = cur or (fresh[0] if len(fresh) == 1 else None)
@@ -354,7 +384,6 @@ class Driver:
 
     def settle(self, m: UIMap, row: uimap.Row) -> UIMap:
         """This conversation is on screen, though the app does not say so: keep it in mind."""
-        self.learned.put("marks", None)
         next((r for r in m.rows if r.key == row.key), row).current = True
         self._was = (row.key, _said(m.messages), {r.key for r in m.rows})
         return m
@@ -366,26 +395,32 @@ class Driver:
         """The phone is reading a minimized window, whose contents stand still: show it, unless somebody sits at the
         computer. rest() minimizes it again."""
         self._read_at = time.monotonic()
-        if not self.minimized or self._revived:
+        if not self.minimized or float(ui_bridge.presence().get("idleSeconds") or 0.0) < 20.0:
             return
-        if float(ui_bridge.presence().get("idleSeconds") or 0.0) < 20.0:
-            return
-        self._revived = ui_bridge.live(self.app.bundle, True)
+        self._unfold(0.0)
+
+    def _unfold(self, ago_s: float = 60.0) -> None:
+        """Show a minimized window, behind all others and without focus. ago_s: as if last read that long ago, so that
+        rest() minimizes it again soon; nobody may be reading."""
+        self._revived = ui_bridge.live(self.app.bundle, True) or self._revived
+        self._read_at = max(self._read_at, time.monotonic() - ago_s)
         self._changed()
 
     def rest(self, idle_s: float = 90.0) -> None:
-        if self._revived and time.monotonic() - self._read_at > idle_s:
+        if not self._revived or time.monotonic() - self._read_at <= idle_s or not self.lock.acquire(blocking=False):
+            return  # (held: something is being sent there right now)
+        try:
             self._revived = False
             ui_bridge.live(self.app.bundle, False)
             self._changed()
+        finally:
+            self.lock.release()
 
     def _alive(self, m: UIMap) -> UIMap:
         """Before acting: a minimized window neither shows what was typed nor whether it went out."""
         if not self.minimized:
             return m
-        if not self._revived:
-            self._revived = ui_bridge.live(self.app.bundle, True)
-            self._read_at = time.monotonic() - 60.0  # minimize again soon, nobody may be reading
+        self._unfold()
         return self.look()
 
     # ---- acting
@@ -411,15 +446,18 @@ class Driver:
     def show(self, key: str, title: str = "", known: list[Message] | None = None) -> UIMap:
         """Bring a conversation on screen (inside the app; the app itself stays where it is). known: what was read there
         before, which tells it again when it got another name while nobody looked."""
+        start = time.monotonic()
         m = self.look()
         self._moved = False
-        for _ in range(3):
+        while True:
             if not key or self.shows(m, key, title):
                 return m
             row = self._row(m, key, title)
             if row is not None and (m.messages or self._was[0] != key):
                 break
-            time.sleep(0.3)  # caught between two drawings, perhaps
+            if time.monotonic() - start > (0.8 if m.rows else 4.0):
+                break
+            time.sleep(0.3)  # caught between two drawings, perhaps, or the list is not there yet
             m = self.look()
         if row is None and known and m.current() is not None and _same_chat(_said(known), _said(m.messages)):
             self.rename(key, m.current().key)
@@ -429,12 +467,12 @@ class Driver:
         self._moved = True
         m = self._alive(m)
         row = self._row(m, row.key, row.title) or row
-        if self.learned.get("marks") or len(m.rows) < 2:
+        if m.current() is not None or not m.messages or len(m.rows) < 2:
             got = self._open(m, row)
         else:
-            got = self._open(m, row, ("press",), 1.6)
+            got = self._open(m, row, ("press",), 1.6 + self._took)
             if got is None:
-                # An app that marks nothing, and nothing changed: it may have been there already. Going elsewhere and
+                # The list marks nothing, and nothing changed: it may have been there already. Going elsewhere and
                 # coming back tells.
                 away = self._open(self.look(), next(r for r in m.rows if r.key != row.key), ("press",), 2.5)
                 got = self._open(away or self.look(), row, ("press", "click") if away else ("click",))
@@ -454,13 +492,19 @@ class Driver:
             row = self._row(m, row.key, row.title) or row
             if not self._act(op, row.node).get("ok"):
                 continue
+            own = ""
             start = time.monotonic()
             while time.monotonic() - start < wait_s:
                 time.sleep(0.2)
                 m = self.look()
                 if self.shows(m, row.key, row.title):
                     return m
-                if m.current() is not None or m.title not in ("", title):
+                if m.current() is not None:
+                    continue
+                if m.title not in ("", title) and m.title != own:
+                    # Some have another name for it on the page than in the list: believed once it stays, unless it is
+                    # what another one is called.
+                    own = "" if any(norm(r.title) == norm(m.title) for r in m.rows) else m.title
                     continue
                 # Some apps never say which entry is open: other messages than before are proof enough, and so is a page
                 # that stays empty. More of the same only means that the old one is still being answered.
@@ -493,6 +537,7 @@ class Driver:
                     raise Trouble("wrong_conversation", f"{self.app.name} 里有几个都叫「{cur.title}」，分不清是哪个，没有发。先在电脑上给它改个名")
             if not key and known and _same_chat(_said(known), _said(m.messages)) is False:
                 raise Trouble("wrong_conversation", f"电脑上的 {self.app.name} 已经换到别的对话了，没有发。先看一眼现在是哪个")
+            m = self._until(m, lambda m: m.composer)
             if m.composer is None:
                 raise Trouble("no_composer", f"{self.app.name} 的输入框{_LOOK_AGAIN}")
             if m.how.get("composer") == "shape" and not self.learned.get("send"):
@@ -683,7 +728,7 @@ class Driver:
 
     def new_chat(self) -> UIMap:
         with self.lock:
-            m = self._alive(self.look())
+            m = self._until(self._alive(self.look()), lambda m: m.new)
             if m.new is None:
                 raise Trouble("no_new", f"{self.app.name} 的「新建对话」按钮{_LOOK_AGAIN}")
             if m.composer is not None and not m.messages and m.current() is None:
@@ -877,7 +922,7 @@ class AnyAppAdapter:
     def detect(self) -> dict[str, Any]:
         out = {"tool": self.tool, "label": self.label, "installed": True, "running": False, "can_send": False, "send_mode": "any_app", "generic": True}
         try:
-            m = self.driver.look(4.0)
+            m = self.driver.sure(self.driver.look(4.0))
         except Trouble as t:
             return {**out, "error": t.text, "code": t.code}
         return {**out, "running": True, "can_send": m.composer is not None, "problems": self.problems(m)}
@@ -951,8 +996,10 @@ class AnyAppAdapter:
                     if not navigate:
                         return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
                     m = self.driver.show(want, title, (self.history.chats.get(want) or {}).get("messages"))
+                m = self.driver.sure(m)
                 want = self._key(session_id)  # it may turn out to have a new name
         except Trouble as t:
+            t.text = _NOT_SHOWN.get(t.code, t.text)
             chat = self.history.chats.get(self._key(session_id) or session_id)
             if not chat or not chat["messages"]:
                 return t.answer()

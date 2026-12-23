@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from daily_pilot.hub import apps, uimap
@@ -54,6 +56,48 @@ def test_a_window_that_slept_for_hours_gets_some_seconds(start):
     assert ad.create_session("帮我想个名字")["ok"]  # not "the button cannot be recognized"
     assert app.sent == [("新对话", "帮我想个名字", 0)]
     assert app.lived[0] is True  # it only fills while it is shown
+
+
+def test_a_window_that_shows_its_frame_first_is_not_called_unknown(start):
+    app, ad = start(bare=6)
+    got = ad.read_session()
+    assert got["ok"] and not got["problems"] and got["messages"]
+    app.bare = 6
+    assert ad.create_session("帮我想个名字")["ok"]
+    assert app.sent == [("新对话", "帮我想个名字", 0)]
+
+
+def test_a_window_without_a_chat_is_waited_for_once(start):
+    app, ad = start(bare=999)
+    then = app.now
+    assert ad.detect()["problems"]
+    first, then = app.now - then, app.now
+    ad.detect()
+    ad.read_session()
+    assert 5.0 < first < 12.0 and app.now - then < 1.0
+
+
+def test_a_window_minimized_again_is_shown_again_before_sending(start):
+    app, ad = start(minimized=True)
+    sid = ids(ad)["周报怎么写"]
+    assert ad.send_message(sid, "再短一点")["ok"] and not app.minimized
+    app.minimized = True  # by the user, or by whoever else looks after it
+    app.running = False
+    assert ad.send_message(sid, "两句话就行")["ok"] and app.lived == [True, True]
+
+
+def test_a_window_is_not_minimized_while_something_is_being_sent(start):
+    app, ad = start(minimized=True)
+    assert ad.send_message(ids(ad)["周报怎么写"], "再短一点")["ok"]
+    app.now += 500
+    d = ad.driver
+    with d.lock:  # another thread is at it
+        t = threading.Thread(target=d.rest)
+        t.start()
+        t.join()
+    assert not app.minimized
+    d.rest()
+    assert app.minimized
 
 
 def test_a_window_that_stays_empty_is_called_empty(start):
@@ -148,6 +192,24 @@ def test_a_new_name_may_be_on_the_page_long_before_it_is_in_the_list(start):
     assert ad.send_message(sid, "最后再短一点")["ok"]
     assert [x[1] for x in app.sent] == ["帮我写一份年终总结的提纲", "再细一点", "再加一天", "最后再短一点"]
     assert app.sent[-1][0] == "年终总结提纲"
+
+
+def test_the_page_may_call_a_conversation_something_else_than_the_list(start):
+    app, ad = start(marks=False, heads=True)
+    app.chats[1]["head"] = "怎样写一份周报"
+    sid = ids(ad)["周报怎么写"]
+    then = app.now
+    assert ad.send_message(sid, "再短一点")["ok"] and app.sent == [("周报怎么写", "再短一点", 0)]
+    assert app.now - then < 5.0 and [d for d in app.did if d[1] == "chat"] == [("press", "chat")]
+    assert ad.read_session(sid)["session"]["id"] == sid
+
+
+def test_a_page_with_the_name_of_another_conversation_is_not_the_right_one(start):
+    app, ad = start(marks=False, heads=True)
+    sid = ids(ad)["周报怎么写"]
+    app.chats[1]["head"] = "旅行计划"  # whatever was opened, it is not what was asked for
+    got = ad.send_message(sid, "再短一点")
+    assert got["code"] == "not_displayed" and not app.sent
 
 
 def test_a_name_that_changed_while_nobody_looked_is_found_by_its_messages(start, monkeypatch, tmp_path):
