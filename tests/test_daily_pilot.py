@@ -1467,9 +1467,24 @@ def test_a_phone_that_falls_silent_during_an_install_keeps_its_microphone(monkey
             raise subprocess.TimeoutExpired(args, 1)
         return real(args, **k)
 
-    monkeypatch.setattr(companion, "run_adb", slow)
-    res = companion.install_apk(serial="S1")
+    asked: list[str] = []
+    monkeypatch.setattr(companion, "run_adb", lambda args, **k: asked.append(" ".join(args)) or slow(args, **k))
+    res = companion.install_apk(serial="S1", chat_preview=False)
     assert not res["ok"] and res["code"] == "ERR_INSTALL_SLOW" and "android.permission.RECORD_AUDIO" in has
+    assert not any("allow_listener" in a for a in asked)      # "count the chat notices only" is not written yet: it is not to read them
+
+    # gone right after the file was put on: not asked a hundred more times, and it is said that nobody knows
+    def gone(args: list[str], timeout: float = 8, **k):
+        asked.append(" ".join(args))
+        if args[0] != "install":
+            raise subprocess.TimeoutExpired(args, timeout)
+        return subprocess.CompletedProcess(args, 0, "Success", "")
+
+    asked.clear()
+    monkeypatch.setattr(companion, "run_adb", gone)
+    monkeypatch.setattr(companion, "_recording_is_back", lambda s: None)
+    res = companion.install_apk(serial="S1")
+    assert "没能核对" in res["warning"] and len(asked) < 15, asked
 
 
 def test_android_orientation_follows_system_and_guards_direction_lock() -> None:

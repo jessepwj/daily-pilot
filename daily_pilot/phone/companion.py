@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import re
 import subprocess
@@ -106,6 +107,9 @@ def find_or_download_apk(apk_path: str | None = None) -> dict[str, Any]:
         }
 
 
+_SILENT = "手机没有回话（网络卡住了）"
+
+
 def _ask(args: list[str], serial: str, timeout: float = 8.0) -> subprocess.CompletedProcess[Any]:
     """`adb shell` to a phone that may be far away: through a relay it falls silent for some seconds now and then. It is
     asked once more then, and after that the rest goes on, for an install left half way is an app without its microphone."""
@@ -114,7 +118,7 @@ def _ask(args: list[str], serial: str, timeout: float = 8.0) -> subprocess.Compl
             return run_adb(["shell", *args], serial=serial, timeout=timeout)
         except subprocess.TimeoutExpired:
             pass
-    return subprocess.CompletedProcess(args, 1, "", "手机没有回话（网络卡住了）")
+    return subprocess.CompletedProcess(args, 1, "", _SILENT)
 
 
 def installed_app_version(serial: str) -> str:
@@ -195,7 +199,8 @@ def install_apk(
             if proc2.returncode != 0 or "success" not in combined2.lower():
                 return {"ok": False, "device": info, **translate_adb_error(combined2 or combined, brand_key)}
     except subprocess.TimeoutExpired:
-        grant_permissions(serial=dev_serial, brand_key=brand_key)      # it may have been installed all the same, and then without them
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            heal_permissions(dev_serial)      # it may have been installed all the same, and then without them; but not its access to notices: chat_preview is not written yet
         return {"ok": False, "device": info, "code": "ERR_INSTALL_SLOW", "error": "往手机传安装包，传了四分钟还没传完。",
                 "fix": "把手机用数据线连上电脑，或者让手机和电脑连同一个 Wi-Fi，再运行一次同样的命令。"}
 
@@ -215,8 +220,11 @@ def install_apk(
     try:      # what the phone says it has, not what was sent to it
         healed = heal_permissions(dev_serial)
         missing = healed.get("still_missing") or ([] if healed.get("ok") else healed.get("lost")) or []
+        told = True
     except (subprocess.TimeoutExpired, OSError):
-        missing = []
+        missing, told = [], False
+    if not told:
+        warnings.append("App 装好了，但手机一直没回话，没能核对权限补全了没有。等手机连稳了再运行一次同样的命令，或用 daily-pilot doctor 核对。")
     if missing:
         warnings.append("App 装好了，但手机没让它拿回这些权限：" + "、".join(p.rsplit(".", 1)[-1] for p in missing)
                         + "。在手机的「设置 → 应用 → Daily Pilot → 权限」里打开，再用 daily-pilot doctor 核对。")
@@ -283,7 +291,18 @@ def grant_permissions(
     cfg = load_config().get("phone", {})
     pkg = cfg.get("app_package", APP_PACKAGE)
     want_sms = bool(cfg.get("allow_sms_read", False)) if include_sms is None else bool(include_sms)
-    sdk_out = _ask(["getprop", "ro.build.version.sdk"], dev_serial).stdout.strip()
+    silent = 0
+
+    def ask(args: list[str], serial: str) -> subprocess.CompletedProcess[Any]:
+        """Three times without a word: it is gone, and a hundred more questions of sixteen seconds do not bring it back."""
+        nonlocal silent
+        if silent >= 3:
+            return subprocess.CompletedProcess(args, 1, "", _SILENT)
+        r = _ask(args, serial)
+        silent = silent + 1 if r.stderr == _SILENT else 0
+        return r
+
+    sdk_out = ask(["getprop", "ro.build.version.sdk"], dev_serial).stdout.strip()
     dev_sdk = int(sdk_out) if sdk_out.isdigit() else 34
     eff_brand = brand_key
     if not eff_brand or eff_brand == "generic":
@@ -306,27 +325,27 @@ def grant_permissions(
         granted.clear()
         failed.clear()
         for perm in perms_to_grant:
-            p = _ask(["pm", "grant", pkg, perm], dev_serial)
+            p = ask(["pm", "grant", pkg, perm], dev_serial)
             if p.returncode == 0:
                 granted.append(perm)
             else:
                 failed.append(f"{perm}: {(p.stderr or p.stdout).strip()}")
 
         for op in APPOPS_ALLOW:
-            _ask(["appops", "set", pkg, op, "allow"], dev_serial)
+            ask(["appops", "set", pkg, op, "allow"], dev_serial)
             if op == "SYSTEM_ALERT_WINDOW":
                 # Android 13+/14 HyperOS may evaluate Settings.canDrawOverlays() against the UID-scoped op.
-                _ask(["appops", "set", "--uid", pkg, op, "allow"], dev_serial)
+                ask(["appops", "set", "--uid", pkg, op, "allow"], dev_serial)
 
         if dev_sdk >= 33:
-            _ask(["appops", "set", pkg, "ACCESS_RESTRICTED_SETTINGS", "allow"], dev_serial)
+            ask(["appops", "set", pkg, "ACCESS_RESTRICTED_SETTINGS", "allow"], dev_serial)
 
         for mop in miui_ops:
-            _ask(["appops", "set", pkg, mop, "allow"], dev_serial)
-            _ask(["appops", "set", "--uid", pkg, mop, "allow"], dev_serial)
+            ask(["appops", "set", pkg, mop, "allow"], dev_serial)
+            ask(["appops", "set", "--uid", pkg, mop, "allow"], dev_serial)
 
-        _ask(["cmd", "notification", "allow_listener", f"{pkg}/{pkg}.Notif"], dev_serial)
-        _ask(["dumpsys", "deviceidle", "whitelist", f"+{pkg}"], dev_serial)
+        ask(["cmd", "notification", "allow_listener", f"{pkg}/{pkg}.Notif"], dev_serial)
+        ask(["dumpsys", "deviceidle", "whitelist", f"+{pkg}"], dev_serial)
 
     return {
         "ok": True,

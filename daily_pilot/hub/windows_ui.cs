@@ -155,6 +155,7 @@ static class Program
     // what was there at that moment. How many pages a window has is known once its tree was read (Tree).
 
     static readonly Dictionary<IntPtr, int> pagesOf = new Dictionary<IntPtr, int>();
+    static readonly Dictionary<IntPtr, int> inVain = new Dictionary<IntPtr, int>();     // when it was last waited for, and stayed asleep
 
     static bool PageAway(IntPtr h)
     {
@@ -1304,7 +1305,8 @@ static class Program
         }
         int asleep, known, all = PagesIn(rows, out asleep);
         if (asleep == 0 && all > 0) pagesOf[h] = all;
-        else if (asleep > 0 && !Has("--as-is") && !(pagesOf.TryGetValue(h, out known) && known < all))
+        else if (asleep > 0 && !Has("--as-is") && !(pagesOf.TryGetValue(h, out known) && known < all)
+            && !(inVain.TryGetValue(h, out known) && unchecked((uint)(Environment.TickCount - known)) < 30000))
         {
             pagesOf[h] = all;
             Reveal(h, Has("--uncover"));
@@ -1315,6 +1317,8 @@ static class Program
                 rows = UiaWalk(root, max, sw, out truncated);
                 PagesIn(rows, out asleep);
             }
+            if (asleep > 0) inVain[h] = Environment.TickCount;
+            else inVain.Remove(h);
         }
         uint pid;
         GetWindowThreadProcessId(h, out pid);

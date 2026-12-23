@@ -187,6 +187,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         void onWindowsUpdated(List<WindowItem> normalWindows, int selectedWindowId);
         void onTelemetry(String codec, int fps, double mbps, int nominalW, int nominalH, int actualW, int actualH, long decodedFrames);
         void onFirstFrame(int nominalW, int nominalH, int actualW, int actualH);
+        void onWindowClosed();
         void onNotice(String text);
         void onModifiersChanged(int mods);
     }
@@ -229,6 +230,17 @@ final class PcRemoteEngine implements NativeCallbackListener {
     private volatile boolean pendingFullDesktop;
     /** An app that was not running has been asked for; its window is shown when it opens. */
     private volatile boolean awaitingAppWindow;
+    /** A screen where nothing moves sends one picture and no more: lost on the way, it would be waited for in vain. */
+    private int asked;
+    private final Runnable askForPicture = new Runnable() {
+        @Override public void run() {
+            long h = handle;
+            int w = selectedWindowId;
+            if (h == 0L || w == 0 || state != STATE_CONNECTED || decodedFrames > 0L || ++asked > 10) return;
+            try { OpenUUNativeBridge.nativeRequestKeyframe(h, w); } catch (Throwable ignored) { }
+            main.postDelayed(this, 2000L);
+        }
+    };
     private final Runnable askFullDesktopAgain = () -> {
         if (pendingFullDesktop && state == STATE_CONNECTED) openFullDesktop();
     };
@@ -592,8 +604,13 @@ final class PcRemoteEngine implements NativeCallbackListener {
             if (hasFull) {
                 selectWindow(FULL_DESKTOP_WINDOW_ID);
             } else {
-                if (selectedWindowId != FULL_DESKTOP_WINDOW_ID) startPictureAnew();
+                int prev = selectedWindowId;
+                if (prev != 0 && prev != FULL_DESKTOP_WINDOW_ID) {
+                    windowHistory.remove(prev);
+                    windowHistory.addLast(prev);
+                }
                 selectedWindowId = FULL_DESKTOP_WINDOW_ID;
+                if (prev != FULL_DESKTOP_WINDOW_ID) startPictureAnew();
                 lastViewportKey = "disabled:w=" + FULL_DESKTOP_WINDOW_ID;
                 try {
                     OpenUUNativeBridge.nativeSendMobileViewport(
@@ -639,6 +656,9 @@ final class PcRemoteEngine implements NativeCallbackListener {
         frameNomW = 0;
         frameNomH = 0;
         videoDecoder.resetStream();
+        asked = 0;
+        main.removeCallbacks(askForPicture);
+        main.postDelayed(askForPicture, 2000L);
     }
 
     void cycleWindow(int step) {
@@ -672,8 +692,9 @@ final class PcRemoteEngine implements NativeCallbackListener {
             Integer back = null;
             for (WindowItem w : normals) {
                 if (w.windowId != FULL_DESKTOP_WINDOW_ID) {
-                    if (windowHistory.contains(w.windowId)) {
+                    if (Integer.valueOf(w.windowId).equals(windowHistory.peekLast())) {
                         back = w.windowId;
+                        break;
                     } else if (back == null) {
                         back = w.windowId;
                     }
@@ -1122,6 +1143,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
 
     private void resetSession() {
         main.removeCallbacks(askFullDesktopAgain);
+        main.removeCallbacks(askForPicture);
         selectedWindowId = 0;
         dragTargetWindowId = 0;
         decodedFrames = 0L;
@@ -1201,9 +1223,6 @@ final class PcRemoteEngine implements NativeCallbackListener {
                 remoteApps.clear();
                 remoteApps.addAll(parsed);
                 decodeIconsAsync(parsed);
-                main.post(() -> {
-                    if (listener != null) listener.onAppsUpdated(parsed);
-                });
                 // 若从「常用软件」点击启动，连上拉到列表后立即打开目标软件
                 String targetBundle = pendingBundleId;
                 int presetWin = pendingWindowId;
@@ -1226,12 +1245,16 @@ final class PcRemoteEngine implements NativeCallbackListener {
                     main.post(() -> openRemoteApp(targetBundle, fn, fw, fi));
                 } else if (presetWin > 0) {
                     pendingWindowId = 0;
-                    final int fw = presetWin;
-                    main.post(() -> openRemoteApp("", "", fw, null));
+                    for (RemoteApp a : parsed) for (AppWindowBrief w : a.windows) {      // the computer shows nothing without the app's name
+                        if (w.windowId == presetWin) main.post(() -> openRemoteApp(a.bundleId, a.name, presetWin, a.iconPngB64));
+                    }
                 } else if (pendingFullDesktop) {      // asked for when the line came up; once more only if nothing came of it
                     main.removeCallbacks(askFullDesktopAgain);
                     main.postDelayed(askFullDesktopAgain, 1500L);
                 }
+                main.post(() -> {      // after what was asked for is chosen: with nothing chosen the list of apps opens
+                    if (listener != null) listener.onAppsUpdated(parsed);
+                });
             } else if ("window_topology".equals(type)) {
                 JSONArray arr = obj.optJSONArray("windows");
                 List<WindowItem> all = new ArrayList<>();
@@ -1275,6 +1298,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
                     int go = PcWindowPick.next(selectedWindowId, now, before, pendingFullDesktop, awaitingAppWindow, autoSelectOnFirstWindow);
                     if (full) pendingFullDesktop = false;
                     if (go == 0) {
+                        if (listener != null && PcWindowPick.closed(selectedWindowId, now, before)) listener.onWindowClosed();
                         emitWindows();
                     } else {
                         autoSelectOnFirstWindow = false;

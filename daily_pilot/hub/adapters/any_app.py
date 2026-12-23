@@ -1162,6 +1162,7 @@ class Driver:
     def _press_stop(self, m: UIMap, had_draft: bool, ended: Callable[[], bool] | None) -> dict[str, Any]:
         if m.stop is None:
             return {"ok": False, "code": "not_generating", "error": "现在没有在回复"}
+        then = [squash(x.markdown) for x in m.messages if x.role == "user"]
         for op in ("press", "press", "click"):
             if m.stop is None:
                 break
@@ -1176,8 +1177,10 @@ class Driver:
                     # Stopped before any answer, some apps put the message back into the box; it belongs on the phone, unless
                     # the conversation goes on showing it.
                     self._act("fill", m.composer, text="", front=False)
-                    asked = [x.markdown for x in self.look().messages if x.role == "user"]
-                    return {"ok": True, "stopped": True, **({} if asked and squash(back) in squash(asked[-1]) else {"withdrawn": back})}
+                    asked, back_ = [squash(x.markdown) for x in self.look().messages if x.role == "user"], squash(back)
+                    # Counted: the same words may have been said before ("go on"), and those are still there.
+                    stays = asked and back_ in asked[-1] and sum(back_ in x for x in asked) >= sum(back_ in x for x in then)
+                    return {"ok": True, "stopped": True, **({} if stays else {"withdrawn": back})}
                 # Over, or just caught between two drawings? To tell from the window takes a second or two, so the record is
                 # asked first. Even then: a message that comes back takes a moment to be there.
                 t = time.monotonic() - pressed

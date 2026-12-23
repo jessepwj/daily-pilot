@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -800,9 +801,11 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             updateDrawerTabs();
             renderDrawerList();
         } else if (drawerSearch != null) {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null && drawerSearch.isFocused()) imm.hideSoftInputFromWindow(drawerSearch.getWindowToken(), 0);
-            drawerSearch.clearFocus();
+            if (!imeBarVisible) {     // gone from sight it has already handed its focus on, and the keyboard would stay up for nobody
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+                imeInput.clearFocus();
+            }
             if (!drawerQuery.isEmpty()) drawerSearch.setText("");
         }
     }
@@ -1524,7 +1527,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         }
 
         @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
-            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP && imeBarVisible) {     // a keyboard of its own has the focus without it
                 hideKeyboard();
                 return true;
             }
@@ -1569,8 +1572,9 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
     /** Away from home the line goes through a relay, which falls silent for some seconds now and then, and the picture
      *  is gone with it. Nobody should have to press a button for that. Waits between the tries, in seconds. */
-    private static final int[] AGAIN_S = {0, 1, 2, 3, 5, 8, 8, 8};
+    private static final int[] AGAIN_S = {0, 1, 2, 3, 5, 8};
     private int again;                 // tries in a row since the last picture
+    private long pictureAt;            // when the picture came; 0 once the line is gone
     private boolean triedTwice;        // a first try that fails may only have met such a silence
     private boolean stopped;
     private boolean lostUnseen;
@@ -1578,11 +1582,15 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         if (engine == null || targetHost == null || isFinishing()) return;
         int w = lastRenderedWindowId;
         boolean full = w == 0 ? startFullDesktop : w == PcRemoteEngine.FULL_DESKTOP_WINDOW_ID;
-        if (!full) engine.setPresetWindowId(w);
+        if (!full) engine.setPresetWindowId(w != 0 ? w : initialWindowId);
         engine.connectHost(targetHost, full, w == 0 ? initialBundleId : "");
     };
 
     private void lineLost() {
+        // The picture has to have lasted: another device that takes the computer over looks just like this, and the two would
+        // throw each other out for ever.
+        if (pictureAt > 0 && SystemClock.elapsedRealtime() - pictureAt > 15_000L) again = 0;
+        pictureAt = 0;
         main.removeCallbacks(pickUp);
         lostUnseen = stopped;           // nobody is looking: pick it up when they come back
         if (again >= AGAIN_S.length) {
@@ -1628,7 +1636,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
 
     @Override public void onAppsUpdated(List<PcRemoteEngine.RemoteApp> apps) {
         if (engine != null && engine.getState() == PcRemoteEngine.STATE_CONNECTED
-                && engine.getSelectedWindowId() == 0 && !startFullDesktop && fullScreenOverlay) {
+                && engine.getSelectedWindowId() == 0 && fullScreenOverlay) {
             hideStatus();
             setDrawerOpen(true);
         }
@@ -1664,7 +1672,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     }
 
     @Override public void onFirstFrame(int nominalW, int nominalH, int actualW, int actualH) {
-        again = 0;
+        pictureAt = SystemClock.elapsedRealtime();
         if (nominalW > 0 && nominalH > 0) {
             videoW = nominalW;
             videoH = nominalH;
@@ -1672,6 +1680,11 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         hideStatus();
         layoutSurfaceAndOverlay();
         updateTelemetryPill();
+    }
+
+    @Override public void onWindowClosed() {      // and there is no other: the last picture of it would stand there for ever
+        toast("这个窗口在电脑上关掉了");
+        setDrawerOpen(true);
     }
 
     @Override public void onNotice(String text) {

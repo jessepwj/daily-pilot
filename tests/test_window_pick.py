@@ -17,7 +17,7 @@ def test_what_is_shown_is_chosen_once(tmp_path):
     assert done.returncode == 0, done.stderr
     ran = subprocess.run([java, "-cp", str(tmp_path), "app.dailypilot.companion.PickTest"], capture_output=True, text=True, encoding="utf-8")
     assert ran.returncode == 0, ran.stderr
-    assert ran.stdout.count("ok ") == 12, ran.stdout
+    assert ran.stdout.count("ok ") == 20, ran.stdout
 
 
 def test_a_chosen_window_is_no_longer_asked_for():
@@ -25,3 +25,8 @@ def test_a_chosen_window_is_no_longer_asked_for():
     code = (SRC / "PcRemoteEngine.java").read_text(encoding="utf-8")
     choose = code.split("    void selectWindow(int windowId) {", 1)[1].split("\n    }\n", 1)[0]
     assert "pendingFullDesktop = false;" in choose and "pendingFullDesktop = (" not in choose
+
+
+def test_a_window_is_asked_for_with_the_name_of_its_app():
+    """After the line had broken off it was asked for by its number alone; the computer sends no picture for that."""
+    assert 'openRemoteApp("' not in (SRC / "PcRemoteEngine.java").read_text(encoding="utf-8")

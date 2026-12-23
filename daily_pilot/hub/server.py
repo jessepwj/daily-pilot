@@ -888,7 +888,7 @@ class HubService:
                 self._queue = [x for x in self._queue if x is not item]
                 self._just_out.append((time.monotonic(), item))
                 for x in self._queue:  # what was in its way is out of the way of those behind it, too
-                    if why and why not in ("stale", "submit_unconfirmed") and x.get("code") == why and self._waits_for_user(x) and self._now(x["tool"], x["session_id"]) == self._now(*k):
+                    if why and why not in ("stale", "submit_unconfirmed") and x.get("code") == why and time.time() - int(x.get("queued_at") or 0) / 1000 < _STALE_QUEUE_S and self._waits_for_user(x) and self._now(x["tool"], x["session_id"]) == self._now(*k):
                         x.update(state="waiting", tries=0, next_try=0.0)
             elif code in focus.HOLD_REASONS:
                 item["tries"] = 0

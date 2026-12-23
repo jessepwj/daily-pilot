@@ -609,6 +609,19 @@ def test_a_message_that_comes_back_on_stopping_goes_to_the_phone(start, stays):
     assert res["ok"] and res.get("withdrawn") == (None if stays else "先别答") and app.box == ""
 
 
+@pytest.mark.parametrize("before", ["继续", "好的，继续吧"])
+def test_words_that_were_said_before_and_come_back_are_not_lost(start, before):
+    """Taken out of the box and called "still in the conversation", for the same words stood there from earlier."""
+    app, ad = start(takes_back=True)
+    sid = ids(ad)["写一个排序函数"]
+    ad.send_message(sid, before)
+    app.answer("第一次的回答")
+    app.running = False
+    app.sleep(9)
+    ad.send_message(sid, "继续")
+    assert ad.stop_session(sid).get("withdrawn") == "继续" and app.box == ""
+
+
 def test_pictures_go_with_the_text(start):
     app, ad = start()
     res = ad.send_message(ids(ad)["写一个排序函数"], "看图", attachments=["/tmp/a.png"])

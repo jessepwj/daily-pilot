@@ -229,6 +229,20 @@ def test_order_is_kept_and_a_stuck_message_does_not_block_the_rest(hub):
     assert not svc.send_message(msg("三")).get("queued")
 
 
+def test_what_was_left_from_yesterday_does_not_go_along(hub):
+    no = {"ok": False, "code": "signed_out", "error": "停在登录页"}
+    fake = Fake(no, no, no, *[{"ok": True}] * 3)
+    svc = hub(fake)
+    for t in ("昨天的", "刚才的", "这条"):
+        svc.send_message(msg(t, mode="queue"))
+    svc.start_worker()
+    assert until(lambda: len([q for q in svc.list_queued("codex", "s1") if q["held"]]) == 3)
+    svc._queue[0]["queued_at"] -= 20 * 3600 * 1000
+    assert svc.queue_action({"queue_id": svc.list_queued("codex", "s1")[2]["id"], "action": "send_now"})["ok"]
+    assert until(lambda: fake.sent[3:] == ["这条", "刚才的"])
+    assert [q["text"] for q in svc.list_queued("codex", "s1")] == ["昨天的"]
+
+
 def test_failed_send_now_keeps_the_message(hub):
     svc = hub(Fake({"ok": False, "code": "app_not_running", "error": "没开"}))
     qid = svc.send_message(msg("别丢", mode="queue"))["queue_id"]

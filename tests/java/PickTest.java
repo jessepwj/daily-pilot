@@ -29,6 +29,14 @@ public final class PickTest {
         check("asked for and not there yet: wait", PcWindowPick.next(7, new int[]{7}, set(7), true, false, false) == 0);
         check("nothing asked for: the first window", PcWindowPick.next(0, new int[]{FULL, 5, 6}, null, false, false, true) == 5);
         check("no window at all: the desktop", PcWindowPick.next(0, new int[]{FULL}, null, false, false, true) == FULL);
+        check("the other windows of the app just gone to come with it: stay where one wanted to be", PcWindowPick.next(11, new int[]{7, 11, 12, 13}, set(7), false, false, false) == 0);
+        check("the same from the desktop", PcWindowPick.next(11, new int[]{FULL, 11, 12, 13}, set(FULL), false, false, false) == 0);
+        check("the window that was shown is closed: the next one", PcWindowPick.next(11, new int[]{12, 13}, set(11, 12, 13), false, false, false) == 12);
+        check("closed, and only the desktop is left", PcWindowPick.next(11, new int[]{FULL}, set(FULL, 11), false, false, false) == FULL);
+        check("closed, and nothing is left", PcWindowPick.next(11, new int[]{}, set(11), false, false, false) == 0 && PcWindowPick.closed(11, new int[]{}, set(11)));
+        check("said once, not with every list", !PcWindowPick.closed(11, new int[]{}, set()) && !PcWindowPick.closed(11, new int[]{11}, set(11)) && !PcWindowPick.closed(FULL, new int[]{7}, set(FULL, 7)));
+        check("an app opened after that is gone to", PcWindowPick.next(11, new int[]{30}, set(), false, true, false) == 30);
+        check("chosen and not listed yet: wait for it", PcWindowPick.next(11, new int[]{7}, set(7), false, false, false) == 0);
         check("the first list is not a crowd of windows that opened", PcWindowPick.next(7, new int[]{7, 8, 9}, null, false, false, false) == 0);
     }
 
