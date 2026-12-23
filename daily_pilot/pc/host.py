@@ -141,6 +141,8 @@ def _fetch(url: str, part: Path, patient: bool, slow: float = 40_000.0) -> None:
             return
         raise
     with resp:
+        if "html" in str(resp.headers.get("Content-Type") or ""):
+            raise ConnectionError("回的是一张网页，不是这个文件")
         have = have if resp.status == 206 else 0
         whole = have + int(resp.headers.get("Content-Length") or 0)
         began = told = time.monotonic()
@@ -844,10 +846,13 @@ def setup_pc_remote(
     skip_pair: bool = False,
 ) -> dict[str, Any]:
     windows = platform.system() == "Windows"
+    old_port, old_pin = int((load_config().get("pc_remote") or {}).get("port") or OPENUU_PORT), str(load_secrets().get(OPENUU_PIN_SECRET_KEY, "")).strip()
     if windows:  # the service is given the PIN and the port while it is installed
         cfg = ensure_host_configured(pin=pin, port=port, host_name=host_name)
-    inst = install_openuu_host(force=force_install or windows and bool(pin))
+    inst = install_openuu_host(force=force_install or windows and (bool(pin) or int(port) != old_port))
     if not inst.get("ok"):
+        if windows and old_pin:  # the one that runs goes on with those
+            ensure_host_configured(pin=old_pin, port=old_port, host_name=host_name)
         return {"ok": False, "step": "install", **inst}
     if not windows:
         cfg = ensure_host_configured(pin=pin, port=port, host_name=host_name)

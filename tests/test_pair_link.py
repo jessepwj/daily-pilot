@@ -77,14 +77,11 @@ def test_it_runs_out(desk):
     assert desk.p.redeem(code, N1, "")["code"] == "expired" and not desk.p.waiting()
 
 
-def test_guessing_ends_all_of_them(desk):
-    codes = [code_of(desk.new()) for _ in range(2)]
-    for _ in range(29):
+def test_nobody_can_end_one_by_guessing(desk):
+    code = code_of(desk.new())
+    for _ in range(200):
         assert desk.p.redeem("x" * 22, N1, "")["code"] == "unknown"
-    assert desk.p.latest()["state"] == "open"
-    desk.p.redeem("y" * 22, N1, "")
-    assert [desk.p.redeem(c, N1, "")["code"] for c in codes] == ["expired", "expired"]
-    assert desk.p.redeem(code_of(desk.new()), N1, "")["ok"]
+    assert desk.p.redeem(code, N1, "")["ok"]
 
 
 def test_at_most_five_wait_and_the_oldest_goes_first(desk):
@@ -328,7 +325,7 @@ def test_the_picture_on_the_page_is_that_code():
 
 def test_the_app_reads_a_link(app):
     said = app("PairTest")
-    assert "FAIL" not in said and said.count("ok ") == 19, said
+    assert "FAIL" not in said and said.count("ok ") == 20, said
 
 
 def test_the_app_hands_the_invitation_in(app, hub):

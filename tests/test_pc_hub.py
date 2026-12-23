@@ -344,6 +344,11 @@ def test_every_answer_says_where_the_computer_is_now_but_not_to_a_stranger(monke
         monkeypatch.setattr(host, "detect_network_ips", lambda: 1 / 0)
         service._find_addresses()  # not again within a minute, and never in the way
         assert service.addresses == "192.168.1.152,100.64.0.9"
+        service._addresses_at -= 9 * 3600  # nobody was here over night, and the router has given out others since
+        conn.request("GET", "/hub/status", headers={"X-DailyPilot-Token": "secret-token-0123456789"})
+        r = conn.getresponse()
+        r.read()
+        assert r.getheader("X-DailyPilot-At") is None
     finally:
         service.stop_worker()
         server.shutdown()

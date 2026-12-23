@@ -64,11 +64,12 @@ final class PairLink {
                 || b[0] == 169 && b[1] == 254 || isTailscale(ip);
     }
 
-    /** Where the computer says it is now. What was known from other networks stays behind it: a laptop goes back there. */
-    static String[] lanNow(String told, String[] before) {
+    /** Where the computer says it is now. What was known from other networks stays behind it: a laptop goes back there.
+     *  used: where it was just reached; that one is right, whatever the computer knows about itself. */
+    static String[] lanNow(String told, String[] before, String used) {
         java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
         java.util.Set<String> nets = new java.util.HashSet<>();
-        for (String raw : told.split(",")) {
+        for (String raw : ((told + ",").contains(used + ",") ? told : used + "," + told).split(",")) {
             String ip = raw.trim();
             if (!isNear(ip) || isTailscale(ip) || ip.startsWith("127.")) continue;
             out.add(ip);

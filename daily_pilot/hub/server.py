@@ -643,14 +643,13 @@ class HubService:
     def _find_addresses(self) -> None:
         """Routers hand out new addresses. The phone only knew the one from the day it was connected, and went on over Tailscale,
         many times slower, or did not get here at all: every answer tells it."""
-        if time.monotonic() - self._addresses_at < 60.0:
+        if 0 <= time.time() - self._addresses_at < 60.0:  # by the clock: the other one stands still while a laptop sleeps
             return
-        self._addresses_at = time.monotonic()
+        self._addresses_at = time.time()
         from daily_pilot.pc.host import detect_network_ips
 
         with contextlib.suppress(Exception):
-            net = detect_network_ips()
-            self.addresses = ",".join([*net["lan_ips"][:4], *([net["tailscale_ip"]] if net["tailscale_ip"] else [])])
+            self.addresses = ",".join(invite.addresses(detect_network_ips()))
 
     def _warmer_loop(self) -> None:
         # Initial warm pass so the phone's first open hits RAM immediately
@@ -801,6 +800,10 @@ class HubService:
         fn = getattr(self.adapters.get(tool), "id_now", None)
         return tool, (fn(session_id) if callable(fn) else session_id)
 
+    def _on(self, k: tuple[str, str], these: set[tuple[str, str]]) -> bool:
+        """Is this conversation among them? They are kept under the id they were sent with: it may get its name on the way."""
+        return any(self._now(*x) == k for x in these)
+
     def _next_due(self) -> list[dict[str, Any]]:
         """The first message of every conversation, unless it is being sent or has to wait. Call with _queue_lock held.
 
@@ -814,7 +817,7 @@ class HubService:
             if k in seen or self._waits_for_user(it):
                 continue
             seen.add(k)
-            if k not in self._inflight_sends and it.get("next_try", 0.0) <= now:
+            if not self._on(k, self._inflight_sends) and it.get("next_try", 0.0) <= now:
                 out.append(it)
         return out
 
@@ -828,7 +831,7 @@ class HubService:
                 break
             now = time.monotonic()
             with self._queue_lock:
-                due = [(it, k) for it in self._next_due() if (k := self._now(it["tool"], it["session_id"])) not in self._asking]
+                due = [(it, (it["tool"], it["session_id"])) for it in self._next_due() if not self._on(self._now(it["tool"], it["session_id"]), self._asking)]
                 self._asking.update(k for _, k in due)
                 lost = [it for it in self._queue if it.get("code") == "submit_unconfirmed" and it.get("state") == "held" and it.get("looks", 0) < 9 and it.get("look_at", 0.0) <= now]
                 for it in lost:
@@ -860,9 +863,9 @@ class HubService:
         `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
         fails, the message goes back to waiting. Whatever happens, the conversation is free again afterwards.
         """
-        k, started = self._now(item["tool"], item["session_id"]), time.monotonic()
+        k, started = (item["tool"], item["session_id"]), time.monotonic()
         with self._queue_lock:
-            if k in self._inflight_sends or not any(x is item for x in self._queue):
+            if self._on(self._now(*k), self._inflight_sends) or not any(x is item for x in self._queue):
                 return None
             self._inflight_sends.add(k)
             item.update(state="sending", tried_ms=int(time.time() * 1000), tries=int(item.get("tries") or 0) + 1)
@@ -912,7 +915,7 @@ class HubService:
     def has_pending_send(self, tool: str, session_id: str) -> tuple[bool, int]:
         with self._queue_lock:
             q_cnt = sum(1 for x in self._queued_in(tool, session_id) if not self._waits_for_user(x))
-            inflight = self._now(tool, session_id) in self._inflight_sends
+            inflight = self._on(self._now(tool, session_id), self._inflight_sends)
             return (q_cnt > 0 or inflight), (q_cnt if q_cnt > 0 else (1 if inflight else 0))
 
     @staticmethod
@@ -1548,10 +1551,10 @@ class HubService:
         elif queue_if_busy and self._is_busy(adapter, session_id):
             return enqueue()
 
-        k = self._now(tool, session_id)
+        k = (tool, session_id)
         with self._queue_lock:
             # Something of this conversation is on its way or waiting: keep the order.
-            behind = mode != "interrupt" and (k in self._inflight_sends or any(not self._waits_for_user(x) for x in self._queued_in(tool, session_id)))
+            behind = mode != "interrupt" and (self._on(self._now(*k), self._inflight_sends) or any(not self._waits_for_user(x) for x in self._queued_in(tool, session_id)))
             if not behind:
                 self._inflight_sends.add(k)
         if behind:
@@ -1873,7 +1876,10 @@ class HubService:
 
             sess = res.get("session") or {}
             # Many apps give a conversation its name after the first answer; the phone has it under the new one by then.
-            sid, title = str(sess.get("id") or sid), str(sess.get("title") or title)
+            # (Gemini calls whatever is open "active": that would be another one as soon as somebody goes there.)
+            if callable(getattr(self.adapters[tool], "id_now", None)):
+                sid, title = str(sess.get("id") or sid), str(sess.get("title") or title)
+            title = title or str(sess.get("title") or "")
             status = str(res.get("status") or sess.get("status") or "idle")
             if status == STATUS_RUNNING:
                 saw_running = True
@@ -1986,7 +1992,7 @@ def make_handler(service: HubService):
                 pass
 
         def end_headers(self) -> None:
-            if self.known and service.addresses:
+            if self.known and service.addresses and 0 <= time.time() - service._addresses_at < 90.0:  # older ones may be those of yesterday
                 self.send_header("X-DailyPilot-At", service.addresses)
             super().end_headers()
 

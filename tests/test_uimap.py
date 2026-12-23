@@ -387,20 +387,40 @@ def test_a_question_as_wide_as_the_page_is_mine_by_the_row_under_it():
 
 
 @pytest.mark.parametrize("late, seen", [
-    ([("它", 960), ("呈", 975), ("丝", 990)], "由冰晶组成，成行成排。它呈丝"),
-    ([("成", 885), ("排", 900), ("。", 915)], "由冰晶组成，成行成排。"),  # they are in the text before them already
-    ([("它", 960), ("区", 1300), ("分", 1315)], "由冰晶组成，成行成排。它"),  # what stood between was gone when it was read
+    ([("它", 960), ("呈", 975), ("丝", 990)], "由冰晶组成，成行成排，像细鳞般铺开。它呈丝"),
+    ([("成", 885), ("排", 900), ("。", 915)], "由冰晶组成，成行成排，像细鳞般铺开。"),  # they are in the text before them already
+    ([("它", 960), ("区", 1300), ("分", 1315)], "由冰晶组成，成行成排，像细鳞般铺开。它"),  # what stood between was gone when it was read
 ])
 def test_letters_that_fade_in_while_they_are_read(late, seen):
     p = Moving()
     a = p.turn("卷积云什么样", "已处理 5s")
     line = p.box(a, y=300)
     p.put(p.add(line, "Edit", box=(600, 304, 90, 21)), "卷积云", 600, 304, 90)
-    p.put(line, "由冰晶组成，成行成排。", 690, 304, 270)
+    p.put(line, "由冰晶组成，成行成排，像细鳞般铺开。", 690, 304, 270)
     for t, x in late:
         p.put(line, t, x, 304, 16)
     p.put(a, "生成回复中", 600, 600, 76)
     assert told(p.read())[-1] == ("assistant", "卷积云" + seen)
+
+
+@pytest.mark.parametrize(("words", "w", "h", "x", "whole"), [
+    ("雨后、清晨或傍晚，太阳高度低，", 496, 21, 1096, False),  # room for 32 characters, and it says 15
+    ("雨后、清晨或傍晚，太阳高度低，", 231, 21, 831, True),
+    ("雨后的天空" * 12, 960, 73, 900, False),  # room for two lines and a third
+    ("雨后的天空" * 28, 960, 73, 900, True),
+    ("Rain and sun, low above the horizon, ", 290, 21, 890, True),
+])
+def test_words_that_were_read_before_their_box_grew(words, w, h, x, whole):
+    """Letters are put together with the sentence before them. Its words were read before that and its box afterwards: what
+    is missing in between must not look like the end of it."""
+    p = Moving()
+    a = p.turn("彩虹什么时候有", "已处理 5s")
+    line = p.box(a, y=300)
+    p.put(line, words, 600, 304, w, h)
+    for n, t in enumerate("到贴近地"):
+        p.put(line, t, x + 15 * n, 304 + h - 21, 16)
+    p.put(a, "生成回复中", 600, 600, 76)
+    assert told(p.read())[-1] == ("assistant", (words + "到贴近地" if whole else words).strip())
 
 
 def test_a_sentence_read_while_it_moves_stays_one():
@@ -419,3 +439,73 @@ def test_my_words_may_end_like_the_name_of_a_speaker(words):
     p = Moving()
     p.put(p.box(p.turn(words, "已完成 2s"), y=220), "好的，照做。", 600, 224)
     assert told(p.read()) == [("user", words), ("assistant", "好的，照做。")]
+
+
+# ---- buttons at the right that belong to an answer all the same
+
+def _answer(p: Page, log: int, y: int) -> int:
+    """My message, and the box of the answer below it."""
+    p.add(p.add(log, "AXGroup", box=(840, y, 300, 30)), "AXStaticText", value="写个循环", box=(1070, y + 5, 60, 20))
+    return p.add(log, "AXGroup", box=(300, y + 50, 840, 300))
+
+
+def _line(p: Page, up: int, text: str, y: int) -> None:
+    p.add(p.add(up, "AXGroup", box=(300, y, 840, 24)), "AXStaticText", value=text, box=(300, y, 15 * len(text), 20))
+
+
+def _buttons(p: Page, up: int, x: int, y: int, *names: str) -> None:
+    row = p.add(up, "AXGroup", box=(x, y, 40 * len(names), 24))
+    for n, name in enumerate(names):
+        p.add(row, "AXButton", name, (x + 40 * n, y, 24, 24), flags=FOCUSABLE)
+
+
+@pytest.mark.parametrize("label", ["python", ""])
+@pytest.mark.parametrize("between", ["", "再来一段长一点的："])
+def test_the_copy_button_of_a_piece_of_code_does_not_make_the_words_above_it_mine(label, between):
+    p = Page()
+    a = _answer(p, p.add(p.win, "AXGroup", box=(280, 60, 870, 640), cls="log"), 80)
+    _line(p, a, "可以，代码如下：", 130)
+    for n, y in enumerate((160, 290)):
+        if n and between:
+            _line(p, a, between, 260)
+        block = p.add(a, "AXGroup", box=(300, y, 840, 90))
+        head = p.add(block, "AXGroup", box=(300, y, 840, 30))
+        if label:
+            p.add(head, "AXStaticText", value=label, box=(312, y + 5, 50, 20))
+        _buttons(p, head, 1060, y, "复制", "下载")
+        p.add(p.add(block, "AXGroup", box=(300, y + 30, 840, 60)), "AXStaticText", value=f"print({n})", box=(312, y + 40, 100, 20))
+    _buttons(p, a, 300, 400, "复制", "重新生成")
+    p.composer("输入消息")
+    m = p.read()
+    assert [x.role for x in m.messages] == ["user", "assistant"] and m.messages[1].markdown.startswith("可以，代码如下：")
+
+
+def test_nor_does_the_one_of_a_table():
+    p = Page()
+    a = _answer(p, p.add(p.win, "AXGroup", box=(280, 60, 870, 640), cls="log"), 80)
+    _line(p, a, "三家的价格对比如下。", 130)
+    _buttons(p, a, 1100, 160, "复制")
+    t = p.add(a, "AXTable", box=(300, 190, 840, 60))
+    for r in range(2):
+        row = p.add(t, "AXRow", box=(300, 190 + 30 * r, 840, 30))
+        for c in range(2):
+            p.add(p.add(row, "AXCell", box=(300 + 400 * c, 190 + 30 * r, 400, 30)), "AXStaticText", value=f"格{r}{c}", box=(310 + 400 * c, 195 + 30 * r, 40, 20))
+    _buttons(p, a, 300, 330, "复制", "重新生成")
+    p.composer("输入消息")
+    assert [x.role for x in p.read().messages] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("out", [0, 8, 12])
+def test_an_answer_that_begins_right_of_the_frame_of_the_button_above_it_is_no_thought(out):
+    """"Thought for 3 s" is a button with some room around its words, moved to the left so that they stand above the answer."""
+    p = Page()
+    log = p.add(p.win, "AXGroup", box=(280, 60, 870, 640), cls="log")
+    for y in (80, 300):
+        a = _answer(p, log, y)
+        b = p.add(a, "AXButton", "", (300 - out, y + 50, 120, 24), flags=FOCUSABLE)
+        p.add(b, "AXStaticText", value="已思考 3 秒", box=(300, y + 52, 90, 20))
+        _line(p, a, "回答在这里。", y + 80)
+        _buttons(p, a, 300, y + 130, "复制", "重新生成")
+    p.composer("输入消息")
+    m = p.read()
+    assert [x.markdown for x in m.messages if x.role == "assistant"] == ["回答在这里。"] * 2 and not any(x.thinking for x in m.messages)

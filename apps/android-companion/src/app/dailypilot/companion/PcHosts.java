@@ -309,8 +309,8 @@ final class PcHosts {
     }
 
     /** 电脑每次回话都带着自己现在的地址。路由器给它换了地址，这里跟着换：不用重新配对，在家也不会一直绕 Tailscale。 */
-    static void nowAt(Context ctx, HostRouteInfo was, String told) {
-        String[] lan = PairLink.lanNow(told, was.lanIps);
+    static void nowAt(Context ctx, HostRouteInfo was, String told, String used) {
+        String[] lan = PairLink.lanNow(told, was.lanIps, used);
         String ts = was.tailscaleIp;
         for (String raw : told.split(",")) if (PairLink.isNear(raw.trim()) && PairLink.isTailscale(raw.trim())) ts = raw.trim();
         if (Arrays.equals(lan, was.lanIps) && ts.equals(was.tailscaleIp)) return;

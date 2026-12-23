@@ -28,9 +28,11 @@ public final class PairTest {
         check("and is left out when there are others", PairLink.parse("http://8.8.8.8:18766/c#" + K + "&a=8.8.4.4,10.0.0.4").addresses.toString().equals("[10.0.0.4]"));
         check("a certificate that cannot be read is not the same as none", PairLink.parse("http://192.168.1.10:18766/c#" + K + "&f=AAEC") == null);
         String[] had = {"192.168.1.150", "10.0.0.7"};
-        check("a new address from the router takes the place of the old one", String.join(" ", PairLink.lanNow("192.168.1.152,100.64.0.9", had)).equals("192.168.1.152 10.0.0.7"));
-        check("the same stays the same", String.join(" ", PairLink.lanNow("192.168.1.150, 10.0.0.7", had)).equals("192.168.1.150 10.0.0.7"));
-        check("nothing said, nothing forgotten", PairLink.lanNow("100.64.0.9", had) == had && PairLink.lanNow("", had) == had && PairLink.lanNow("8.8.8.8,x", had) == had);
+        String ts = "100.64.0.9";
+        check("a new address from the router takes the place of the old one", String.join(" ", PairLink.lanNow("192.168.1.152,100.64.0.9", had, ts)).equals("192.168.1.152 10.0.0.7"));
+        check("the same stays the same", String.join(" ", PairLink.lanNow("192.168.1.150, 10.0.0.7", had, "10.0.0.7")).equals("192.168.1.150 10.0.0.7"));
+        check("nothing said, nothing forgotten", PairLink.lanNow("100.64.0.9", had, ts) == had && PairLink.lanNow("", had, ts) == had && PairLink.lanNow("8.8.8.8,x", had, "home.lan") == had);
+        check("a computer that still has yesterday's in mind does not take away the one it was reached at", String.join(" ", PairLink.lanNow("192.168.1.150", new String[]{"192.168.1.152"}, "192.168.1.152")).equals("192.168.1.152 192.168.1.150"));
         check("near", PairLink.isNear("172.31.0.1") && PairLink.isNear("100.127.0.1") && !PairLink.isNear("172.32.0.1") && !PairLink.isNear("100.128.0.1")
                 && !PairLink.isNear("1.2.3") && !PairLink.isNear("256.1.1.1") && !PairLink.isNear("home.lan"));
     }

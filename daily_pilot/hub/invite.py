@@ -4,7 +4,8 @@
 talk to this computer. An invitation lives in memory only, for ten minutes, and is good for one phone.
 
 The link says where the computer is, which certificate it has and what the invitation is called, never the access token.
-The part after # does not leave whatever opened the link, so a browser that is sent to it tells nobody either.
+The App compares the certificate before it hands the invitation back. A browser that is sent to the link cannot, and gets
+a page over plain HTTP that somebody on the same network could replace: so scanning it in the App is what users are told.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ LIFE_S = 600.0        # an invitation
 AGAIN_S = 120.0       # how long the phone it was given to may ask once more: the answer can get lost on the way
 PAGE_LIFE_S = 3600.0  # the page on the computer, which can make a new invitation when one has run out
 MOST = 5              # invitations waiting at the same time
-WRONG_LIMIT = 30      # wrong guesses, from anyone, before all of them are taken back
 _MAX_ADDRESSES = 5
 _MAX_BODY = 4096
 
@@ -131,7 +131,6 @@ class Pairing:
         self._lock = threading.Lock()
         self._invites: list[_Invite] = []  # the newest last; what is over stays a while, to say so instead of "never heard of it"
         self._pages: list[_Page] = []
-        self._wrong = 0
 
     def waiting(self) -> bool:
         now = self._clock()
@@ -212,12 +211,7 @@ class Pairing:
             for i in self._invites:  # all of them, always: how long it takes says nothing
                 if _same(i.code, code):
                     found = i
-            if found is None:
-                self._wrong += 1
-                if self._wrong >= WRONG_LIMIT:
-                    self._wrong = 0
-                    for i in self._invites:
-                        i.taken_back = True
+            if found is None:  # 128 bits: nobody guesses one
                 return {"ok": False, "code": "unknown", "error": SAY["unknown"]}
             state = found.state(now)
             if state == "used" and _same(found.nonce, nonce) and now - found.used < AGAIN_S:

@@ -157,13 +157,52 @@ bridge100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
             web.shutdown()
             web.server_close()
 
+    def test_a_mirror_with_a_web_page_does_not_throw_away_what_is_there(self) -> None:
+        class Server(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html>too many requests</html>")
+                self.close_connection = True
+
+        web = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                part = Path(d) / "a.part"
+                part.write_bytes(b"x" * 500)
+                with self.assertRaises(ConnectionError):
+                    pc_host._fetch(f"http://127.0.0.1:{web.server_port}/a", part, patient=True)
+                self.assertEqual(part.stat().st_size, 500)
+        finally:
+            web.shutdown()
+            web.server_close()
+
+    def test_a_new_port_or_pin_reaches_the_windows_service_or_nobody(self) -> None:
+        for more, refused in (({"port": 40000}, False), ({"pin": "12345678"}, False), ({}, False), ({"port": 40000, "pin": "12345678"}, True)):
+            cfg, sec, forced = {"pc_remote": {"port": 39481}}, {pc_host.OPENUU_PIN_SECRET_KEY: "87654321"}, []
+            with patch.object(pc_host.platform, "system", return_value="Windows"), patch.object(pc_host, "load_config", lambda c=cfg: c), patch.object(pc_host, "save_config"), \
+                    patch.object(pc_host, "load_secrets", lambda s=sec: s), patch.object(pc_host, "save_secrets", sec.update), patch.object(pc_host, "pc_status", return_value={}), \
+                    patch.object(pc_host, "install_openuu_host", lambda force=False, f=forced, r=refused: f.append(force) or {"ok": not r}), \
+                    patch.object(pc_host, "start_openuu_host", return_value={"ok": True}), patch("daily_pilot.hub.daemon.start_hub", return_value={"ok": True}):
+                self.assertEqual(pc_host.setup_pc_remote(skip_pair=True, **more)["ok"], not refused)
+            self.assertEqual(forced, [bool(more)])
+            kept = (39481, "87654321") if refused else (more.get("port", 39481), more.get("pin", "87654321"))  # the one that runs goes on with those
+            self.assertEqual((cfg["pc_remote"]["port"], sec[pc_host.OPENUU_PIN_SECRET_KEY]), kept)
+
     def test_what_runs_as_administrator_checks_its_own_copy_and_never_names_the_pin(self) -> None:
         s = win_host.install_script(Path(r"C:\Users\o'neil\OpenUU.zip"), "ab" * 32, "0.12.3", Path(r"C:\Users\o'neil\secrets.env"), "OPENUU_HOST_PIN", 39481)
         self.assertIn(r"'C:\Users\o''neil\OpenUU.zip'", s)
         copied, compared, unpacked = s.index("Copy-Item"), s.index("Get-FileHash"), s.index("ExtractToDirectory($zip")
         self.assertTrue(copied < compared < unpacked)
         self.assertIn("-LiteralPath $zip).Hash -ne '" + "AB" * 32, s)
+        self.assertLess(unpacked, s.index("Stop-Service"))  # one that runs goes on until the new one is there
         self.assertIn("PreventDisplaySleep = $false", s)  # or the screen would never go off again
+        self.assertEqual(win_host._quoted("C:\\O\u2019Neil\\a b"), "'C:\\O\u2019\u2019Neil\\a b'")  # PowerShell takes the curly ones for the same
         asked: list[list[str]] = []
         with patch.object(win_host.subprocess, "run", side_effect=lambda cmd, **kw: asked.append(cmd) or subprocess.CompletedProcess(cmd, 90)):
             res = win_host.install(Path("a.zip"), "ab" * 32, "0.12.3", Path("secrets.env"), "OPENUU_HOST_PIN", 39481)

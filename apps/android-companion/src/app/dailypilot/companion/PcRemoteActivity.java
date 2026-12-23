@@ -240,7 +240,8 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
                     int again;
                     @Override public void run() {
                         new Thread(() -> {
-                            again = PcHubClient.requestJson(getApplicationContext(), id, "POST", "/hub/wake", "{}").optInt("again_s", again);
+                            JSONObject r = PcHubClient.requestJson(getApplicationContext(), id, "POST", "/hub/wake", "{}");
+                            again = r.optInt("again_s", r.optBoolean("ok") ? 0 : 60);
                             main.post(() -> {
                                 go.run();
                                 if (again > 0 && engine != null) main.postDelayed(this, again * 1000L);

@@ -880,6 +880,18 @@ def _stacked(texts: list[Node], right: int) -> bool:
     return any(min(a.h, b.h) > 3 and b.y >= a.y + a.h - 2 and abs(b.x - a.right) > 4 and a.right < right - max(6 * b.h, 0.3 * (right - b.x)) for a, b in zip(texts, texts[1:]))
 
 
+def _older_than_its_box(a: Node, b: Node, before: Node | None) -> bool:
+    """Its words were read before others were put into it, its box afterwards: up to b there is room for more than it says."""
+    em = 0.74 * b.h
+    wide = sum(em for c in a.text if ord(c) >= 0x2E80 or c in "“”‘’…—")
+    narrow = 0.52 * em * (len(a.text) - wide / em)
+    lines = 1 + round((a.h - b.h) / (1.25 * b.h))
+    room = a.w if lines == 1 else (lines - 1) * a.w + (b.x - a.x if b.x > a.x + 2 else a.w)
+    if lines > 1 and before is not None and abs(before.y - a.y) <= 4:
+        room -= max(0, before.right - a.x)  # it begins behind that, in the middle of its first line
+    return room - wide - narrow > 2.5 * em + 0.05 * wide + 0.3 * narrow + 1.5 * em * (lines - 1)
+
+
 def _in_one_piece(texts: list[Node]) -> list[Node]:
     """An app that lets words fade in one by one puts them together again while it is being read: some are there twice then,
     in the text before them on the same line, and some are gone. The next look has it all; up to there it is sure."""
@@ -888,8 +900,11 @@ def _in_one_piece(texts: list[Node]) -> list[Node]:
         if len(b.text.strip()) <= 3 and any(3 < a.h <= 1.5 * b.h and abs(a.y - b.y) <= 4 and a.x < b.x < a.right - 3 and b.text in a.text for a in texts[max(0, i - 12) : i]):
             continue
         a = out[-1] if out else None
-        if a is not None and b.jumpy and abs(a.y - b.y) <= 4 and b.x - a.right > 2 * b.h > 6 and len(texts) - i > 1 and all(len(t.text.strip()) <= 3 for t in texts[i:]):
-            break
+        if a is not None and b.jumpy and b.h > 3 and len(texts) - i > 1 and all(len(t.text.strip()) <= 3 for t in texts[i:]):
+            if abs(a.y - b.y) <= 4 and b.x - a.right > 2 * b.h:
+                break
+            if len(a.text.strip()) > 3 and a.h >= 0.8 * b.h and _older_than_its_box(a, b, out[-2] if len(out) > 1 else None):
+                break
         out.append(b)
     return out
 
@@ -1084,7 +1099,8 @@ def _thoughts(n: Node, top: Node) -> Node | None:
         if not rest:
             head = p
             continue
-        x = head.box()[0]
+        # Where its words begin: a button that is only a frame when pointed at reaches some pixels further to the left than the answer.
+        x = min((t.x for t in head.below("text") if t.text.strip()), default=n.x if n.kind == "text" else head.box()[0] + 8)
         inside = all(t.order > n.order and t.box()[0] >= x + 8 for t in rest)
         # Code or a list is set in as well, but nobody thinks in these alone.
         words = any(t.kind == "text" and not any(q.kind in ("list", "table", "item") or _is_code(q) for q in t.up() if q is not p and q.within(p)) for t in rest)
@@ -1205,12 +1221,17 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     # Under what I say, some apps have the time and a button to copy at the right; under an answer they stand at the left.
     sides = any(b.kind == "tools" and b.node.x - left <= 0.05 * wide for b in blocks)
 
-    def under_mine(button: Node) -> bool:
+    def under_mine(button: Node, said: list[Node]) -> bool:
         row = button.parent
         if not sides or row is None or row is top or row.weight > 40:
             return False
         x0, _, x1, _ = row.box()
-        return x0 > left + 0.5 * wide and right - x1 <= 0.03 * wide
+        if not (x0 > left + 0.5 * wide and right - x1 <= 0.03 * wide):
+            return False
+        # Above a piece of code or a table such a row stands at the right as well: then it is not under all that was said, or goes on below it.
+        box = next((p for p in row.up() if any(squash(t.text) and not t.within(row) for t in p.below("text"))), top)
+        return box is not top and all(t.within(box) for t in said) and max(t.right for t in said) > x0 and not any(
+            t.order > button.order and squash(t.text) and not t.within(row) for t in box.below("text"))
 
     def all_of_it(n: Node, text: str) -> bool:
         """Is this the only text in a box known to hold one message? "3 days" or "14:30" is an answer then, not a time."""
@@ -1258,9 +1279,9 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 # Only my own messages can be edited; the shape did not tell (a message as wide as the page).
                 if not any(k == "step" for k, _ in cur.parts) and (len(out) == 1 or out[-2].role == "assistant"):
                     cur.role, cur.by = "user", "edit"
-            elif not ended and cur is not None and cur.role == "assistant" and not told_by and under_mine(n):
+            elif not ended and cur is not None and cur.role == "assistant" and not told_by:
                 k = cur.cuts[-1] if cur.cuts else 0
-                if cur.parts[k:] and all(kind == "text" for kind, _ in cur.parts[k:]):
+                if cur.parts[k:] and all(kind == "text" for kind, _ in cur.parts[k:]) and under_mine(n, cur.at[k:]):
                     if k:
                         cur = cur.take(k)
                         out.append(cur)

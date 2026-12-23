@@ -1188,3 +1188,77 @@ def test_a_helper_that_is_cut_off_says_where_the_draft_is(tmp_path, monkeypatch)
     res = ax_bridge.run_ax("claude-send", timeout=3.0)
     kept = list((tmp_path / "home" / "run" / "drafts").iterdir())
     assert res["code"] == "ax_timeout" and kept[0].read_text(encoding="utf-8").strip() == "写了一半" and str(kept[0]) in res["warning"]
+
+
+# ---- an app that names its conversations after the first answer
+
+class _Names:
+    """Goes by names, like the adapter for any app; the conversation gets its own just while something is sent to it."""
+
+    generic = False
+
+    def __init__(self, answer: dict) -> None:
+        self.lock, self.now, self.sent, self.answer = threading.RLock(), {}, [], answer
+
+    def id_now(self, sid):
+        return self.now.get(sid, sid)
+
+    def list_sessions(self, limit=30):
+        return []
+
+    def is_busy(self, sid):
+        with self.lock:
+            return False
+
+    def send_message(self, session_id, text, **_):
+        with self.lock:
+            self.now["新对话"] = "年终总结"
+            self.sent.append(text)
+            time.sleep(1.5)
+            return dict(self.answer)
+
+
+def test_named_while_a_message_goes_out_it_is_not_sent_again(tmp_path):
+    app = _Names({"ok": False, "code": "submit_unconfirmed", "error": "没收到确认"})
+    hub = HubService(adapters={"x": app}, queue_path=tmp_path / "q.json")
+    hub.send_message({"tool": "x", "session_id": "新对话", "text": "再短一点", "mode": "queue"})
+    hub.start_worker()
+    try:
+        time.sleep(4.5)
+    finally:
+        hub.stop_worker()
+    assert app.sent == ["再短一点"]
+
+
+def test_a_second_phone_waits_for_what_goes_out_under_the_name_before(tmp_path):
+    app = _Names({"ok": True})
+    hub = HubService(adapters={"x": app}, queue_path=tmp_path / "q.json")
+    first = threading.Thread(target=hub.send_message, args=({"tool": "x", "session_id": "新对话", "text": "甲"},))
+    first.start()
+    time.sleep(0.4)
+    assert hub.has_pending_send("x", "年终总结")[0]
+    assert hub.send_message({"tool": "x", "session_id": "年终总结", "text": "乙"})["queued"]
+    first.join()
+
+
+def test_waiting_for_one_gemini_conversation_is_not_answered_by_another(tmp_path, monkeypatch):
+    """Whatever is open there has the id "active"."""
+    from daily_pilot.hub.adapters import gemini
+
+    monkeypatch.setattr(gemini, "home_dir", lambda: tmp_path)
+    chats = {"旅行计划": [("user", "去杭州两天"), ("assistant", "")], "年终总结": [("user", "写个提纲"), ("assistant", "提纲一二三，已经写好了")]}
+    now = {"open": "旅行计划", "generating": True}
+    monkeypatch.setattr(gemini.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ax_bridge, "gemini_status", lambda ttl=0: {"ok": True, "windowTitle": now["open"], "generating": now["generating"]})
+    monkeypatch.setattr(ax_bridge, "gemini_read", lambda *a, **k: {"ok": True, "windowTitle": now["open"], "generating": now["generating"],
+                                                                 "messages": [{"seq": i, "role": r, "markdown": t} for i, (r, t) in enumerate(chats[now["open"]], 1)]})
+    hub = HubService(adapters={"gemini": GeminiAdapter()}, queue_path=tmp_path / "q.json")
+    w = {"watch_id": "w", "tool": "gemini", "session_id": "旅行计划", "title": "旅行计划", "sent_at_ms": int(time.time() * 1000) - 9000,
+         "baseline_seq": 0, "baseline_user_seq": 0, "saw_running": False}
+    [r] = hub.watch_check({"items": [w]})["results"]
+    assert not r["done"]
+    w.update(session_id=r["session_id"], title=r["title"], saw_running=r["saw_running"])  # as the phone keeps it
+    now.update(open="年终总结", generating=False)  # somebody at the computer went to another one
+    time.sleep(2.0)
+    [r] = hub.watch_check({"items": [w]})["results"]
+    assert not r["done"] and r["session_id"] == "旅行计划"
