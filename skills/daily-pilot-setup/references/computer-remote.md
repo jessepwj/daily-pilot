@@ -27,7 +27,7 @@
 
 **用户说「装上整屏实时控制」「打开整屏实时控制」**（手机上没装时会教他这么说）：
 
-1. 手机已经在「电脑」页连着这台电脑的，运行 `daily-pilot pc setup --skip-pair --json`，不用重新扫码：手机下次点「整屏实时控制」时会自己取到口令（手机 App 1.21.22 起）。已经装过、只是没在运行，用 `daily-pilot pc start --json`。
+1. 手机已经在「电脑」页连着这台电脑的，运行 `daily-pilot pc setup --skip-pair --json`，不用重新扫码：手机下次点「整屏实时控制」时会自己取到口令（手机 App 1.21.23 起）。已经装过、只是没在运行，用 `daily-pilot pc start --json`。
 2. 下载时 stderr 每 5 秒报一次进度，断了会接着下、太慢会换镜像。都不行就照报错里给的网址和路径，换个办法把文件放过去再跑一次（会核对 SHA-256）。
 3. **Windows 会弹一次系统确认**，先跟用户说「一会儿会弹一个窗口问要不要允许更改，点『是』」，再运行。它装成系统服务（服务名 `OpenUUService`，程序在 `C:\Program Files\DailyPilot\OpenUU`），所以锁屏、弹管理员确认时手机上也看得见、点得动；只放行同一网络和 Tailscale 来的连接。要在用户的桌面里跑，SSH 里弹不出那个窗口。
 4. **做到什么算好**：`daily-pilot pc status --json` 里 `running` 和 `udp_listening` 都是真；再请用户在手机「电脑」页点「看桌面」→「整屏实时控制」，看到画面、点得动。
@@ -87,7 +87,7 @@
 
 | 看到的 | 多半是 | 怎么办 |
 |---|---|---|
-| 手机说「暂时连不上电脑」 | Hub 没起、不在同一网络、防火墙没放行、电脑睡着了 | 看 `running`；手机和电脑连同一个 Wi-Fi；Windows 看 `firewall_open`；电脑的地址变了手机会自己跟上（App 1.21.22 起），但得先连上一次：连不上又没有 Tailscale，就重跑 `pc pair`，或者 `pc link` 让用户再扫一次 |
+| 手机说「暂时连不上电脑」 | Hub 没起、不在同一网络、防火墙没放行、电脑睡着了 | 看 `running`；手机和电脑连同一个 Wi-Fi；Windows 看 `firewall_open`；电脑的地址变了手机会自己跟上（App 1.21.23 起），但得先连上一次：连不上又没有 Tailscale，就重跑 `pc pair`，或者 `pc link` 让用户再扫一次 |
 | 扫了二维码说「没找到这台电脑」 | 手机和电脑不在同一个网络，或 Windows 防火墙没放行 | 手机连上同一个 Wi-Fi（不是访客网络），或两边都开 Tailscale；Windows 跑 `pc hub open-firewall`；再点「再试一次」 |
 | `pc hub apps` 说看不到电脑上开着哪些软件 | Mac 没有编译工具，小程序编译不出来 | 照它给的 `fix` 装好再试 |
 | 手机点「整屏实时控制」说「连接失败」 | 电脑上没在运行、防火墙没放行，或两边不在同一个网络 | `daily-pilot pc status --json` 看 `running`、`udp_listening`；不对就 `pc start`，Windows 再不行重跑 `pc setup --skip-pair --force-install`（会重新放行防火墙） |
