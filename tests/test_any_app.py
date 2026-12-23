@@ -353,6 +353,9 @@ def test_conversations_with_one_name_are_not_mixed_up(start):
         ("u:检查一下所有网站的状态 a:全部正常", "u:检查一下所有网站的状态 a:全部正常 u:好 a:嗯", True),
         ("u:检查一下所有网站的状态 a:先看看 a:全部正常", "u:检查一下所有网站的状态 a:全部正常", True),  # its steps were folded away
         ("w u:检查一下所有网站的状态 a:昨天全部正常 u:再来 a:嗯", "u:检查一下所有网站的状态 a:今天官网打不开 u:再来 a:嗯", False),
+        ("u:检查一下所有网站现在的状态 a:全部正常", "u:检查一下所有网站现在的状态", None),  # asked anew in another one, and no answer yet
+        ("w u:检查一下所有网站现在的状态 a:正在", "u:检查一下所有网站现在的状态", None),
+        ("u:检查一下所有网站的状态", "u:检查一下所有网站的状态", True),
         ("u:列三点 a:1.**甲**[链接](http://x.cn/1)-乙", "u:列三点 a:1.甲链接-乙", True),  # Markdown out of a file, and as it is drawn
         ("u:甲甲甲 a:好的 u:乙乙乙 a:好的", "u:丙丙丙 a:好的 u:丁丁丁 a:好的", False),
         ("u:甲甲甲 a:一 u:乙乙乙 a:二", "u:乙乙乙 a:二 u:再来 a:三", True),
@@ -1530,3 +1533,86 @@ def test_another_hint_after_sending_is_not_my_message(start):
 
     app._send = sends
     assert ad.send_message(ids(ad)["写一个排序函数"], "继续")["ok"] and len(app.sent) == 1
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_the_same_question_asked_in_a_new_one(start, tmp_path, marks):
+    """Until its answer begins it reads like the old one, for which a message waits."""
+    app, ad = start(marks=marks)
+    app.chats[0]["said"], app.running = [("user", DAILY), ("assistant", "日报写好了：一、二、三")], True
+    hub = _hub(ad, tmp_path)
+    sid = ad.list_sessions()[0]["id"]
+    ad.read_session(sid)
+    item = _wait_in_line(hub, sid, "第二条再展开")
+    hub._send_by_itself(item)
+    new = app.open = {"title": "新对话", "said": [("user", DAILY)]}
+    app.chats.insert(0, new)
+    for n in range(400):
+        if n == 4:
+            app.answer("今天没有新消息")
+        if hub._queue and not hub._waits_for_user(item):
+            app.sleep(1)
+            hub._send_by_itself(item)
+    assert len(new["said"]) == 2 and (app.sent == [("写一个排序函数", "第二条再展开", 0)] or item["code"] == "wrong_conversation")
+
+
+def _other_name(app: FakeApp) -> None:
+    """Above its messages an open conversation has another name than in the list, where nothing shows that it is open."""
+    app.open = app.chats[1]
+    app.open["head"] = "周报的写法"
+    app.open["said"] += [("user", "再短一点"), ("assistant", "三句话：做了什么，结果如何，接下来做什么")]
+
+
+def test_the_open_conversation_is_listed_once(start):
+    app, ad = start(marks=False, heads=True)
+    _other_name(app)
+    sid = ids(ad)["周报怎么写"]
+    assert said(ad, sid)[-1][1].startswith("三句话")
+    ad.rest()
+    later = AnyAppAdapter(ad.app)  # started anew: it knows what was read, but not where the app is
+    app.sleep(5)
+    app.did.clear()
+    rows = later.list_sessions()
+    assert [(r["title"], r["is_active"]) for r in rows] == [("写一个排序函数", False), ("周报怎么写", True), ("旅行计划", False)]
+    assert later.read_shown(sid)["ok"] and said(later, sid)[-1][1].startswith("三句话") and app.did == []
+    # To send there takes more than that it reads the same.
+    app.sleep(5)
+    assert later.send_message(sid, "谢谢")["ok"] and app.sent == [("周报怎么写", "谢谢", 0)] and [w for _, w in app.did][:2] == ["chat", "chat"]
+
+
+def test_what_reads_the_same_is_not_sent_to_without_going_there(start):
+    app, ad = start(marks=False, heads=True)
+    _other_name(app)
+    sid = ids(ad)["周报怎么写"]
+    said(ad, sid)
+    ad.rest()
+    later = AnyAppAdapter(ad.app)
+    app.open = {"title": "旅行计划", "head": "别的", "said": list(app.chats[1]["said"])}
+    app.chats[2] = app.open  # nobody has read this one from the phone
+    app.sleep(5)
+    said(later, sid)
+    app.sleep(5)
+    assert later.send_message(sid, "谢谢")["ok"] and app.sent == [("周报怎么写", "谢谢", 0)]
+
+
+def test_one_that_only_begins_alike_or_fits_twice_is_not_told(start):
+    app, ad = start(marks=False, heads=True)
+    _other_name(app)
+    app.chats[2]["said"][0] = ("user", "去杭州两天，帮我排个不累的行程")
+    for title in ("周报怎么写", "旅行计划"):
+        said(ad, ids(ad)[title])
+        app.sleep(5)
+    both = list(app.chats[1]["said"])
+    app.open = {"title": "新对话", "head": "新的", "said": app.chats[2]["said"][:1]}  # the same first question, no answer yet
+    app.chats.insert(0, app.open)
+    app.sleep(5)
+    assert ad.list_sessions()[0]["id"] == "active"
+    app.chats.pop(0)
+    app.open = app.chats[2]
+    app.open["said"], app.open["head"] = both, "别的"
+    app.sleep(5)
+    said(ad, ids(ad)["旅行计划"])
+    ad.rest()
+    later = AnyAppAdapter(ad.app)
+    app.sleep(5)
+    assert [(r["id"], r["is_active"]) for r in later.list_sessions()][0] == ("active", True)  # it could be either

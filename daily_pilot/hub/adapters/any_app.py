@@ -166,6 +166,7 @@ def _same_chat(old: Seen, new: list[tuple[str, str]], up: bool = False) -> bool 
                 anew = not (y.startswith(x) if alone else p.startswith(q) or q.startswith(p))
             elif not (p.startswith(q) or q.startswith(p) or was[-1] == now[-1]):
                 break  # (the last words alone are the same when the steps before them were folded away)
+            anew = anew or (last and p != "" and not q and not up)  # its answer is gone: being drawn, or the same question asked elsewhere
             if x != y and not (alone and last and (old.writing or y.startswith(x))):
                 break
             vouch += not last and len(x if alone else min(p, q, key=len)) >= 12
@@ -1472,6 +1473,7 @@ class AnyAppAdapter:
         self._asked: dict[str, str] = {}  # id -> what the confirm buttons it was shown asked about
         self._ran: dict[str, float] = {}  # conversation -> when it was last seen answering
         self._last_rows: list[dict[str, Any]] = []
+        self._by_words: tuple[UIMap | None, uimap.Row | None] = (None, None)  # see _told
         self._going, self._sent_at = False, -1e9
         self.open = True  # as of the last look at the list of programs
         self.used = -1e9  # when the phone last asked for this app
@@ -1499,7 +1501,8 @@ class AnyAppAdapter:
         return STATUS_RUNNING if self._busy(m) else STATUS_IDLE
 
     def _busy(self, m: UIMap) -> bool:
-        key = self._current(m)[0]
+        row = self._told(m)
+        key = row.key if row is not None else self.CURRENT
         if self.driver.busy(m):
             self._ran[key] = time.monotonic()
             return True
@@ -1512,6 +1515,23 @@ class AnyAppAdapter:
         if cur is not None:
             return cur.key, cur.title
         return self.CURRENT, m.title or "当前对话"
+
+    def _told(self, m: UIMap) -> uimap.Row | None:
+        """Which entry of the list is on screen, also in an app that does not say: after a restart of mine, or when somebody
+        went to it at the computer, by what was read there before, if that fits one of them only. Good for showing it. What
+        is sent takes more than this: another conversation may read the same."""
+        if m.current() is not None or not m.messages:
+            return m.current()
+        if self._by_words[0] is not m:
+            now, hits = _said(m.messages), []
+            for r in m.rows:
+                old = _said((self._messages(r.key) or [])[-40:])
+                both = [x for x in old if x in now]
+                enough = sum(role == "user" for role, _ in both) > 1 or sum(len(text) for role, text in both if role != "user") >= 30
+                if enough and old[-1] in now and _same_chat(Seen(old), now, m.scrolled_up):
+                    hits.append(r)
+            self._by_words = (m, hits[0] if len(hits) == 1 else None)
+        return self._by_words[1]
 
     def _session(self, key: str, title: str, status: str, m: UIMap, **extra: Any) -> dict[str, Any]:
         chat = self.history.chats.get(key) or {}
@@ -1540,12 +1560,11 @@ class AnyAppAdapter:
             if t.code == "window_covered" and self._last_rows:
                 return self._last_rows[:limit]  # it is there, and what is sent to it brings it out
             raise RuntimeError(t.text) from t
-        cur_key, cur_title = self._current(m)
-        rows = []
-        if m.current() is None:
-            rows.append(self._session(self.CURRENT, cur_title, self._status(m), m, is_active=True, project="电脑上正开着"))
+        cur, rows = self._told(m), []
+        if cur is None:
+            rows.append(self._session(self.CURRENT, self._current(m)[1], self._status(m), m, is_active=True, project="电脑上正开着"))
         for r in m.rows[:limit]:
-            on = r.key == cur_key
+            on = cur is not None and r.key == cur.key
             status = self._status(m) if on else {"running": STATUS_RUNNING, "waiting_user": STATUS_WAITING_USER, "error": STATUS_ERROR}.get(r.status, STATUS_IDLE)
             rows.append(self._session(r.key, r.title, status, m, is_active=on, unread=r.unread and not on, project=r.group, updated_ms=uimap.age_ms(r.age)))
         self._last_rows = rows
@@ -1561,12 +1580,13 @@ class AnyAppAdapter:
                 m = self.driver.look(1.0 if self._going or time.monotonic() - self._sent_at < 20.0 else 2.5)
                 want = self._key(session_id)
                 title = self._title_of(want)
-                if want and not Driver.shows(m, want, title):
+                sure = not want or Driver.shows(m, want, title)
+                if not sure and ((row := self._told(m)) is None or row.key != want):
                     if not navigate:
                         return {"ok": False, "code": "not_displayed", "error": f"{self.label} 没显示这个对话"}
-                    m = self.driver.show(want, title, Seen(_said(self._messages(want) or [])), search=False)
+                    m, sure = self.driver.show(want, title, Seen(_said(self._messages(want) or [])), search=False), True
                 m = self.driver.sure(m)
-                visit = self.driver.visit
+                visit = self.driver.visit if sure else 0
                 want = self._key(session_id)  # it may turn out to have a new name
         except Trouble as t:
             t.text = _NOT_SHOWN.get(t.code, t.text)
