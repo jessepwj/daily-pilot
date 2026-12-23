@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -203,6 +204,26 @@ def test_the_helper_is_built_from_its_source_and_answers(tmp_path, monkeypatch):
         h.proc.kill()
         h.close()
     assert got.get("code") == "app_not_running", got
+
+
+def test_a_key_right_after_ours_is_nobody_at_the_computer():
+    """An input method presses one when a text box is used for the first time. Somebody who is there goes on."""
+    p = ui_bridge._Person()
+    p.ours = 100.0
+    p.saw(101.2)
+    assert p.seen < 0
+    p.saw(101.8)
+    assert p.seen == 101.8
+
+
+def test_no_window_is_opened_through_the_translator():
+    """Old Chromium has only the older interface. .NET translates, and its translator has the app ask every window of the
+    desktop: a single one that hangs (the updater of VS Code, for hours) froze WorkBuddy for as long as it was read.
+    UiaWindow and MsaaPage decide; nothing else may open a window."""
+    src = ui_bridge._CS_SRC.read_text(encoding="utf-8")
+    assert re.findall(r"AutomationElement\.(From\w+)\((\w+)\)", src) == [("FromHandle", "from")] * 2
+    assert not re.search(r"AutomationElement\.(RootElement|FocusedElement)", src)
+    assert len(re.findall(r"from = page != IntPtr\.Zero \? \S+ : UiaWindow\(h\);\s+if \(from == IntPtr\.Zero\) (Bare|Finish)\(", src)) == 2
 
 
 def test_one_helper_answers_many_questions_and_each_app_has_its_own(helper):

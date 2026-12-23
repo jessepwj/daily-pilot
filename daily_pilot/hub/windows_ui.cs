@@ -47,6 +47,10 @@ static class Program
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, out IntPtr o);
     [DllImport("oleacc.dll")] static extern int AccessibleChildren(IntPtr parent, int start, int n, [Out] Variant[] kids, out int got);
+    [DllImport("oleacc.dll")] static extern int ObjectFromLresult(IntPtr answer, ref Guid iid, IntPtr flags, out IntPtr o);
+    [DllImport("UIAutomationCore.dll")] static extern bool UiaHasServerSideProvider(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint how, uint ms, out IntPtr answer);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("oleaut32.dll")] static extern int VariantClear(ref Variant v);
     [DllImport("ole32.dll")] static extern int CoRegisterPSClsid(ref Guid iid, ref Guid proxy);
     [StructLayout(LayoutKind.Sequential)] struct Variant { public short vt, r1, r2, r3; public IntPtr a, b; }
@@ -145,6 +149,7 @@ static class Program
     }
 
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out int value, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT value, int size);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int what);
     [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte solid, out uint how);
 
@@ -163,11 +168,18 @@ static class Program
         return IsWebApp(h) && !IsIconic(h) && PageWindows(h) < (pagesOf.TryGetValue(h, out all) ? Math.Max(1, all) : 1);
     }
 
-    static bool Covered(IntPtr h)
+    // What there is to see of a window. A maximized one is eight pixels larger than its screen all around, and with two
+    // screens some of that, though nobody sees it, lies on the other one.
+    static Rectangle InSight(IntPtr h)
     {
         RECT r;
-        GetWindowRect(h, out r);
-        var own = Rectangle.Intersect(Rectangle.FromLTRB(r.L, r.T, r.R, r.B), System.Windows.Forms.SystemInformation.VirtualScreen);
+        if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
+        return Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
+    }
+
+    static bool Covered(IntPtr h)
+    {
+        var own = Rectangle.Intersect(InSight(h), System.Windows.Forms.SystemInformation.VirtualScreen);
         using (var left = new Region(own))
         using (var g = Graphics.FromHwnd(IntPtr.Zero))
         {
@@ -179,8 +191,7 @@ static class Program
                 uint key, how;
                 byte solid;
                 if ((look & 0x80000) != 0 && !(GetLayeredWindowAttributes(w, out key, out solid, out how) && how == 2 && solid == 255)) continue;  // can be seen through
-                GetWindowRect(w, out r);
-                left.Exclude(Rectangle.FromLTRB(r.L, r.T, r.R, r.B));
+                left.Exclude(InSight(w));
             }
             return left.IsEmpty(g);
         }
@@ -367,6 +378,18 @@ static class Program
 
     static IntPtr FindWindowOf(string bundle)
     {
+        IntPtr h = MainWindowOf(bundle);
+        // It has stopped taking messages, for a moment or for good. Whatever it is asked now only piles up on it.
+        for (int i = 0; IsHungAppWindow(h); i++)
+        {
+            if (i == 60) Finish(Fail("app_hung", "软件没有响应"), 1);
+            Thread.Sleep(100);
+        }
+        return h;
+    }
+
+    static IntPtr MainWindowOf(string bundle)
+    {
         var pids = new HashSet<uint>();
         foreach (var p in Process.GetProcessesByName(bundle)) pids.Add((uint)p.Id);
         if (pids.Count == 0) Finish(Fail("app_not_running", "软件没有打开"), 2);
@@ -428,9 +451,41 @@ static class Program
         catch (Exception) { return true; }
     }
 
-    // ---- Older Chromium (many Electron apps) has no UI Automation of its own; Windows translates its MSAA answers one
+    // ---- Older Chromium (many Electron apps) has no UI Automation of its own; .NET translates its MSAA answers one
     // by one, about 80 ms per control. Asking MSAA directly takes a fraction of a millisecond, as long as .NET stays out of
     // it: its wrappers ask the app several things about every control before handing it over, 2.5 ms each.
+    //
+    // And the translator must never be used, slow or not. It goes up from the page to the desktop and along the windows
+    // there, and it is the app that has to ask them, on its own window thread: one program that hangs holds it up, ten
+    // seconds for every window and every question. The updater of VS Code waits for hours without taking a message;
+    // WorkBuddy stood still for as long as we went on reading it.
+
+    static bool SpeaksUia(IntPtr h) { return UiaHasServerSideProvider(h); }
+
+    // MSAA of its own, and nothing newer. For a window that has neither, Windows answers, on our side.
+    static bool OnlyMsaa(IntPtr h)
+    {
+        IntPtr answer, o;
+        var sw = Stopwatch.StartNew();
+        if (SpeaksUia(h)) return false;
+        if (sw.ElapsedMilliseconds > 700 || SendMessageTimeout(h, 0x003D, IntPtr.Zero, new IntPtr(-4), 2, 2000, out answer) == IntPtr.Zero)
+        {
+            Finish(Fail("ax_timeout", "软件没有反应"), 1);  // too busy to say: no guessing
+            return false;
+        }
+        var acc = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+        if (answer == IntPtr.Zero || ObjectFromLresult(answer, ref acc, IntPtr.Zero, out o) < 0) return false;
+        if (o != IntPtr.Zero) Marshal.Release(o);
+        return true;
+    }
+
+    // Where UI Automation may begin: at the whole window, or at the page in it when the frame around it has none.
+    static IntPtr UiaWindow(IntPtr top)
+    {
+        if (!IsWebApp(top) || !OnlyMsaa(top)) return top;
+        IntPtr page = PageWindow(top);
+        return page != IntPtr.Zero && SpeaksUia(page) ? page : IntPtr.Zero;
+    }
 
     static IntPtr PageWindow(IntPtr top) { int n; return PageWindow(top, out n); }
 
@@ -467,16 +522,13 @@ static class Program
             Thread.Sleep(100);
             best = PageWindow(top);
         }
-        if (best == IntPtr.Zero || Arg("--via") == "msaa") return best;
-        // Chromium with its own provider names the page "RootWebArea", a moment after it was first asked. The caller
-        // remembers the answer (--via), so this wait happens once per app.
-        var named = new PropertyCondition(AutomationElement.AutomationIdProperty, "RootWebArea");
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; best != IntPtr.Zero; i++)
         {
-            try { if (AutomationElement.FromHandle(best).FindFirst(TreeScope.Element | TreeScope.Children, named) != null) return IntPtr.Zero; } catch (Exception) { }
-            Thread.Sleep(120);
+            if (SpeaksUia(best)) return IntPtr.Zero;
+            if (i == 3 || Arg("--via") == "msaa") break;  // one that is only just starting may take a moment to know; the caller remembers the answer
+            Thread.Sleep(100);
         }
-        return MsaaRoot(best) != null ? best : IntPtr.Zero;
+        return best;
     }
 
     static readonly Dictionary<int, string> msaaRole = new Dictionary<int, string> {
@@ -706,10 +758,22 @@ static class Program
         work.SetApartmentState(ApartmentState.MTA);
         work.Start();
         work.Join();
-        if (rows.Count == 0) return;  // silent here: the other interface may answer
+        if (rows.Count == 0) return;
         uint pid;
         GetWindowThreadProcessId(h, out pid);
         Finish(new Dictionary<string, object> { { "ok", true }, { "rows", rows }, { "truncated", truncated }, { "ms", (int)sw.ElapsedMilliseconds },
+            { "window", TitleOf(h) }, { "minimized", wasMin }, { "pid", (int)pid }, { "os", "windows" }, { "via", "msaa" } }, 0);
+    }
+
+    // A window, and nothing on it yet.
+    static void Bare(IntPtr h, bool wasMin)
+    {
+        RECT r;
+        uint pid;
+        GetWindowRect(h, out r);
+        GetWindowThreadProcessId(h, out pid);
+        var rows = new List<object> { new object[] { -1, 0, "Window", "", TitleOf(h), "", "", "", "", "", "", "", "", r.L, r.T, r.R - r.L, r.B - r.T, 0 } };
+        Finish(new Dictionary<string, object> { { "ok", true }, { "rows", rows }, { "truncated", false }, { "ms", 0 },
             { "window", TitleOf(h) }, { "minimized", wasMin }, { "pid", (int)pid }, { "os", "windows" }, { "via", "msaa" } }, 0);
     }
 
@@ -1050,12 +1114,13 @@ static class Program
         WakeDisplay();
         MakeLive(h);
         Reveal(h, Has("--allow-foreground"));
-        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
+        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h), from = page != IntPtr.Zero ? page : UiaWindow(h);
+        if (from == IntPtr.Zero) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
         Ctl c;
         if (page != IntPtr.Zero) c = MsaaTarget(page);
         else
         {
-            var root = AutomationElement.FromHandle(h);
+            var root = AutomationElement.FromHandle(from);
             AwaitPage(h, root);
             c = Target(root);
         }
@@ -1292,8 +1357,9 @@ static class Program
         }
         IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
         if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
-        if (Arg("--via") == "msaa") Finish(Fail("empty_tree", "这个窗口里的网页还没醒过来"), 4);  // the slow interface has no more to say
-        AutomationElement root = AutomationElement.FromHandle(h);
+        IntPtr from = page != IntPtr.Zero ? IntPtr.Zero : UiaWindow(h);
+        if (from == IntPtr.Zero) Bare(h, wasMin);
+        AutomationElement root = AutomationElement.FromHandle(from);
         bool truncated;
         AwaitPage(h, root);
         sw.Restart();

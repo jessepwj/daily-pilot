@@ -1454,6 +1454,36 @@ def test_a_covered_window_is_waited_for(start, tmp_path):
         assert res["code"] == "window_covered" and "再点一次" in res["error"] and "自动" not in res["error"]
 
 
+def test_an_app_that_hangs_is_asked_once_and_nothing_is_called_uncertain(start, tmp_path):
+    """Every further question piles up on it. And it was found out before anything was typed: nothing went out."""
+    app, ad = start()
+    hub = _hub(ad, tmp_path)
+    sid = ids(ad)["写一个排序函数"]
+    driver, asked, tree = ad.driver, [], app.tree
+    driver._via = "msaa"
+    app.tree = lambda bundle, *a, **k: asked.append(k.get("via")) or {"ok": False, "code": "app_hung"}
+    app.sleep(20)
+    with pytest.raises(any_app.Trouble, match="卡住了"):
+        driver.raw()
+    assert asked == ["msaa"]
+    app.sleep(20)
+    say = {"tool": "chatter", "session_id": sid, "text": "再快一点", "queue_if_busy": True}
+    res = hub.send_message(say)
+    assert res["code"] == "app_hung" and "卡住了" in res["error"] and "没确认" not in res["error"] and hub._queue == []
+    app.tree = tree
+    app.sleep(20)
+    assert hub.send_message(say)["ok"] and app.sent == [("写一个排序函数", "再快一点", 0)]
+
+
+def test_an_app_that_was_started_anew_is_found_out_again(start):
+    app, ad = start()
+    driver, tree, asked = ad.driver, app.tree, []
+    driver.raw()
+    driver._via, driver._pid = "msaa", -1
+    app.tree = lambda bundle, *a, **k: asked.append(k.get("via", "")) or tree(bundle)
+    assert driver.raw()["ok"] and asked == ["msaa", ""]
+
+
 # ---- ordinary use: nobody goes anywhere, and nothing may be held back
 
 STEPS, MORE, END = "我先查一下资料，然后读三个文件。", "读完了，再跑一遍测试看看。", "结论是第二组更好，差异显著，建议按第二组的做法来。"

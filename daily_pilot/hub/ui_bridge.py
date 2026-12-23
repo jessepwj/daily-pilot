@@ -191,12 +191,13 @@ def tree(bundle: str, max_nodes: int = 9000, via: str = "", leave: str = "") -> 
 
 class _Person:
     """When somebody last touched the computer. Windows counts our own keys and clicks as well, and what an input method
-    does when a text box is used for the first time: whatever came while we were acting is left out."""
+    does when a text box is used for the first time, sometimes a moment later: whatever came while we were acting or right
+    after is left out. Somebody who is really there goes on."""
 
     seen = ours = -1e9
 
     def saw(self, at: float) -> None:
-        if at > self.ours + 0.3:
+        if at > self.ours + 1.5:
             self.seen = max(self.seen, at)
 
 

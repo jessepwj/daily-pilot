@@ -242,7 +242,7 @@ class Driver:
 
     def raw(self, leave: str = "") -> dict[str, Any]:
         t = ui_bridge.tree(self.app.bundle, via=self._via, leave=leave)
-        if self._via and (not t.get("ok") or t.get("pid") != self._pid):
+        if self._via and t.get("ok") and t.get("pid") != self._pid:
             t = ui_bridge.tree(self.app.bundle)  # started anew, perhaps updated
         if not t.get("ok"):
             code = str(t.get("code") or "ax_failed")
@@ -251,6 +251,7 @@ class Driver:
                 "window_not_found": f"{self.app.name} 的窗口关了",
                 "ax_not_trusted": "电脑没给「辅助功能」权限，看不到窗口内容",
                 "ax_timeout": f"{self.app.name} 没有响应",
+                "app_hung": f"电脑上的 {self.app.name} 卡住了，没有响应。等它恢复，或者在电脑上重新打开它",
                 "empty_tree": f"{self.app.name} 不开放界面内容，只能用「看桌面」",
                 "window_covered": f"电脑上的 {self.app.name} 被别的窗口完全盖住了，电脑正有人在用，先没动它",
             }.get(code) or str(t.get("error") or "读不到窗口")
