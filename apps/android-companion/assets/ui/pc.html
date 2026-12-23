@@ -3420,7 +3420,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 
   function renderNoHost() {
     document.getElementById('metaTitle').textContent = '未配对电脑';
-    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>还没有配对电脑</h2><p>在电脑端运行下面命令即可自动配对：</p><code>daily-pilot pc setup</code><div style="margin-top:12px"><button type="button" class="btn pri" id="btnNoHostAdd">手动添加</button></div></div>';
+    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>还没有配对电脑</h2><p>在电脑上对你的 AI 助手说：</p><code>帮我用 Daily Pilot 把这台电脑连到手机</code><div style="margin-top:12px"><button type="button" class="btn pri" id="btnNoHostAdd">手动添加</button></div></div>';
     document.getElementById('btnNoHostAdd').onclick = function () { openEditHost(null); };
   }
 

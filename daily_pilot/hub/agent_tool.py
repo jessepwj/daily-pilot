@@ -55,6 +55,11 @@ def _missing(name: str) -> dict[str, Any]:
 
 
 def list_apps() -> dict[str, Any]:
+    asked = ui_bridge.run("ui-apps", timeout=6.0)
+    if not asked.get("ok"):  # not the same as "nothing is open"
+        why = str(asked.get("error") or asked.get("code") or "")
+        return {"ok": False, "code": str(asked.get("code") or "ax_failed"), "error": f"看不到电脑上开着哪些软件：{why}",
+                **({"fix": "Mac 上先装苹果的命令行工具：`xcode-select --install`，装完再试"} if platform.system() == "Darwin" and asked.get("code") == "ax_compile_failed" else {})}
     found = apps.find_apps()
     return {
         "ok": True,
@@ -496,7 +501,7 @@ def _pull_request(app: apps.App, system: str, files: dict[str, bytes]) -> str:
 
 def request_for(app: apps.App, problems: list[dict[str, str]]) -> str:
     """What to tell the AI that is to put an app right."""
-    exe = REPO / ".venv" / ("Scripts/daily-pilot.exe" if platform.system() == "Windows" else "bin/daily-pilot")
+    exe = REPO / ".venv" / ("Scripts/daily-pilot.cmd" if platform.system() == "Windows" else "bin/daily-pilot")
     tool = str(exe) if exe.is_file() else "daily-pilot"
     what = "；".join(p["why"] for p in problems) or "收发消息时有地方不对"
     return (

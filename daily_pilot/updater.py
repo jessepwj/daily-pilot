@@ -221,7 +221,17 @@ def _update_code_tarball(tarball_url: str, expected_sha256: str = "") -> dict[st
             shutil.rmtree(backup_dir)
         backup_dir.mkdir(parents=True)
 
-        managed = ("VERSION", "daily_pilot", "skills", "scripts", "requirements.txt", "requirements-wechat.txt")
+        managed = ("VERSION", "daily_pilot", "skills", "scripts", "docs", "AGENTS.md", "CLAUDE.md", "README.md", "THIRD_PARTY_NOTICES.md",
+                   "requirements.txt", "requirements-wechat.txt", "requirements-local-asr.txt", "requirements-voiceprint.txt")
+
+        def put(src: Path, dst: Path) -> None:
+            if dst.is_dir():
+                shutil.rmtree(dst)
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
+
         for item in managed:
             dst = REPO_ROOT / item
             if dst.exists():
@@ -231,27 +241,13 @@ def _update_code_tarball(tarball_url: str, expected_sha256: str = "") -> dict[st
                     shutil.copy2(dst, backup_dir / item)
         try:
             for item in managed:
-                src = src_root / item
-                if not src.exists():
-                    continue
-                dst = REPO_ROOT / item
-                if dst.is_dir():
-                    shutil.rmtree(dst)
-                    shutil.copytree(src, dst)
-                else:
-                    shutil.copy2(src, dst)
+                if (src_root / item).exists():
+                    put(src_root / item, REPO_ROOT / item)
         except Exception as exc:
             # Roll back immediately
             for item in managed:
-                b = backup_dir / item
-                if not b.exists():
-                    continue
-                dst = REPO_ROOT / item
-                if dst.is_dir():
-                    shutil.rmtree(dst)
-                    shutil.copytree(b, dst)
-                else:
-                    shutil.copy2(b, dst)
+                if (backup_dir / item).exists():
+                    put(backup_dir / item, REPO_ROOT / item)
             return {"ok": False, "method": "tarball", "error": str(exc), "rolled_back": True}
     return {"ok": True, "method": "tarball", "changed": True}
 

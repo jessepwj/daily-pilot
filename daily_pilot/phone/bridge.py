@@ -303,7 +303,9 @@ def resolve_bridge(timeout: float = 1.8, allow_arp_scan: bool = True, use_cache:
                             "address": f"bridge://{new_ip}:{port}",
                             "ping": ping,
                         }
-                        _BRIDGE_CACHE[cache_key] = (time.monotonic(), res)
+                        _BRIDGE_CACHE["ts"] = time.time()
+                        _BRIDGE_CACHE["ep"] = res
+                        _remember_kind("lan")
                         return res
 
     return {
@@ -343,7 +345,15 @@ def pair_bridge_via_adb(serial: str | None = None, port: int = DEFAULT_BRIDGE_PO
 
     reg = load_devices()
     existing = reg.get("devices", {}).get(alias, {}) if isinstance(reg.get("devices"), dict) else {}
-    token = str(existing.get("bridge_token", "") or "").strip()
+    from daily_pilot.phone.companion import ctl_call
+
+    # The phone has one password for all computers. What is on the phone counts, whatever this computer remembers:
+    # writing another one would cut off the computer that was paired before.
+    cur = ctl_call("get_config", serial=dev_serial, allow_bridge_fallback=False)
+    cfg = (cur.get("data") or {}).get("config") if isinstance(cur.get("data"), dict) else None
+    token = str((cfg or {}).get("bridge_token") or "").strip()
+    if len(token) < 32:
+        token = str(existing.get("bridge_token", "") or "").strip()
     if len(token) < 32:
         token = secrets.token_hex(16)
 
@@ -353,8 +363,6 @@ def pair_bridge_via_adb(serial: str | None = None, port: int = DEFAULT_BRIDGE_PO
     run_adb(["shell", "am", "startservice", "-n", f"{pkg}/{pkg}.CamService"], serial=dev_serial, timeout=8)
 
     # Write bridge_token + bridge_port into companion config via Ctl (triggers PcBridge.sync immediately)
-    from daily_pilot.phone.companion import ctl_call
-
     cfg_res = ctl_call("set_config", payload={"bridge_token": token, "bridge_port": int(port)}, serial=dev_serial, allow_bridge_fallback=False)
     a11y_res = enable_a11y_via_adb(dev_serial)
 

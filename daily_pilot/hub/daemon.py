@@ -19,7 +19,7 @@ from typing import Any
 
 from daily_pilot import winproc
 from daily_pilot.config import home_dir, load_config, load_secrets
-from daily_pilot.hub.server import HUB_DEFAULT_PORT, HUB_TOKEN_SECRET_KEY, get_or_create_hub_token
+from daily_pilot.hub.server import HUB_DEFAULT_PORT, HUB_TOKEN_SECRET_KEY, get_or_create_hub_token, rotate_hub_token
 
 LAUNCH_AGENT_LABEL = "app.dailypilot.hub"
 _WINDOWS = platform.system() == "Windows"
@@ -57,13 +57,18 @@ def _port_open(port: int) -> bool:
 
 
 def _local_ping(port: int) -> dict[str, Any] | None:
+    return _ask(port, "/hub/ping")
+
+
+def _ask(port: int, path: str, body: bytes | None = None) -> dict[str, Any] | None:
     tok = str(load_secrets().get(HUB_TOKEN_SECRET_KEY, "")).strip()
     if not tok:
         return None
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/hub/ping",
-        headers={"X-DailyPilot-Token": tok},
-        method="GET",
+        f"http://127.0.0.1:{port}{path}",
+        headers={"X-DailyPilot-Token": tok, "Content-Type": "application/json"},
+        data=body,
+        method="GET" if body is None else "POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=8.0) as resp:  # the first one after a while asks every app
@@ -103,19 +108,40 @@ def hub_status() -> dict[str, Any]:
     la_installed = platform.system() == "Darwin" and _plist_path().is_file()
     return {
         "ok": True,
-        "autostart": bool(_run_entry()) if _WINDOWS else la_installed,
+        "autostart": _autostart(),
         **({"firewall_open": firewall_open()} if _WINDOWS else {}),
         "running": bool(ping and ping.get("ok")) or listening,
         "port": port,
         "listening": listening,
         "token_configured": tok_set,
-        "launch_agent": la_installed,
+        "launch_agent": la_installed and _loaded(),
         "pid": pid if _pid_alive(pid) else 0,
         "tools": (ping or {}).get("tools", []),
         "peek_available": (ping or {}).get("peek_available", False),
         "version": (ping or {}).get("version", ""),
         "log_file": str(_log_file()),
     }
+
+
+def _autostart() -> bool:
+    """Will it start by itself at the next login?"""
+    return bool(_run_entry()) if _WINDOWS else platform.system() == "Darwin" and _plist_path().is_file()
+
+
+def _loaded() -> bool:
+    """Does launchd have it right now? The file alone says little: loading it may have failed."""
+    p = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"], capture_output=True, timeout=8)
+    return p.returncode == 0
+
+
+def rotate_token() -> dict[str, Any]:
+    """A new password for the phone. A running Hub takes it over at once."""
+    port = hub_port()
+    if not _port_open(port):
+        rotate_hub_token()
+    elif not (_ask(port, "/hub/rotate_token", b"{}") or {}).get("ok"):
+        return {"ok": False, "error": "运行中的 AI Hub 没有换成，旧令牌还有效。先 `daily-pilot pc hub stop`，换完再 start"}
+    return {"ok": True, "rotated": True, "next": "旧令牌已经失效，手机要重新配对：`daily-pilot pc pair`"}
 
 
 def _repo_root() -> Path:
@@ -195,7 +221,7 @@ def _install_on_windows(port: int) -> dict[str, Any]:
     keeper = home_dir() / "run" / "hub.pyw"
     keeper.parent.mkdir(parents=True, exist_ok=True)
     keeper.write_text(
-        "# Daily Pilot wrote this. It runs at login and keeps the AI Hub going; `daily-pilot pc hub stop` ends it.\n"
+        "# Daily Pilot wrote this. It runs at login and keeps the AI Hub going; `daily-pilot pc hub uninstall-service` ends that.\n"
         f"import sys\nsys.path.insert(0, {str(_repo_root())!r})\n"
         f"from daily_pilot.hub.daemon import keep_running\nkeep_running({port})\n", encoding="utf-8")
     exe = Path(sys.executable)
@@ -285,9 +311,13 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
     if _port_open(p) and _local_ping(p):
         return {"ok": True, "running": True, "already_running": True, "port": p}
 
+    why = ""
     if platform.system() in ("Darwin", "Windows") and use_service:
         res = install_service(port=p)
         if res.get("ok"):
+            return res
+        why = str(res.get("error") or "")
+        if _port_open(p):  # it is there, only slow to answer: a second one would find the port taken
             return res
 
     log_path = _log_file()
@@ -307,10 +337,11 @@ def start_hub(port: int | None = None, use_service: bool = True) -> dict[str, An
             **({"creationflags": winproc.NO_WINDOW | winproc.NEW_GROUP} if _WINDOWS else {"start_new_session": True}),
         )
     _pid_file().write_text(str(proc.pid), encoding="utf-8")
-    return _wait_started(p, method="background_process", extra={"pid": proc.pid})
+    return _wait_started(p, method="background_process", extra={"pid": proc.pid, **({"autostart": False, "warning": f"只是这次跑起来了，重新登录电脑后不会自己启动：{why}"} if why else {})})
 
 
-def stop_hub() -> dict[str, Any]:
+def stop_hub(for_good: bool = False) -> dict[str, Any]:
+    """for_good: nor will it start at the next login."""
     port = hub_port()
     if platform.system() == "Darwin" and _plist_path().is_file():
         uid = os.getuid()
@@ -333,5 +364,12 @@ def stop_hub() -> dict[str, Any]:
         _pid_file().unlink(missing_ok=True)
     except OSError:
         pass
+    if for_good and _WINDOWS:
+        _run_entry("")
+        (home_dir() / "run" / "hub.pyw").unlink(missing_ok=True)
+    elif for_good and platform.system() == "Darwin":
+        _plist_path().unlink(missing_ok=True)
     time.sleep(0.2)
-    return {"ok": not _port_open(port), "running": _port_open(port), "port": port}
+    on = _autostart()
+    return {"ok": not _port_open(port), "running": _port_open(port), "port": port, "autostart": on,
+            **({"note": "下次登录电脑它还会自己启动；不想要就运行 `daily-pilot pc hub uninstall-service`"} if on else {})}

@@ -474,17 +474,20 @@ def pull_wechat(
         # Invoke daily-pilot wechat pull on the remote Windows host over SSH
         user = wcfg.get("remote_user", "")
         target = f"{user}@{host}" if user else host
-        py = wcfg.get("remote_python", "python")
+        py = str(wcfg.get("remote_python") or "python")
         # A day goes over as that day (`--date`, which every version understands), not as "the last N hours": filling
         # in a missed day used to fetch the hours before now instead.
         window = f"--date {date_str}" if date_str else f"--hours {max(1, int(hours))}"
+        # Names of chats are written by other people, and that computer's shell would read signs in them as commands.
+        # Such a name stays here: everything is fetched, and sorted out below.
+        plain = bool(re.fullmatch(r"[\w .()（）·@-]+", chat_filter))
+        ask = f"wechat pull {window} --json" + (f' --chat "{chat_filter}"' if plain else "")
         remote_cmd = [
             "ssh",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=8",
             target,
-            f"{py} -m daily_pilot wechat pull {window} --json"
-            + (f" --chat {chat_filter}" if chat_filter else ""),
+            f"{py} -m daily_pilot {ask}",
         ]
         if wcfg.get("remote_key"):
             remote_cmd[1:1] = ["-i", wcfg["remote_key"]]
@@ -495,6 +498,10 @@ def pull_wechat(
             timeout = REMOTE_TIMEOUT_S
         try:
             proc = subprocess.run(remote_cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
+            if proc.returncode not in (0, 255) and py == "python" and "{" not in proc.stdout:
+                # Installed the usual way it lives in an environment of its own, and only its command is known there.
+                remote_cmd[-1] = f"daily-pilot {ask}"
+                proc = subprocess.run(remote_cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
             return {
                 "ok": False,
@@ -507,8 +514,13 @@ def pull_wechat(
         import json as _json
 
         try:
-            return _json.loads(proc.stdout)
-        except ValueError:
+            got = _json.loads(proc.stdout)
+            if chat_filter and not plain and got.get("ok"):
+                q = chat_filter.strip().lower()
+                got["chats"] = [c for c in got.get("chats") or [] if q in str(c.get("username")).lower() or q in str(c.get("display_name")).lower()]
+                got["chat_count"], got["message_count"] = len(got["chats"]), sum(len(c.get("messages") or []) for c in got["chats"])
+            return got
+        except (ValueError, AttributeError):
             return {"ok": False, "code": "ERR_WECHAT_REMOTE_OUTPUT", "error": "Windows 那边返回的不是完整的结果", "raw": proc.stdout[-500:]}
 
     return LocalWeChatReader().pull_messages(start_ts=start_ts, end_ts=end_ts, chat_filter=chat_filter)

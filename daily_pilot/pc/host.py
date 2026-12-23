@@ -763,6 +763,7 @@ def pair_with_phone(serial: str | None = None, host_name: str | None = None, por
             return {
                 "ok": False,
                 "error": "；".join(parts) if parts else "无法连接手机端完成配对",
+                **{k: ctl_res[k] for k in ("title", "user_action") if ctl_res.get(k)},  # what the user has to do on the phone
                 "payload": redact_pair_payload(payload),
             }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import shutil
@@ -114,6 +115,14 @@ def _install_windows(minutes: int) -> dict[str, Any]:
         tr,
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20)
+    if proc.returncode == 0:
+        # Unless told otherwise, Windows neither starts a task on battery power nor lets it go on, and does not make up
+        # for what it slept through: a laptop would hardly collect anything.
+        ps = (f"$t = Get-ScheduledTask -TaskName '{WIN_TASK_NAME}'; $t.Settings.DisallowStartIfOnBatteries = $false; "
+              "$t.Settings.StopIfGoingOnBatteries = $false; $t.Settings.StartWhenAvailable = $true; "
+              "Set-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null")
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=40)
     return {
         "ok": proc.returncode == 0,
         "platform": "Windows",
@@ -214,5 +223,8 @@ def scheduler_status() -> dict[str, Any]:
         return {"installed": proc.returncode == 0, "platform": "Windows", "task_name": WIN_TASK_NAME}
     if system == "Darwin":
         plist_path = Path.home() / "Library" / "LaunchAgents" / f"{MAC_LABEL}.plist"
-        return {"installed": plist_path.exists(), "platform": "Darwin", "plist": str(plist_path)}
+        # The file alone says little: the system may have refused to load it.
+        loaded = plist_path.exists() and subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{MAC_LABEL}"], capture_output=True).returncode == 0
+        return {"installed": loaded, "platform": "Darwin", "plist": str(plist_path),
+                **({"error": "登记文件在，但系统没有载入它：重新运行 `daily-pilot collect --install-schedule`"} if plist_path.exists() and not loaded else {})}
     return {"installed": False, "platform": system}

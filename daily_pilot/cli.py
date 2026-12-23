@@ -126,6 +126,8 @@ def _hub_agent_cmd(args: argparse.Namespace, cmd: str, as_json: bool) -> int:
                     return _emit({"ok": False, "error": f"没找到「{name}」，它要开着"}, as_json)
                 apps.choose(back or known.bundle, show)
         r = agent_tool.list_apps()
+        if not r["ok"]:
+            return _emit(r, as_json)
         rows = [f"{a['name']}（{a['slug']}）" for a in [*r["own"], *r["apps"]]]
         text = "手机上能遥控：" + ("、".join(rows) or "没有") + "\n还开着：" + ("、".join(a["name"] for a in r["others"]) or "没有")
         return say(r, text + ("\n已隐藏：" + "、".join(a["name"] for a in r["hidden"]) if r["hidden"] else ""))
@@ -247,6 +249,12 @@ def _record_todos(root: Path, args: argparse.Namespace) -> dict[str, Any]:
             push_todos_after_change(root)
         except Exception:
             pass
+    if out.get("not_found") or out.get("ambiguous"):
+        out["ok"] = False
+        out["error"] = "；".join(
+            [f"没找到「{r}」" + ("（少于三个字时只认编号）" if len(r) < 3 else "") for r in out.get("not_found") or []]
+            + [f"「{a['ref']}」对得上好几件，写清楚一点或用编号" for a in out.get("ambiguous") or []]
+        ) + ("。其余的已经改好" if changed else "。什么都没改")
     items = followup.pending_todos(root)
     keys = ("id", "day", "text", "age_days", "state", "due", "note", "money_or_promise", "stale")
     out.update({
@@ -347,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     ph_ctl.add_argument("--arg", default=None, help="纯字符串参数（例如 rec:on、100、20261204）")
     ph_ctl.add_argument("--json-data", default=None, help="JSON 字符串或文件路径（自动 b64 编码传给 set_config/rec 等）")
     ph_ctl.add_argument("--serial", default=None)
-    ph_cfg = ph_sub.add_parser("config", help="全面读取、自省、修改或重置伴侣 App 全部 90+ 项配置（不写死任何默认）")
+    ph_cfg = ph_sub.add_parser("config", help="读取、说明、修改或还原手机 App 的全部配置（一百多项，以手机上的为准）")
     pcfg_sub = ph_cfg.add_subparsers(dest="phone_cfg_cmd", required=True)
     pcfg_sch = pcfg_sub.add_parser("schema", help="自省伴侣 App 全部可配参数表（分组/中文名/类型/默认值/当前生效值）")
     pcfg_sch.add_argument("--group", default="", help="按分组或键名关键词筛选，如 rec / loc / notif / cleanup")
@@ -411,7 +419,7 @@ def build_parser() -> argparse.ArgumentParser:
     ph_look.add_argument("--no-ocr", action="store_true")
     ph_look.add_argument("--full", action="store_true", help="改读完整的无障碍树（多花约 4 秒，能看到图标的说明文字）")
     ph_do = ph_sub.add_parser("do", help="一次连做多步（点、输入、滑、按键、等字出现），最后返回一次屏幕")
-    ph_do.add_argument("steps", help="JSON 数组，如 '[{\"open\":\"设置\"},{\"click\":\"WLAN\"},{\"wait\":\"已连接\"}]'；写 - 从标准输入读")
+    ph_do.add_argument("steps", help="JSON 数组，如 '[{\"open\":\"设置\"},{\"click\":\"WLAN\"},{\"wait\":\"已连接\"}]'；也可以是写着它的文件，或写 - 从标准输入读")
     ph_do.add_argument("--serial", default=None)
     ph_shot = ph_sub.add_parser("shot", help="截屏（优先 plfd 快通道）")
     ph_shot.add_argument("--out", default=None)
@@ -537,7 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     rec_td.add_argument("--money", action="store_true", help="和 --add 一起用：钱进出或答应别人的事（只有用户自己能关）")
     rec_td.add_argument("--by", default="user", choices=["user", "ai"], help="谁改的：用户说的（默认），或接下这件事的 AI 自己办完了")
     rec_pf = rec_sub.add_parser("prefs", help="这位用户对「怎么整理、怎么画」提过的要求，每次整理前都会看到；--add 记一条")
-    rec_pf.add_argument("--add", default=None, help="记下一条要求，例如「多写孩子的事」「别写工作细节」「叫我老潘」")
+    rec_pf.add_argument("--add", default=None, help="记下一条要求，例如「多写孩子的事」「别写工作细节」「叫我小航」")
     rec_pf.add_argument("--remove", type=int, default=None, help="删掉第几条（从 1 数）")
     rec_sch = rec_sub.add_parser("schedule", help="每日整理的定时：查看是否按时、登记定时方式、或让后台按时拉起你的 AI 助手")
     sch_sub = rec_sch.add_subparsers(dest="schedule_cmd", required=False)
@@ -545,7 +553,7 @@ def build_parser() -> argparse.ArgumentParser:
     sch_ses = sch_sub.add_parser("session", help="登记：已经用 AI 助手自己的定时/心跳设好了每天整理")
     sch_ses.add_argument("--via", required=True, help="一句话写清怎么定时的，例如「Codex 自动化任务，每天 12:30 和 22:30」")
     sch_auto = sch_sub.add_parser("auto", help="开启后台自动整理：到点（或电脑醒来后）由后台任务运行你的 AI 助手的无界面命令")
-    sch_auto.add_argument("--ai-command", required=True, help="你自己的无界面运行命令，例如 `codex exec --full-auto --skip-git-repo-check`；整理提示会接在后面，或替换其中的 {prompt}")
+    sch_auto.add_argument("--ai-command", required=True, help="你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write`；整理提示会接在后面，或替换其中的 {prompt}")
     sch_run = sch_sub.add_parser("run", help="现在就按后台自动整理的方式跑一次（实测用；平时由后台任务调用）")
     sch_run.add_argument("--force", action="store_true", help="即使现在不到整理时间也跑")
     sch_sub.add_parser("off", help="取消定时整理的登记")
@@ -578,11 +586,12 @@ def build_parser() -> argparse.ArgumentParser:
     hub_start = hub_sub.add_parser("start", help="启动 AI Hub（macOS 默认安装常驻 LaunchAgent）")
     hub_start.add_argument("--port", type=int, default=None)
     hub_start.add_argument("--no-service", action="store_true", help="使用普通后台进程而非 LaunchAgent")
-    hub_sub.add_parser("stop", help="停止 AI Hub")
+    hub_sub.add_parser("stop", help="停止 AI Hub（下次登录电脑还会自己启动）")
+    hub_sub.add_parser("uninstall-service", help="停止 AI Hub，以后也不再自己启动")
     hub_sub.add_parser("open-firewall", help="Windows：让手机能连进来（会弹一次系统确认）")
     hub_inst = hub_sub.add_parser("install-service", help="开机自动运行，掉了自动拉起（Mac、Windows）")
     hub_inst.add_argument("--port", type=int, default=None)
-    hub_sub.add_parser("rotate-token", help="立即轮换 AI Hub 访问令牌（旧令牌即刻失效）")
+    hub_sub.add_parser("rotate-token", help="换一个 AI Hub 访问令牌：旧的立刻失效，手机要重新配对")
     hub_apps = hub_sub.add_parser("apps", help="电脑上开着哪些 AI 软件；加上或隐藏一个")
     hub_apps.add_argument("--show", default="", metavar="软件", help="让手机上出现这个软件（自动没认出来的，或之前隐藏的）")
     hub_apps.add_argument("--hide", default="", metavar="软件", help="手机上不要这个软件")
@@ -669,15 +678,24 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _load_json_arg(raw: str) -> dict[str, Any]:
+class _BadJson(ValueError):
+    """What was given as JSON is neither JSON nor a file with some."""
+
+
+def _load_json_arg(raw: str) -> Any:
     try:
         p = Path(raw).expanduser()
         is_file = p.is_file()
     except (OSError, ValueError, RuntimeError):  # a long inline JSON is "a file name too long" to the system
         is_file = False
-    if is_file:
-        return json.loads(read_text_any(p))
-    return json.loads(raw)
+    try:
+        return json.loads(read_text_any(p) if is_file else raw.lstrip("\ufeff"))
+    except ValueError as exc:
+        if is_file:
+            raise _BadJson(f"{p} 里的内容不是合法的 JSON：{exc}") from exc
+        if raw.lstrip()[:1] in "{[":
+            raise _BadJson(f"不是合法的 JSON：{exc}。命令行会吃掉引号（Windows 上尤其容易），最稳的办法是写进一个 .json 文件，把文件路径给我") from exc
+        raise _BadJson(f"没有这个文件，也不是 JSON：{raw[:120]}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -687,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
         res = exc.result
         return _emit({"ok": False, "code": "ERR_MIRROR_REQUIRED", "error": str(res.get("message", "")), "reason": res.get("reason", ""),
                       "fix": res.get("fix", ""), "mirror": res}, True, skip_update_notice=True, skip_organize_notice=True)
+    except _BadJson as exc:
+        return _emit({"ok": False, "code": "ERR_BAD_JSON", "error": str(exc)}, True, skip_update_notice=True, skip_organize_notice=True)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -844,8 +864,7 @@ def _main(argv: list[str] | None = None) -> int:
             if args.unlock_cmd == "config":
                 steps = None
                 if args.steps_json:
-                    p_steps = Path(args.steps_json).expanduser()
-                    steps = json.loads(p_steps.read_text(encoding="utf-8")) if p_steps.is_file() else json.loads(args.steps_json)
+                    steps = _load_json_arg(args.steps_json)
                 return _emit(
                     configure_unlock(
                         mode=args.mode,
@@ -865,9 +884,9 @@ def _main(argv: list[str] | None = None) -> int:
             return _emit_phone(look_screen(serial=args.serial, with_ocr=not args.no_ocr, full=args.full), as_json)
         if args.phone_cmd == "do":
             try:
-                steps = json.loads(sys.stdin.read() if args.steps == "-" else args.steps)
+                steps = _load_json_arg(sys.stdin.read() if args.steps == "-" else args.steps)
             except ValueError as exc:
-                return _emit({"ok": False, "code": "ERR_BAD_STEPS", "error": f"步骤不是合法 JSON：{exc}"}, as_json)
+                return _emit({"ok": False, "code": "ERR_BAD_STEPS", "error": f"步骤没读懂：{exc}"}, as_json)
             return _emit_phone(do_steps(steps, serial=args.serial), as_json)
         if args.phone_cmd == "shot":
             return _emit_phone(take_screenshot(serial=args.serial, out_path=args.out), as_json)
@@ -1026,7 +1045,7 @@ def _main(argv: list[str] | None = None) -> int:
         if pcmd == "pair":
             return _emit(pair_with_phone(serial=args.serial, host_name=args.name, port=args.port), as_json)
         if pcmd == "hub":
-            from daily_pilot.hub.daemon import hub_port, hub_status, install_service, start_hub, stop_hub
+            from daily_pilot.hub.daemon import hub_port, hub_status, install_service, rotate_token, start_hub, stop_hub
             from daily_pilot.hub.server import run_server_forever
 
             hcmd = args.hub_cmd or "status"
@@ -1034,8 +1053,8 @@ def _main(argv: list[str] | None = None) -> int:
                 return _emit(hub_status(), as_json)
             if hcmd == "start":
                 return _emit(start_hub(port=args.port, use_service=not bool(args.no_service)), as_json)
-            if hcmd == "stop":
-                return _emit(stop_hub(), as_json)
+            if hcmd in ("stop", "uninstall-service"):
+                return _emit(stop_hub(for_good=hcmd != "stop"), as_json)
             if hcmd == "open-firewall":
                 from daily_pilot.hub.daemon import open_firewall
 
@@ -1043,9 +1062,7 @@ def _main(argv: list[str] | None = None) -> int:
             if hcmd == "install-service":
                 return _emit(install_service(port=args.port), as_json)
             if hcmd == "rotate-token":
-                from daily_pilot.hub.server import rotate_hub_token
-                tok = rotate_hub_token()
-                return _emit({"ok": True, "rotated": True, "token_len": len(tok)}, as_json)
+                return _emit(rotate_token(), as_json)
             if hcmd in ("apps", "check", "tree", "fix", "submit"):
                 return _hub_agent_cmd(args, hcmd, as_json)
             if hcmd == "serve":

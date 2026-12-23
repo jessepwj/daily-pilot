@@ -893,7 +893,7 @@ def parse_typed_value(raw: str) -> Any:
         return True
     if low == "false":
         return False
-    if low in ("null", "none"):
+    if low == "null":
         return None
     if re.match(r"^-?\d+$", s):
         return int(s)

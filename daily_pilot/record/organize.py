@@ -103,6 +103,13 @@ def _latest_slot_passed(now: datetime) -> datetime:
     return (now - timedelta(days=1)).replace(hour=h, minute=m, second=0, microsecond=0)
 
 
+def _holds_something(bundle: Path) -> bool:
+    try:
+        return any((json.loads(bundle.read_text(encoding="utf-8")).get("coverage") or {}).values())
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _pending_days(now: datetime) -> list[str]:
     """Earlier days that have collected material but no published daily page yet."""
     cfg = load_config()
@@ -111,8 +118,7 @@ def _pending_days(now: datetime) -> list[str]:
     pending: list[str] = []
     for back in range(MAX_PENDING_DAYS, 0, -1):
         day = (now - timedelta(days=back)).strftime("%Y-%m-%d")
-        has_material = (data_dir / "pc" / f"{day}.jsonl").is_file() or (data_dir / "bundles" / f"{day}.json").is_file()
-        if has_material and not (daily_dir / f"{day}.md").is_file():
+        if not (daily_dir / f"{day}.md").is_file() and ((data_dir / "pc" / f"{day}.jsonl").is_file() or _holds_something(data_dir / "bundles" / f"{day}.json")):
             pending.append(day)
     return pending
 
@@ -210,7 +216,7 @@ def register_auto_schedule(ai_command: str) -> dict[str, Any]:
     """Let the background collector launch the user's AI assistant headlessly at each daily slot."""
     parts = _split_command(ai_command or "")
     if not parts:
-        return {"ok": False, "error": "请用 --ai-command 给出你自己的无界面运行命令，例如 `codex exec --full-auto --skip-git-repo-check`。"}
+        return {"ok": False, "error": "请用 --ai-command 给出你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write`。"}
     exe = parts[0].strip('"')
     resolved = shutil.which(exe) or (exe if Path(exe).is_file() else "")
     if not resolved:

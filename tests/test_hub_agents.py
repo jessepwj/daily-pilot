@@ -53,7 +53,8 @@ def world(monkeypatch, tmp_path):
     more = [{"bundle": "com.apple.TextEdit", "name": "TextEdit", "path": "/x"}, {"bundle": "com.tencent.xinWeChat", "name": "WeChat", "path": "/y"}]
     own = apps.OWN_ADAPTER
     monkeypatch.setattr(apps, "own_ids", lambda: own)
-    bridge = types.SimpleNamespace(apps=lambda: app.apps() + more, tree=app.tree, act=app.act, presence=app.presence, live=app.live)
+    bridge = types.SimpleNamespace(apps=lambda: app.apps() + more, tree=app.tree, act=app.act, presence=app.presence, live=app.live,
+                                   run=lambda cmd, *a, **k: {"ok": True, "apps": app.apps() + more})
     for mod in (apps, any_app, agent_tool):
         monkeypatch.setattr(mod, "ui_bridge", bridge)
     monkeypatch.setattr(any_app, "time", app)
@@ -310,3 +311,11 @@ def test_commands(world, capsys):
     capsys.readouterr()
     assert cli.main(["pc", "hub", "apps", "--hide", "grok-bot"]) == 0
     assert "已隐藏：Grok Bot" in capsys.readouterr().out
+
+
+def test_not_being_able_to_look_is_not_the_same_as_nothing_open(world, capsys, monkeypatch):
+    monkeypatch.setattr(agent_tool.platform, "system", lambda: "Darwin")
+    agent_tool.ui_bridge.run = lambda cmd, *a, **k: {"ok": False, "code": "ax_compile_failed", "error": "xcrun: error: invalid active developer path"}
+    assert cli.main(["pc", "hub", "apps"]) == 1
+    out = capsys.readouterr().out
+    assert "invalid active developer path" in out and "xcode-select --install" in out

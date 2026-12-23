@@ -42,8 +42,12 @@ def _remote_control() -> dict[str, Any]:
     good = [apps.LABELS.get(t["tool"], t["tool"]) for t in own if t.get("can_send")]
     bad = [f"{apps.LABELS.get(t['tool'], t['tool'])}：{t.get('error') or '发不了消息'}" for t in own if not t.get("can_send")]
     odd: list[str] = []
+    unseen: list[str] = []
     for a in apps.find_apps():
         d = AnyAppAdapter(a).detect()
+        if d.get("code") == "ax_not_trusted":  # the terminal may not look; whether the AI Hub may is another matter
+            unseen.append(a.name)
+            continue
         why = [str(d["error"])] if d.get("error") else [p["why"] for p in d.get("problems") or []]
         if why:
             odd.append(a.slug)
@@ -51,6 +55,8 @@ def _remote_control() -> dict[str, Any]:
         else:
             good.append(a.name)
     told = "手机上能遥控：" + ("、".join(good) or "没有开着的 AI 软件")
+    if unseen:
+        told += f"（{'、'.join(unseen)}：这个终端没有「辅助功能」权限，在这里看不了，以手机上显示的为准）"
     if not bad:
         return _item("remote_control", "green", told)
     fix = f"让电脑上的 AI 照 {agent_tool.GUIDE} 修，从 `daily-pilot pc hub check {odd[0]}` 开始。" if odd else "软件里没登录或弹着窗口的先处理；提示缺权限的，在系统设置里打开「辅助功能」。"
