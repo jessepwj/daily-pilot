@@ -29,6 +29,7 @@ window.DP_PC = new Proxy({
   hubUpload(id, host, pic) { setTimeout(() => window.__dpHubCb(id, JSON.stringify({ok: true, attachment_id: host + '-' + pic})), window.upMs || 50); },
   consumePendingOpen() { const v = sessionStorage.open || ''; sessionStorage.open = ''; return v; },
   consumePicked() { const v = sessionStorage.picked || ''; sessionStorage.picked = ''; return v; },
+  consumeLink() { const v = sessionStorage.link || ''; sessionStorage.link = ''; return v; },
   removeHost(id) { hosts(hosts().filter(h => h.id !== id)); return true; },
   setDefault(id) { hosts(hosts().map(h => ({...h, default_host: h.id === id}))); return true; },
   state() { return JSON.stringify({skin: '%SKIN%', hosts: hosts()}); }

@@ -318,7 +318,7 @@ final class PcHubClient {
         PcHosts.HostRouteInfo host = PcHosts.getRouteById(ctx, hostId);
         if (host == null) return errObj("no_host", "未找到电脑配置，请先配对");
         String token = host.hubToken;
-        if (token.isEmpty()) return errObj("no_hub_token", "尚未配对 AI 指挥台令牌，请在电脑上运行 daily-pilot pc pair");
+        if (token.isEmpty()) return errObj("no_hub_token", "这台电脑还没连好：在「连接设置」里点「添加电脑」，扫一下电脑上的二维码");
         if (path == null || !path.startsWith("/hub/")) return errObj("bad_path", "非法的请求路径");
 
         List<Candidate> cands = buildCandidates(ctx, host);
@@ -424,7 +424,7 @@ final class PcHubClient {
                         json = errObj("bad_json", "响应格式异常 (HTTP " + code + ")");
                     }
                     if (code == 403) {
-                        return errObj("unauthorized", "AI Hub 令牌不匹配，请重新运行 daily-pilot pc pair");
+                        return errObj("unauthorized", "电脑换过钥匙了，要重新连一次：在「连接设置」里点「添加电脑」，扫一下电脑上的二维码");
                     }
                     if (code == 429) {
                         return errObj("rate_limited", "认证失败次数过多，请稍后再试");

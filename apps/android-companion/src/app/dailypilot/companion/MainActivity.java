@@ -249,11 +249,13 @@ public class MainActivity extends Activity {
             Intent in = getIntent();
             // 页面重开（选图时被系统收掉、换外观、从「最近任务」回来）带的还是当初那条通知：那次已经去过了，这里回到离开时的那一页。
             // 新点的通知不走这里，系统接着会调 onNewIntent
-            if (b != null || (tabInit && in != null && (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)) in = null;
+            boolean back = in != null && (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+            if (b != null || back && (tabInit || in.hasExtra("pair_link"))) in = null;
             String want = in == null ? null : in.getStringExtra("tab");
             if ("status".equals(want)) lastTab = T_STATUS;
             else if ("pc".equals(want)) {
                 lastTab = T_PC;
+                offerLink(in);
                 if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
                     pcTab.openSession(in.getStringExtra("ai_host_id"), in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
                 }
@@ -279,6 +281,13 @@ public class MainActivity extends Activity {
         if (tab == T_TL && tl != null && tl.back()) return;
         if (tab == T_PC && pcTab != null && pcTab.back()) return;
         super.onBackPressed();
+    }
+
+    /** 从浏览器里点「打开日知连接」进来的（PairLinkActivity 转过来）。谁都能发这个 Intent，所以页面上一律先问一句再连。 */
+    private void offerLink(Intent in) {
+        if (in == null || !in.hasExtra("pair_link") || pcTab == null) return;
+        pcTab.offerLink(in.getStringExtra("pair_link"), true);
+        in.removeExtra("pair_link");
     }
 
     private static final int MIC_REQ = 21;
@@ -308,6 +317,7 @@ public class MainActivity extends Activity {
         String want = in == null ? null : in.getStringExtra("tab");
         if ("status".equals(want)) applyTab(T_STATUS, true);
         else if ("pc".equals(want)) {
+            offerLink(in);
             if (in != null && in.hasExtra("ai_tool") && pcTab != null) {
                 pcTab.openSession(in.getStringExtra("ai_host_id"), in.getStringExtra("ai_tool"), in.getStringExtra("ai_session_id"), in.getStringExtra("ai_title"));
             }

@@ -437,6 +437,35 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 .chk-row{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:11.5px;color:var(--sub);font-weight:600}
 .chk-row input{width:15px;height:15px;accent-color:var(--accent);flex:none;margin:0}
 .sheet-acts{display:grid;grid-template-columns:1fr 1.3fr;gap:8px;margin-top:11px}
+/* Adding a computer: the same block on the sheet and on the page of a phone that has none yet */
+.add{text-align:left;color:var(--ink)}
+.add p{margin:0;font-size:12.5px;line-height:1.6;color:var(--sub)}
+.add-scan{width:100%;height:56px;border-radius:14px;font-size:16.5px;gap:9px}
+.add-or{display:flex;align-items:center;gap:10px;margin:14px 0 10px;font-size:12px;color:var(--dim)}
+.add-or::before,.add-or::after{content:"";flex:1;height:1px;background:var(--line)}
+.add-in{display:flex;gap:7px}
+.add-in input{flex:1;min-width:0;height:44px;padding:0 12px;border-radius:11px;background:var(--card);border:1px solid var(--line);font-size:14px;outline:none;text-overflow:ellipsis}
+.add-in input:focus{border-color:var(--accent)}
+.add-in .btn{flex:none;height:44px;min-width:66px;border-radius:11px}
+.add-tip{margin-top:14px!important}
+.add-tip b{color:var(--ink)}
+.add-more{display:block;margin:12px auto 0;padding:6px 14px;font-size:12px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}
+.add-bad{margin-bottom:13px;padding:11px 13px;border-radius:12px;background:var(--diff-del-bg)}
+.add-bad b{display:block;font-size:14px;color:var(--diff-del-ink);margin-bottom:2px}
+.add-bad p{color:var(--ink)}
+.add-bad .btn{margin-top:9px}
+.add-ask{text-align:center;padding:6px 0 2px}
+.add-ask b{display:block;font-size:16px;line-height:1.45;margin-bottom:7px;overflow-wrap:anywhere}
+.add-ask .sheet-acts{margin-top:18px}
+.add-ask .btn{height:44px;border-radius:12px}
+.add-spin{width:30px;height:30px;margin:8px auto 14px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:addSpin .8s linear 28}
+@keyframes addSpin{to{transform:rotate(360deg)}}
+.no-host{width:100%;max-width:350px;padding:16px 8px}
+.no-host h2{font-size:19px}
+.alone .topbar,.alone .composer,.alone~.peek-handle{display:none}
+.alone .metabar{padding-top:10px}
+.alone .stream{padding-right:14px}
+.no-host>p{margin-bottom:20px}
 .host-row{padding:10px;border-radius:10px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
 .host-row b{display:block;font-size:13.5px}
 .host-row small{display:block;font-size:11px;color:var(--sub)}
@@ -455,7 +484,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
 </head>
 <body>
 
-<div class="shell">
+<div class="shell" id="shell">
   <!-- Compact App Switcher -->
   <div class="topbar">
     <button type="button" class="icon-btn" id="btnSidebar" aria-label="会话列表">
@@ -618,7 +647,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   <div class="sheet" role="dialog" aria-modal="true">
     <h3>电脑连接设置<button type="button" class="btn soft sm" id="btnHostsClose">关闭</button></h3>
     <div id="hostsListBox"></div>
-    <button type="button" class="btn pri" style="width:100%;margin-top:6px" id="btnAddHost">＋ 手动添加电脑</button>
+    <button type="button" class="btn pri" style="width:100%;margin-top:6px" id="btnAddHost">＋ 添加电脑</button>
   </div>
 </div>
 
@@ -630,11 +659,20 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   </div>
 </div>
 
-<!-- Add/Edit Host Modal -->
+<!-- Add a computer: scan its code or paste its link -->
+<div class="mask" id="addModal">
+  <div class="sheet" role="dialog" aria-modal="true">
+    <h3>添加电脑<button type="button" class="btn soft sm" id="btnAddClose">关闭</button></h3>
+    <div class="add" id="addBox"></div>
+  </div>
+</div>
+
+<!-- Add/Edit Host Modal: by hand -->
 <div class="mask" id="editModal">
   <div class="sheet" role="dialog" aria-modal="true">
     <h3 id="editTitle">添加电脑</h3>
     <input type="hidden" id="fId">
+    <p class="app-tip" id="editTip">这样填只能整屏操作电脑。要在手机上和电脑里的 AI 说话，得扫码或者粘贴链接。</p>
     <div class="fld"><label>名称</label><input id="fName" placeholder="Mac Studio"></div>
     <div class="fld-2">
       <div class="fld"><label>系统</label><select id="fOs"><option value="macos">macOS</option><option value="windows">Windows</option><option value="linux">Linux</option></select></div>
@@ -1388,6 +1426,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   function syncBackState() {
     var can = document.getElementById('imgMask').classList.contains('on')
       || document.getElementById('editModal').classList.contains('on')
+      || document.getElementById('addModal').classList.contains('on')
       || document.getElementById('newModal').classList.contains('on')
       || document.getElementById('hostsModal').classList.contains('on')
       || document.getElementById('appsModal').classList.contains('on')
@@ -1398,6 +1437,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   window.dpPcBack = function () {
     if (document.getElementById('imgMask').classList.contains('on')) { closeImg(); return true; }
     if (document.getElementById('editModal').classList.contains('on')) { closeModal('editModal'); return true; }
+    if (document.getElementById('addModal').classList.contains('on')) { closeAdd(); return true; }
     if (document.getElementById('newModal').classList.contains('on')) { closeModal('newModal'); return true; }
     if (document.getElementById('hostsModal').classList.contains('on')) { closeModal('hostsModal'); return true; }
     if (document.getElementById('appsModal').classList.contains('on')) { closeModal('appsModal'); return true; }
@@ -1547,6 +1587,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       activeHostId = def ? def.id : '';
     }
     document.getElementById('ldHostName').textContent = hostName(activeHostId);
+    document.getElementById('shell').classList.toggle('alone', !activeHostId); // nothing to write to, nothing to look at
     var before = shownHost;
     shownHost = activeHostId;
     if (before === activeHostId) { drawLink(); return false; }
@@ -3603,9 +3644,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
 
   function renderNoHost() {
-    document.getElementById('metaTitle').textContent = '未配对电脑';
-    document.getElementById('stream').innerHTML = '<div class="center-state"><h2>还没有配对电脑</h2><p>在电脑上对你的 AI 助手说：</p><code>帮我用 Daily Pilot 把这台电脑连到手机</code><div style="margin-top:12px"><button type="button" class="btn pri" id="btnNoHostAdd">手动添加</button></div></div>';
-    document.getElementById('btnNoHostAdd').onclick = function () { openEditHost(null); };
+    document.getElementById('metaTitle').textContent = '还没有连电脑';
+    document.getElementById('stream').innerHTML = '<div class="center-state no-host"><h2>先连上你的电脑</h2><p>连上以后，在手机上就能接着用电脑里的 AI。</p><div class="add" id="noHostAdd"></div></div>';
+    drawAdd();
   }
 
   async function triggerStopCurrent() {
@@ -4178,8 +4219,99 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     openModal('hostsModal');
   }
 
+  // ---- adding a computer. add: what the sheet shows, and the page of a phone without one: nothing yet, a question, busy, or what went wrong.
+  var add = { is: 'start' }, addTurn = 0;
+  function addBoxes() { return ['addBox', 'noHostAdd'].map(function (id) { return document.getElementById(id); }).filter(Boolean); }
+  function whereTo(link) { var m = /[#&]a=([0-9.]+)/.exec(link) || /\/\/([0-9.]+)/.exec(link); return m ? m[1] : '电脑'; }
+  function isLink(s) { return /(\/c|dailypilot:\/\/c\/?)#\S*k=[\w-]{16}/i.test(s); }
+  function addHtml() {
+    if (add.is === 'busy') return '<div class="add-ask"><div class="add-spin"></div><b>正在连接…</b><p>' + esc(whereTo(add.link)) + '</p></div>';
+    if (add.is === 'ask') {
+      return '<div class="add-ask"><b>要连上 ' + esc(whereTo(add.link)) + ' 这台电脑吗？</b><p>这是从浏览器里打开的。是你刚扫的自己那台电脑，就点「连上」；不是你自己点的，就别连。</p>'
+        + '<div class="sheet-acts"><button type="button" class="btn soft" data-add="no">不连</button><button type="button" class="btn pri" data-add="yes">连上</button></div></div>';
+    }
+    return (add.is === 'bad' ? '<div class="add-bad" role="alert"><b>' + esc(add.title) + '</b><p>' + esc(add.how) + '</p>'
+        + (add.again ? '<button type="button" class="btn pri sm" data-add="again">再试一次</button>' : '') + '</div>' : '')
+      + '<button type="button" class="btn pri add-scan" data-add="scan"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>扫一扫</button>'
+      + '<div class="add-or">或者</div>'
+      + '<div class="add-in"><input data-add-link placeholder="粘贴电脑上给的链接" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button type="button" class="btn soft" data-add="paste">粘贴</button></div>'
+      + '<p class="add-tip">二维码和链接在哪：在电脑上对你的 AI 说「<b>给我连接手机的二维码</b>」，屏幕上就会出来。</p>'
+      + '<button type="button" class="add-more" data-add="form">手动填写</button>';
+  }
+  function drawAdd() { addBoxes().forEach(function (b) { b.innerHTML = addHtml(); b.onclick = onAdd; b.oninput = b.onkeydown = onAddType; }); }
+  function setAdd(to) { add = to; drawAdd(); }
+  function addBad(title, how, again) { setAdd({ is: 'bad', title: title, how: how, again: again || '' }); }
+  function openAdd() {
+    if (!document.getElementById('addModal').classList.contains('on')) openModal('addModal');
+    drawAdd();
+  }
+  function closeAdd() {
+    addTurn++; // what is under way goes on and counts if it works out; nobody waits for it any more
+    closeModal('addModal');
+    setAdd({ is: 'start' });
+  }
+  function onAddType(e) {
+    var inp = e.target, btn = inp.parentNode.querySelector('[data-add]');
+    if (e.type === 'keydown') { if (e.key === 'Enter') btn.click(); return; }
+    btn.textContent = inp.value.trim() ? '连接' : '粘贴';
+    var grew = inp.value.length - (inp.dpLen || 0);
+    inp.dpLen = inp.value.length;
+    if (grew > 20 && isLink(inp.value)) connectLink(inp.value); // that much at once was pasted, not typed
+  }
+  function onAdd(e) {
+    var b = e.target.closest('[data-add]'), what = b && b.getAttribute('data-add');
+    if (!what) return;
+    if (what === 'scan') { if (HAS) window.DP_PC.scanLink(); else toast('预览模式：手机上会打开相机'); }
+    else if (what === 'yes' || what === 'again') connectLink(add.link || add.again);
+    else if (what === 'no') closeAdd();
+    else if (what === 'form') openEditHost(null);
+    else {
+      var typed = b.parentNode.querySelector('input').value.trim(), link = typed || (HAS && window.DP_PC.copiedLink()) || '';
+      if (link) connectLink(link);
+      else addBad('没找到复制好的链接', '在电脑的二维码页面上点「复制」，把链接发到手机上，长按它复制，再点「粘贴」。');
+    }
+  }
+  function connectLink(link) {
+    var mine = ++addTurn;
+    setAdd({ is: 'busy', link: link });
+    new Promise(function (resolve) {
+      if (!HAS) { resolve({ ok: false, error: '预览模式', how: '在手机上才能连。' }); return; }
+      var id = reqSeq++;
+      pending[id] = resolve;
+      window.DP_PC.connectLink(id, link);
+    }).then(function (r) {
+      if (!r.ok) {
+        if (mine === addTurn) addBad(r.error || '没连成', r.how || '再试一次。', r.code === 'unreachable' ? link : '');
+        return;
+      }
+      if (mine === addTurn) { closeAdd(); closeModal('editModal'); closeModal('hostsModal'); }
+      loadLocalState();
+      useHost(r.host_id);
+      var same = agentOf(activeTool) ? activeTool : (agents[0] || {}).tool || activeTool;
+      switchApp(same);
+      toast((r.known ? '又连上了：' : '已连上：') + hostName(r.host_id));
+    });
+  }
+  // From the scanner, or from a browser: then the user is asked first, for any web page can open such a link.
+  window.dpPcLink = function (json) {
+    var o;
+    try { o = JSON.parse(json); } catch (e) { return; }
+    if (!o || !o.link) return;
+    closeLeft();
+    closeRight();
+    ['newModal', 'hostsModal', 'appsModal', 'editModal'].forEach(closeModal);
+    if (o.ask) { addTurn++; add = { is: 'ask', link: String(o.link) }; }
+    if (hostList().length) openAdd(); else drawAdd();
+    if (!o.ask) connectLink(String(o.link));
+  };
+  window.dpPcTypeLink = function () {
+    var b = addBoxes().filter(function (x) { return x.offsetParent; })[0], inp = b && b.querySelector('input');
+    if (inp) inp.focus(); else openAdd();
+  };
+
   function openEditHost(h) {
-    document.getElementById('editTitle').textContent = h ? '编辑电脑' : '添加电脑';
+    document.getElementById('editTip').style.display = h ? 'none' : '';
+    document.getElementById('editTitle').textContent = h ? '编辑电脑' : '手动填写';
     document.getElementById('fId').value = h ? h.id : '';
     document.getElementById('fName').value = h ? (h.name || '') : '';
     document.getElementById('fOs').value = h ? (h.os || 'macos') : 'macos';
@@ -4211,6 +4343,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (!payload.id) useHost(res.host_id); // just added: that is the one to look at
     }
     closeModal('editModal');
+    if (document.getElementById('addModal').classList.contains('on')) closeAdd();
     switchApp(activeTool);
     toast('已保存');
   }
@@ -4513,7 +4646,8 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   };
 
   document.getElementById('btnHostsClose').onclick = function () { closeModal('hostsModal'); };
-  document.getElementById('btnAddHost').onclick = function () { closeModal('hostsModal'); openEditHost(null); };
+  document.getElementById('btnAddHost').onclick = function () { closeModal('hostsModal'); openAdd(); };
+  document.getElementById('btnAddClose').onclick = closeAdd;
   document.getElementById('btnEditCancel').onclick = function () { closeModal('editModal'); };
   document.getElementById('btnEditSave').onclick = saveEditHost;
 
@@ -4541,6 +4675,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     } catch (e) { }
   }
   switchApp(activeTool, false, first);
+  if (HAS && window.DP_PC.consumeLink) {
+    var came = window.DP_PC.consumeLink();
+    if (came) window.dpPcLink(came);
+  }
   if (HAS && window.DP_PC.consumePicked) { // chosen while this page was not there
     var chosen = window.DP_PC.consumePicked();
     if (chosen) window.__dpPickedImages(chosen);

@@ -1,0 +1,35 @@
+package app.dailypilot.companion;
+
+/** Reading a link, and handing the invitation in it to the Hub the test has started. */
+public final class PairTest {
+    static final String K = "k=AbCdEfGhIjKlMnOpQrStUv";
+
+    public static void main(String[] a) {
+        if (a.length > 0) {
+            for (int i = 1; i < a.length; i++) {
+                PairClient.Answer r = PairClient.redeem(PairLink.parse(a[0]), a[i]);
+                System.out.println(r.status + " " + r.ip + " " + r.body);
+            }
+            return;
+        }
+        PairLink l = PairLink.parse("http://192.168.1.10:18766/c#" + K + "&f=AAECAwQFBgcICQoLDA0ODw&a=192.168.1.10,100.64.0.9");
+        check("the whole link", l != null && l.code.equals("AbCdEfGhIjKlMnOpQrStUv") && l.port == 18766 && l.cert.equals("000102030405060708090A0B0C0D0E0F")
+                && l.addresses.toString().equals("[192.168.1.10, 100.64.0.9]"));
+        l = PairLink.parse("你好，用这个连：http://192.168.1.10:18766/c#" + K + "&a=192.168.1.10，十分钟内有效。");
+        check("in the middle of a message", l != null && l.addresses.size() == 1 && l.cert.isEmpty());
+        l = PairLink.parse("dailypilot://c#" + K + "&a=192.168.1.10%2C10.0.0.4&p=18790");
+        check("from the browser", l != null && l.port == 18790 && l.addresses.size() == 2);
+        check("a full stop behind it", PairLink.parse("http://192.168.1.10:18766/c#" + K + "&a=192.168.1.10.").addresses.size() == 1);
+        for (String no : new String[]{null, "", "https://example.com/", "http://192.168.1.10:18766/", "http://192.168.1.10:18766/c", "http://192.168.1.10:18766/c#k=short",
+                "WIFI:T:WPA;S:home;P:secret;;", "http://192.168.1.10:99999/c#" + K}) {
+            check("not ours: " + no, PairLink.parse(no) == null);
+        }
+        check("an address on the internet is no computer at home", PairLink.parse("http://8.8.8.8:18766/c#" + K + "&a=8.8.4.4,1.1.1.1") == null);
+        check("and is left out when there are others", PairLink.parse("http://8.8.8.8:18766/c#" + K + "&a=8.8.4.4,10.0.0.4").addresses.toString().equals("[10.0.0.4]"));
+        check("a certificate that cannot be read is not the same as none", PairLink.parse("http://192.168.1.10:18766/c#" + K + "&f=AAEC") == null);
+        check("near", PairLink.isNear("172.31.0.1") && PairLink.isNear("100.127.0.1") && !PairLink.isNear("172.32.0.1") && !PairLink.isNear("100.128.0.1")
+                && !PairLink.isNear("1.2.3") && !PairLink.isNear("256.1.1.1") && !PairLink.isNear("home.lan"));
+    }
+
+    static void check(String what, boolean ok) { System.out.println((ok ? "ok " : "FAIL ") + what); }
+}

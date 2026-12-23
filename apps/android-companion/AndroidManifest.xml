@@ -32,6 +32,7 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.CAMERA" />   <!-- 只给「扫一扫」连电脑用，点了才要 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
@@ -51,6 +52,8 @@
     </queries>
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />   <!-- 眼镜才用蓝牙；不用眼镜的手机也能装 -->
+
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:label="@string/app_name"
@@ -132,6 +135,26 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity android:name=".ScanActivity"
+            android:exported="false"
+            android:label="扫一扫"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <!-- 浏览器里点「打开日知连接」：只转给「电脑」页，由那里先问再连 -->
+        <activity android:name=".PairLinkActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dailypilot" android:host="c" />
+            </intent-filter>
+        </activity>
 
         <service android:name=".Notif"
             android:process=":notif"

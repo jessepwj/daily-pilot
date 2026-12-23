@@ -59,6 +59,7 @@ final class PcTabView {
     private static final String PAGE = "file:///android_asset/ui/pc.html";
     private static final int PICK_IMAGES_REQ = 7442;
     private static final int MAX_PICK_IMAGES = 4;
+    private static final int SCAN_REQ = 7443;
     private static volatile boolean nativeCtxInited = false;
 
     interface Chrome { void barColor(int statusColor); }
@@ -81,6 +82,7 @@ final class PcTabView {
     private String curSessionId = "";
     private volatile String pendingOpenJson = "";  // what the page has not been told yet: it is still loading, or not there
     private volatile String pendingPicked = "";
+    private volatile String pendingLink = "";
 
     private final Runnable pollPeers = new Runnable() {
         @Override public void run() {
@@ -231,6 +233,16 @@ final class PcTabView {
         } catch (Throwable ignored) { }
     }
 
+    /** A link to a computer, for the page to connect with. ask: it came from a browser, where the user may not have meant to. */
+    void offerLink(String link, boolean ask) {
+        if (link == null || link.isEmpty()) return;
+        try {
+            final String json = new JSONObject().put("link", link).put("ask", ask).toString();
+            pendingLink = json;
+            tellPage("dpPcLink", JSONObject.quote(json), () -> { if (json.equals(pendingLink)) pendingLink = ""; });
+        } catch (Throwable ignored) { }
+    }
+
     /** Call a function of the page. told runs only if there was one: a page still loading asks by itself for what it missed. */
     private void tellPage(final String fn, final String args, final Runnable told) {
         main.post(() -> {
@@ -249,6 +261,13 @@ final class PcTabView {
     }
 
     boolean onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SCAN_REQ) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                if (data.getBooleanExtra(ScanActivity.PASTE, false)) evalJs("window.dpPcTypeLink&&window.dpPcTypeLink()");
+                else offerLink(data.getStringExtra(ScanActivity.LINK), false);
+            }
+            return true;
+        }
         if (requestCode != PICK_IMAGES_REQ) return false;
         if (resultCode != Activity.RESULT_OK || data == null) return true;
         final List<Uri> uris = new ArrayList<>();
@@ -679,6 +698,40 @@ final class PcTabView {
                 if (windowId > 0) in.putExtra("window_id", windowId);
                 act.startActivity(in);
             });
+        }
+
+        @JavascriptInterface public void scanLink() {
+            act.runOnUiThread(() -> {
+                try {
+                    act.startActivityForResult(new Intent(act, ScanActivity.class), SCAN_REQ);
+                } catch (Throwable t) {
+                    Toast.makeText(act, "打不开扫一扫，粘贴链接也一样能连", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** The link the user copied, and only that: whatever else is on the clipboard is none of the page's business. */
+        @JavascriptInterface public String copiedLink() {
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData c = cm == null ? null : cm.getPrimaryClip();
+                CharSequence t = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).coerceToText(act);
+                return t != null && PairLink.parse(t.toString()) != null ? t.toString() : "";
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface public void connectLink(final int reqId, final String link) {
+            final Context app = act.getApplicationContext();
+            hubPool.execute(() -> deliverHubCb(reqId, PcPair.connect(app, link).toString()));
+        }
+
+        /** A link that came while there was no page to take it. */
+        @JavascriptInterface public String consumeLink() {
+            String out = pendingLink;
+            pendingLink = "";
+            return out == null ? "" : out;
         }
 
         @JavascriptInterface public void scanPeers() {
