@@ -22,6 +22,7 @@ from daily_pilot import winproc
 from daily_pilot.config import home_dir, load_config, load_secrets
 from daily_pilot.hub.server import HUB_DEFAULT_PORT, HUB_TOKEN_SECRET_KEY, get_or_create_hub_token, rotate_hub_token
 from daily_pilot.net import open_local
+from daily_pilot.version_check import is_newer
 
 LAUNCH_AGENT_LABEL = "app.dailypilot.hub"
 _WINDOWS = platform.system() == "Windows"
@@ -462,3 +463,18 @@ def stop_hub(for_good: bool = False) -> dict[str, Any]:
     on = _autostart()
     return {"ok": not _port_open(port), "running": _port_open(port), "port": port, "autostart": on,
             **({"note": f"登录时启动的那份用的是 {theirs} 里的设置，没有动它" if theirs else "下次登录电脑它还会自己启动；不想要就运行 `daily-pilot pc hub uninstall-service`"} if on else {})}
+
+
+def replace_old_hub() -> bool:
+    """Up to 1.12 the Hub went on as the old program after an update, until the next login, with files next to it that no
+    longer fit. Later ones end by themselves (HubService._updated)."""
+    port = hub_port()
+    ping = _local_ping(port) if _port_open(port) else None
+    if not ping or not is_newer("1.13.0", str(ping.get("version") or "1.13.0")):
+        return False
+    if platform.system() == "Darwin" and not _their_home() and _loaded():
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"], capture_output=True, timeout=30)
+    else:
+        stop_hub()
+        start_hub(use_service=False)
+    return True

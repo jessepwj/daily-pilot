@@ -9,7 +9,7 @@ import platform
 import shutil
 import stat
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -297,6 +297,10 @@ def migrate_config() -> dict[str, Any]:
     if changed:
         merged["schema_version"] = CONFIG_SCHEMA_VERSION
         save_config(merged, backup=True)
+    with suppress(Exception):  # here, because the updater of an older version runs this with the new code
+        from daily_pilot.hub.daemon import replace_old_hub
+
+        replace_old_hub()
     return {
         "migrated": changed,
         "from_version": old_ver,

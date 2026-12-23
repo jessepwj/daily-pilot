@@ -132,6 +132,36 @@ def test_stopping_the_hub_for_now_and_for_good(launchd):
     assert got["ok"] and not got["autostart"] and "note" not in got and not f.exists()
 
 
+def test_an_old_hub_is_replaced_by_the_update_and_no_other(launchd, tmp_path, monkeypatch):
+    """The updater of 1.12 ends with `migrate_config`, run by the new code: the only place from where it can be done."""
+    from daily_pilot.config import migrate_config
+
+    monkeypatch.setenv("DAILY_PILOT_HOME", str(tmp_path / "home"))
+    migrate_config()  # nothing there yet
+    launchd["loaded"] = True
+    seen = {}
+    monkeypatch.setattr(daemon, "_port_open", lambda port: "version" in seen)
+    monkeypatch.setattr(daemon, "_local_ping", lambda port: {"ok": True, **seen})
+
+    def starts():
+        launchd["calls"].clear()
+        assert migrate_config()["schema_version"]
+        return [c[1:] for c in launchd["calls"] if c[1] == "kickstart"]
+
+    for there, replaced in (({}, False), ({"version": "1.12.7"}, True), ({"version": "1.13.0"}, False), ({"version": "1.14.2"}, False), ({"version": ""}, False)):
+        seen.clear()
+        seen.update(there)
+        assert starts() == ([["kickstart", "-k", f"gui/501/{daemon.LAUNCH_AGENT_LABEL}"]] if replaced else []), there
+    seen.update(version="1.12.7")
+    launchd["loaded"] = False  # started by hand
+    done = []
+    monkeypatch.setattr(daemon, "stop_hub", lambda: done.append("stop"))
+    monkeypatch.setattr(daemon, "start_hub", lambda **kw: done.append(kw))
+    assert starts() == [] and done == ["stop", {"use_service": False}]
+    monkeypatch.setattr(daemon, "stop_hub", lambda: 1 / 0)
+    assert migrate_config()["schema_version"]  # the update goes on
+
+
 def test_another_copy_of_the_program_leaves_the_hub_that_starts_at_login_alone(launchd, tmp_path, monkeypatch):
     """Somebody tried something with a home of its own: the phone was cut off, and the entry pointed to the trial from then on."""
     monkeypatch.setattr(daemon, "_wait_started", lambda port, method, extra=None: {"ok": True, **(extra or {})})
