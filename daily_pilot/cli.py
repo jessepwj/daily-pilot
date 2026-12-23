@@ -553,7 +553,7 @@ def build_parser() -> argparse.ArgumentParser:
     sch_ses = sch_sub.add_parser("session", help="登记：已经用 AI 助手自己的定时/心跳设好了每天整理")
     sch_ses.add_argument("--via", required=True, help="一句话写清怎么定时的，例如「Codex 自动化任务，每天 12:30 和 22:30」")
     sch_auto = sch_sub.add_parser("auto", help="开启后台自动整理：到点（或电脑醒来后）由后台任务运行你的 AI 助手的无界面命令")
-    sch_auto.add_argument("--ai-command", required=True, help="你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write`；整理提示会接在后面，或替换其中的 {prompt}")
+    sch_auto.add_argument("--ai-command", required=True, help="你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write -c sandbox_workspace_write.network_access=true`；整理提示会接在后面，或替换其中的 {prompt}")
     sch_run = sch_sub.add_parser("run", help="现在就按后台自动整理的方式跑一次（实测用；平时由后台任务调用）")
     sch_run.add_argument("--force", action="store_true", help="即使现在不到整理时间也跑")
     sch_sub.add_parser("off", help="取消定时整理的登记")

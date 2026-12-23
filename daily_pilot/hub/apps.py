@@ -9,6 +9,7 @@ A profile is only needed where the general rules (uimap.py) are wrong. docs/ANY_
 
 from __future__ import annotations
 
+import hashlib
 import json
 import platform
 import plistlib
@@ -70,12 +71,18 @@ def is_known(name: str, bundle: str) -> bool:
     return any(_has_word(said, w) for w in _known()["names"])
 
 
+_SAYS_NOTHING = {"app", "desktop", "client", "mac", "macos", "osx", "win", "windows", "pc", "electron", "main", "com", "cn", "net", "org", "io", "ai"}
+
+
 def slug_of(name: str, bundle: str) -> str:
     """A short id for paths and the phone: from the name, or from the bundle id when the name has no Latin letters."""
-    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-    if len(s) < 2:
-        s = re.sub(r"[^a-z0-9]+", "-", bundle.split(".")[-1].lower()).strip("-")
-    s = s[:40] or "app"
+    def latin(s: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+
+    s = latin(name)
+    if len(s) < 2:  # com.linghu.app: "app" says nothing, and the next one may be called so too
+        s = next((p for x in reversed(bundle.split(".")) if len(p := latin(x)) > 1 and p not in _SAYS_NOTHING), "")
+    s = s[:40] or "app-" + hashlib.sha1(f"{name} {bundle}".encode()).hexdigest()[:6]
     return f"{s}-app" if s in {"claude", "codex", "gemini", "antigravity", "chatgpt"} else s
 
 

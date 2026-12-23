@@ -81,6 +81,12 @@ def test_an_ai_app_shows_up_by_being_open_and_leaves_when_closed(world):
     assert tabs(world.hub) == ["claude", "grok-bot"]
 
 
+def test_short_names_tell_apps_apart():
+    assert apps.slug_of("Cherry Studio", "com.x.cherry") == "cherry-studio" and apps.slug_of("豆包", "com.bot.pc.doubao") == "doubao"
+    assert apps.slug_of("灵狐", "com.linghu.app") == "linghu" and apps.slug_of("Claude", "x") == "claude-app"
+    assert apps.slug_of("灵狐", "灵狐") != apps.slug_of("白鹿", "白鹿") and apps.slug_of("灵狐", "灵狐").startswith("app-")
+
+
 def test_a_window_is_only_read_while_the_phone_is_there(world):
     hub = world.hub
     tabs(hub)

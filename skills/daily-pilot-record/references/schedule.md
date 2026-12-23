@@ -28,7 +28,7 @@ daily-pilot record schedule run --force --json
 命令里提示词的位置写 `{prompt}`，不写就接在最后。例子（**参数各版本会变，先看 `claude --help`、`codex exec --help`**）：
 
 - Claude Code：`claude -p {prompt} --allowedTools Bash(daily-pilot:*),Read,Write,Edit`。`{prompt}` 要紧跟 `-p`，放在 `--allowedTools` 后面会被当成工具名。
-- Codex：`codex exec --skip-git-repo-check --sandbox workspace-write {prompt}`。老版本的 `--full-auto` 新版已经不认了。
+- Codex：`codex exec --skip-git-repo-check --sandbox workspace-write -c sandbox_workspace_write.network_access=true {prompt}`。最后那一项是准许联网，不写的话连不上手机、也转不了文字。只能写用户主目录里的文件：笔记库或素材放在别的盘，再加 `--add-dir <那个文件夹>`。
 
 `run --force` 是当场试跑，会用掉一次整理的额度，要等几分钟。**它返回 `ok` 之后，再看今天的连环画是不是真的更新了**，不能只看返回。没成就看 `~/.daily-pilot/logs/organize-日期.log`，常见原因：
 

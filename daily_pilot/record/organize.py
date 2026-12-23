@@ -216,7 +216,7 @@ def register_auto_schedule(ai_command: str) -> dict[str, Any]:
     """Let the background collector launch the user's AI assistant headlessly at each daily slot."""
     parts = _split_command(ai_command or "")
     if not parts:
-        return {"ok": False, "error": "请用 --ai-command 给出你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write`。"}
+        return {"ok": False, "error": "请用 --ai-command 给出你自己的无界面运行命令，例如 `codex exec --skip-git-repo-check --sandbox workspace-write -c sandbox_workspace_write.network_access=true`。"}
     exe = parts[0].strip('"')
     resolved = shutil.which(exe) or (exe if Path(exe).is_file() else "")
     if not resolved:
