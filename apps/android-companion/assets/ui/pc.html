@@ -831,9 +831,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     });
   }
 
-  function normMatch(s) {
-    return String(s || '').replace(/^\s*\[已附图片\]\s*/g, '').replace(/\s+/g, '').slice(0, 24);
-  }
+  function normAll(s) { return String(s || '').replace(/\[已附图片\]/g, '').replace(/\s+/g, ''); }
+  function normMatch(s) { return normAll(s).slice(0, 24); }
+  function linesOf(s) { return String(s || '').split('\n').map(normAll).filter(Boolean); }
   function stashSentThumbs(key, seq, images) {
     if (!seq || !images || !images.length) return;
     var sk = key + ':' + seq;
@@ -920,6 +920,15 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var um = normMatch(m.markdown);
     return !!um && (um === om || (Math.min(um.length, om.length) > 4 && (um.indexOf(om) >= 0 || om.indexOf(um) >= 0)));
   }
+  // Told two things while it works, an app may hand them on as one message: each of mine is then some lines of it.
+  // left: the lines none of mine was found in yet.
+  function takeLines(left, m, text) {
+    var all = left[m.seq] || (left[m.seq] = linesOf(m.markdown)), own = linesOf(text);
+    for (var i = 0; own.length && i + own.length <= all.length; i++) {
+      if (own.every(function (x, j) { return all[i + j] === x; })) { all.splice(i, own.length); return true; }
+    }
+    return false;
+  }
   function pruneMatchedOptimistic(tool, sid, serverMsgs) {
     var k = hk(tool, sid);
     var list = optimisticByKey[k];
@@ -929,15 +938,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     // It had arrived after all: what stands in the text box now would be one more.
     if (back && mine.some(function (u) { return Number(u.seq) > back.after && (!normMatch(back.text) || saysThis(u, normMatch(back.text))); })) delete againById[k];
     if (!list || !list.length) return;
-    var past = 0; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
+    var past = 0, left = {}; // what one of them turned out to be, the next one is not: "继续" twice in a row is two messages
     optimisticByKey[k] = list.filter(function (op) {
-      op.afterSeq = Math.max(op.afterSeq || 0, past);
+      var since = op.afterSeq || 0;
+      op.afterSeq = Math.max(since, past);
       // "没收到确认" may still have arrived; a definite failure stays until the user deals with it.
       if (op.state === 'failed' && !op.maybeSent) return true;
       if (op.state !== 'failed' && Date.now() - (op.ts_ms || 0) > 120000) return false;
       var om = normMatch(op.markdown);
       if (!om && op.state !== 'sent') return true;
       var hit = mine.find(function (u) {
+        if (om && Number(u.seq) > since && Number(u.seq) >= past && takeLines(left, u, op.markdown)) return true;
         if (Number(u.seq) <= op.afterSeq) return false;
         if (!om) return String(u.markdown || '').indexOf('[已附图片]') >= 0 && (!u.ts_ms || Math.abs(u.ts_ms - (op.ts_ms || 0)) < 120000);
         return saysThis(u, om);
@@ -1564,6 +1575,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   }
   window.dpPcIme = function (open) {
     document.getElementById('btnPeekHandle').classList.toggle('hide', !!open);
+    // Put away with the Back key, it came up again at the next tap on a button, or on coming back from another app.
+    var at = document.activeElement;
+    if (!open && at && /^(INPUT|TEXTAREA)$/.test(at.tagName)) at.blur();
     if (open) setTimeout(function () {
       var s = document.getElementById('stream');
       if (stickToBottom) s.scrollTop = s.scrollHeight;
@@ -1672,15 +1686,16 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     else delete draftsByKey[key];
     persistDrafts();
   }
+  // What is being written in the dialog for a new conversation: one for each app on each computer.
+  function newDrafts() { try { return JSON.parse(safeGet('dp_ai_new_draft_v2', '{}')) || {}; } catch (e) { return {}; } }
   function saveNewDraft() {
-    var t = document.getElementById('newTitle');
-    var p = document.getElementById('newPrompt');
-    if (!t || !p) return;
-    if (t.value || p.value) {
-      safeSet('dp_ai_new_draft_v1', JSON.stringify({ title: t.value || '', prompt: p.value || '' }));
-    } else {
-      safeSet('dp_ai_new_draft_v1', '');
-    }
+    var t = document.getElementById('newTitle').value, p = document.getElementById('newPrompt').value;
+    if (newFor.tool) keepNewDraft(newFor.tool, newFor.host, t || p ? { title: t, prompt: p } : null);
+  }
+  function keepNewDraft(tool, host, one) {
+    var all = newDrafts(), k = hk(tool, '', host);
+    if (one) all[k] = one; else delete all[k];
+    safeSet('dp_ai_new_draft_v2', JSON.stringify(all));
   }
   function restoreDraft(tool, id) {
     var inp = document.getElementById('chatInput');
@@ -2126,7 +2141,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     return '<div class="tool-card' + (isOpen ? ' open' : '') + '" data-k="' + esc(key) + '"' + lazyAttr + '>'
       + '<button type="button" class="tool-hd"' + (hasBody ? ' data-toggle="1"' : '') + '>'
       + '<span class="tool-ic ' + icCls + '">' + icSvg + '</span>'
-      + '<span class="tool-sum">' + esc(st.summary || st.tool) + '</span>'
+      + '<span class="tool-sum">' + esc(stepName(st)) + '</span>'
       + badge
       + (hasBody ? '<span class="tool-badge" data-chev="1">' + (isOpen ? SVG.chevU : SVG.chevD) + '</span>' : '')
       + '</button>' + body + '</div>';
@@ -2729,7 +2744,9 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       stream.scrollTop = Math.max(0, stream.scrollHeight - prevScrollH + prevScrollT);
       syncToBottomBtn();
     } else if (!silent || prevNearBottom) {
-      setTimeout(function () { stream.scrollTop = stream.scrollHeight; stickToBottom = true; syncToBottomBtn(); }, 25);
+      var toEnd = function () { stream.scrollTop = stream.scrollHeight; stickToBottom = true; syncToBottomBtn(); };
+      toEnd(); // at once, or one frame shows another place
+      setTimeout(toEnd, 25);
     }
   }
 
@@ -3334,7 +3351,11 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       document.getElementById('metaTitle').textContent = currentDetail.title;
       restoreDraft(tool, sid);
       renderSidebar();
-      showSkeleton();
+      withUnsent(currentDetail);
+      if (currentDetail.messages.length) { // just begun from here: it is being answered
+        currentDetail.status = 'running';
+        renderStream(false);
+      } else showSkeleton();
       await refreshCurrent(false, myEpoch);
     }
     if (myEpoch !== loadEpoch) return;
@@ -4467,14 +4488,17 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
   var geminiTaskMentions = [];
   var modelReqEpoch = 0;
 
+  // The model last chosen, for each app on each computer: another computer may not have it.
   function loadSavedNewModels() {
-    try { return JSON.parse(safeGet('dp_ai_new_model_v1', '{}')) || {}; } catch (e) { return {}; }
+    try { return JSON.parse(safeGet('dp_ai_new_model_v2', '{}')) || {}; } catch (e) { return {}; }
   }
-  function saveNewModelPref(tool, modelVal) {
+  function saveNewModelPref(tool, host, modelVal) {
     var map = loadSavedNewModels();
-    map[tool] = modelVal || '';
-    safeSet('dp_ai_new_model_v1', JSON.stringify(map));
+    map[hk(tool, '', host)] = modelVal || '';
+    safeSet('dp_ai_new_model_v2', JSON.stringify(map));
   }
+  // What an app's own menu says stays as it is; a bare code out of a record is made readable.
+  function modelLabel(m) { return /^(claude|gemini|gpt)-[\w.\-\[\]]+$/.test(m) ? shortenModel(m) : m; }
   function syncNewModeUI() {
     var wrap = document.getElementById('newModeWrap');
     var mWrap = document.getElementById('newAutoMentionsWrap');
@@ -4511,11 +4535,12 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!sel) return;
     var cur = (data && data.current_model) ? String(data.current_model).trim() : '';
     var list = (data && Array.isArray(data.models)) ? data.models : [];
-    var savedMap = loadSavedNewModels();
-    var want = savedMap[tool] || '';
+    // Not every other app has a menu of models that can be read: without one there is nothing to choose here.
+    document.getElementById('newModelWrap').style.display = (agentOf(tool) || {}).generic && list.length < 2 ? 'none' : '';
+    var want = loadSavedNewModels()[hk(tool, '', newFor.host)] || '';
     var curBase = cur ? normModelBase(tool, cur) : '';
     var wantBase = want ? normModelBase(tool, want) : '';
-    var html = '<option value="">' + esc(cur ? ('跟随电脑当前（' + cur + '）') : (loading ? '加载模型中…' : '跟随电脑当前')) + '</option>';
+    var html = '<option value="">' + esc(cur ? ('跟随电脑当前（' + modelLabel(cur) + '）') : (loading ? '加载模型中…' : '跟随电脑当前')) + '</option>';
     var matchedVal = '';
     list.forEach(function (m) {
       var mv = String(m || '').trim();
@@ -4524,14 +4549,14 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       if (mv === want) matchedVal = mv;
       else if (!matchedVal && wantBase && mb === wantBase) matchedVal = mv;
       var isCur = (mv === cur) || (curBase && mb === curBase);
-      var label = isCur ? (mv + '（当前）') : mv;
+      var label = modelLabel(mv) + (isCur ? '（当前）' : '');
       html += '<option value="' + esc(mv) + '">' + esc(label) + '</option>';
     });
     sel.innerHTML = html;
     sel.value = matchedVal || '';
-    if (matchedVal && want && matchedVal !== want) saveNewModelPref(tool, matchedVal);
+    if (matchedVal && want && matchedVal !== want) saveNewModelPref(tool, newFor.host, matchedVal);
   }
-  async function loadModelsForNew(tool, live) {
+  async function loadModelsForNew(tool, live, asked) { // asked: the user wants to hear how it went
     var myM = ++modelReqEpoch;
     var btn = document.getElementById('btnReloadModels');
     if (btn && live) { btn.disabled = true; btn.textContent = '刷新中…'; }
@@ -4549,7 +4574,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       modelsCacheByTool[tool] = demo;
       renderModelOptions(tool, demo, false);
       if (btn) { btn.disabled = false; btn.textContent = '刷新'; }
-      if (live) toast('已刷新模型列表（' + (demo.models || []).length + ' 个）');
+      if (asked) toast('已刷新模型列表（' + (demo.models || []).length + ' 个）');
       return;
     }
     var url = '/hub/models?tool=' + encodeURIComponent(tool) + (live ? '&live=1' : ''), host = activeHostId;
@@ -4563,19 +4588,18 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       }
       modelsCacheByTool[tool] = res;
       renderModelOptions(tool, res, false);
-      if (live) {
+      if (asked) {
         var cnt = Array.isArray(res.models) ? res.models.length : 0;
         toast(cnt > 0 ? ('已刷新模型列表（' + cnt + ' 个）') : '未读到桌面端模型菜单，请确认桌面窗口已打开');
       }
     } else {
       if (!modelsCacheByTool[tool]) renderModelOptions(tool, null, false);
-      if (live) toast((res && res.error) || '刷新模型失败');
+      if (asked) toast((res && res.error) || '刷新模型失败');
     }
   }
   var newFor = { tool: '', host: '' }; // what the dialog says is what it is for, whatever the page behind it goes on to show
   function openNew() {
-    var saved = {};
-    try { saved = JSON.parse(safeGet('dp_ai_new_draft_v1', '{}')) || {}; } catch (e) { saved = {}; }
+    var saved = newDrafts()[hk(activeTool, '')] || {};
     newFor = { tool: activeTool, host: activeHostId };
     document.getElementById('newModalTitle').textContent = '新建 ' + labelOf(activeTool) + ' 对话';
     document.getElementById('newTitleWrap').style.display = activeTool === 'antigravity' ? 'block' : 'none';
@@ -4591,12 +4615,13 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     syncNewModeUI();
     renderModelOptions(activeTool, cached || null, !cached);
     openModal('newModal');
-    var needLive = !cached || !Array.isArray(cached.models) || cached.models.length <= 1;
+    var other = (agentOf(activeTool) || {}).generic; // reading it opens the menu over there: once is enough where it had none
+    var needLive = !cached || (!other && (!Array.isArray(cached.models) || cached.models.length <= 1));
     loadModelsForNew(activeTool, needLive);
   }
   document.getElementById('newPrompt').oninput = saveNewDraft;
   document.getElementById('newTitle').oninput = saveNewDraft;
-  document.getElementById('btnReloadModels').onclick = function () { loadModelsForNew(newFor.tool, true); };
+  document.getElementById('btnReloadModels').onclick = function () { loadModelsForNew(newFor.tool, true, true); };
   document.querySelectorAll('#newModePills .seg-pill').forEach(function (p) {
     p.onclick = function () {
       newSelectedMode = p.getAttribute('data-mode') || 'task';
@@ -4613,7 +4638,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (!txt) { toast('请输入内容'); return; }
     var tool = newFor.tool, host = newFor.host;
     var selModel = document.getElementById('newModel').value;
-    saveNewModelPref(tool, selModel);
+    saveNewModelPref(tool, host, selModel);
     var payload = { tool: tool, title: document.getElementById('newTitle').value.trim(), text: txt };
     if (selModel) payload.model = selModel;
     if (tool === 'gemini') {
@@ -4630,12 +4655,18 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     if (res && (res.ok || res.code === 'submit_unconfirmed')) newChatId = '';
     btn.disabled = false; btn.textContent = '发送';
     if (res && res.ok) {
-      safeSet('dp_ai_new_draft_v1', '');
-      closeModal('newModal');
-      var newT = document.getElementById('newTitle').value.trim();
-      watchReply(tool, res.session_id || '', newT || labelOf(tool), { seq: 0, prev: '' }, host);
+      keepNewDraft(tool, host, null);
+      if (newFor.tool === tool && newFor.host === host) { // else it is open for another app by now
+        document.getElementById('newPrompt').value = document.getElementById('newTitle').value = '';
+        closeModal('newModal');
+      }
+      var newT = payload.title || labelOf(tool);
+      watchReply(tool, res.session_id || '', payload.title, { seq: 0, prev: '' }, host);
+      if (res.session_id) getOptList(tool, res.session_id, host).push({ // seen at once, before the computer can show it
+        _optId: 'opt_' + (optSeq++), cid: payload.client_msg_id, host: host, markdown: txt, images: [], ts_ms: Date.now(), afterSeq: 0, state: 'sent', attLocalIds: []
+      });
       if (tool === activeTool && host === activeHostId) { // else the user has gone elsewhere meanwhile
-        if (res.session_id) selectSession(tool, res.session_id, newT || labelOf(tool));
+        if (res.session_id) selectSession(tool, res.session_id, newT);
         else { delete activeSessionIdByTool[tool]; delete sessionsByTool[tool]; switchApp(tool); } // the newest one, not the one looked at before
       }
       var warn = [res.mode_warning, res.model_warning].filter(Boolean).join('；');

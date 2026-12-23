@@ -351,6 +351,7 @@ class HubService:
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
         self._queue_path = queue_path
+        self._just_out: list[tuple[float, dict[str, Any]]] = []  # sent out of the queue, see _on_its_way
         self._inflight_sends: set[tuple[str, str]] = set()
         self._asking: set[tuple[str, str]] = set()  # conversations somebody is finding out about whether they are free
         self._stop_lock = threading.Lock()
@@ -759,8 +760,8 @@ class HubService:
         fn = getattr(self.adapters.get(item["tool"]), "was_delivered", None)
         if not callable(fn):
             return False
-        since, mine = int(item.get("tried_ms") or 0), (item["tool"], item["session_id"], uimap.squash(item["text"]))
-        others = sum(1 for *what, at, cid in list(self._went) if tuple(what) == mine and at >= since and cid != item.get("client_id"))
+        since, mine = int(item.get("tried_ms") or 0), (self._now(item["tool"], item["session_id"]), uimap.squash(item["text"]))
+        others = sum(1 for tool, sid, words, at, cid in list(self._went) if (self._now(tool, sid), words) == mine and at >= since and cid != item.get("client_id"))
         try:
             return bool(_call(fn, item["session_id"], item["text"], item.get("client_id") or "", since, sure=later, others=others))
         except Exception:
@@ -779,6 +780,12 @@ class HubService:
                     self._save_queue()
             self.invalidate_sessions(item["tool"])
 
+    def _now(self, tool: str, session_id: str) -> tuple[str, str]:
+        """One conversation, as a key. Some apps have nothing but its name to go by, and that changes after the first answer:
+        what was queued under the old one is queued in this one."""
+        fn = getattr(self.adapters.get(tool), "id_now", None)
+        return tool, (fn(session_id) if callable(fn) else session_id)
+
     def _next_due(self) -> list[dict[str, Any]]:
         """The first message of every conversation, unless it is being sent or has to wait. Call with _queue_lock held.
 
@@ -788,7 +795,7 @@ class HubService:
         out = []
         now = time.monotonic()
         for it in self._queue:
-            k = (it["tool"], it["session_id"])
+            k = self._now(it["tool"], it["session_id"])
             if k in seen or self._waits_for_user(it):
                 continue
             seen.add(k)
@@ -806,18 +813,18 @@ class HubService:
                 break
             now = time.monotonic()
             with self._queue_lock:
-                due = [it for it in self._next_due() if (it["tool"], it["session_id"]) not in self._asking]
-                self._asking.update((it["tool"], it["session_id"]) for it in due)
+                due = [(it, k) for it in self._next_due() if (k := self._now(it["tool"], it["session_id"])) not in self._asking]
+                self._asking.update(k for _, k in due)
                 lost = [it for it in self._queue if it.get("code") == "submit_unconfirmed" and it.get("state") == "held" and it.get("looks", 0) < 9 and it.get("look_at", 0.0) <= now]
                 for it in lost:
                     it["looks"] = it.get("looks", 0) + 1
                     it["look_at"] = now + 2.0 ** it["looks"]
             # One slow window must not keep the other conversations waiting.
-            for do, items in ((self._send_by_itself, due), (self._look_again, lost)):
-                for item in items:
-                    threading.Thread(target=do, args=(item,), daemon=True, name="dp-hub-send").start()
+            for do, items in ((self._send_by_itself, due), (self._look_again, [(it,) for it in lost])):
+                for args in items:
+                    threading.Thread(target=do, args=args, daemon=True, name="dp-hub-send").start()
 
-    def _send_by_itself(self, item: dict[str, Any]) -> None:
+    def _send_by_itself(self, item: dict[str, Any], asking: tuple[str, str] = ("", "")) -> None:
         adapter = self.adapters.get(item["tool"])
         waits = item.get("after_turn") or not getattr(adapter, "joins_running_turn", False)  # else it is read at the next step, as if Enter was pressed there
         try:
@@ -830,7 +837,7 @@ class HubService:
             return  # a failed look gives no permission to interrupt a running turn
         finally:
             with self._queue_lock:
-                self._asking.discard((item["tool"], item["session_id"]))
+                self._asking.discard(asking)
 
     def _send_queued(self, item: dict[str, Any], title: str = "", first: Any = None, wait_turn: bool = False) -> dict[str, Any] | None:
         """Send one queued message. None when it is no longer there or its conversation is already sending.
@@ -838,7 +845,7 @@ class HubService:
         `first` runs once the message is marked as on its way (a second tap must not stop the conversation again); when it
         fails, the message goes back to waiting. Whatever happens, the conversation is free again afterwards.
         """
-        k, started = (item["tool"], item["session_id"]), time.monotonic()
+        k, started = self._now(item["tool"], item["session_id"]), time.monotonic()
         with self._queue_lock:
             if k in self._inflight_sends or not any(x is item for x in self._queue):
                 return None
@@ -864,6 +871,7 @@ class HubService:
                 item.update(state="waiting", tries=item["tries"] - 1, next_try=time.monotonic() + 10.0)
             elif res.get("ok"):
                 self._queue = [x for x in self._queue if x is not item]
+                self._just_out.append((time.monotonic(), item))
             elif code in focus.HOLD_REASONS:
                 item["tries"] = 0
                 self._hold(item, code, focus.HOLD_REASONS[code], retry_in=focus.RETRY_S[code])
@@ -877,32 +885,50 @@ class HubService:
         self.note("queued_send", {**item, "client_msg_id": item.get("client_id")}, res, started)
         return res
 
+    def _queued_in(self, tool: str, session_id: str) -> list[dict[str, Any]]:
+        """Call with _queue_lock held."""
+        here = self._now(tool, session_id)
+        return [x for x in self._queue if x["tool"] == tool and self._now(tool, x["session_id"]) == here]
+
     def queued_count(self, tool: str, session_id: str) -> int:
         with self._queue_lock:
-            return sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id)
+            return len(self._queued_in(tool, session_id))
 
     def has_pending_send(self, tool: str, session_id: str) -> tuple[bool, int]:
         with self._queue_lock:
-            q_cnt = sum(1 for x in self._queue if x["tool"] == tool and x["session_id"] == session_id and not self._waits_for_user(x))
-            inflight = (tool, session_id) in self._inflight_sends
+            q_cnt = sum(1 for x in self._queued_in(tool, session_id) if not self._waits_for_user(x))
+            inflight = self._now(tool, session_id) in self._inflight_sends
             return (q_cnt > 0 or inflight), (q_cnt if q_cnt > 0 else (1 if inflight else 0))
 
+    @staticmethod
+    def _for_phone(x: dict[str, Any], sending: bool) -> dict[str, Any]:
+        """Without the paths of files on this computer."""
+        return {
+            "id": x["id"],
+            "text": x["text"],
+            "attachment_count": int(x.get("attachment_count") or len(x.get("attachments") or [])),
+            "queued_at": int(x.get("queued_at") or 0),
+            "client_msg_id": str(x.get("client_id") or ""),  # the phone may not know that it arrived
+            "sending": sending,
+            "held": str(x.get("reason") or "") if x.get("state") == "held" else "",
+        }
+
     def list_queued(self, tool: str, session_id: str) -> list[dict[str, Any]]:
-        """Return sanitized queued items for UI (never exposes host file paths)."""
         with self._queue_lock:
-            return [
-                {
-                    "id": x["id"],
-                    "text": x["text"],
-                    "attachment_count": int(x.get("attachment_count") or len(x.get("attachments") or [])),
-                    "queued_at": int(x.get("queued_at") or 0),
-                    "client_msg_id": str(x.get("client_id") or ""),  # the phone may not know that it arrived
-                    "sending": x.get("state") == "sending",
-                    "held": str(x.get("reason") or "") if x.get("state") == "held" else "",
-                }
-                for x in self._queue
-                if x["tool"] == tool and x["session_id"] == session_id
-            ]
+            return [self._for_phone(x, x.get("state") == "sending") for x in self._queued_in(tool, session_id)]
+
+    def _on_its_way(self, tool: str, session_id: str, res: dict[str, Any]) -> list[dict[str, Any]]:
+        """Out of the queue, but not to be seen in the conversation yet: for those moments it would be nowhere on the phone."""
+        here, now = self._now(tool, session_id), time.monotonic()
+        said = [m.get("markdown") for m in res["messages"][-12:] if m.get("role") == "user"] + [w.get("text") for w in res.get("waiting") or []]
+        said = [uimap.squash(x) for x in [*said, *(res.get("desktop_queued") or [])]]
+
+        def ours(it: dict[str, Any]) -> bool:
+            return it["tool"] == tool and self._now(tool, it["session_id"]) == here
+
+        with self._queue_lock:
+            self._just_out = [(at, it) for at, it in self._just_out if now - at < 6.0 and not (ours(it) and any(uimap.squash(it["text"])[:40] in x for x in said))]
+            return [self._for_phone(it, True) for _, it in self._just_out if ours(it)]
 
     def invalidate_sessions(self, tool: str | None = None) -> None:
         with self._cache_lock:
@@ -1086,7 +1112,7 @@ class HubService:
             else:
                 res["messages"] = msgs
             qitems = self.list_queued(tool, session_id)
-            res["queued_items"] = qitems
+            res["queued_items"] = self._on_its_way(tool, session_id, res) + qitems
             res["queued_count"] = len(qitems)
             # Phones before App 1.21.8 only know the plain texts.
             res.setdefault("desktop_queued", [w["text"] or f"电脑上排着的一条（{w['chars']} 字）" for w in res.get("waiting") or []])
@@ -1504,12 +1530,10 @@ class HubService:
         elif queue_if_busy and self._is_busy(adapter, session_id):
             return enqueue()
 
-        k = (tool, session_id)
+        k = self._now(tool, session_id)
         with self._queue_lock:
             # Something of this conversation is on its way or waiting: keep the order.
-            behind = mode != "interrupt" and (
-                k in self._inflight_sends or any((x["tool"], x["session_id"]) == k and not self._waits_for_user(x) for x in self._queue)
-            )
+            behind = mode != "interrupt" and (k in self._inflight_sends or any(not self._waits_for_user(x) for x in self._queued_in(tool, session_id)))
             if not behind:
                 self._inflight_sends.add(k)
         if behind:
@@ -1559,7 +1583,7 @@ class HubService:
                 (
                     it
                     for it in self._queue
-                    if it["id"] == queue_id and (not tool or it["tool"] == tool) and (not session_id or it["session_id"] == session_id)
+                    if it["id"] == queue_id and (not tool or it["tool"] == tool) and (not session_id or self._now(it["tool"], it["session_id"]) == self._now(it["tool"], session_id))
                 ),
                 None,
             )
@@ -1830,7 +1854,8 @@ class HubService:
                 continue
 
             sess = res.get("session") or {}
-            title = title or str(sess.get("title") or "")
+            # Many apps give a conversation its name after the first answer; the phone has it under the new one by then.
+            sid, title = str(sess.get("id") or sid), str(sess.get("title") or title)
             status = str(res.get("status") or sess.get("status") or "idle")
             if status == STATUS_RUNNING:
                 saw_running = True

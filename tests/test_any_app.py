@@ -953,6 +953,55 @@ def test_a_queued_message_goes_where_it_was_written(start, tmp_path):
     assert app.sent == [("写一个排序函数", "再快一点", 0)]
 
 
+def test_what_was_queued_under_the_old_name_is_queued_under_the_new_one(start, tmp_path):
+    """Two messages were waiting and the phone showed one: in between, the app had given the conversation its name."""
+    app, ad = start(names_after_answer="年终总结提纲")
+    hub = _hub(ad, tmp_path)
+    old = hub.create_session({"tool": "chatter", "text": "写个年终总结的提纲"})["session_id"]
+    first = _wait_in_line(hub, old, "再补一句：甲")
+    app.answer("第一部分", more=False)
+    app.running = True
+    app.sleep(5)
+    new = hub.read_session("chatter", old)["session"]["id"]
+    assert new != old
+    _wait_in_line(hub, new, "再补一句：乙")
+    app.sleep(5)
+    for sid in (old, new):
+        assert [q["text"] for q in hub.read_session("chatter", sid)["queued_items"]] == ["再补一句：甲", "再补一句：乙"]
+        assert hub.has_pending_send("chatter", sid) == (True, 2)
+    assert [it["id"] for it in hub._next_due()] == [first["id"]]  # one conversation, one after the other
+    for q in list(hub._queue):
+        assert hub.queue_action({"tool": "chatter", "session_id": new, "queue_id": q["id"], "action": "cancel"})["ok"]
+    app.running = False
+    app.sleep(5)
+    watch = {"watch_id": "w", "tool": "chatter", "session_id": old, "title": "Chatter", "sent_at_ms": 1}
+    [told] = hub.watch_check({"items": [watch]})["results"]
+    assert (told["done"], told["session_id"], told["title"]) == (True, new, "年终总结提纲")
+
+
+def test_out_of_the_queue_it_is_shown_as_going_until_the_conversation_has_it(tmp_path):
+    class App:
+        tool, said = "x", [{"seq": 1, "role": "user", "markdown": "先前的"}]
+
+        def send_message(self, session_id, text, title="", force_clear=False, attachments=None):
+            return {"ok": True}
+
+        def list_sessions(self, limit=30):
+            return []
+
+        def read_session(self, session_id, limit=40, after_seq=0, from_seq=0, before_seq=0):
+            return {"ok": True, "session": {"id": session_id}, "status": "running", "messages": [m for m in self.said if m["seq"] >= from_seq]}
+
+    app = App()
+    hub = HubService(adapters={"x": app}, queue_path=tmp_path / "q.json")
+    hub.send_message({"tool": "x", "session_id": "s", "text": "再补一句", "mode": "queue"})
+    hub._send_queued(hub._queue[0])
+    shown = lambda **how: [(q["text"], q["sending"]) for q in hub.read_session("x", "s", **how)["queued_items"]]
+    assert shown() == [("再补一句", True)] and hub.read_session("x", "s")["queued_count"] == 0
+    app.said = [*app.said, {"seq": 2, "role": "user", "markdown": "再补一句"}, {"seq": 3, "role": "assistant", "markdown": "好"}]
+    assert shown() == [] == shown(from_seq=3)
+
+
 def test_a_queued_message_goes_out_after_a_restart(start, tmp_path):
     app, ad = start(marks=False)
     app.running = True

@@ -1158,6 +1158,26 @@ def test_ax_swr_returns_stale_immediately():
     ax_bridge.invalidate("swr_test")
 
 
+def test_a_window_that_takes_long_to_read_does_not_keep_the_phone_waiting():
+    from daily_pilot.hub import ax_bridge
+
+    ax_bridge.invalidate("slow_window")
+    n, go = [0], threading.Event()
+
+    def look():
+        n[0] += 1
+        go.wait(3.0)
+        return {"ok": True, "n": n[0]}
+
+    ask = lambda: ax_bridge._cached_swr("slow_window", 10.0, 20.0, look, 0.1)
+    t0 = time.monotonic()
+    assert ask()["code"] == ask()["code"] == "still_reading" and time.monotonic() - t0 < 1.0
+    go.set()
+    time.sleep(0.1)
+    assert ask() == {"ok": True, "n": 1} and n == [1]  # read once, for all of them
+    ax_bridge.invalidate("slow_window")
+
+
 def test_host_prefers_headless_daily_pilot_remote(tmp_path: Path, monkeypatch):
     from daily_pilot.pc import host
 

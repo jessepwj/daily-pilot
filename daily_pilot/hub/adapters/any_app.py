@@ -34,6 +34,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     make_step,
+    model_name,
     now_ms,
     slice_messages,
 )
@@ -1404,7 +1405,7 @@ class History:
             last = self._shown.get(key)
             if replace or last is None or last[0] is not shown or last[1] != at_end:
                 merged = shown if replace else merge_history(chat["messages"], shown, at_end=at_end)[-self.KEEP_MESSAGES :]
-                if [(m.role, m.markdown, m.steps) for m in merged] != [(m.role, m.markdown, m.steps) for m in chat["messages"]]:
+                if [(m.role, m.markdown, m.steps, m.thinking) for m in merged] != [(m.role, m.markdown, m.steps, m.thinking) for m in chat["messages"]]:
                     chat = {**chat, "messages": merged, "updated": now_ms()}
                     self._dirty = True
                 self._shown[key] = (shown, at_end)
@@ -1613,7 +1614,7 @@ class AnyAppAdapter:
             key, title, status = self._key(session_id) or session_id, chat["title"], STATUS_IDLE
             m = m or UIMap()
         messages = [
-            make_message(seq=i, role=x.role, steps=[make_step("step", s) for s in x.steps] or None, **self._with_pictures(x))
+            make_message(seq=i, role=x.role, steps=[make_step("step", s) for s in x.steps] or None, thinking=x.thinking, **self._with_pictures(x))
             for i, x in enumerate(chat["messages"], start=1)
         ]
         sliced, meta = slice_messages(messages, limit=limit, after_seq=after_seq, from_seq=from_seq, before_seq=before_seq)
@@ -1647,6 +1648,9 @@ class AnyAppAdapter:
     def load_image(self, session_id: str, message_id: str, n: int) -> bytes | None:
         del session_id, n
         return next((images.from_file(str(p)) for p in images.uploads_dir().glob(f"{message_id}.*")), None) if uimap.UPLOAD.fullmatch(f"{message_id}.png") else None
+
+    def id_now(self, session_id: str) -> str:
+        return self.driver._id_now(session_id)
 
     def _key(self, session_id: str) -> str:
         return "" if session_id in ("", self.CURRENT) else self.driver.key(session_id)
@@ -1772,6 +1776,7 @@ class AnyAppAdapter:
 
     def create_session(self, text: str, title: str = "", attachments: list[str] | None = None, model: str = "", **_: Any) -> dict[str, Any]:
         del title  # these apps name a conversation themselves
+        model = model_name(model)
         try:
             with self.driver.lock:
                 had = Counter(norm(r.title) for r in self.driver.new_chat().rows)

@@ -136,6 +136,7 @@ class Node:
     kids: list["Node"] = field(default_factory=list)
     order: int = 0
     weight: int = 0  # characters of text at and below this control
+    jumpy: bool = False  # read one after the other while the page moves: of one line, some are still where they were
 
     @property
     def name(self) -> str:
@@ -224,7 +225,8 @@ class Message:
     markdown: str = ""
     steps: list[str] = field(default_factory=list)
     parts: list[tuple[str, str]] = field(default_factory=list)  # ("text" | "step", what it says), in order
-    by: str = field(default="", compare=False)  # what told who said it: profile | word | class | sent | edit | shape | guess
+    thinking: str = field(default="", compare=False)  # what the app shows of its thoughts, while it shows them
+    by: str = field(default="", compare=False)  # what told who said it: profile | word | class | sent | edit | row | shape | guess
     at: list[Node] = field(default_factory=list, compare=False, repr=False)  # where each part stands
     cuts: list[int] = field(default_factory=list, compare=False, repr=False)  # parts before which an answer had ended
 
@@ -303,7 +305,7 @@ def parse(tree: dict[str, Any]) -> Node | None:
     windows = tree.get("os") == "windows"
     for i, r in enumerate(tree.get("rows") or []):
         n = Node(i, int(r[1]), *[str(v or "") for v in r[2:13]], *[int(v or 0) for v in r[13:18]])
-        n.kind = _KINDS.get(n.role, "group")
+        n.kind, n.jumpy = _KINDS.get(n.role, "group"), windows
         if windows and n.kind == "input" and n.flags & READONLY:
             n.kind = "group"
         if windows and n.kind == "input" and tree.get("via") == "msaa" and not n.flags & FOCUSABLE:
@@ -767,8 +769,10 @@ def _find_transcript(root: Node, composer: Node | None, rows: list[Node], H: int
 # ---- messages
 
 _USER_MARK = re.compile(r"^\s*(?:(?:you said|you asked|you wrote|user said|你说|您说|我说|用户说|你问)\s*(?:[:：]|$)|(?:user|your) (?:message|prompt)\s*$|用户消息\s*$)", re.I)
-_AI_MARK = re.compile(
-    r"^\s*(?!you\b|your\b|user\b|你|您|我说|用户)(?:(\S.{0,40}?)\s*(?:\bsaid|\bsays|\bresponded|\breplied|说|回答|回复)\s*(?:[:：]|$)"
+_AI_MARK = re.compile(  # a group is a name somebody may have given
+    r"^\s*(?!you\b|your\b|user\b|你|您|我说|用户)(?:(\S.{0,40}?)\s*(?:\bsaid|\bsays|\bresponded|\breplied|说|回答|回复)\s*[:：]"
+    # Without a colon only after a name: "answer in one word" ends like it, too.
+    r"|(?:((?-i:[A-Z])[\w.-]*(?: (?-i:[A-Z\d])[\w.-]*){0,2})|(\S{1,4})?(?:助手|智能体|豆包|元宝|千问|通义|文心一言|清言|星火|混元))\s*(?:\bsaid|\bsays|\bresponded|\breplied|说|回答|回复)\s*$"
     r"|(?:智能体|助手|assistant|agent|ai|bot)\s*(?:正在(?:工作|思考|回复|生成).*|is (?:working|thinking|typing).*|message|response)\s*$)",
     re.I,
 )
@@ -787,7 +791,7 @@ _AT_WORK = (
     r"|等待\S{0,8}(?:响应|回复|返回|输出|生成)[….]*|(?:thinking|working|generating|running|loading|connecting|preparing|waiting(?: for (?:a )?(?:response|reply|model))?)[….]*"
 )
 _STATUS_LINE = re.compile(
-    r"^(?:(?:已(?:完成|取消|停止|思考|处理)|总?用时|总耗时|耗时|思考(?:了|用时)?|深度思考|worked|thought|reasoned|finished|ran|took|elapsed).{0,24}?"
+    r"^(?:(?:已(?:完成|取消|停止|(?:深度)?思考|处理)|总?用时|总耗时|耗时|思考(?:了|用时)?|深度思考|worked|thought|reasoned|finished|ran|took|elapsed).{0,24}?"
     r"\d+\s*(?:秒|分钟?|小时|ms|s|sec\w*|m|min\w*|h|hours?)(?![a-z]).{0,20}"
     rf"|(?:正在)?(?:思考|生成|运行|处理|深度思考|推理)(?:过程)?[….]*|(?:thought process|reasoning|thoughts)|{_AT_WORK}"
     r"|\S{0,24}\s?(?:正在\S.{0,16}|is (?:working|thinking|typing|generating|running|writing)\b.{0,24})(?:…|\.{2,3}))$",
@@ -858,13 +862,14 @@ def _table(n: Node) -> str:
 def _goes_on(a: Node, b: Node, left: int, right: int) -> bool:
     """Whether text b goes on where a stopped, like the pieces of one sentence (words that fade in one by one, a line
     that wraps). Labels that merely sit beside or under each other keep a gap."""
-    flat = min(a.h, b.h) <= 3  # scrolled out of sight: heights are squashed, only x still tells
+    word = len(b.text.strip()) <= 3
+    flat = min(a.h, b.h) <= 3 or b.jumpy  # scrolled out of sight heights are squashed, and while it moves they are not of one moment: only x still tells
     if abs(a.right - b.x) <= 4 and (flat or abs(a.y - b.y) <= 4):
         return True
-    if not flat and a.h > 1.5 * b.h and abs(a.y + a.h - b.y - b.h) <= 6 and b.x > left + 4:
+    if min(a.h, b.h) > 3 and a.h > 1.5 * b.h and (abs(a.y + a.h - b.y - b.h) <= 6 or b.jumpy and word) and b.x > left + 4:
         return True  # a ended somewhere inside its last line
     # On the next line only a word or less: a longer text there is a line of its own.
-    return len(b.text.strip()) <= 3 and a.right >= right - 2.2 * max(b.h, 16) and b.x <= left + 4 and (flat or -2 <= b.y - (a.y + a.h) <= 10)
+    return word and a.right >= right - 2.2 * max(b.h, 16) and b.x <= left + 4 and (flat or -2 <= b.y - (a.y + a.h) <= 10)
 
 
 def _stacked(texts: list[Node], right: int) -> bool:
@@ -872,7 +877,21 @@ def _stacked(texts: list[Node], right: int) -> bool:
     pieces of one paragraph."""
     if any(t.text in ("\n", "\r\n") for t in texts):
         return False
-    return any(min(a.h, b.h) > 3 and b.y >= a.y + a.h - 2 and a.right < right - max(6 * b.h, 0.3 * (right - b.x)) for a, b in zip(texts, texts[1:]))
+    return any(min(a.h, b.h) > 3 and b.y >= a.y + a.h - 2 and abs(b.x - a.right) > 4 and a.right < right - max(6 * b.h, 0.3 * (right - b.x)) for a, b in zip(texts, texts[1:]))
+
+
+def _in_one_piece(texts: list[Node]) -> list[Node]:
+    """An app that lets words fade in one by one puts them together again while it is being read: some are there twice then,
+    in the text before them on the same line, and some are gone. The next look has it all; up to there it is sure."""
+    out: list[Node] = []
+    for i, b in enumerate(texts):
+        if len(b.text.strip()) <= 3 and any(3 < a.h <= 1.5 * b.h and abs(a.y - b.y) <= 4 and a.x < b.x < a.right - 3 and b.text in a.text for a in texts[max(0, i - 12) : i]):
+            continue
+        a = out[-1] if out else None
+        if a is not None and b.jumpy and abs(a.y - b.y) <= 4 and b.x - a.right > 2 * b.h > 6 and len(texts) - i > 1 and all(len(t.text.strip()) <= 3 for t in texts[i:]):
+            break
+        out.append(b)
+    return out
 
 
 def _beside(a: Node, b: Node) -> bool:
@@ -955,6 +974,8 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
     para = bool(texts) and all(_is_inline(k) or k.kind == "image" or (k.kind in ("button", "menubutton") and not _action(k, words)) for k in kids)
     if para and app and norm(texts[0].text) == norm(app) and any(_STATUS_LINE.match(t.text.strip()) for t in texts[1:]):
         para = False  # its name, "working for 7 s" and the words below: lines of their own, read while they were being moved
+    if len(sure := _in_one_piece(texts)) < len(texts):
+        kids, texts = [k for k in kids if k.kind != "text" or any(k is t for t in sure)], sure
     if para and (styled or any(k.text in ("\n", "\r\n") for k in texts) or (len(kids) > len(texts) and not _stacked(texts, n.box()[2]))):
         body = "".join(_inline(k) for k in kids).strip()
         if body:
@@ -1049,7 +1070,26 @@ def _blocks(n: Node, words: Words, app: str) -> Iterator[_Block]:
 
 def _right_behind(a: Node, b: Node) -> bool:
     """The next piece of the same line, though that is just being moved down: of its pieces, some are where they were."""
-    return 0 <= b.x - a.right <= 24 and abs(b.y - a.y) <= 1.5 * max(a.h, b.h, 1)
+    return 0 <= b.x - a.right <= 24 and (b.jumpy or len(b.label) <= 12 and abs(b.y - a.y) <= 1.5 * max(a.h, b.h, 1))
+
+
+def _thoughts(n: Node, top: Node) -> Node | None:
+    """The box of which this line ("thinking", "thought for 3 seconds") is the heading and the rest, set in a little, what it
+    thought. An answer below such a line stands where the line does."""
+    head = n
+    for p in n.up():
+        if p is top:
+            return None
+        rest = [t for t in p.below("text", "marker") if t.text.strip() and not t.within(head)]
+        if not rest:
+            head = p
+            continue
+        x = head.box()[0]
+        inside = all(t.order > n.order and t.box()[0] >= x + 8 for t in rest)
+        # Code or a list is set in as well, but nobody thinks in these alone.
+        words = any(t.kind == "text" and not any(q.kind in ("list", "table", "item") or _is_code(q) for q in t.up() if q is not p and q.within(p)) for t in rest)
+        return p if inside and words else None
+    return None
 
 
 def _is_turn_list(n: Node) -> bool:
@@ -1158,7 +1198,19 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     ended = 0  # what stands under an answer (its time, "regenerate", a row of buttons) was just passed
     after_tools: Node | None = None  # the last button of a message, or a note beside it
     after_status: Node | None = None  # a line like "thinking", or a tip printed beside it
+    status_in: Node | None = None  # the box that line is in
     last_text: Node | None = None
+    told_by = ""  # what told who said that
+    thinks: Node | None = None  # the box with its thoughts, see _thoughts
+    # Under what I say, some apps have the time and a button to copy at the right; under an answer they stand at the left.
+    sides = any(b.kind == "tools" and b.node.x - left <= 0.05 * wide for b in blocks)
+
+    def under_mine(button: Node) -> bool:
+        row = button.parent
+        if not sides or row is None or row is top or row.weight > 40:
+            return False
+        x0, _, x1, _ = row.box()
+        return x0 > left + 0.5 * wide and right - x1 <= 0.03 * wide
 
     def all_of_it(n: Node, text: str) -> bool:
         """Is this the only text in a box known to hold one message? "3 days" or "14:30" is an answer then, not a time."""
@@ -1206,12 +1258,24 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 # Only my own messages can be edited; the shape did not tell (a message as wide as the page).
                 if not any(k == "step" for k, _ in cur.parts) and (len(out) == 1 or out[-2].role == "assistant"):
                     cur.role, cur.by = "user", "edit"
+            elif not ended and cur is not None and cur.role == "assistant" and not told_by and under_mine(n):
+                k = cur.cuts[-1] if cur.cuts else 0
+                if cur.parts[k:] and all(kind == "text" for kind, _ in cur.parts[k:]):
+                    if k:
+                        cur = cur.take(k)
+                        out.append(cur)
+                    cur.role, cur.by = "user", "row"
             after_tools = n
             closed = True
             ended += 2 if b.who in ("rate", "again") else 1  # one button alone may be "copy" at a piece of code
             continue
         text = b.text
-        if after_status is not None and len(text) <= 80 and "\n" not in text and (_beside(after_status, n) or (len(text) <= 12 and _right_behind(after_status, n))):
+        if thinks is not None and n.within(thinks):
+            if b.kind == "text" and cur is not None:
+                cur.thinking = f"{cur.thinking}\n\n{text}".strip()
+            continue
+        thinks = None
+        if after_status is not None and len(text) <= 80 and "\n" not in text and n.within(status_in) and (_beside(after_status, n) or _right_behind(after_status, n)):
             after_status = n
             continue
         after_status = None
@@ -1220,7 +1284,8 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
                 foot = after_tools.parent  # the row of buttons; on a flat page it holds the messages as well
                 if foot is None or foot is top or (last_text is not None and last_text.within(foot)):
                     foot = None
-                if _beside(after_tools, n) or (foot is not None and foot.weight <= 80 and any(p is foot for p in list(n.up())[:3])):
+                moved = n.jumpy and n.parent is not top and after_tools.within(n.parent) and -6 <= n.x - after_tools.right <= 64
+                if moved or _beside(after_tools, n) or (foot is not None and foot.weight <= 80 and any(p is foot for p in list(n.up())[:3])):
                     after_tools = n
                     continue  # time, cost and model name printed beside the buttons
             if _HOWTO.match(text) or words("earlier", text) or (_AGE.match(norm(text)) and not all_of_it(n, text)):
@@ -1254,8 +1319,10 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
             if who == "user":
                 continue  # "show more" and the like inside my own message
             if b.kind == "text" and n.kind == "text":
-                after_status = n
+                after_status, status_in = n, n.parent
             m = put("assistant")
+            if _THOUGHT.match(text) and len(text) <= 40:
+                thinks = _thoughts(n, top)
             told = squash(text)
             # The caption beside a button repeats what the button is called.
             while m.parts and m.parts[-1][0] == "text" and len(m.parts[-1][1]) < 160 and squash(m.parts[-1][1]) in told:
@@ -1280,7 +1347,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
         m.at.append(n)
         if by and not (m.sure or m.by and by == "shape"):
             m.by = by
-        last_text = n
+        last_text, told_by = n, by
     if not any(m.role == "user" and m.by != "sent" for m in out):
         out = _guess_sides(out)
     return [m for m in out if m.told().markdown or m.steps]
@@ -1306,6 +1373,15 @@ def _guess_sides(messages: list[Message]) -> list[Message]:
         if q is not m:
             out.append(q)
     return out
+
+
+def _no_more_than_thoughts(messages: list[Message]) -> None:
+    """It is over, and there is nothing below its thoughts: then they were the answer, or are all there will be."""
+    last = messages[-1] if messages else None
+    if last is not None and last.thinking and not last.markdown:
+        last.parts.append(("text", last.thinking))
+        last.thinking = ""
+        last.told()
 
 
 def _still_working(messages: list[Message]) -> bool:
@@ -1537,7 +1613,7 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
         m.messages = read_messages(m.transcript, words, app=app, profile=profile, sent=sent, skip=[*m.approvals, *([front] if front is not None else [])])
         mine = [x.by for x in m.messages if x.role == "user"]
         if mine:
-            m.how["user"] = min(mine, key=("profile", "word", "class", "edit", "shape", "sent", "guess", "").index)
+            m.how["user"] = min(mine, key=("profile", "word", "class", "edit", "row", "shape", "sent", "guess", "").index)
         if m.composer is None:
             if not any(x.role == "user" and x.sure for x in m.messages):
                 m.messages = []  # a login or settings page, whatever it says
@@ -1550,6 +1626,8 @@ def analyse(tree: dict[str, Any], *, app: str = "", profile: dict[str, Any] | No
             if little or m.composer.y + m.composer.h < b[1] + 0.78 * H:
                 m.greeting, m.messages = m.messages, []
         m.working = _still_working(m.messages)
+        if not m.working and m.stop is None:
+            _no_more_than_thoughts(m.messages)
     login = any(words("login", n.label) == 2 for n in root.below("button", "link") if n.h > 3)
     _judge(m, tree, login)
     return m

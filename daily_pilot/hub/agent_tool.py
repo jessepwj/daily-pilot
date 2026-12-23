@@ -85,7 +85,7 @@ def _say(n: Node | None) -> str:
 
 
 _HOW = {"profile": "按配置", "word": "靠名字", "class": "靠类名", "near": "靠旁边的按钮", "chat": "靠上面的对话", "shape": "靠位置",
-        "edit": "靠编辑按钮", "sent": "靠发过的原话", "guess": "猜的"}
+        "edit": "靠编辑按钮", "row": "靠下面那行按钮的位置", "sent": "靠发过的原话", "guess": "猜的"}
 
 
 def report(app: apps.App, m: UIMap) -> dict[str, Any]:
@@ -367,7 +367,8 @@ class Scrub:
             # What tells who is speaking, and lines that only say what it is doing.
             for mark in (uimap._USER_MARK.match(s), uimap._AI_MARK.match(s), uimap._HOWTO.match(s)):
                 if mark:
-                    name = mark.span(1) if mark.re is uimap._AI_MARK and mark.group(1) and uimap.norm(mark.group(1)) != uimap.norm(self.app) else (0, 0)
+                    k = mark.lastindex if mark.re is uimap._AI_MARK else None
+                    name = mark.span(k) if k and uimap.norm(mark[k]) != uimap.norm(self.app) else (0, 0)
                     spans += [(mark.start(), name[0]), (name[1], mark.end())] if name[1] else [mark.span()]
             spans += [k.span() for k in uimap._FOOTNOTE_ONLY.finditer(s)] if len(s) < 90 else []  # what follows may be anybody's
             if uimap._STATUS_LINE.match(t) or uimap._WORKING.search(t):

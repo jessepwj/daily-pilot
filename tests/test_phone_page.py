@@ -580,3 +580,140 @@ def test_the_send_button_can_always_be_reached(phone, size):
       return JSON.stringify({send: at('btnSend'), bar: at('queueBar'), down: at('btnToBottom'), hit: hit && hit.closest('#btnSend') ? 1 : 0, wide: document.documentElement.scrollWidth - innerWidth}); })()"""))
     assert box["hit"] == 1 and box["send"]["bottom"] <= size[1] and box["wide"] <= 0, box
     assert box["down"]["bottom"] <= box["bar"]["top"], box  # "back to the newest" is not on top of the buttons
+
+
+# ---- what was found going through it on a real phone
+
+
+def test_two_messages_the_app_handed_on_as_one_are_there_once_each(phone):
+    """Claude takes what comes in while it works and gives it to the model as one message. The second one stayed below it
+    as a bubble of its own, "sent"."""
+    mac = computer()
+    mac.talks["m1"].update(status="running", joins=True)
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    for words in ("丙", "只回复一个字：丁", "继续", "继续"):
+        p.send(words)
+        p.shows(words)
+    p.until_sent(4)
+    says(mac, "m1", "丙\n\n只回复一个字：丁\n\n继续")
+    p.js("dpPcRefresh()")
+    p.until("document.getElementById('stream').innerText.split('只回复一个字：丁').length === 2")
+    assert [p.stream.count(w) for w in ("丙", "只回复一个字：丁", "继续")] == [1, 1, 2]
+    says(mac, "m1", "继续")
+    p.js("dpPcRefresh()")
+    p.until("document.getElementById('stream').innerText.indexOf('已送到') < 0")
+    assert p.stream.count("继续") == 2
+
+
+def test_the_page_stays_at_the_end_in_every_frame(phone):
+    """It was moved there a moment after the new words were in: for one frame it showed another place, and the button to go
+    back to the newest."""
+    mac = computer()
+    long = "\n\n".join(f"第 {i} 段，" + "说明文字" * 30 for i in range(12))
+    says(mac, "m1", long, role="assistant")
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("第 11 段")
+    p.js("""new Promise(r => setTimeout(r, 200)).then(() => {
+        window.gaps = []; const s = document.getElementById('stream');
+        (function look() { gaps.push(s.scrollHeight - s.scrollTop - s.clientHeight); requestAnimationFrame(look); })(); })""")
+    p.send("再来一段")
+    p.shows("再来一段")
+    says(mac, "m1", "再来一段")
+    says(mac, "m1", long.replace("说明", "补充"), role="assistant")
+    p.js("dpPcRefresh()")
+    p.shows("补充文字")
+    p.go("codex", "c1", "代码")
+    p.shows("答：码")
+    p.go("claude", "m1", "对话甲")
+    p.shows("补充文字")
+    time.sleep(0.3)
+    assert p.js("gaps.length") > 5 and p.js("Math.max(...gaps)") < 3
+
+
+def test_a_keyboard_that_was_put_away_stays_away(phone):
+    p = phone(mac=computer()).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    p.js("document.getElementById('chatInput').focus(); dpPcIme(true)")
+    assert p.js("document.activeElement.id") == "chatInput"
+    p.js("dpPcIme(false)")
+    assert p.js("document.activeElement.id") != "chatInput"
+
+
+def new_chat(p, words=None):
+    p.tap("#btnNew")
+    p.until("document.getElementById('newModal').classList.contains('on')")
+    if words is not None:
+        p.js(f"(() => {{ const e = document.getElementById('newPrompt'); e.value = {json.dumps(words)}; e.oninput(); }})()")
+    return p.js("document.getElementById('newPrompt').value")
+
+
+def test_a_new_conversation_shows_what_was_said_at_once_and_forgets_it_in_the_dialog(phone):
+    """What had been sent stood in the dialog the next time, also in the one for another app: one tap from being sent twice."""
+    mac = computer()
+
+    def made(method, path, body):
+        if path == "/hub/new":
+            mac.talks["m3"] = {**talk("claude", "写个周报", "x", status="running"), "messages": [{"seq": 1, "role": "user", "markdown": "写个周报", "ts_ms": int(time.time() * 1000)}]}
+            mac.slow["/hub/session"] = 1.5
+            return {"ok": True, "session_id": "m3"}
+
+    mac.instead = made
+    p = phone(mac=mac).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    new_chat(p, "写个周报")
+    p.tap("#btnNewSubmit")
+    p.until("document.getElementById('stream').innerText.indexOf('写个周报') >= 0 && document.getElementById('stream').innerText.indexOf('答：甲') < 0", 1.2)
+    p.until("document.getElementById('metaTitle').textContent === '写个周报'")
+    p.until("document.getElementById('stream').innerText.indexOf('已送到') < 0")
+    assert p.stream.count("写个周报") == 1
+    p.js("window.dispatchEvent(new Event('pagehide'))")  # leaving the App keeps what stands in the dialog
+    assert new_chat(p) == ""
+    new_chat(p, "只写了一半")
+    p.tap("#btnNewCancel")
+    p.tab("codex")
+    p.shows("答：码")
+    assert new_chat(p) == ""
+    p.tap("#btnNewCancel")
+    p.tab("claude")
+    p.shows("答：甲")
+    assert new_chat(p) == "只写了一半"
+
+
+def test_models_are_offered_where_there_are_any_and_kept_for_each_computer(phone):
+    here, there = computer(), computer(workbuddy=[row("workbuddy", "w1", "对话")])
+    there.talks["w1"] = talk("workbuddy", "对话", "乙")
+    listed = {"ok": True, "current_model": "claude-opus-5-6", "models": ["claude-opus-5-6", "claude-sonnet-5-6[1m]", "Haiku 5.5"]}
+    for c in (here, there):
+        c.instead = lambda method, path, body: dict(listed) if path.startswith("/hub/models?tool=claude") else ({"ok": True, "current_model": "", "models": []} if path.startswith("/hub/models") else None)
+    p = phone(mac=here, win=there).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("答：甲")
+    new_chat(p, "在吗")
+    p.until("document.getElementById('newModel').options.length === 4")
+    names = p.js("[...document.getElementById('newModel').options].map(o => o.text)")
+    assert names == ["跟随电脑当前（Opus 5.6）", "Opus 5.6（当前）", "Sonnet 5.6 1M", "Haiku 5.5"]
+    p.js("document.getElementById('newModel').value = 'claude-sonnet-5-6[1m]'")
+    p.tap("#btnNewSubmit")
+    assert p.until_sent(1, "/hub/new")[0]["model"] == "claude-sonnet-5-6[1m]"
+    p.go("claude", "m1", "对话甲", "win")
+    p.until("document.getElementById('metaLink').textContent.indexOf('WIN') >= 0")
+    new_chat(p)
+    p.until("document.getElementById('newModel').options.length === 4")
+    assert p.js("document.getElementById('newModel').value") == ""  # chosen on the other computer
+    p.tap("#btnNewCancel")
+    p.tab("workbuddy")
+    p.shows("答：乙")
+    p.js("document.getElementById('toast').textContent = ''")
+    new_chat(p)
+    p.until("window.told && document.getElementById('newModelWrap').style.display === 'none'")
+    time.sleep(0.4)
+    assert p.toast == "" and [path for host, path, _ in p.asked if path.startswith("/hub/models?tool=workbuddy")] == ["/hub/models?tool=workbuddy&live=1"]
+    p.tap("#btnNewCancel")
+    new_chat(p)
+    time.sleep(0.4)
+    assert [path for host, path, _ in p.asked if path.startswith("/hub/models?tool=workbuddy")][1:] == ["/hub/models?tool=workbuddy"]

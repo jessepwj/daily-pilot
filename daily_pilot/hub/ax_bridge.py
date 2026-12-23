@@ -24,7 +24,7 @@ _CACHE_LOCK = threading.Lock()
 _PASTE_LOCK = threading.RLock()
 _STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_GEN: dict[str, int] = {}
-_SWR_INFLIGHT: set[str] = set()
+_SWR_INFLIGHT: dict[str, threading.Event] = {}
 _GIVE_BACK_S = 4.0  # for a helper that took too long to put things back where they were
 
 
@@ -285,8 +285,14 @@ def window_status(tool: str, ttl: float = 4.0) -> dict[str, Any]:
     return _cached_swr(f"{tool}_open", ttl, max(20.0, 4 * ttl), look)
 
 
+def _own_window(tool: str, ttl: float) -> dict[str, Any]:
+    """What one of the four shows. An app nobody has read for a while takes up to 8 s for the first time. Whoever takes an
+    older answer (ttl) only wants to show it, and does not wait that long: the next one to ask has it."""
+    return _cached_swr(f"{tool}_status", ttl, max(20.0, 4 * ttl), lambda: run_ax(f"{tool}-status", timeout=8.0), 2.0 if ttl > 3.0 else None)
+
+
 def claude_status(ttl: float = 4.0) -> dict[str, Any]:
-    return _cached_swr("claude_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("claude-status", timeout=8.0))
+    return _own_window("claude", ttl)
 
 
 def claude_send(
@@ -317,7 +323,7 @@ def claude_new(text: str, images: list[str] | None = None, model: str = "") -> d
 
 
 def codex_status(ttl: float = 4.0) -> dict[str, Any]:
-    return _cached_swr("codex_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("codex-status", timeout=8.0))
+    return _own_window("codex", ttl)
 
 
 def codex_send(
@@ -433,34 +439,41 @@ def antigravity_stop(title: str = "", session_id: str = "") -> dict[str, Any]:
     return _stop("antigravity", title, session_id)
 
 
-def _cached_swr(key: str, ttl: float, stale_ttl: float, fn) -> dict[str, Any]:
+def _cached_swr(key: str, ttl: float, stale_ttl: float, fn, wait_s: float | None = None) -> dict[str, Any]:
+    """An answer up to ttl old, or one up to stale_ttl old while a new one is being made. With neither, the caller waits for
+    the new one, wait_s at most (None: as long as it takes)."""
     now = time.monotonic()
     with _CACHE_LOCK:
         hit = _STATUS_CACHE.get(key)
-        if hit:
-            age = now - hit[0]
-            if age < ttl:
-                return hit[1]
-            if age < stale_ttl:
-                if key not in _SWR_INFLIGHT:
-                    _SWR_INFLIGHT.add(key)
-                    gen = _CACHE_GEN.get(key, 0)
-
-                    def _refresh() -> None:
-                        try:
-                            fresh = fn()
-                            with _CACHE_LOCK:
-                                if _CACHE_GEN.get(key, 0) == gen:
-                                    _STATUS_CACHE[key] = (time.monotonic(), fresh)
-                        except Exception:
-                            pass
-                        finally:
-                            with _CACHE_LOCK:
-                                _SWR_INFLIGHT.discard(key)
-
-                    threading.Thread(target=_refresh, daemon=True, name=f"ax-swr-{key}").start()
-                return hit[1]
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        old = hit[1] if hit and now - hit[0] < stale_ttl else None
         gen = _CACHE_GEN.get(key, 0)
+        ready = _SWR_INFLIGHT.get(key)
+        if ready is None and (old is not None or wait_s is not None):
+            ready = _SWR_INFLIGHT[key] = threading.Event()
+
+            def _refresh() -> None:
+                try:
+                    fresh = fn()
+                    with _CACHE_LOCK:
+                        if _CACHE_GEN.get(key, 0) == gen:
+                            _STATUS_CACHE[key] = (time.monotonic(), fresh)
+                except Exception:
+                    pass
+                finally:
+                    with _CACHE_LOCK:
+                        _SWR_INFLIGHT.pop(key, None)
+                    ready.set()
+
+            threading.Thread(target=_refresh, daemon=True, name=f"ax-swr-{key}").start()
+    if old is not None:
+        return old
+    if wait_s is not None:
+        ready.wait(wait_s)
+        with _CACHE_LOCK:
+            hit = _STATUS_CACHE.get(key)
+        return hit[1] if hit and hit[0] >= now else {"ok": False, "code": "still_reading", "error": "还在读电脑上的窗口"}
     res = fn()
     with _CACHE_LOCK:
         if _CACHE_GEN.get(key, 0) == gen:
@@ -469,7 +482,7 @@ def _cached_swr(key: str, ttl: float, stale_ttl: float, fn) -> dict[str, Any]:
 
 
 def antigravity_status(ttl: float = 4.0) -> dict[str, Any]:
-    return _cached_swr("antigravity_status", ttl, max(20.0, 4 * ttl), lambda: run_ax("antigravity-status", timeout=8.0))
+    return _own_window("antigravity", ttl)
 
 
 def antigravity_action(label: str, session_id: str = "") -> dict[str, Any]:

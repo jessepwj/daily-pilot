@@ -212,6 +212,15 @@ def make_step(
     return step
 
 
+_CLAUDE_CODE = re.compile(r"claude-(?:(?P<a>[a-z]+)-(?P<v>\d+(?:-\d{1,2})?)|(?P<w>\d+(?:-\d{1,2})?)-(?P<b>[a-z]+))(?:-\d{6,8})?(?:-latest)?(?:\[1m\])?", re.I)
+
+
+def model_name(raw: str) -> str:
+    """The name a menu has for a model, out of the code in a record: claude-sonnet-5-6[1m] is Sonnet 5.6."""
+    m = _CLAUDE_CODE.fullmatch(str(raw or "").strip())
+    return f"{(m['a'] or m['b']).capitalize()} {(m['v'] or m['w']).replace('-', '.')}" if m else str(raw or "").strip()
+
+
 def sort_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep native recency order with pinned items first (no task-triage reshuffling)."""
     return sorted(

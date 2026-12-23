@@ -264,3 +264,158 @@ def test_an_indented_part_of_an_answer_is_not_mine(x, words):
         p.add(part, "AXStaticText", value=w, box=(x, 165 + 30 * k, 14 * len(w), 20))
     p.composer("输入消息")
     assert [m.role for m in p.read().messages] == ["user", "assistant"]
+
+
+# ---- a Windows app read control by control while the page moves: x is right, y may be that of a moment ago
+
+
+class Moving(Page):
+    def put(self, up: int, text: str, x: int, y: int, w: int = 0, h: int = 21, role: str = "Text") -> int:
+        return self.add(up, role, text, (x, y, w or 15 * len(text), h))
+
+    def box(self, up: int, x: int = 600, y: int = 100, w: int = 900, h: int = 28) -> int:
+        return self.add(up, "Group", box=(x, y, w, h))
+
+    def turn(self, question: str, state: str, y: int = 100) -> int:
+        """A question at the right with its time and a button below; the answer's box, with what stands above every answer."""
+        if self.count.get(self.win) is None:
+            self.log = self.add(self.win, "Document", "Worker", (560, 60, 980, 660))
+            self.add(self.win, "Edit", "输入消息", (600, 730, 900, 40), flags=FOCUSABLE)
+        mine = self.box(self.log, y=y, h=60)
+        self.put(self.box(mine, 1500 - 15 * len(question) - 20, y, 15 * len(question) + 20), question, 1500 - 15 * len(question) - 10, y + 4)
+        row = self.add(mine, "ToolBar", box=(1434, y + 32, 66, 28))
+        self.put(row, "16:55", 1434, y + 36, 34)
+        self.put(row, "复制", 1475, y + 34, 25, 25, "Button")
+        answer = self.box(self.log, y=y + 70, h=500)
+        self.put(answer, "Worker", 640, y + 72, 81)
+        self.put(answer, state, 600, y + 100, 72)
+        return answer
+
+    def under(self, answer: int, y: int, *more: tuple[str, int, int]) -> None:
+        for k, name in enumerate(("复制", "点赞", "点踩")):
+            self.put(answer, name, 600 + 32 * k, y, 25, 25, "Button")
+        for text, x, at in more:
+            self.put(answer, text, x, at, 40)
+
+    def read(self, **kw: Any) -> uimap.UIMap:
+        return uimap.analyse({"ok": True, "os": "windows", "via": "msaa", "window": "Worker", "rows": self.rows}, app="Worker", **kw)
+
+
+def told(m: uimap.UIMap) -> list[tuple[str, str]]:
+    return [(x.role, x.markdown) for x in m.messages]
+
+
+def test_tips_beside_the_line_that_says_it_is_working_are_no_part_of_the_answer():
+    p = Moving()
+    a = p.turn("露水是怎么来的", "已处理 34s")
+    p.put(p.box(a, y=220), "夜里地面散热快，贴地的空气先凉下来。", 600, 224)
+    p.put(a, "生成回复中", 600, 195, 76)  # the page moved before the rest of this line was read
+    p.put(p.box(a, 683, 600, 5), "|", 683, 600, 5)
+    p.put(a, "已消耗", 695, 602, 46)
+    p.put(a, "1.75", 760, 602, 30)
+    p.put(a, "长流程任务再切换到更强的模型", 809, 602, 210)
+    p.put(a, "不再显示", 1034, 600, 61, 27, "Button")
+    m = p.read()
+    assert told(m) == [("user", "露水是怎么来的"), ("assistant", "夜里地面散热快，贴地的空气先凉下来。")]
+    assert m.messages[-1].steps == ["已处理 34s"] and m.working
+
+
+def thinking(p: Moving, a: int) -> None:
+    box = p.box(a, y=230, h=200)
+    p.put(p.box(box, y=230, w=61), "深度思考", 600, 234, 61)
+    inside = p.box(p.box(box, y=260, h=160), y=264, h=150)
+    p.put(p.box(inside, 616, 90, 880), "The user wants a short text about dew.", 616, 94, 300)
+    points = p.add(inside, "List", box=(616, 300, 880, 60))
+    item = p.add(points, "ListItem", box=(635, 300, 860, 27))
+    p.put(item, "• ", 617, 300, 8)
+    p.put(item, "no tools", 635, 303, 80)
+
+
+def test_what_it_thinks_is_not_what_it_answers():
+    p = Moving()
+    a = p.turn("露水是怎么来的", "已处理 9s")
+    thinking(p, a)
+    p.add(p.win, "Button", "停止生成", (1460, 740, 30, 30), flags=FOCUSABLE)
+    m = p.read()
+    assert told(m) == [("user", "露水是怎么来的"), ("assistant", "")]
+    assert m.messages[-1].steps == ["已处理 9s", "深度思考"] and "short text about dew" in m.messages[-1].thinking and "no tools" in m.messages[-1].thinking
+    p.put(p.box(a, y=440), "夜里地面散热快。", 600, 444)
+    assert told(p.read())[-1] == ("assistant", "夜里地面散热快。") and "dew" in p.read().messages[-1].thinking
+
+
+def test_over_and_nothing_but_thoughts_they_are_shown():
+    p = Moving()
+    thinking(p, p.turn("露水是怎么来的", "已完成 9s"))
+    m = p.read()
+    assert "short text about dew" in m.messages[-1].markdown and not m.messages[-1].thinking
+
+
+def test_an_answer_of_nothing_but_code_is_no_thought():
+    p = Page()
+    log = p.add(p.win, "AXGroup", box=(280, 60, 860, 600), cls="log")
+    p.add(p.add(log, "AXGroup", box=(840, 80, 300, 30)), "AXStaticText", value="给我一段代码，不要解释", box=(845, 80, 290, 20))
+    a = p.add(log, "AXGroup", box=(300, 120, 840, 200))
+    p.add(p.add(a, "AXGroup", box=(300, 120, 120, 24)), "AXStaticText", value="已深度思考（用时 3 秒）", box=(300, 120, 160, 20))
+    code = p.add(a, "AXGroup", box=(300, 150, 840, 80), cls="code-block language-python")
+    p.add(code, "AXStaticText", value="for i in range(3):\n    print(i)", box=(320, 160, 300, 60))
+    p.composer("输入消息")
+    m = p.read()
+    assert m.messages[-1].markdown == "```python\nfor i in range(3):\n    print(i)\n```" and not m.messages[-1].thinking
+
+
+def test_time_and_cost_beside_the_buttons_of_an_answer_that_is_moving():
+    p = Moving()
+    a = p.turn("用一个词回答", "已完成 9s")
+    p.put(p.box(a, y=220), "绿色", 600, 224)
+    p.under(a, 260, ("共消耗", 700, 305), ("0.78", 752, 305), ("某个模型", 803, 305), ("16:11", 860, 305))
+    p.turn("再来一个", "已完成 3s", y=400)
+    assert told(p.read())[:3] == [("user", "用一个词回答"), ("assistant", "绿色"), ("user", "再来一个")]
+
+
+def test_a_question_as_wide_as_the_page_is_mine_by_the_row_under_it():
+    """Typed at the computer, so nobody here knows the words; and its bubble is as wide as an answer."""
+    p = Moving()
+    a = p.turn("在吗", "已完成 2s")
+    p.put(p.box(a, y=220), "在的，请说。", 600, 224)
+    p.under(a, 260)
+    long = "写一篇文章讲讲云的十个属，要有小标题、一个编号清单和一张三列的表格，最后给一段画云的代码"
+    b = p.turn(long, "已完成 40s", y=320)
+    p.put(p.box(b, y=440), "云的十个属", 600, 444)
+    p.under(b, 480)
+    m = p.read()
+    assert told(m) == [("user", "在吗"), ("assistant", "在的，请说。"), ("user", long), ("assistant", "云的十个属")]
+
+
+@pytest.mark.parametrize("late, seen", [
+    ([("它", 960), ("呈", 975), ("丝", 990)], "由冰晶组成，成行成排。它呈丝"),
+    ([("成", 885), ("排", 900), ("。", 915)], "由冰晶组成，成行成排。"),  # they are in the text before them already
+    ([("它", 960), ("区", 1300), ("分", 1315)], "由冰晶组成，成行成排。它"),  # what stood between was gone when it was read
+])
+def test_letters_that_fade_in_while_they_are_read(late, seen):
+    p = Moving()
+    a = p.turn("卷积云什么样", "已处理 5s")
+    line = p.box(a, y=300)
+    p.put(p.add(line, "Edit", box=(600, 304, 90, 21)), "卷积云", 600, 304, 90)
+    p.put(line, "由冰晶组成，成行成排。", 690, 304, 270)
+    for t, x in late:
+        p.put(line, t, x, 304, 16)
+    p.put(a, "生成回复中", 600, 600, 76)
+    assert told(p.read())[-1] == ("assistant", "卷积云" + seen)
+
+
+def test_a_sentence_read_while_it_moves_stays_one():
+    p = Moving()
+    a = p.turn("云有哪些", "已处理 5s")
+    line = p.box(a, y=300)
+    p.put(line, "以水滴云为主。层", 600, 330, 120)
+    p.put(line, "积", 720, 304, 16)
+    p.put(line, "云", 735, 304, 16)
+    p.put(a, "生成回复中", 600, 600, 76)
+    assert told(p.read())[-1] == ("assistant", "以水滴云为主。层积云")
+
+
+@pytest.mark.parametrize("words", ["请用中文回答", "先别回复", "Tell me what he said"])
+def test_my_words_may_end_like_the_name_of_a_speaker(words):
+    p = Moving()
+    p.put(p.box(p.turn(words, "已完成 2s"), y=220), "好的，照做。", 600, 224)
+    assert told(p.read()) == [("user", words), ("assistant", "好的，照做。")]

@@ -26,6 +26,7 @@ from daily_pilot.hub.models import (
     make_message,
     make_session,
     make_step,
+    model_name,
     slice_messages,
     unified_diff_text,
 )
@@ -207,8 +208,10 @@ def _status(turn: dict[str, Any], age_s: float, over_ms: int) -> str:
     if over_ms and (turn["pending_tool"] or turn["pending_turn"]):
         # The model may think or a command may run for many minutes without a line being written.
         going = over_ms + 1000 < turn["spoke_ms"] and age_s < 1800
+    elif turn["answered"]:  # what is written after the answer (a name for the conversation, say) is not more of it
+        going = max(age_s, time.time() - turn["spoke_ms"] / 1000) < 1.5
     else:
-        going = (turn["pending_tool"] and age_s < 300) or (turn["pending_turn"] and age_s < 180) or age_s < (1.5 if turn["answered"] else 6)
+        going = (turn["pending_tool"] and age_s < 300) or (turn["pending_turn"] and age_s < 180) or age_s < 6
     return STATUS_RUNNING if going else STATUS_IDLE
 
 
@@ -333,6 +336,7 @@ class ClaudeAdapter:
         self._file_index: dict[str, Path] = {}
         self._read_cache: dict[str, dict[str, Any]] = {}
         self._tail_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._tail_known: dict[str, dict[str, str]] = {}
         self._openings: dict[Path, str] = {}
 
     def _load_registry(self, ttl: float = 15.0) -> dict[str, dict[str, Any]]:
@@ -410,9 +414,6 @@ class ClaudeAdapter:
         return self.app_log.over(app_id) if app_id else 0
 
     def _tail_summary(self, path: Path, app_id: str = "") -> dict[str, Any]:
-        title = ""
-        last_preview = ""
-        model = ""
         try:
             st = path.stat()
             ck = (str(path), st.st_mtime_ns, st.st_size)
@@ -421,20 +422,33 @@ class ClaudeAdapter:
                 hit = self._tail_cache.get(ck)
             if hit is not None:
                 return {**hit, "status": _status(hit["turn"], age_s, self._over(app_id))}
-            mtime_ms = int(st.st_mtime * 1000)
-            size = st.st_size
-            with path.open("rb") as f:
-                read_len = min(size, 65536)
-                f.seek(size - read_len)
-                chunk = f.read(read_len).decode("utf-8", errors="ignore")
+            tail: dict[str, Any] = {}
+            for back in (1 << 16, 1 << 20):  # the output of one tool can be longer than the first
+                tail = self._read_tail(path, st, back)
+                if tail["last_preview"] or st.st_size <= back:
+                    break
         except OSError:
             return {"title": "", "last_preview": "", "status": STATUS_IDLE, "updated_ms": 0, "model": ""}
+        with self._cache_lock:
+            # What stands further back than that is what was read there before.
+            known = self._tail_known.setdefault(str(path), {})
+            for k in ("title", "last_preview", "model"):
+                tail[k] = known[k] = tail[k] or known.get(k, "")
+            if len(self._tail_cache) >= 128:
+                self._tail_cache.pop(next(iter(self._tail_cache)))
+            self._tail_cache[ck] = tail
+        return {**tail, "status": _status(tail["turn"], age_s, self._over(app_id))}
 
-        lines = chunk.split("\n")
-        if size > 65536 and lines:
+    @staticmethod
+    def _read_tail(path: Path, st: os.stat_result, back: int) -> dict[str, Any]:
+        title = last_preview = model = ""
+        with path.open("rb") as f:
+            f.seek(max(0, st.st_size - back))
+            lines = f.read(back).decode("utf-8", errors="ignore").split("\n")
+        if st.st_size > back:
             lines = lines[1:]
         turn = _new_turn()
-        last_ts = mtime_ms
+        last_ts = int(st.st_mtime * 1000)
         for line in lines:
             line = line.strip()
             if not line:
@@ -474,18 +488,7 @@ class ClaudeAdapter:
             else:
                 _follow_turn(turn, obj, ts)
 
-        res_tail = {
-            "title": title,
-            "last_preview": last_preview or turn["last_err"][:100],
-            "updated_ms": last_ts,
-            "model": model,
-            "turn": turn,
-        }
-        with self._cache_lock:
-            if len(self._tail_cache) >= 128:
-                self._tail_cache.pop(next(iter(self._tail_cache)))
-            self._tail_cache[ck] = res_tail
-        return {**res_tail, "status": _status(turn, age_s, self._over(app_id))}
+        return {"title": title, "last_preview": last_preview or turn["last_err"][:100], "updated_ms": last_ts, "model": model, "turn": turn}
 
     def _opening(self, path: Path) -> str:
         """The name of a conversation that has none (a run on the command line): what it began with."""
@@ -527,7 +530,7 @@ class ClaudeAdapter:
         # The records and the app's log tell how each conversation goes. The window only adds what is marked unread.
         ax_st = ax_bridge.window_status("claude", ttl=20.0)
         sidebar = ax_st.get("sidebar") or []
-        can_send = bool(ax_st.get("ok"))
+        can_send = bool(ax_st.get("ok")) or ax_bridge.app_ready(_APP)
 
         sidebar_by_key: dict[str, dict[str, Any]] = {}
         for item in sidebar:
@@ -619,9 +622,13 @@ class ClaudeAdapter:
         # It has answered; what the window still shows as busy for some seconds are the hooks that run after it.
         # (Longer than that it is something the record does not tell, like shortening its memory.)
         done = turn["answered"] and time.time() - st.st_mtime < 20
+        # Just begun: which of its conversations this is, the app writes down some seconds later.
+        fresh = not r and bool(messages) and time.time() * 1000 - int(messages[0].get("ts_ms") or 0) < 60_000
+        if fresh:
+            r = self._load_registry(1.0).get(session_id) or {}
         told = self._over(str(r.get("app_session") or ""))
         ax_st = ax_bridge.claude_status(ttl=4.0) if platform.system() == "Darwin" and not told else {}
-        can_send = bool(r.get("app_session")) and (bool(ax_st.get("ok")) or ax_bridge.app_ready(_APP))
+        can_send = (fresh or bool(r.get("app_session"))) and (bool(ax_st.get("ok")) or ax_bridge.app_ready(_APP))
         if status not in (STATUS_ERROR, STATUS_WAITING_USER) and ax_st.get("ok") and not done:
             sb_hit = _find_sidebar_hit(ax_st.get("sidebar") or [], title)
             if sb_hit and sb_hit.get("running"):
@@ -656,7 +663,7 @@ class ClaudeAdapter:
             "messages": sliced,
             "status": status,
             "can_send": can_send,
-            "send_hint": "" if can_send else (ax_bridge.why_not(_APP, "Claude") if r.get("app_session") else "这个会话不是在 Claude 桌面版里开的，只能看"),
+            "send_hint": "" if can_send else (ax_bridge.why_not(_APP, "Claude") if fresh or r.get("app_session") else "这个会话不是在 Claude 桌面版里开的，只能看"),
             **meta,
         }
 
@@ -1064,7 +1071,7 @@ class ClaudeAdapter:
             merged.append(cur)
         try:
             for s in self.list_sessions(30):
-                raw = str(s.get("model") or "").strip()
+                raw = model_name(s.get("model"))
                 rk = _base_model_key(raw) or raw.lower()
                 if raw and rk not in seen_keys:
                     seen_keys.add(rk)

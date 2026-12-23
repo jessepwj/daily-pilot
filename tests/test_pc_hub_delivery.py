@@ -529,7 +529,7 @@ def test_a_run_on_the_command_line_is_named_after_its_first_words(tmp_path, monk
     monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
     monkeypatch.setattr(ax_bridge, "window_status", lambda *a, **k: {"ok": False})
     say, _, ad = _record(tmp_path)
-    ad._load_registry = lambda: {}
+    ad._load_registry = lambda *a: {}
     say("user", "检查一下\n权限，" + "然后告诉我结果" * 10)
     assert say("assistant", "好" * 2000)["session"]["title"] == ("检查一下 权限，" + "然后告诉我结果" * 10)[:40]
     [row] = ad.list_sessions()
@@ -554,6 +554,48 @@ def test_claude_state_follows_the_record_and_the_app_log(tmp_path, monkeypatch):
     with open(log, "a", encoding="utf-8") as f:
         f.write(_app_line(closed.replace("healthy", "unhealthy")))
     assert ad.read_session("cli-1")["status"] == listed() == "idle"
+
+
+def test_what_is_written_down_after_the_answer_is_not_more_of_it(tmp_path, monkeypatch):
+    """Claude names a new conversation a few seconds after its first answer: "thinking" came up once more on the phone."""
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, ad = _record(tmp_path)
+    say("user", "在吗", ago=9)
+    assert say("assistant", "在", ago=5)["status"] == "idle"
+    record = ad._find_session_file("cli-1")
+    with open(record, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "ai-title", "aiTitle": "问候", "sessionId": "cli-1"}) + "\n")
+    os.utime(record)
+    assert ad.read_session("cli-1")["status"] == ad.list_sessions(5)[0]["status"] == "idle"
+
+
+def test_the_list_goes_on_showing_what_was_said_last_while_a_tool_says_a_lot(tmp_path, monkeypatch):
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    say, _, ad = _record(tmp_path)
+    shown = lambda: ad.list_sessions(5)[0]["last_preview"]
+    say("user", "看看日志", ago=30)
+    say("assistant", "我先看最近的", ago=20)
+    assert shown() == "我先看最近的"
+    record = ad._find_session_file("cli-1")
+    for size in (90_000, 1_500_000):  # further back than is read at first; further than is read at all
+        with open(record, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "行" * size}]}}) + "\n")
+        assert shown() == "我先看最近的"
+
+
+def test_a_conversation_just_begun_is_not_called_read_only(tmp_path, monkeypatch):
+    """Which of its conversations a record belongs to, the app writes down some seconds later."""
+    monkeypatch.setattr("daily_pilot.hub.adapters.claude.platform.system", lambda: "Windows")
+    monkeypatch.setattr(ax_bridge, "window_status", lambda *a, **k: {"ok": True})
+    say, _, ad = _record(tmp_path)
+    ad._load_registry = lambda *a: {}
+    res = say("user", "新的一件事", ago=3)
+    assert (res["can_send"], res["send_hint"]) == (True, "")
+    (tmp_path / "old").mkdir()
+    say2, _, old = _record(tmp_path / "old")
+    old._load_registry = lambda *a: {}
+    res = say2("user", "命令行里跑的", ago=300)
+    assert (res["can_send"], res["send_hint"]) == (False, "这个会话不是在 Claude 桌面版里开的，只能看")
 
 
 def test_the_window_is_not_read_for_what_the_log_already_tells(tmp_path, monkeypatch):
