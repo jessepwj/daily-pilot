@@ -215,3 +215,37 @@ def test_the_hint_of_an_empty_line_does_not_make_the_box_empty(lines, draft):
         line = p.add(box, "AXGroup", box=(300, 700 + 20 * k, 800, 20), cls=cls)
         p.add(line, "AXStaticText", value=text, box=(300, 700 + 20 * k, 200, 20))
     assert p.read().draft == draft
+
+
+def _bubbles(p: Page, *said: tuple[str, list[tuple[str, int]]]) -> None:
+    """Answers across the page, my messages in a bubble at its right edge; nothing but the place tells them apart."""
+    log, y = p.add(p.win, "AXGroup", box=(280, 60, 860, 600), cls="log"), 80
+    for who, lines in said:
+        high = 30 * len(lines)
+        m = p.add(log, "AXGroup", box=(840, y, 300, high) if who == "user" else (300, y, 840, high))
+        for k, (text, w) in enumerate(lines):
+            line = p.add(m, "AXGroup", box=(840 if who == "user" else 300, y + 30 * k, 300 if who == "user" else 840, 30))
+            p.add(line, "AXStaticText", value="\ufeff", box=(850 if who == "user" else 300, y + 30 * k, 0, 20))
+            p.add(line, "AXStaticText", value=text, box=(850 if who == "user" else 300, y + 30 * k, w, 20))
+        y += high + 30
+    p.composer("输入消息")
+
+
+def test_a_short_line_belongs_to_the_bubble_around_it():
+    p = Page()
+    _bubbles(p, ("user", [("下面几行只是测试格式，只回复两个字", 285), ("", 0), ("- 第二行", 60), ("1. 三", 30)]), ("assistant", [("收到", 30)]), ("user", [("好", 270)]), ("assistant", [("这里有一段比较长的回答，占满整行", 830)]))
+    assert [(m.role, m.markdown) for m in p.read().messages] == [
+        ("user", "下面几行只是测试格式，只回复两个字\n\n- 第二行\n\n1. 三"), ("assistant", "收到"), ("user", "好"), ("assistant", "这里有一段比较长的回答，占满整行"),
+    ]
+
+
+def test_the_right_one_of_two_cards_in_an_answer_is_not_mine():
+    p = Page()
+    log = p.add(p.win, "AXGroup", box=(280, 60, 860, 600), cls="log")
+    for x, y, w, text, tw in ((840, 80, 300, "列两个方案，各说一句", 285), (300, 140, 840, "两个都行，第一个更省事，第二个更快", 830)):
+        p.add(p.add(log, "AXGroup", box=(x, y, w, 30)), "AXStaticText", value=text, box=(x + 5, y, tw, 20))
+    cards = p.add(log, "AXGroup", box=(300, 200, 840, 90))
+    for x, words in ((300, "先手动改一遍"), (840, "写个脚本")):
+        p.add(p.add(cards, "AXGroup", box=(x, 200, 300, 90)), "AXStaticText", value=words, box=(x + 10, 210, 90, 20))
+    p.composer("输入消息")
+    assert [m.role for m in p.read().messages] == ["user", "assistant"]

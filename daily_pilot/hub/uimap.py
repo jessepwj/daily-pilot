@@ -243,7 +243,7 @@ class Message:
 
     def told(self) -> "Message":
         body = "\n\n".join(t for k, t in self.parts if k == "text")
-        self.markdown = re.sub(r"\n{3,}", "\n\n", body.replace("\ufffc", "").replace("\u200b", "")).strip()
+        self.markdown = re.sub(r"\n{3,}", "\n\n", re.sub("[\ufffc\u200b\ufeff]", "", body)).strip()
         self.steps = [t for k, t in self.parts if k == "step"]
         return self
 
@@ -1094,6 +1094,7 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     mine = {squash(s) for s in sent if squash(s)}
     out_of = {id(n) for n in skip}
     blocks = [b for b in _blocks(top, words, app) if not any(id(p) in out_of for p in [b.node, *b.node.up()])]
+    blocks = [b for b in blocks if b.kind != "text" or squash(b.text)]  # some editors end every line with a character nobody sees
     if drop_rule:
         blocks = [b for b in blocks if not any(_matches(p, drop_rule) for p in [b.node, *b.node.up()])]
     # Bare names ("You", the app's own name) only count as marks when both sides are labelled that way.
@@ -1114,11 +1115,31 @@ def read_messages(top: Node, words: Words, *, app: str = "", profile: dict[str, 
     right = max(rights[-1 - len(rights) // 25] if rights else tb[2], left + 1)
     wide = max(right - left, 1)
 
-    def shape_who(n: Node) -> str:
+    bubbles: dict[int, bool | None] = {}  # None: not at the right
+
+    def at_right(n: Node) -> bool:
         x0, _, x1, _ = n.box()
-        if x1 <= x0 or wide < 200:
+        return x1 > x0 and x0 - left > max(48, 0.1 * wide) and right - x1 < 0.12 * wide
+
+    def alone(p: Node) -> bool:
+        """Nothing is written to the left of it: it is no column of a table or a card beside another."""
+        x0, y0, _, y1 = p.box()
+        return not any(b.kind == "text" and b.node.box()[2] <= x0 + 8 and b.node.box()[1] < y1 and b.node.box()[3] > y0 and not _AGE.match(norm(b.text)) for b in blocks)
+
+    def shape_who(n: Node) -> str:
+        if wide < 200:
             return ""
-        return "user" if x0 - left > max(48, 0.1 * wide) and right - x1 < 0.12 * wide else ""
+        if at_right(n):
+            return "user"
+        # A short line in a message of several does not reach the right; the bubble around it does.
+        for p in n.up():
+            if p is top:
+                break
+            if id(p) not in bubbles:
+                bubbles[id(p)] = alone(p) if at_right(p) else None
+            if bubbles[id(p)] is not None:
+                return "user" if bubbles[id(p)] else ""
+        return ""
 
     out: list[Message] = []
     cur: Message | None = None
