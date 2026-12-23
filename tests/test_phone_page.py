@@ -7,9 +7,11 @@ import json
 import os
 import sys
 import time
+from urllib.parse import parse_qs, urlparse
 
 import phone_page
 import pytest
+from daily_pilot.hub.models import slice_messages
 from phone_page import LOST, OWN, Computer, Phone, row, talk
 
 pytestmark = pytest.mark.skipif(bool(os.environ.get("CI")) or sys.platform == "win32" or not phone_page.browser(), reason="needs Chrome, not on CI")
@@ -239,6 +241,55 @@ def test_the_same_name_on_two_computers_is_two_conversations(phone):
     p.go("workbuddy", "新对话", "新对话", "mac")
     p.shows("答：这台")
     assert (p.text, p.pics) == ("只给这台的半句", 1)
+
+
+def test_a_conversation_that_gets_its_name_is_still_the_one_in_view(phone):
+    """The app has to know the new name as well, or it announces an answer that is being read."""
+    mac = two()["mac"]
+    p = phone(mac=mac).load("workbuddy")
+    p.shows("答：这台")
+    p.write("半句")
+    mac.talks["写提纲"] = {**mac.talks["新对话"], "title": "写提纲"}
+    mac.instead = lambda method, path, body: mac._talk("写提纲") if path.startswith("/hub/session?") else None
+    p.js("dpPcRefresh()")
+    p.until("(told.setActiveSession || []).slice(-1)[0][1] === '写提纲'")
+    p.until("document.getElementById('metaTitle').textContent === '写提纲'")
+    assert p.text == "半句"
+
+
+def test_older_messages_that_come_late_leave_no_gap(phone):
+    """Coming back, the page shows the last ones it kept and asks for those before them. Meanwhile the newest arrive and take
+    their place, and what was asked for no longer reaches up to them."""
+    c = two()
+    mac, said = c["mac"], c["mac"].talks["m1"]["messages"]
+
+    def work(n):
+        for _ in range(n):
+            says(mac, "m1", "", role="assistant")
+            said[-1].update(steps=[{"tool": "Bash", "summary": "跑一下", "kind": "cmd"}], end=False)
+
+    def paged(method, path, body):
+        q = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+        if q.get("id") != "m1" or "limit" not in q:
+            return None
+        before = int(q.get("before_seq", 0))
+        part, meta = slice_messages(said, limit=int(q["limit"]), before_seq=before, from_seq=int(q.get("from_seq", 0)))
+        time.sleep(0.8 if before else 0.2)
+        detail = {**mac._talk("m1"), "messages": part, **meta}
+        return detail if path.startswith("/hub/session") else {"ok": True, "sessions": mac.rows["claude"], "active_id": "m1", "detail": detail, "agents": mac.agents}
+
+    mac.instead = paged
+    work(40)
+    p = phone(**c).load()
+    p.go("claude", "m1", "对话甲")
+    p.shows("问：甲")
+    p.go("claude", "w1", "那台的", "win")
+    p.shows("答：那台")
+    work(9)
+    says(mac, "m1", "中间插的一句")
+    work(18)
+    p.go("claude", "m1", "对话甲", "mac")
+    p.shows("问：甲", "中间插的一句")
 
 
 def test_details_that_come_late_stay_with_their_conversation(phone):

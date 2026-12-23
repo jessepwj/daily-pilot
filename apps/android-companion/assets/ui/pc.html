@@ -2127,7 +2127,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var qi = (d.queued_items || []).map(function (x) { return x.id + ':' + String(x.text || '').length + (x.sending ? 's' : '') + (x.held || ''); }).join(',');
     var da = (d.desktop_actions || []).map(function (x) { return x.label || ''; }).join(',');
     var dq = (d.waiting || d.desktop_queued || []).map(function (w) { return w.id ? w.id + (w.next ? 'n' : '') + (w.acts || []).length : 'x'; }).join(',');
-    return [d.id, d.status, d.mode, d.model, d.total_messages, msgs.length, last2, last1, qi, da, dq].join('#');
+    return [d.id, d.title, d.status, d.mode, d.model, d.total_messages, msgs.length, last2, last1, qi, da, dq].join('#');
   }
 
   function thinkHtml(msg) {
@@ -3379,6 +3379,7 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
     var res = await callHub('GET', url, null);
     loadingMore = false;
     if (myEpoch !== loadEpoch || !currentDetail) return;
+    if (findFirstServerSeq(currentDetail.messages) !== firstSeq) return loadEarlier(); // newer ones took their place: these no longer reach up to them
     if (res && res.ok && !res.not_modified) {
       var earlier = res.messages || [];
       var existing = (currentDetail.messages || []).filter(function (x) { return !x._optId; });
@@ -3567,7 +3568,10 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       activeSessionIdByTool[tool] = to;
       safeSet('dp_ai_last_sid', JSON.stringify(activeSessionIdByTool));
     }
-    if (currentDetail && currentDetail.tool === tool && currentDetail.id === from) currentDetail.id = to;
+    if (currentDetail && currentDetail.tool === tool && currentDetail.id === from) {
+      currentDetail.id = to;
+      notifyActiveSession(tool, to);
+    }
   }
 
   function schedulePoll(ms) {
