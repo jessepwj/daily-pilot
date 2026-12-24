@@ -1593,6 +1593,10 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         pictureAt = 0;
         main.removeCallbacks(pickUp);
         lostUnseen = stopped;           // nobody is looking: pick it up when they come back
+        main.removeCallbacks(still);
+        lastFps = lastRttMs = 0;
+        lastLinkLabel = "";
+        if (telemetryPill != null) telemetryPill.setText("断开了");
         if (again >= AGAIN_S.length) {
             again = 0;
             showStatus(false, "断开了，没能接回来", "看看手机的网络，或者电脑是不是关了、睡了", true);
@@ -1663,6 +1667,8 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     @Override public void onTelemetry(String codec, int fps, double mbps, int nominalW, int nominalH, int actualW, int actualH, long decodedFrames) {
         lastCodec = codec == null ? "" : codec;
         lastFps = fps;
+        main.removeCallbacks(still);
+        main.postDelayed(still, 2_500L);
         if (nominalW > 0 && nominalH > 0 && (nominalW != videoW || nominalH != videoH)) {
             videoW = nominalW;
             videoH = nominalH;
@@ -1731,6 +1737,10 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         }
         appCapsuleCount.setText(wins.size() > 1 ? wins.size() + " ▾" : "▾");
     }
+
+    /** Told only with a picture: without this the last "43fps" stood over a picture that had stopped, up to the twelve
+     *  seconds a silent line takes to be given up. */
+    private final Runnable still = () -> { lastFps = 0; updateTelemetryPill(); };
 
     private void updateTelemetryPill() {
         if (telemetryPill == null) return;
