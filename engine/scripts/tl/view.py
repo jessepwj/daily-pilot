@@ -219,6 +219,7 @@ _DAY_CSS = r"""
 .lg-fold>summary::-webkit-details-marker{display:none}
 .lg-fold .legend{padding:6px 0 2px}
 .tgb-more{display:inline-block}
+.tgb-more[open]{flex:1 1 100%}
 .tgb-more>summary{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink2);font-size:12.5px;font-weight:600;cursor:pointer;list-style:none}
 .tgb-more>summary::-webkit-details-marker{display:none}
 .tgb-more-in{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
@@ -528,17 +529,17 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 .tgb button.on.v-agree{background:var(--ok);border-color:transparent;color:#fff}
 .tgb button.on.v-dis{background:var(--bad);border-color:transparent;color:#fff}
 .tgb .nt{flex:1 1 100%;font-size:12px;color:var(--ink3);line-height:1.5;word-break:break-word}
-.tgb .tgnote{flex:1 1 100%;display:flex;gap:6px}
-.tgb .tgnote input{flex:1;min-width:0;font:inherit;font-size:14.5px;padding:6px 10px;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
-.tgb .tgnote button{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700;padding:3px 16px}
+.tgb .tgnote{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:4px}
+.tgb .tgnote input[type="text"]{flex:1 1 180px;min-width:0;font:inherit;font-size:14.5px;padding:6px 10px;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
+.tgb .tgnote button{flex:0 0 auto;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700;padding:3px 16px}
 [data-tkw].s-done .tx,[data-tkw].s-drop .tx,[data-tkw].ls-done .tx,[data-tkw].ls-drop .tx{text-decoration:line-through;color:var(--ink3)}
 [data-tkw].s-done .vtag,[data-tkw].s-drop .vtag,[data-tkw].ls-done .vtag,[data-tkw].ls-drop .vtag{opacity:.55}
 [data-tkw].s-wait .vtag,[data-tkw].ls-wait .vtag{background:var(--warn-soft)}
 [data-tkw].s-wait .tx::after{content:"（在等）";color:var(--warn);font-size:11px}
 [data-tkw].s-snz .vtag,[data-tkw].s-snz .ldh{background:var(--accent-soft);border-radius:10px}
 [data-tkw].s-snz .tx::after{content:"（已延后）";color:var(--accent);font-size:11px}
-.tgb .tgnote-opt{flex:1 1 100%;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);cursor:pointer;margin-top:2px;user-select:none}
-.tgb .tgnote-opt input{accent-color:var(--accent);width:14px;height:14px;margin:0;cursor:pointer}
+.tgb .tgnote-opt{flex:1 1 100%;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);cursor:pointer;margin-top:2px;user-select:none}
+.tgb .tgnote-opt input[type="checkbox"]{flex:0 0 auto;accent-color:var(--accent);width:15px;height:15px;margin:0;padding:0;border:0;cursor:pointer}
 .tgb .t-snz{border-style:dashed;color:var(--accent)}
 .tgb .t-snz.on{background:var(--accent);border-style:solid;color:#fff}
 [data-tkw].ls-sched .vtag{background:var(--accent-soft)}
@@ -1052,7 +1053,7 @@ function renderTd(i){
   var t=TDS[i],w=document.querySelector('[data-tkw="'+i+'"]');if(!w)return;
   var c=w.querySelector(".tgb");if(!c)return;
   if(!CAN){c.innerHTML="";return;}
-  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",snz=s.snooze||"",busy=!!TDBUSY[i],old=c.querySelector(".tgnote input"),keep=old?old.value:"";
+  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",snz=s.snooze||"",busy=!!TDBUSY[i],old=c.querySelector('.tgnote input[type="text"]'),keep=old?old.value:"";
   var oldRule=c.querySelector(".tg-rule"),keepRule=!!(oldRule&&oldRule.checked);
   var oldMore=c.querySelector(".tgb-more"),keepMore=!!(oldMore&&oldMore.open);
   w.classList.toggle("s-done",tag==="已办");w.classList.toggle("s-drop",tag==="不用做了");w.classList.toggle("s-wait",tag==="还在等");w.classList.toggle("s-snz",!!snz&&!tag);
@@ -1085,7 +1086,7 @@ function renderTd(i){
   if(meta.length)h+='<div class="nt">'+meta.map(esc).join("<br>")+'</div>';
   if(TDEDIT[i])h+='<div class="tgnote"><input type="text" maxlength="300" placeholder="写一句，比如：已经跟他说了，等回复" autocomplete="off"><button type="button" data-tg="保存"'+(busy?" disabled":"")+'>存</button><label class="tgnote-opt"><input type="checkbox" class="tg-rule"'+(keepRule?" checked":"")+'>记住成长期规矩（以后这类都这样）</label></div>';
   c.innerHTML=h;
-  if(TDEDIT[i]){var inp=c.querySelector(".tgnote input");if(inp){inp.value=keep||note;if(!old)inp.focus();}}
+  if(TDEDIT[i]){var inp=c.querySelector('.tgnote input[type="text"]');if(inp){inp.value=keep||note;if(!old)inp.focus();}}
 }
 function renderAllTd(){for(var i=0;i<TDS.length;i++)renderTd(i);}
 /* 账本状态和反馈标记：已办、不用做了的划掉变灰，在等的琥珀色，已安排的（AI 去办、定了提醒日）靛蓝；条目上写明哪天、怎么来的；本人反馈过的写「已反馈 时刻」和处理结果 */
@@ -1362,13 +1363,13 @@ function tdClick(ev){
   if((a==="同意建议"||a==="不同意建议")&&voteOf(TDS[i],stOf(TDS[i]))===a){toast("已经记过「"+(a==="同意建议"?"同意":"不同意")+"」了；要改点另一个，要取消点撤销");return;}
   if(a==="延后"){var dd=+b.getAttribute("data-days")||1;doTag(i,"延后","",{remind_on:addDays(todayStr(),dd)});return;}
   if(a==="写一句"){TDEDIT[i]=!TDEDIT[i];renderTd(i);return;}
-  if(a==="保存"){var inp=w.querySelector(".tgnote input"),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
+  if(a==="保存"){var inp=w.querySelector('.tgnote input[type="text"]'),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
   doTag(i,a,"");
 }
 function bindTd(){
   document.addEventListener("click",tdClick);
   document.addEventListener("keydown",function(ev){
-    if(ev.key==="Enter"&&!ev.isComposing&&ev.target&&ev.target.matches&&ev.target.matches(".tgnote input")){
+    if(ev.key==="Enter"&&!ev.isComposing&&ev.target&&ev.target.matches&&ev.target.matches('.tgnote input[type="text"]')){
       ev.preventDefault();var b=ev.target.parentNode.querySelector("button[data-tg=保存]");if(b)b.click();
     }
   });
