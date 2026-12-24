@@ -1298,6 +1298,23 @@ if (!out2.includes('<table>')) throw new Error('missing table');
 if (!out3.includes('<ol start="53">') || !out3.includes('file-link')) throw new Error('missing ol/file-link: ' + out3);
 const sliced = safeSliceMd('x'.repeat(100) + '\n见 [remote_host.log](file:///tmp/demo/remote_host.log)', 120);
 if (sliced.includes('file://')) throw new Error('broken trailing link left in snapshot: ' + sliced);
+
+// What a link says is what is read; where a file is on the computer is not. Written the way the AIs do write them.
+const links = [
+  ['见 [验收页](.scratch/a b/review.html:12) 和 [说明](/Users/x/报告(终).md#L3)。', '见 验收页 和 说明。', []],
+  ['改了 [server.py](server.py:12)', '改了 server.py', []],
+  ['[脚本](C:\\Users\\msi\\a.ps1)、[带空格的](</Users/x/我 的.pdf>)、[那个对话](#local_12-ab)', '脚本、带空格的、那个对话', []],
+  ['看 [官网](https://a.com/x_(1)?p=1&q=2 "题目")，或者 https://b.cn/a_b*c?x=1，再说。', '看 官网，或者 https://b.cn/a_b*c?x=1，再说。', ['https://a.com/x_(1)?p=1&amp;q=2', 'https://b.cn/a_b*c?x=1']],
+  ['**https://c.io/** 和 (https://d.io/e).', 'https://c.io/ 和 (https://d.io/e).', ['https://c.io/', 'https://d.io/e']],
+  ['[https://e.io](https://e.io/) ![图](out/a.png) ![](https://f.io/b.png)', 'https://e.io 图 图片', ['https://e.io/', 'https://f.io/b.png']],
+  ['`[a](b.md)` 和 `https://g.io`，a[i](x) 是代码，[**粗** `码`](x/y.py)', '[a](b.md) 和 https://g.io，a[i](x) 是代码，粗 码', []],
+  ['[坏的](javascript:alert(1)) <a href="https://h.io">x</a>', '[坏的](javascript:alert(1)) <a href="https://h.io">x</a>', ['https://h.io']],
+];
+for (const [md, says, to] of links) {
+  const h = renderMd(md), text = h.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const got = [...h.matchAll(/<a href="([^"]*)"/g)].map(m => m[1]);
+  if (text !== says || got.join() !== to.join() || h.split('<a').length !== h.split('</a>').length) throw new Error('link: ' + md + '\n -> ' + text + '\n -> ' + got + '\n' + h);
+}
 console.log('RENDER_MD_OK', out1.length, out2.length, out3.length);
 """
     proc = subprocess.run([node, "-e", js, str(pc_html)], capture_output=True, text=True, timeout=10)

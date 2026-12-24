@@ -173,7 +173,15 @@ final class PcTabView {
                 });
                 web.setWebViewClient(new WebViewClient() {
                     @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-                        return req == null || !PAGE.equals(String.valueOf(req.getUrl()));
+                        String to = req == null ? "" : String.valueOf(req.getUrl());
+                        if (PAGE.equals(to)) return false;
+                        // A link in an answer opens in the phone's browser; this page itself never goes anywhere.
+                        if (req != null && req.hasGesture() && to.matches("(?i)https?://.+")) try {
+                            act.startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        } catch (Throwable t) {
+                            Toast.makeText(act, "手机上没有能打开网页的软件", Toast.LENGTH_SHORT).show();
+                        }
+                        return true;
                     }
 
                     @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {

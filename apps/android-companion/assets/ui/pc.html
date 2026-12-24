@@ -257,7 +257,8 @@ html[data-ai="claude"] .md h1,html[data-ai="claude"] .md h2{font-family:var(--se
 .md li{margin:2.5px 0}
 .md blockquote{margin:6px 0;padding:5px 11px;border-left:3px solid var(--accent);color:var(--sub);background:var(--card);border-radius:0 8px 8px 0}
 .md code.inl{padding:1px 5px;border-radius:5px;background:var(--card2);font-family:var(--mono);font-size:12.5px}
-.md .file-link{color:var(--accent);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
+.md a{color:var(--accent);text-decoration:underline;text-underline-offset:2px;word-break:break-word}
+.md .file-link{text-decoration-style:dotted}
 .code-wrap{margin:8px 0;border-radius:11px;background:var(--code-bg);color:var(--code-ink);overflow:hidden}
 .code-hd{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;font-size:11px;color:rgba(240,240,240,.72);background:rgba(255,255,255,.07);font-family:var(--mono)}
 .code-hd button{color:#93C5FD;font-size:11px;font-weight:700;font-family:var(--font)}
@@ -2017,14 +2018,30 @@ html[data-ai="gemini"] .composer textarea{box-shadow:0 1px 6px rgba(26,115,232,.
       return '\n\u0000B' + idx + '\u0000\n';
     });
     function inline(s) {
-      var cs = [];
+      var cs = [], to = [];
+      function link(name, at) { to.push(at); return '\u0001A' + (to.length - 1) + '\u0001' + name + '\u0001Z\u0001'; }
       s = s.replace(/`([^`\n]+)`/g, function (_, c) { cs.push(c); return '\u0001C' + (cs.length - 1) + '\u0001'; });
+      // A link is its name. One to a page opens in the phone's browser; what is on the computer is named only.
+      s = s.replace(/!?\[([^\[\]\n]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g, function (all, name, at) {
+        at = at.trim().replace(/^<(.*)>$/, '$1');
+        if (/^https?:\/\//i.test(at)) return link(name || '图片', at.split(/\s/)[0]);
+        return /[\/\\#]|\.\w{1,5}(:\d+)?$/.test(at) ? link(name || '图片', '') : all;
+      });
+      s = s.replace(/\u0001A\d+\u0001[^]*?\u0001Z\u0001|https?:\/\/[^\s<>"'`\u0001，。；：！？、（）【】《》「」“”‘’]+/gi, function (all) {
+        if (all.charAt(0) === '\u0001') return all;
+        var at = all.replace(all.indexOf('(') < 0 ? /[.,;:!?*_~|)\]}]+$/ : /[.,;:!?*_~|]+$/, '');
+        cs.push(at);
+        return link('\u0001U' + (cs.length - 1) + '\u0001', at) + all.slice(at.length);
+      });
       s = esc(s);
       s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
       s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<span style="color:var(--accent);text-decoration:underline">$1</span>');
-      s = s.replace(/\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g, '<span class="file-link">$1</span>');
-      s = s.replace(/\u0001C(\d+)\u0001/g, function (_, k) { return '<code class="inl">' + esc(cs[+k]) + '</code>'; });
+      s = s.replace(/\u0001([ACUZ])(\d*)\u0001/g, function (_, what, k) {
+        if (what === 'C') return '<code class="inl">' + esc(cs[+k]) + '</code>';
+        if (what === 'U') return esc(cs[+k]);
+        if (what === 'A') return to[+k] ? '<a href="' + esc(to[+k]) + '">' : '<a class="file-link">';
+        return '</a>';
+      });
       return s;
     }
     var lines = text.split('\n');

@@ -640,7 +640,7 @@ def test_finished_work_is_one_line_and_the_last_answer(phone, skin):
 
 def test_what_an_answer_contains_is_only_text(phone):
     mac = computer()
-    bad = ["<img src=x onerror=window.ran=1>", "`<svg onload=window.ran=2>`", '```"><img src=x onerror=window.ran=3>\ncode\n```', "| <img src=x onerror=window.ran=4> | b |\n|---|---|\n| 1 | 2 |", "[a](javascript:window.ran=5)", "\0B9\0 \1C9\1"]
+    bad = ["<img src=x onerror=window.ran=1>", "`<svg onload=window.ran=2>`", '```"><img src=x onerror=window.ran=3>\ncode\n```', "| <img src=x onerror=window.ran=4> | b |\n|---|---|\n| 1 | 2 |", "[a](javascript:window.ran=5)", '[a](https://x"onfocus=window.ran=7/autofocus) https://y"onfocus=window.ran=8/autofocus', "\0B9\0 \1C9\1"]
     says(mac, "m1", *bad, role="assistant")
     mac.talks["m1"]["messages"][-1]["steps"] = [{"tool": "Edit", "summary": "a", "kind": "diff", "added": "<img src=x onerror=window.ran=6>", "removed": 1, "diff": "+a"}]
     p = phone(mac=mac).load()
