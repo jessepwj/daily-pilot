@@ -254,7 +254,7 @@ DEFAULTS = {
         },
         "mirror": {                                               # 把手机画面投到电脑上（scrcpy，只读）：手机操作命令一跑就弹出窗口；实现在 daily_pilot/phone/mirror.py，键和产品配置里的 phone.mirror 同名同值
             "enabled": True, "allow_control": False, "always_on_top": True,
-            "window_height": 800, "window_x": 30, "window_y": 70, "max_size": 1280, "max_fps": 30, "scrcpy_path": "",
+            "window_height": 800, "window_x": 30, "window_y": 70, "max_size": 1280, "max_fps": 30, "close_after": 60, "scrcpy_path": "",
         },
         "xiaomi_recorder": False,                                 # 把小米系统录音机当兜底录音机管（体检、夜间停开、App 掉了拉起它）；只有小米手机有
         "gpslogger": False,                                       # 把 GPSLogger 当后备定位管
@@ -536,14 +536,15 @@ HELP = {
     "phone.control.mobilecli_path": "mobilecli（可选，FSL 许可，不随仓库发）的路径；空 = 到 PATH 里找，找不到就退回 adb 和 OCR。",
     "phone.control.jev": "允许 go/pick 把最近几条聊天文字发给外部服务 Jev（TypeSafe）做决策，还要有 TYPESAFE_API_KEY。缺省 false。",
     "phone.control.avoid_minutes": "手机任务每小时避开的分钟段，如 5-12（和别的定时会话错开）；空 = 不避开。",
-    "phone.mirror.enabled": "手机操作时把手机画面投到电脑上（scrcpy 只读窗口）；条件做得到（有 ADB、有桌面）时强制：没开起来这次手机操作就不做，做不到（没 ADB、没桌面）的不拦。这里的 enabled 不起作用（防止被改掉），唯一的开关是产品配置文件 phone.mirror.enabled，只有本人手工改。窗口由人自己关，下次操作手机时没开着就会再弹出。",
+    "phone.mirror.enabled": "手机操作时把手机画面投到电脑上（scrcpy 只读窗口）；条件做得到（有 ADB、有桌面）时强制：没开起来这次手机操作就不做，做不到（没 ADB、没桌面）的不拦。这里的 enabled 不起作用（防止被改掉），唯一的开关是产品配置文件 phone.mirror.enabled，只有本人手工改。AI 停手一会儿窗口自己收起（close_after），人也可以随时关；下次操作手机时没开着就会再弹出。",
     "phone.mirror.allow_control": "允许人在投屏窗口里手动点、打字操控手机（只给人用，AI 一律走 ph.py 等命令，不用鼠标点投屏窗口）。缺省 false：只能看不能点；改了以后下次操作手机时窗口按新设置重开。",
     "phone.mirror.always_on_top": "投屏窗口置顶：不抢键盘焦点，又不会被最大化的软件盖住。缺省 true。",
     "phone.mirror.window_height": "投屏窗口高度（像素）；0 = 让 scrcpy 自己定。",
     "phone.mirror.window_x": "投屏窗口左上角横坐标（像素）。",
     "phone.mirror.window_y": "投屏窗口左上角纵坐标（像素）。",
     "phone.mirror.max_size": "投屏画面的最长边（像素），越小越省带宽。",
-    "phone.mirror.max_fps": "投屏帧率上限。",
+    "phone.mirror.max_fps": "投屏帧率上限（只省传输；开着投屏时手机照样按屏幕刷新率多画一遍）。",
+    "phone.mirror.close_after": "AI 停手多少秒后自动收起投屏窗口，缺省 60；0 = 不自动收起，由人自己关。开着投屏时手机每帧要多画一遍，拿在手里滑动会卡。",
     "phone.mirror.scrcpy_path": "scrcpy 的路径。空 = 先找 daily-pilot phone mirror install 装的那份，再到 PATH 里找。",
     "phone.xiaomi_recorder": "把小米系统录音机当兜底录音机管（体检、夜间在家停开、App 录音掉了拉起它）。只有小米手机有这个录音机，缺省 false。",
     "phone.gpslogger": "把 GPSLogger 当后备定位管（App 定位没出点时重启它）。缺省 false。",

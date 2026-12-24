@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """phone_mirror：把手机画面投到电脑上，而且是强制的。手机操作脚本（phonelab.run、ph.py、wx.py、unlock.py 等）一动手机就调 require()。
 
-实现只有一份，在 Daily Pilot 的 daily_pilot/phone/mirror.py（scrcpy 只读窗口；窗口由人自己关，没开着就再弹；缺 scrcpy 会现场装固定版本）。
+实现只有一份，在 Daily Pilot 的 daily_pilot/phone/mirror.py（scrcpy 只读窗口；停手 1 分钟自己收起，人也可以随时关，没开着就再弹；缺 scrcpy 会现场装固定版本）。
 这里只负责：按路径加载那份实现（engine 脚本是直接运行的，不一定能 import daily_pilot 包）、把配置（prconfig 的 phone.mirror）和 adb 路径交给它。
 铁律：条件做得到（有 ADB、有桌面、scrcpy 有或能装）却没开起来，这次手机操作就不做（返回拒绝说明，调用方照原样告诉本人，不许改用别的办法绕开）；
 条件本来就做不到（只有无线桥接、没有桌面、没有 scrcpy 安装包）的不拦，结果里 status=unavailable、unseen=True，由 line() 提示 AI 告诉用户这次没投屏。也绝不通过投屏窗口去点、去输入。

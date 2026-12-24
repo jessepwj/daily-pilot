@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -128,7 +129,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_exe: Path | None):
     b.override = {"scrcpy_path": str(fake)}
     b.starts = lambda: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     b.ensure = lambda **kw: mirror.ensure_mirror(SERIAL, settings_override={**b.override, **kw.pop("override", {})}, adb="/usr/bin/true", **kw)
-    b.require = lambda **kw: mirror.require(SERIAL, settings_override={**b.override, **kw.pop("override", {})}, adb="/usr/bin/true", **kw)
+    b.require = lambda **kw: mirror.require(SERIAL, settings_override=kw.pop("settings_override", None) or {**b.override, **kw.pop("override", {})}, adb="/usr/bin/true", **kw)
     yield b
     mirror.stop_mirror()
     for _ in range(5):  # also anything a test left adopted
@@ -601,6 +602,109 @@ def test_a_window_just_started_is_not_taken_for_gone_while_the_system_has_no_nam
     proc.kill()
     proc.wait(10)
     assert not mirror._pid_is_scrcpy(proc.pid)
+
+
+# ----------------------------------------------------------------------------- closing by itself
+
+
+def test_the_window_closes_a_minute_after_the_last_operation_unless_the_person_says_otherwise() -> None:
+    """A mirrored phone draws every frame twice: left open, it made the phone stutter in its owner's hand."""
+    assert mirror.settings({})["close_after"] == 60
+    assert mirror.settings({"close_after": 0})["close_after"] == 0           # the person closes it, as before
+    assert mirror.settings({"close_after": "off"})["close_after"] == 60      # not a number: the default
+    assert mirror.settings({"close_after": 2})["close_after"] == mirror.CLOSE_AFTER_LEAST   # not between two steps
+
+
+def test_an_idle_window_closes_by_itself_and_the_next_operation_opens_it_again(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "CLOSE_AFTER_LEAST", 1)
+    first = box.require(settings_override={**box.override, "close_after": 2})
+    assert first["status"] == "started" and mirror._pid_is_scrcpy(first["pid"])
+    assert wait_for(lambda: not mirror._pid_is_scrcpy(first["pid"]), 12), "the window stayed open"
+    path = mirror._state_path(SERIAL, None)
+    assert wait_for(lambda: mirror._read_json(path).get("pid") == 0) and mirror._read_json(path)["closed_at"]
+    mirror.reset()
+    again = box.require()
+    assert again["status"] == "started" and again["pid"] != first["pid"]
+    assert not again.get("reopened") and "被关掉" not in again["message"]     # nobody closed it on the AI
+
+
+def test_operations_keep_the_window_open(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mirror, "CLOSE_AFTER_LEAST", 1)
+    first = box.require(settings_override={**box.override, "close_after": 3})
+    for _ in range(5):
+        time.sleep(1)
+        mirror.reset()
+        assert box.require()["pid"] == first["pid"]
+    assert len(box.starts()) == 1
+
+
+def test_an_operation_that_begins_while_the_window_closes_gets_one(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It noted its time after the closing had begun: either the window stays, or the operation waits and opens another."""
+    first = box.require()
+    path = mirror._state_path(SERIAL, None)
+    path.with_suffix(".closing").touch()
+
+    def closing():
+        time.sleep(0.5)
+        mirror._terminate(first["pid"])
+        mirror._write_json(path, {**mirror._read_json(path), "pid": 0, "closed_at": time.time()})
+        path.with_suffix(".closing").unlink()
+
+    t = threading.Thread(target=closing)
+    t.start()
+    mirror.reset()
+    again = box.require()
+    t.join()
+    assert again["pid"] != first["pid"] and mirror._pid_is_scrcpy(again["pid"])
+
+
+def test_the_closer_lets_be_what_is_not_its_own_or_is_in_use(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = box.require(settings_override={**box.override, "close_after": 0})["pid"]
+    path = mirror._state_path(SERIAL, None)
+    assert not path.with_suffix(".closer").exists()                          # 0: nothing was started
+    mirror._write_json(path, {**mirror._read_json(path), "last_activity": time.time() - 100})
+    real = time.sleep
+
+    def used_in_the_last_moment(seconds):                                    # an operation begins within the 0.3 s of grace
+        if path.with_suffix(".closing").exists():
+            mirror._write_json(path, {**mirror._read_json(path), "last_activity": time.time()})
+            monkeypatch.setattr(mirror.time, "sleep", stop)
+        real(0)
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mirror.time, "sleep", used_in_the_last_moment)
+    with pytest.raises(KeyboardInterrupt):                                   # it went on waiting instead of closing
+        mirror._closer(path, pid, 60)
+    monkeypatch.setattr(mirror.time, "sleep", real)
+    assert mirror._pid_is_scrcpy(pid) and not path.with_suffix(".closing").exists()
+    mirror._write_json(path, {**mirror._read_json(path), "pid": pid + 1})    # the state speaks of another window by now
+    assert mirror._closer(path, pid, 0.1) == "gone" and mirror._pid_is_scrcpy(pid)
+
+
+def test_a_window_of_an_older_version_gets_a_closer_with_the_next_operation(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = box.require(settings_override={**box.override, "close_after": 0})["pid"]
+    begun: list[tuple] = []
+    monkeypatch.setattr(mirror, "_close_when_idle", lambda *a: begun.append(a))
+    mirror.reset()
+    assert box.require()["pid"] == pid
+    assert begun == [(mirror._state_path(SERIAL, None), pid, 60)]
+    mirror._state_path(SERIAL, None).with_suffix(".closer").touch()          # one is there
+    mirror.reset()
+    box.require()
+    assert len(begun) == 1
+
+
+def test_an_operation_through_the_other_address_of_the_phone_keeps_its_window_open(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = box.require()["pid"]
+    path = mirror._state_path(SERIAL, None)
+    mirror._write_json(path, {**mirror._read_json(path), "last_activity": 1.0})
+    other = SERIAL + "-tailnet"
+    monkeypatch.setattr("daily_pilot.phone.adb._registered_serials", lambda: {SERIAL, other})
+    mirror.reset()
+    assert mirror.require(other, settings_override=box.override, adb="/usr/bin/true")["pid"] == pid
+    assert time.time() - mirror._read_json(path)["last_activity"] < 5
 
 
 def test_require_refuses_when_the_window_cannot_come_up(box, monkeypatch: pytest.MonkeyPatch) -> None:

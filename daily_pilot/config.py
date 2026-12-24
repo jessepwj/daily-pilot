@@ -111,6 +111,7 @@ def default_config() -> dict[str, Any]:
                 "window_y": 70,
                 "max_size": 1280,
                 "max_fps": 30,
+                "close_after": 60,        # seconds after the last operation; 0 leaves closing it to the person
                 "scrcpy_path": "",
             },
         },

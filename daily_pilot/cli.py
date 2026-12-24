@@ -188,7 +188,7 @@ def _mirror_cmd(args: argparse.Namespace) -> dict[str, Any]:
         return {
             "ok": False, "code": "ERR_MIRROR_FORCED", "enabled": True,
             "error": "投屏是强制的，不能由 AI 关掉：AI 操作手机时电脑上必须看得到手机画面，出了问题用户才知道它做了什么。"
-                     "窗口用户自己关了也没事，下次操作会再弹出来。用户确实要关，只能他自己手工改配置文件里的 phone.mirror.enabled"
+                     "你停手 1 分钟后窗口会自己收起，用户随时也能关，下次操作会再弹出来。用户确实要关，只能他自己手工改配置文件里的 phone.mirror.enabled"
                      "（文件位置在 `daily-pilot phone mirror status` 的 config_file 里）。请如实告诉用户，不要自己去改这个文件。",
         }
     if action == "on":

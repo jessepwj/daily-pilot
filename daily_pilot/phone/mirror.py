@@ -12,8 +12,11 @@ The engine is scrcpy (a read-only window by default). Design rules:
   `mirror on`): they never raise and never wait.
 * One window per phone. A small state file (`<home>/mirror/<serial>.json`) records the scrcpy process; a scrcpy that
   somebody else started for the same phone is recognised and left alone.
-* The window is closed by the person, whenever they like. As long as an AI operates the phone and no window is up,
-  the next operation opens it again. Nothing closes it automatically.
+* As long as an AI operates the phone the window is up: where there is none, the next operation opens it. The person
+  closes it whenever they like, and it closes by itself a minute after the last operation (`close_after`). A phone that
+  is mirrored draws every frame twice, at the full rate of its screen whatever `max_fps` says (that one only thins out
+  what is sent), and its own animations stutter: measured on a 120 Hz phone, half of the time the system spends on a
+  frame went to a mirror that nobody needed any more. A window somebody else opened is left alone here, too.
 * When scrcpy is missing the first forced operation fetches the pinned official release (checksum verified, the same
   one `daily-pilot phone mirror install` installs); if that fails the operation is refused with the reason.
 
@@ -59,6 +62,7 @@ DEFAULTS: dict[str, Any] = {
     "window_y": 70,
     "max_size": 1280,         # longest side of the picture, pixels
     "max_fps": 30,
+    "close_after": 60,        # seconds after the last operation; 0 leaves closing it to the person
     "scrcpy_path": "",        # empty: the copy installed by `phone mirror install`, then the one on PATH
 }
 
@@ -67,6 +71,8 @@ READY_MARKERS = ("Device:", "Renderer:", "Texture:")  # scrcpy 5.0.1 logs "[serv
 FAIL_BACKOFF_SECONDS = 30                  # after a failed start, do not try again for this long
 FAIL_WINDOW_SECONDS = 120                  # a process that died this soon after starting, with an ERROR in its log, failed to start
 MEMO_SECONDS = 3.0                         # one command touches the phone several times: ask once per this many seconds
+CLOSE_AFTER_LEAST = 15                     # shorter than this, the window would come and go between two steps
+CLOSER_BEAT_SECONDS = 5.0                  # how often the process that closes an idle window looks, and shows that it is there
 
 _LAST: dict[str, Any] = {}
 _MEMO: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -133,6 +139,8 @@ def settings(override: dict[str, Any] | None = None) -> dict[str, Any]:
     merged["window_y"] = _int_or(merged.get("window_y"), None)
     merged["max_size"] = _int_or(merged.get("max_size"), DEFAULTS["max_size"]) or 0
     merged["max_fps"] = _int_or(merged.get("max_fps"), DEFAULTS["max_fps"]) or 0
+    after = _int_or(merged.get("close_after"), DEFAULTS["close_after"])
+    merged["close_after"] = max(CLOSE_AFTER_LEAST, after) if after and after > 0 else 0
     merged["scrcpy_path"] = str(merged.get("scrcpy_path") or "")
     return merged
 
@@ -682,17 +690,14 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
         # the "operate from the computer" switch changed since this window opened: close it, it comes back with the new setting
         _terminate(pid)
         replaced, pid, reconfigured = pid, 0, True
-    if pid and _pid_is_scrcpy(pid):
-        st["last_activity"] = now
-        try:
-            _write_json(path, st)
-        except Exception:
-            pass
+    if pid and _pid_is_scrcpy(pid) and _in_use(path, pid, s):
         return _res("running", serial=serial, pid=pid, message="手机画面已在电脑上显示。")
 
     twin = _same_phone_window(serial, home)
-    if twin:
+    if twin and _in_use(_state_path(twin[0], home), twin[1], s):
         return _res("running", serial=twin[0], pid=twin[1], message="手机画面已在电脑上显示。")
+    if pid:
+        pid = _int_or(_read_json(path).get("pid"), 0) or 0  # 0: closed for want of use just now, not by the person
 
     was_closed = bool(pid)  # a window we opened earlier is gone (the person closed it, or the phone dropped)
     log = path.with_suffix(".log")
@@ -735,6 +740,7 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
         proc = _spawn(cmd, env, log)
         _write_json(path, {"serial": serial, "pid": proc.pid, "started_at": now, "last_activity": now, "title": title,
                            "controls": bool(s["allow_control"]), "log": str(log)})
+        _close_when_idle(path, proc.pid, s["close_after"])
     finally:
         try:
             lock.unlink()
@@ -742,6 +748,85 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
             pass
     msg = "投屏窗口之前被关掉了，已重新打开。" if was_closed else ("「从电脑操作手机」的开关变了，已按新设置重开投屏窗口。" if reconfigured else "已把手机画面投到电脑上（窗口马上出现）。")
     return _res("started", serial=serial, pid=proc.pid, reopened=was_closed, message=msg)
+
+
+# ----------------------------------------------------------------------------- closing it once nobody needs it
+
+
+def _in_use(path: Path, pid: int, s: dict[str, Any]) -> bool:
+    """An operation wants the window of this state file: note the time, which keeps it open. False if it is just closing."""
+    closing = path.with_suffix(".closing")
+    st = _read_json(path)
+    st["last_activity"] = time.time()
+    try:
+        _write_json(path, st)
+    except Exception:
+        pass
+    end = time.time() + 6
+    while _age(closing) < 6 and time.time() < end:      # it sees the new time and lets the window be, or it is gone
+        time.sleep(0.05)
+    if not _pid_is_scrcpy(pid):
+        return False
+    if not st.get("adopted") and _age(path.with_suffix(".closer")) > CLOSER_BEAT_SECONDS * 4:
+        _close_when_idle(path, pid, s["close_after"])   # opened by an older version, or that process was ended
+    return True
+
+
+def _age(path: Path) -> float:
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
+def _close_when_idle(path: Path, pid: int, seconds: int) -> None:
+    """Start the small process that closes this window `seconds` after the last operation. The command that opened the
+    window is long gone by then, and not everybody has the Hub running."""
+    if not seconds:
+        return
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        path.with_suffix(".closer").touch()
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--close-when-idle", str(path), str(pid), str(seconds)], cwd=str(path.parent), **kwargs)
+    except Exception:
+        pass        # then the person closes it, as before
+
+
+def _closer(path: Path, pid: int, seconds: float) -> str:
+    """The process itself: until the window is gone, or nobody has asked for it for that long."""
+    beat, closing, me = path.with_suffix(".closer"), path.with_suffix(".closing"), str(os.getpid())
+    beat.write_text(me, encoding="utf-8")
+    while True:
+        st = _read_json(path)
+        if _int_or(st.get("pid"), 0) != pid or not _pid_is_scrcpy(pid):
+            return "gone"
+        try:
+            if beat.read_text(encoding="utf-8") != me:
+                return "another one does it"
+            os.utime(beat)
+        except OSError:
+            pass
+        used = float(st.get("last_activity") or st.get("started_at") or 0)
+        left = used + seconds - time.time()
+        if left > 0:
+            time.sleep(min(CLOSER_BEAT_SECONDS, left))
+            continue
+        closing.touch()
+        try:
+            time.sleep(0.3)                             # an operation that began just now has noted it by then
+            st = _read_json(path)
+            if float(st.get("last_activity") or 0) > used or _int_or(st.get("pid"), 0) != pid:
+                continue
+            _terminate(pid)
+            st.update(pid=0, closed_at=time.time())     # so that the next operation does not say the person closed it
+            _write_json(path, st)
+            return "closed"
+        finally:
+            closing.unlink(missing_ok=True)
 
 
 def _same_phone_window(serial: str, home: Path | str | None) -> tuple[str, int] | None:
@@ -816,7 +901,7 @@ def status(home: Path | str | None = None) -> dict[str, Any]:
         windows.append({
             "serial": st.get("serial", ""), "running": bool(pid and _pid_is_scrcpy(pid)), "pid": pid,
             "started_at": st.get("started_at"), "last_activity": st.get("last_activity"),
-            "read_only": not st.get("controls", False), "last_error": st.get("last_error", ""),
+            "read_only": not st.get("controls", False), "last_error": st.get("last_error", ""), "closed_at": st.get("closed_at"),
         })
     return {
         "ok": True,
@@ -959,3 +1044,8 @@ def install_scrcpy(force: bool = False, downloader: Any = None) -> dict[str, Any
         return {"ok": False, "code": "ERR_MIRROR_START", "error": f"装好了但启动不了：{exc}", "path": str(exe_path)}
     return {"ok": ok, "installed": True, "path": str(exe_path), "version": SCRCPY_VERSION, "sha256": sha,
             "via": (via or {}).get("via", url) if isinstance(via, dict) else url}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "--close-when-idle":
+        _closer(Path(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]))
