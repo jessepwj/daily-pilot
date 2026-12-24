@@ -362,7 +362,8 @@ def test_a_merge_that_fails_puts_the_clean_tree_back(home, monkeypatch) -> None:
         return subprocess.CompletedProcess(args, rc, out, "unable to unlink old file" if args[0] == "merge" else "")
 
     monkeypatch.setattr(updater, "_run_git", git)
-    monkeypatch.setattr(updater, "_fetch", lambda tag="": (subprocess.CompletedProcess([], 0, "", ""), ""))
+    monkeypatch.setattr(updater, "_fetch", lambda tag="", light=False: (subprocess.CompletedProcess([], 0, "", ""), ""))
+    monkeypatch.setattr(updater, "_as_published", lambda head: False)
     res = updater._update_code_git("v99.0.0")
     assert res["ok"] is False and ["reset", "--hard", "abc123"] in calls
 
@@ -417,6 +418,90 @@ def test_a_shallow_install_updates_itself_from_a_real_origin_and_rolls_a_broken_
     assert res["ok"] is False and res["record"]["rolled_back"] is True, json.dumps(res, ensure_ascii=False, default=str)[:1500]
     assert (install / "VERSION").read_text().strip() == "99.0.0" and git("describe", "--tags", cwd=install).strip() == "v99.0.0"
     assert "AUTO_UPDATE_FAILED" in autoupdate.take_announcement()["message"]
+
+
+def _published(tmp_path: Path, monkeypatch) -> tuple[Any, Path, dict[str, str]]:
+    """A project with three releases (98, a big file that came and went, 99) and a hook to point the updater at a copy."""
+    def git(*a: str, cwd: Path) -> str:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=str(cwd), check=True, capture_output=True, text=True).stdout.strip()
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    src = tmp_path / "src"
+    src.mkdir()
+    git("init", "-q", "-b", "main", cwd=src)
+    ids = {}
+    for tag, body in (("v97.0.0", b"97"), ("v98.0.0", b"98"), ("", os.urandom(300_000)), ("v99.0.0", b"99")):
+        (src / "app").write_bytes(body)
+        git("add", "app", cwd=src)
+        git("commit", "-q", "-m", tag or "a build that was replaced", cwd=src)
+        ids[tag or "replaced"] = git("rev-parse", "HEAD:app", cwd=src)
+        if tag:
+            git("tag", tag, cwd=src)
+
+    def use(copy: Path, version: str) -> None:
+        monkeypatch.setattr(autoupdate, "REPO_ROOT", copy)
+        monkeypatch.setattr(updater, "REPO_ROOT", copy)
+        monkeypatch.setattr(updater._run_git, "__defaults__", (copy, 300))
+        monkeypatch.setattr(updater, "__version__", version)
+
+    ids["use"] = use
+    return git, src, ids
+
+
+def test_a_release_install_gets_the_release_and_nothing_of_the_history_behind_it(tmp_path, monkeypatch) -> None:
+    """The documented install is one commit deep. The update used to fetch every tag with all of its history (16 MB, and
+    51 MB for a full clone: more than its two minutes allowed on a slow line). It needs the files of one release."""
+    git, src, ids = _published(tmp_path, monkeypatch)
+    has = lambda copy, blob: subprocess.run(["git", "cat-file", "-e", blob], cwd=str(copy), capture_output=True).returncode == 0  # noqa: E731
+    copy = tmp_path / "copy"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "v98.0.0", src.as_uri(), str(copy)], check=True, capture_output=True)
+    ids["use"](copy, "98.0.0")
+    res = updater._update_code_git("v99.0.0")
+    assert res["ok"] and res["changed"] and (copy / "app").read_bytes() == b"99", res
+    assert git("status", "--porcelain", cwd=copy) == "" and git("rev-parse", "v99.0.0", cwd=copy) == git("rev-parse", "v99.0.0", cwd=src)
+    assert not has(copy, ids["replaced"]) and not has(copy, ids["v97.0.0"])          # neither the build in between nor older releases
+    assert "refs/daily-pilot/" not in git("for-each-ref", cwd=copy)
+    assert updater._as_published(res["head_after"])                                  # and the next one goes the same way
+
+    full = tmp_path / "full"                                                         # a full clone marked as a release install
+    subprocess.run(["git", "clone", "-q", src.as_uri(), str(full)], check=True, capture_output=True)
+    git("reset", "-q", "--hard", "v98.0.0", cwd=full)
+    git("config", "daily-pilot.release", "true", cwd=full)
+    git("checkout", "-q", "--orphan", "again", cwd=src)                              # the project's history was tidied up meanwhile
+    (src / "app").write_bytes(b"99.1")
+    git("add", "app", cwd=src)
+    git("commit", "-q", "-m", "99.1.0", cwd=src)
+    git("tag", "v99.1.0", cwd=src)
+    ids["use"](full, "98.0.0")
+    res = updater._update_code_git("v99.1.0")
+    assert res["ok"] and (full / "app").read_bytes() == b"99.1", res
+
+
+def test_whatever_the_person_committed_or_changed_here_is_never_replaced(tmp_path, monkeypatch) -> None:
+    git, src, ids = _published(tmp_path, monkeypatch)
+    copy = tmp_path / "copy"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "v98.0.0", src.as_uri(), str(copy)], check=True, capture_output=True)
+    ids["use"](copy, "98.0.0")
+    (copy / "app").write_bytes(b"mine")
+    assert updater._update_code_git("v99.0.0").get("blocked") and (copy / "app").read_bytes() == b"mine"        # not committed
+    git("commit", "-q", "-am", "my own change", cwd=copy)
+    mine = git("rev-parse", "HEAD", cwd=copy)
+    res = updater._update_code_git("v99.0.0")
+    assert res.get("blocked") and git("rev-parse", "HEAD", cwd=copy) == mine and (copy / "app").read_bytes() == b"mine", res
+    res = updater._update_code_git("v77.0.0")                                        # a release that is not there: nothing touched
+    assert not res["ok"] and git("rev-parse", "HEAD", cwd=copy) == mine
+
+
+def test_what_an_old_tarball_update_left_is_recognised_in_a_copy_without_that_tag(tmp_path, monkeypatch) -> None:
+    """From before 1.7: the files are those of 98, git still sits on 97, and the copy never had the tag of 98."""
+    git, src, ids = _published(tmp_path, monkeypatch)
+    copy = tmp_path / "copy"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "v97.0.0", src.as_uri(), str(copy)], check=True, capture_output=True)
+    ids["use"](copy, "98.0.0")
+    (copy / "app").write_bytes(b"98")
+    res = updater._update_code_git("v99.0.0")
+    assert res["ok"] and (copy / "app").read_bytes() == b"99" and git("status", "--porcelain", cwd=copy) == "", res
 
 
 # ----------------------------------------------------------------------------- the phone app over the wireless bridge

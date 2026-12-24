@@ -67,7 +67,8 @@ def _is_git_repo(path: Path) -> bool:
 def _run_git(args: list[str], cwd: Path = REPO_ROOT, timeout: float = 300) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-c", "core.quotepath=false", *args],
+            # a download is given up when nothing at all comes for a minute, not because it is slow
+            ["git", "-c", "core.quotepath=false", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", *args],
             cwd=str(cwd),
             capture_output=True,
             text=True,
@@ -85,10 +86,48 @@ _UNREACHABLE = ("could not resolve host", "failed to connect", "could not connec
                 "connection refused", "connection closed", "recv failure", "ssl_error_syscall", "early eof", "operation too slow")
 
 
-def _fetch(target_tag: str = "") -> tuple[subprocess.CompletedProcess[str], str]:
-    """origin first. Only when GitHub cannot be reached at all, the one release tag is fetched through a mirror
-    (as downloads are), into a ref of its own: no local tag is overwritten. Returns (result, ref to move to or "")."""
-    res = _run_git(["fetch", "--tags", "origin"], timeout=120)
+FETCH_SECONDS = 480        # origin and two mirrors, each this long, still end before the update lock counts as stale
+
+
+def _as_published(head: str) -> bool:
+    """A release install that is exactly what the project published: the commit `git clone --depth 1` began with, or the
+    release it was last moved to. Nothing was committed here, so the next release can simply take its place."""
+    from daily_pilot.autoupdate import is_release_install
+
+    if not head or not is_release_install():
+        return False
+    if _run_git(["rev-parse", "-q", "--verify", f"refs/tags/v{__version__}^{{commit}}"]).stdout.strip() == head:
+        return True
+    try:
+        return head in (REPO_ROOT / _run_git(["rev-parse", "--git-path", "shallow"]).stdout.strip()).read_text().split()
+    except OSError:
+        return False
+
+
+def _fetch(target_tag: str = "", light: bool = False) -> tuple[subprocess.CompletedProcess[str], str]:
+    """origin first. Only when GitHub cannot be reached at all, the one release tag is fetched through a mirror (as
+    downloads are). `light`: only the files of that one release, not the history of every release behind it (1 MB
+    instead of 16 to 50). One tag alone goes into a ref of its own: no local tag is overwritten.
+    Returns (result, ref to move to or "")."""
+    local = f"refs/daily-pilot/incoming/{target_tag}"
+    one = ["fetch", "--no-tags", *(["--depth", "1"] if light else [])]
+
+    def only_the_release(source: str) -> subprocess.CompletedProcess[str]:
+        res = _run_git([*one, source, f"+refs/tags/{target_tag}:{local}"], timeout=FETCH_SECONDS)
+        cur = f"v{__version__}"
+        # the release running now as well, if its tag is not here (only created, never overwritten) and files differ:
+        # telling apart what an old tarball update left needs it
+        if res.returncode == 0 and _run_git(["rev-parse", "-q", "--verify", f"refs/tags/{cur}"]).returncode != 0 \
+                and _run_git(["status", "--porcelain"]).stdout.strip():
+            _run_git([*one, source, f"refs/tags/{cur}:refs/tags/{cur}"], timeout=FETCH_SECONDS)
+        return res
+
+    if light:
+        res = only_the_release("origin")
+        if res.returncode == 0:
+            return res, local
+    else:
+        res = _run_git(["fetch", "--tags", "origin"], timeout=FETCH_SECONDS)
     if res.returncode == 0 or not target_tag or not any(k in (res.stderr or "").lower() for k in _UNREACHABLE):
         return res, ""
     url = _run_git(["remote", "get-url", "origin"]).stdout.strip()
@@ -98,16 +137,9 @@ def _fetch(target_tag: str = "") -> tuple[subprocess.CompletedProcess[str], str]
         return res, ""
     from daily_pilot.net import github_mirrors
 
-    local = f"refs/daily-pilot/mirror/{target_tag}"
     for m in github_mirrors():
-        _run_git(["update-ref", "-d", local])
-        alt = _run_git(["fetch", "--no-tags", m + url, f"refs/tags/{target_tag}:{local}"], timeout=120)
+        alt = only_the_release(m + url)
         if alt.returncode == 0:
-            # the release running now as well, if this clone does not have its tag (only created, never overwritten):
-            # telling apart what an old tarball update left needs it
-            cur = f"v{__version__}"
-            if _run_git(["rev-parse", "-q", "--verify", f"refs/tags/{cur}"]).returncode != 0:
-                _run_git(["fetch", "--no-tags", m + url, f"refs/tags/{cur}:refs/tags/{cur}"], timeout=120)
             return alt, local
     return res, ""
 
@@ -140,16 +172,17 @@ def _left_by_tarball_update(lines: list[str]) -> list[str] | None:
 
 def _update_code_git(target_tag: str = "") -> dict[str, Any]:
     head_before = _run_git(["rev-parse", "HEAD"]).stdout.strip()
-    fetch, mirrored = _fetch(target_tag)
+    light = bool(target_tag) and _as_published(head_before)
+    fetch, incoming = _fetch(target_tag, light)
     if fetch.returncode != 0:
         return {"ok": False, "method": "git", "error": fetch.stderr.strip(), "head_before": head_before}
-    ref = mirrored or target_tag or "origin/main"
-    # nothing is touched unless the move is a plain step forward to something that is here
+    ref = incoming or target_tag or "origin/main"
+    # nothing is touched unless it is a plain step forward, or nothing was ever committed here, to something that is here
     if _run_git(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"]).returncode != 0:
         return {"ok": False, "method": "git", "error": f"取不到 {ref}（网络或仓库地址的问题），这次没更新", "head_before": head_before}
     if _run_git(["merge-base", "--is-ancestor", ref, "HEAD"]).returncode == 0:
         return {"ok": True, "method": "git", "head_before": head_before, "head_after": head_before, "changed": False}
-    if _run_git(["merge-base", "--is-ancestor", "HEAD", ref]).returncode != 0:
+    if not light and _run_git(["merge-base", "--is-ancestor", "HEAD", ref]).returncode != 0:
         return {"ok": False, "method": "git", "blocked": True, "head_before": head_before,
                 "error": f"这份代码不在 {ref} 的来路上（自己提交过东西或换过分支），没法直接往前走，已停下。"}
     status = _run_git(["status", "--porcelain", "--untracked-files=all"])
@@ -178,7 +211,7 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
                 except OSError:
                     pass
 
-    merge = _run_git(["merge", "--ff-only", ref])
+    merge = _run_git(["reset", "--hard", ref] if light else ["merge", "--ff-only", ref])      # the tree is clean here either way
     if merge.returncode != 0:
         if head_before:
             _run_git(["reset", "--hard", head_before])   # the tree was clean (or held only what an old update left): do not leave it half moved
@@ -189,11 +222,9 @@ def _update_code_git(target_tag: str = "") -> dict[str, Any]:
             "head_before": head_before,
         }
     head_after = _run_git(["rev-parse", "HEAD"]).stdout.strip()
-    if mirrored:                       # keep the release's tag like a normal fetch would (created only, never moved)
-        sha = _run_git(["rev-parse", f"{mirrored}^{{commit}}"]).stdout.strip()
-        if sha and target_tag:
-            _run_git(["update-ref", f"refs/tags/{target_tag}", sha, ""])
-        _run_git(["update-ref", "-d", mirrored])
+    if incoming:                       # keep the release's tag like a normal fetch would (created only, never moved)
+        _run_git(["update-ref", f"refs/tags/{target_tag}", head_after, ""])
+        _run_git(["update-ref", "-d", incoming])
     return {
         "ok": True,
         "method": "git",
