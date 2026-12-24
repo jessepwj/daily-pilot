@@ -66,6 +66,7 @@ DEFAULTS: dict[str, Any] = {
     "scrcpy_path": "",        # empty: the copy installed by `phone mirror install`, then the one on PATH
 }
 
+TITLE = "Daily Pilot"                      # what our windows are called, and known by
 READY_WAIT_SECONDS = 8.0                   # a forced operation waits this long for the window to come up
 READY_MARKERS = ("Device:", "Renderer:", "Texture:")  # scrcpy 5.0.1 logs "[server] INFO: Device: ..." once it is connected to the phone; its window opens right after
 FAIL_BACKOFF_SECONDS = 30                  # after a failed start, do not try again for this long
@@ -256,7 +257,13 @@ def _serial_in_command(tokens: list[str], serial: str) -> bool:
     return False
 
 
-def _find_existing_windows(serial: str, exclude: int) -> int:
+def _is_ours(tokens: list[str]) -> bool:
+    """A window with our title: opened by an older version, or by one that keeps its files elsewhere."""
+    i = tokens.index("--window-title") if "--window-title" in tokens else len(tokens)
+    return tokens[i + 1:i + 3] == TITLE.split()
+
+
+def _find_existing_windows(serial: str, exclude: int) -> tuple[int, bool]:
     """Windows has no `ps`: ask WMI for the scrcpy.exe processes and their command lines (about half a second, and only
     asked when no window of ours is known to be up)."""
     ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -266,7 +273,7 @@ def _find_existing_windows(serial: str, exclude: int) -> int:
                              timeout=8, creationflags=0x08000000).stdout.strip()   # no console window
         rows = json.loads(out) if out else []
     except Exception:
-        return 0
+        return 0, False
     for row in [rows] if isinstance(rows, dict) else rows:
         try:
             pid = int(row.get("ProcessId") or 0)
@@ -276,19 +283,19 @@ def _find_existing_windows(serial: str, exclude: int) -> int:
         if not pid or pid in (os.getpid(), exclude) or "--version" in tokens:
             continue
         if _serial_in_command(tokens, serial):
-            return pid
-    return 0
+            return pid, _is_ours(tokens)
+    return 0, False
 
 
-def _find_existing(serial: str, exclude: int = 0) -> int:
-    """pid of a scrcpy window for this phone that was started by someone else, else 0.
+def _find_existing(serial: str, exclude: int = 0) -> tuple[int, bool]:
+    """(pid of a scrcpy window for this phone that is not in our files, whether it is one of ours all the same), else (0, False).
     `exclude` is a window this module has just closed: while it is still on its way out it must not be taken for one."""
     if os.name == "nt":
         return _find_existing_windows(serial, exclude)
     try:
         out = subprocess.run(["ps", "-wwaxo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
     except Exception:
-        return 0
+        return 0, False
     me = os.getpid()
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
@@ -298,8 +305,8 @@ def _find_existing(serial: str, exclude: int = 0) -> int:
         if pid in (me, exclude) or "--version" in tokens or not any(Path(t).name.startswith("scrcpy") for t in tokens[:2]):
             continue
         if _serial_in_command(tokens, serial):
-            return pid
-    return 0
+            return pid, _is_ours(tokens)
+    return 0, False
 
 
 def _terminate(pid: int, wait: float = 1.5) -> bool:
@@ -720,18 +727,19 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     if no_display():
         return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
 
-    other = _find_existing(serial, exclude=replaced)
+    other, ours = _find_existing(serial, exclude=replaced)
     if other and other != pid:
-        st.update(serial=serial, pid=other, adopted=True, last_activity=now)
+        st.update(serial=serial, pid=other, adopted=not ours, last_activity=now)
         _write_json(path, st)
-        return _res("running", serial=serial, pid=other, message="手机画面已在电脑上显示（沿用已打开的窗口）。")
+        if _in_use(path, other, s):
+            return _res("running", serial=serial, pid=other, message="手机画面已在电脑上显示（沿用已打开的窗口）。")
 
     lock = path.with_suffix(".lock")
     if not _lock(lock):
         return _res("starting", serial=serial, message="投屏窗口正在打开。")
     try:
         adb_path = adb or _find_adb()
-        title = f"Daily Pilot · {_phone_name(serial, adb_path)}"
+        title = f"{TITLE} · {_phone_name(serial, adb_path)}"
         cmd = build_command(scrcpy, serial, title, s)
         env = dict(os.environ)
         if adb_path:

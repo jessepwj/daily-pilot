@@ -48,6 +48,7 @@ serial, kw = Fake.seen
 check("画面已在电脑上：放行（拒绝说明为空），环境变量关不掉", why == "" and res["status"] == "started")
 check("配置来自 prconfig 的 phone.mirror，adb 路径一并交给实现", serial == "S1" and kw["adb"] == "/x/adb" and kw["settings_override"]["allow_control"] is False and "always_on_top" in kw["settings_override"], kw)
 check("engine 配置里的 enabled 不传给实现（开关只认产品配置文件）", "enabled" not in kw["settings_override"], kw)
+check("状态和 daily-pilot 命令记在同一处（不另给目录）：分开记就互相当成别人开的窗口，谁都不收", "home" not in kw, kw)
 del os.environ["DAILY_PILOT_MIRROR"]
 check("刚打开时给 AI 一句话", M.line(res) == "已把手机画面投到电脑上")
 check("正常运行中不多说", M.line({"status": "running", "message": "x"}) == "")

@@ -133,7 +133,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_exe: Path | None):
     yield b
     mirror.stop_mirror()
     for _ in range(5):  # also anything a test left adopted
-        pid = mirror._find_existing(SERIAL)
+        pid = mirror._find_existing(SERIAL)[0]
         if not pid:
             break
         os.kill(pid, 9)
@@ -395,8 +395,8 @@ def test_closing_a_window_also_ends_the_helper_it_keeps_for_the_phone(box) -> No
 def test_a_window_that_was_just_closed_is_not_taken_for_one_that_is_up(box) -> None:
     res = box.ensure()
     assert wait_for(lambda: len(box.starts()) == 1)
-    assert mirror._find_existing(SERIAL) == res["pid"]
-    assert mirror._find_existing(SERIAL, exclude=res["pid"]) == 0
+    assert mirror._find_existing(SERIAL) == (res["pid"], True)
+    assert mirror._find_existing(SERIAL, exclude=res["pid"]) == (0, False)
 
 
 # ----------------------------------------------------------------------------- commands
@@ -679,7 +679,8 @@ def test_the_closer_lets_be_what_is_not_its_own_or_is_in_use(box, monkeypatch: p
         mirror._closer(path, pid, 60)
     monkeypatch.setattr(mirror.time, "sleep", real)
     assert mirror._pid_is_scrcpy(pid) and not path.with_suffix(".closing").exists()
-    mirror._write_json(path, {**mirror._read_json(path), "pid": pid + 1})    # the state speaks of another window by now
+    nobody = 2 ** 22 + 12345                                                 # never `pid + 1`: that is a neighbour, and the end of the test closes it
+    mirror._write_json(path, {**mirror._read_json(path), "pid": nobody})     # the state speaks of another window by now
     assert mirror._closer(path, pid, 0.1) == "gone" and mirror._pid_is_scrcpy(pid)
 
 
@@ -694,6 +695,34 @@ def test_a_window_of_an_older_version_gets_a_closer_with_the_next_operation(box,
     mirror.reset()
     box.require()
     assert len(begun) == 1
+
+
+def test_a_window_of_ours_that_another_record_speaks_of_is_closed_too(box, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The engine's scripts kept a record of their own: each side took the window of the other for somebody else's, and nobody closed it."""
+    pid = mirror.require(SERIAL, settings_override={**box.override, "close_after": 0}, adb="/usr/bin/true", home=tmp_path / "elsewhere")["pid"]
+    begun: list[tuple] = []
+    monkeypatch.setattr(mirror, "_close_when_idle", lambda *a: begun.append(a))
+    mirror.reset()
+    assert box.require()["pid"] == pid and len(box.starts()) == 1
+    path = mirror._state_path(SERIAL, None)
+    assert mirror._read_json(path)["adopted"] is False and begun == [(path, pid, 60)]
+
+
+def test_a_window_somebody_opened_by_hand_is_used_and_left_alone(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    hand = subprocess.Popen([str(box.fake), "--serial", SERIAL, "--window-title", "my phone"])
+    try:
+        assert wait_for(lambda: mirror._find_existing(SERIAL) == (hand.pid, False), 15)
+        begun: list[tuple] = []
+        monkeypatch.setattr(mirror, "_close_when_idle", lambda *a: begun.append(a))
+        assert box.require()["pid"] == hand.pid
+        mirror.reset()
+        assert box.require()["pid"] == hand.pid and begun == []
+        assert mirror.stop_mirror()["left_running_not_ours"] == 1 and mirror._pid_is_scrcpy(hand.pid)
+    finally:
+        hand.kill()
+        hand.wait()
 
 
 def test_an_operation_through_the_other_address_of_the_phone_keeps_its_window_open(box, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -830,7 +859,7 @@ def test_the_engine_side_obeys_the_same_switch(box, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mirror, "no_display", lambda: False)                   # it could be shown but the window does not come up
     monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")
     mirror.stop_mirror()                                                       # the window opened above is closed, so a new one has to come up
-    assert wait_for(lambda: not mirror._find_existing(SERIAL))
+    assert wait_for(lambda: not mirror._find_existing(SERIAL)[0])
     mirror.reset()
     res, why = pm.require(SERIAL, "/usr/bin/true")
     assert why.startswith("[拒绝]") and "不要改用 adb" in why and res["code"] == "ERR_MIRROR_FAILED"
@@ -887,7 +916,7 @@ def test_a_file_that_is_not_scrcpy_is_not_taken_for_the_window(box, tmp_path: Pa
     with pytest.raises(mirror.MirrorRequired) as exc:
         mirror.require(SERIAL, settings_override={"scrcpy_path": str(fake)}, adb="/usr/bin/true")
     assert exc.value.result["code"] == "ERR_MIRROR_BAD_SCRCPY"
-    assert mirror._find_existing(SERIAL) == 0                                   # nothing was started
+    assert mirror._find_existing(SERIAL) == (0, False)                          # nothing was started
 
 
 def test_a_scrcpy_that_shows_nothing_is_not_adopted_as_the_window() -> None:
