@@ -9,8 +9,11 @@ import java.io.File;
  * Package, class name, method names and parameter types MUST remain identical to
  * {@code Java_ren_onekb_openuu_OpenUUNativeBridge_*}.
  *
- * Loaded lazily via {@link #ensureLoaded()} so AI Mirror users never pay the ~32 MB native
- * library RAM cost until full-screen remote desktop or LAN OpenUU discovery is actually requested.
+ * The library is our own build (scripts/build_openuu_android.sh): it has every call of a controller and none of those that
+ * only a host makes, so those are not declared here either.
+ *
+ * Loaded lazily via {@link #ensureLoaded()} so AI Mirror users never pay for the native library
+ * until full-screen remote desktop or LAN OpenUU discovery is actually requested.
  */
 public final class OpenUUNativeBridge {
     private static volatile boolean loaded = false;
@@ -116,15 +119,6 @@ public final class OpenUUNativeBridge {
 
     public static native int nativeSendHostScreenPowerReq(long handle, boolean screenOff);
 
-    public static native int nativeSendHostScreenPowerState(
-            long handle,
-            boolean supported,
-            boolean allowedByHost,
-            boolean physicalLan,
-            boolean screenOffActive,
-            String statusHint
-    );
-
     public static native int nativeStartRemoteSession(long handle, String bundleId, int windowId);
 
     public static native int nativeStopRemoteSession(long handle, int windowId);
@@ -205,39 +199,6 @@ public final class OpenUUNativeBridge {
             String localPath
     );
 
-    public static native String nativeGenerateAccessCode(boolean strongAlphanumeric);
-
-    public static native String nativeStartHost(long handle, int bindPort, String preferredPin);
-
-    public static native void nativeStopHost(long handle);
-
-    public static native int nativeSendAppListJson(long handle, String appsJson);
-
-    public static native int nativeSendWindowTopologyJson(long handle, String windowsJson);
-
-    public static native int nativeSendVideoFrame(
-            long handle,
-            int codec,
-            int flags,
-            int windowId,
-            long timestampUs,
-            int width,
-            int height,
-            byte[] data,
-            int dataLen
-    );
-
-    public static native int nativeSendAudioFrame(
-            long handle,
-            int codec,
-            int flags,
-            int channels,
-            int sampleRate,
-            long timestampUs,
-            byte[] data,
-            int dataLen
-    );
-
     public static native int nativeSendNotification(
             long handle,
             String appBundleId,
@@ -246,8 +207,4 @@ public final class OpenUUNativeBridge {
             String body,
             long timestampMs
     );
-
-    public static native String nativeAdbPairJson(String host, int pairingPort, String pairingCode);
-
-    public static native String nativeAdbExecShellJson(String host, int connectPort, String shellCmd);
 }

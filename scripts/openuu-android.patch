@@ -1,0 +1,27 @@
+--- a/crates/openuu-core/src/webrtc_p2p.rs
++++ b/crates/openuu-core/src/webrtc_p2p.rs
+@@ -500,11 +500,24 @@
+         .build(Instant::now())
+ }
+ 
++/// The phone is only ever the controller: a browser that wants to be served by it over WebRTC is told no and stays on
++/// the relay. Left in, this one path keeps str0m, its SCTP and DTLS, and a second crypto library (aws-lc) in the .so.
++#[cfg(target_os = "android")]
++pub async fn accept_browser_webrtc_offer(
++    _offer_sdp: &str,
++    _iroh_ctrl_in_tx: mpsc::Sender<Bytes>,
++    _host_ctrl_out_tx: mpsc::Sender<pb::ControlEnvelope>,
++    _enable_stun: bool,
++) -> Result<(WebRtcBridgeHandle, String)> {
++    Err(OpenUUError::Protocol("this build does not serve browsers".into()))
++}
++
+ /// Accepts a Browser SDP Offer, gathers Host ICE candidates (LAN IPv4 + Global IPv6 + Loopback + STUN),
+ /// sends back `WebRtcSignal(ANSWER)` on `iroh_ctrl_in_tx`, and spawns the background `str0m` P2P loop.
+ ///
+ /// Incoming `ControlEnvelope`s arriving over `"openuu-ctrl"` are forwarded directly into `host_ctrl_out_tx`
+ /// so Host applications (macOS / Windows / Android) receive them identically to QUIC control messages.
++#[cfg(not(target_os = "android"))]
+ pub async fn accept_browser_webrtc_offer(
+     offer_sdp: &str,
+     iroh_ctrl_in_tx: mpsc::Sender<Bytes>,

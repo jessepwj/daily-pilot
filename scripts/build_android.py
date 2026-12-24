@@ -149,10 +149,11 @@ def version_to_code(version: str) -> int:
     return parts[0] * 10000 + parts[1] * 100 + parts[2]
 
 
+# The remote desktop library (OpenUU v0.12.3) is built by scripts/build_openuu_android.sh, once per OpenUU version: that takes minutes and an NDK.
+# Every package after that takes it, ready made, out of the App in prebuilt/, which is also where it is kept.
 OPENUU_VERSION = "0.12.3"
-OPENUU_APK_NAME = f"OpenUU-v{OPENUU_VERSION}-Android-arm64.apk"
-OPENUU_APK_SHA256 = "88d7a625af3572d6c43f80f2b1c3fe86945bc53bd93ba21a12e6b0d7cda878d6"
-OPENUU_APK_URL = f"https://github.com/onekb/OpenUU/releases/download/v{OPENUU_VERSION}/{OPENUU_APK_NAME}"
+OPENUU_SO = "libopenuu_jni.so"
+OPENUU_SO_SHA256 = "fcb2c6cb0d3cfedda923aeca8a3ba202c84c8faf33c0e241b3e48162de97fe76"
 RUSTLS_VERIFIER_AAR_NAME = "rustls-platform-verifier-0.2.0.aar"
 RUSTLS_VERIFIER_AAR_SHA256 = "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b"
 RUSTLS_VERIFIER_AAR_URL = (
@@ -160,7 +161,6 @@ RUSTLS_VERIFIER_AAR_URL = (
     "maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/"
     f"0.2.0/{RUSTLS_VERIFIER_AAR_NAME}"
 )
-OPENUU_SO_FILES = ("libopenuu_jni.so", "libc++_shared.so")
 
 
 def _download_verified(url: str, dest: Path, expected_sha256: str) -> Path:
@@ -185,31 +185,34 @@ def _download_verified(url: str, dest: Path, expected_sha256: str) -> Path:
     return dest
 
 
-def ensure_openuu_deps(app_dir: Path, explicit_libs_dir: str | None = None, skip: bool = False) -> tuple[Path | None, Path | None]:
-    """Ensure verified OpenUU arm64 native .so files and rustls-platform-verifier jar exist locally."""
+def ensure_openuu_deps(app_dir: Path, explicit_libs_dir: str | None = None, skip: bool = False) -> tuple[list[Path], Path | None]:
+    """The native libraries for the App (arm64) and the jar that goes with them."""
     if skip:
-        return None, None
+        return [], None
     tp_root = app_dir / "third_party" / "openuu"
-    so_dir = Path(explicit_libs_dir).expanduser() if explicit_libs_dir else (tp_root / "jniLibs" / "arm64-v8a")
+    if explicit_libs_dir:
+        so_files = sorted(Path(explicit_libs_dir).expanduser().glob("*.so"))
+        if OPENUU_SO not in [p.name for p in so_files]:
+            raise SystemExit(f"{explicit_libs_dir} 里没有 {OPENUU_SO}")
+    else:
+        so = tp_root / "jniLibs" / "arm64-v8a" / OPENUU_SO
+        if not so.is_file() or sha256_file(so) != OPENUU_SO_SHA256:
+            with zipfile.ZipFile(REPO_ROOT / "prebuilt" / "daily-pilot-companion.apk") as zf:
+                data = zf.read(f"lib/arm64-v8a/{OPENUU_SO}")
+            if hashlib.sha256(data).hexdigest() != OPENUU_SO_SHA256:
+                raise SystemExit(f"prebuilt 那个 App 里的 {OPENUU_SO} 和登记的校验值对不上：先跑 scripts/build_openuu_android.sh，再用 --openuu-libs-dir 指给它")
+            so.parent.mkdir(parents=True, exist_ok=True)
+            so.write_bytes(data)
+        so_files = [so]
+
     jar_path = tp_root / "libs" / "rustls-platform-verifier-0.2.0.jar"
-    cache_dir = Path.home() / ".daily-pilot" / "cache" / "openuu" / f"v{OPENUU_VERSION}"
-
-    need_so = not all((so_dir / n).is_file() for n in OPENUU_SO_FILES)
-    if need_so and not explicit_libs_dir:
-        apk = _download_verified(OPENUU_APK_URL, cache_dir / OPENUU_APK_NAME, OPENUU_APK_SHA256)
-        so_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(apk) as zf:
-            for n in OPENUU_SO_FILES:
-                (so_dir / n).write_bytes(zf.read(f"lib/arm64-v8a/{n}"))
-
     if not jar_path.is_file():
+        cache_dir = Path.home() / ".daily-pilot" / "cache" / "openuu" / f"v{OPENUU_VERSION}"
         aar = _download_verified(RUSTLS_VERIFIER_AAR_URL, cache_dir / RUSTLS_VERIFIER_AAR_NAME, RUSTLS_VERIFIER_AAR_SHA256)
         jar_path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(aar) as zf:
             jar_path.write_bytes(zf.read("classes.jar"))
-
-    return (so_dir if all((so_dir / n).is_file() for n in OPENUU_SO_FILES) else None,
-            jar_path if jar_path.is_file() else None)
+    return so_files, jar_path
 
 
 def build_companion(
@@ -269,7 +272,7 @@ def build_companion(
         str(work / "res.zip"),
     ], env=env)
 
-    so_dir, rustls_jar = ensure_openuu_deps(app_dir, explicit_libs_dir=openuu_libs_dir, skip=skip_openuu)
+    so_files, rustls_jar = ensure_openuu_deps(app_dir, explicit_libs_dir=openuu_libs_dir, skip=skip_openuu)
 
     java_files = sorted(str(p) for p in (app_dir / "src").rglob("*.java"))
     javac_cp = str(android_jar) + (os.pathsep + str(rustls_jar) if rustls_jar else "")
@@ -292,13 +295,10 @@ def build_companion(
         *d8_inputs,
     ], env=env)
 
-    with zipfile.ZipFile(work / "base.apk", "a", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(work / "base.apk", "a", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(work / "classes.dex", arcname="classes.dex")
-        if so_dir:
-            for name in OPENUU_SO_FILES:
-                so_file = so_dir / name
-                if so_file.is_file():
-                    zf.write(so_file, arcname=f"lib/arm64-v8a/{name}", compress_type=zipfile.ZIP_DEFLATED)
+        for so_file in so_files:
+            zf.write(so_file, arcname=f"lib/arm64-v8a/{so_file.name}")
 
     run_cmd([zipalign, "-f", "-p", "4", str(work / "base.apk"), str(work / "aligned.apk")], env=env)
 
@@ -381,7 +381,7 @@ def main() -> int:
     ap.add_argument("--platform", default="android-34")
     ap.add_argument("--keystore", default=str(Path.home() / ".daily-pilot" / "keys" / "release.jks"))
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "dist"))
-    ap.add_argument("--openuu-libs-dir", default=None, help="Optional dir containing libopenuu_jni.so & libc++_shared.so")
+    ap.add_argument("--openuu-libs-dir", default=None, help="Take the .so files of this dir instead (a library just built by scripts/build_openuu_android.sh)")
     ap.add_argument("--skip-openuu", action="store_true", help="Build companion without bundling OpenUU native libs")
     ap.add_argument("--target", choices=["all", "companion", "plfd"], default="all")
     args = ap.parse_args()

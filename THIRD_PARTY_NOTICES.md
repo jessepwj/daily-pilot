@@ -8,6 +8,7 @@ This project integrates the following open-source components to provide native r
 
 - Source: https://github.com/onekb/OpenUU
 - Components used: Android native library (`libopenuu_jni.so`), JNI bridge contract (`ren.onekb.openuu.OpenUUNativeBridge` / `NativeCallbackListener`), protocol model definitions, MediaCodec/AudioTrack playback pipeline designs, optional desktop host application (macOS / Windows / Linux), and the reproducible macOS headless host build (`scripts/build_headless_remote.sh` → `DailyPilotRemote.app`).
+- The Android native library is built from the v0.12.3 source by `scripts/build_openuu_android.sh`, with one change (`scripts/openuu-android.patch`: a phone does not serve browsers over WebRTC) and without the calls only a host makes.
 - License: MIT License
 
 ```

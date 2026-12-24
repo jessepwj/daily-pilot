@@ -53,6 +53,7 @@ Daily Pilot 每天自动收集用户手机（默认开启全天录音、通知�
 - `daily_pilot/`：命令行程序，只用 Python 标准库。`story/` 是连环画（样式怎么做见 `docs/story-themes.md`）；`hub/` 是手机遥控电脑里的 AI 软件，认一个新软件见 `docs/ANY_AGENT.md`。
 - `skills/`：四份给 AI 的使用说明。主文件只放每次都要的，按需读的放 `references/`。`engine/scripts/comic/run.py` 会从 `daily-pilot-record` 的主文件里取「### 第 2.5 步」到「### 第 3 步」之间的内容，这两个标题别改名、别挪走。
 - `apps/android-companion/`：安卓 App 源码；编好的安装包在 `prebuilt/`。App 有自己的版本号（清单里的 `android:versionName`）：改了这个目录就调高，不然用户的手机收不到；没改就别动。
+  - 整屏控制用的底层库 `libopenuu_jni.so` 是自己编的瘦身版（官方那份 34 MB，这份 13 MB，手机上用得到的功能一样）。平时打包直接从 `prebuilt/` 里那个 App 取现成的，不用管它；只有换 OpenUU 版本，或要用它还没有的调用时，才跑一次 `scripts/build_openuu_android.sh`（要 Rust 和安卓 NDK，编一次两分钟左右，步骤在文件开头）。
 - `engine/`：完整档，开发约定在 `docs/full/dev/设计.md`，测试 `cd engine/scripts && python3 run_tests.py`。
 - 测试：`python -m pytest -q`，会检查技能里写的命令是否真的存在。提交前跑 `python3 scripts/privacy_lint.py`：仓库里不写任何人的名字、路径、ID。
 - 代码和测试里不直接调 `screencapture`，一律走 `hub/screen.py`：显示器熄着时截屏会卡死 macOS 的屏幕服务，整台 Mac 随后重启（实测过）。
