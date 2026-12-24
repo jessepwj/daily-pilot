@@ -29,7 +29,7 @@ def test_a_computer_that_cannot_be_found_is_not_a_wrong_password(tmp_path):
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert done.returncode == 0, done.stderr
     ran = subprocess.run([java, "-cp", str(tmp_path), "app.dailypilot.companion.RefusedTest"], capture_output=True, text=True, encoding="utf-8")
-    assert ran.returncode == 0 and ran.stdout.count("ok ") == 11, ran.stdout + ran.stderr
+    assert ran.returncode == 0 and ran.stdout.count("ok ") == 12, ran.stdout + ran.stderr
 
 
 def test_a_chosen_window_is_no_longer_asked_for():
