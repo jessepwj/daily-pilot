@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """unlock：唤醒手机并解锁（图案锁）。图案形状放在 scratch/lockprobe/pattern.json（600，不入库），脚本里不写。
 用法：python3 scripts/unlock.py          唤醒并解锁（已解锁则只唤醒）
-      python3 scripts/unlock.py --sleep  熄屏（相当于重新锁上）
+      python3 scripts/unlock.py --sleep  熄屏（相当于重新锁上）；正在通话就不熄
 设备跟 phonelab.resolve_device() 一样：按 phone.connect.order（缺省 USB、局域网，可加 tailscale）选在线的。
 原理：图案屏幕是安全窗口，截图是黑的，看不到点位；但中间一列三点 x 恒为屏幕中线，
 竖着扫过去、再沿底行横扫到边缘，不用知道点的精确位置就能连出「2-5-8-9」这类形状。
@@ -25,6 +25,10 @@ def device():
 
 def sh(d, c, t=60):
     return subprocess.run([ADB, "-s", d, "shell", c], capture_output=True, text=True, timeout=t).stdout
+
+def in_call(d):
+    """在响铃或通话，微信语音这类也算。"""
+    return bool(sh(d, "dumpsys telephony.registry | grep -E 'mCallState=[12]'; dumpsys audio | grep -E 'Actual mode = MODE_(IN_|RING)'").strip())
 
 def locked(d):
     return "isKeyguardShowing=true" in sh(d, "dumpsys window displays | grep -i isKeyguardShowing")
@@ -153,6 +157,8 @@ def main():
     phone_conf.need_phone("unlock")      # 没配手机：「[跳过] …没配手机」退出码 0
     d = device()
     if "--sleep" in sys.argv:
+        if in_call(d):
+            print("正在通话，没熄屏"); return
         sh(d, "input keyevent KEYCODE_SLEEP"); print("已熄屏"); return
     ok = ensure_unlocked(d)
     print("可以操作了" if ok else "解锁失败")
