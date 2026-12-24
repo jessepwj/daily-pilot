@@ -218,11 +218,6 @@ _DAY_CSS = r"""
 .lg-fold>summary{display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:12px;font-weight:700;color:var(--ink2);cursor:pointer;list-style:none}
 .lg-fold>summary::-webkit-details-marker{display:none}
 .lg-fold .legend{padding:6px 0 2px}
-.tgb-more{display:inline-block}
-.tgb-more[open]{flex:1 1 100%}
-.tgb-more>summary{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink2);font-size:12.5px;font-weight:600;cursor:pointer;list-style:none}
-.tgb-more>summary::-webkit-details-marker{display:none}
-.tgb-more-in{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 section[id]{scroll-margin-top:52px}
 h2.sec{font-size:15px;margin:26px 0 10px;display:flex;align-items:baseline;gap:8px;font-weight:800;letter-spacing:-.1px;color:var(--ink)}
 h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
@@ -540,9 +535,6 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 .tgb button.t-quick{background:transparent;border-color:transparent;color:var(--ink3);padding:3px 8px;font-weight:600}
 .tgb button.t-quick:hover{background:var(--bg2);color:var(--accent);border-color:var(--line)}
 .tgb button.t-quick.on{background:var(--accent-soft);color:var(--accent);border-color:transparent}
-.tgb button.t-tog{background:var(--bg2);border-color:transparent;color:var(--ink2);padding:3px 9px}
-.tgb button.t-tog:hover{border-color:var(--line);color:var(--ink)}
-.tgb button.t-tog.on{background:var(--card);border-color:var(--line);color:var(--accent)}
 .tgb-tray button{border-color:transparent;background:transparent;color:var(--ink2);padding:3px 10px;font-size:12px}
 .tgb-tray button:hover{background:var(--card);border-color:var(--line);color:var(--accent)}
 .tgb .nt{font-size:12px;color:var(--ink3);line-height:1.5;word-break:break-word}
@@ -975,7 +967,7 @@ function sameSet(a,b){if(a.size!==b.size)return false;var ok=true;a.forEach(func
 
 /* ---------- 待办旁边的标签按钮和条目上的状态徽标（反馈框、「我的反馈」小条、状态接口都在 TLFB，tl/fbkit.py；要通过 tl/serve.py 的网址打开才能提交，file:// 直接打开只显示提示，别的照常） ---------- */
 var CAN=TLFB.CAN, WEBB=(P.web&&P.web.base)||"", FB=TLFB.state, toast=TLFB.toast, postJ=TLFB.postJ;
-var TDS=[], TDBUSY={}, TDEDIT={}, TDMORE={}, MIS=[], SHOWN_LIDS={}, BATCH_CLOSE=[], BATCH_STALE=[];
+var TDS=[], TDBUSY={}, TDEDIT={}, MIS=[], SHOWN_LIDS={}, BATCH_CLOSE=[], BATCH_STALE=[];
 var TDTAG=[["已办","t-done"],["不用做了","t-drop"],["还在等","t-wait"],["写一句","t-note"]];
 function todayStr(){var d=new Date();return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2);}
 function addDays(day,n){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day||""));if(!m)return "";var d=new Date(+m[1],+m[2]-1,+m[3]+(+n||0));return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2);}
@@ -1097,13 +1089,9 @@ function renderTd(i){
   if(tm7)snzGrp.push({btn:'<button type="button" class="t-snz'+(snz===tm7?" on":"")+'" data-tg="延后" data-days="7"'+(busy?" disabled":"")+'>延后7天</button>',on:snz===tm7});
   if(s.can_undo)pri.push('<button type="button" class="undo" data-tg="撤销"'+(busy?" disabled":"")+'>'+esc(s.undo_label||"撤销")+'</button>');
   var trayAll=stGrp.concat(snzGrp);
-  var trayOpen=!!TDMORE[i]||trayAll.some(function(x){return x.on;});
-  var endHtml='<span class="tgb-end">'
-    +'<button type="button" class="t-quick'+(note||TDEDIT[i]?" on":"")+'" data-tg="写一句"'+(busy?" disabled":"")+'>✎ 写一句</button>'
-    +(trayAll.length?'<button type="button" class="t-tog'+(trayOpen?" on":"")+'" data-tg="更多" aria-expanded="'+(trayOpen?"true":"false")+'" title="'+(trayOpen?"收起":"更多操作")+'">'+(trayOpen?"收起 ▴":"⋯")+'</button>':"")
-    +'</span>';
+  var endHtml='<span class="tgb-end"><button type="button" class="t-quick'+(note||TDEDIT[i]?" on":"")+'" data-tg="写一句"'+(busy?" disabled":"")+'>✎ 写一句</button></span>';
   var h='<div class="tgb-row">'+pri.join("")+endHtml+'</div>';
-  if(trayOpen&&trayAll.length){
+  if(trayAll.length){
     var sep=(stGrp.length&&snzGrp.length)?'<span class="tgb-sep" aria-hidden="true"></span>':"";
     h+='<div class="tgb-tray">'+stGrp.map(function(x){return x.btn;}).join("")+sep+snzGrp.map(function(x){return x.btn;}).join("")+'</div>';
   }
@@ -1390,7 +1378,6 @@ function tdClick(ev){
   var i=+w.getAttribute("data-tkw"),a=b.getAttribute("data-tg");
   if(TDBUSY[i])return;
   if((a==="同意建议"||a==="不同意建议")&&voteOf(TDS[i],stOf(TDS[i]))===a){toast("已经记过「"+(a==="同意建议"?"同意":"不同意")+"」了；要改点另一个，要取消点撤销");return;}
-  if(a==="更多"){TDMORE[i]=!TDMORE[i];renderTd(i);return;}
   if(a==="延后"){var dd=+b.getAttribute("data-days")||1;doTag(i,"延后","",{remind_on:addDays(todayStr(),dd)});return;}
   if(a==="写一句"){TDEDIT[i]=!TDEDIT[i];renderTd(i);return;}
   if(a==="保存"){var inp=w.querySelector('.tgnote input[type="text"]'),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
