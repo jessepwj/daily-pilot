@@ -218,10 +218,6 @@ _DAY_CSS = r"""
 .lg-fold>summary{display:inline-flex;align-items:center;gap:4px;min-height:32px;font-size:12px;font-weight:700;color:var(--ink2);cursor:pointer;list-style:none}
 .lg-fold>summary::-webkit-details-marker{display:none}
 .lg-fold .legend{padding:6px 0 2px}
-.tgb-more{display:inline-block}
-.tgb-more>summary{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink2);font-size:12.5px;font-weight:600;cursor:pointer;list-style:none}
-.tgb-more>summary::-webkit-details-marker{display:none}
-.tgb-more-in{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 section[id]{scroll-margin-top:52px}
 h2.sec{font-size:15px;margin:26px 0 10px;display:flex;align-items:baseline;gap:8px;font-weight:800;letter-spacing:-.1px;color:var(--ink)}
 h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
@@ -512,41 +508,60 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 .vp.routine .vh b{font-size:12.5px;color:var(--ink3);font-weight:500;flex:0 1 auto}
 .vp.routine .vh span{font-size:11px;color:var(--ink3);opacity:.75;flex:0 0 auto}
 .vp.routine .vtm{font-size:11.5px;color:var(--ink3);font-weight:500}
-/* 待办标签操作行（精简成熟按钮） */
+/* 待办微卡片与操作栏（主行清晰 + 靠右折叠托盘 + 独立输入卡片） */
 .tdw{display:block;min-width:0}
-.tgb{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 2px}
+.vp .vtags .tdw{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px 12px;transition:border-color .15s,opacity .15s}
+.vp .vtags .tdw .vtag{background:transparent;padding:0;border-radius:0}
+.vp .vtags .tdw.s-done,.vp .vtags .tdw.s-drop,.vp .vtags .tdw.ls-done,.vp .vtags .tdw.ls-drop{opacity:.68}
+.tgb{display:flex;flex-direction:column;gap:6px;margin:0}
 .tgb:empty{display:none}
+.tgb-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:8px;margin-top:8px;border-top:1px solid var(--line)}
+.tgb-end{margin-left:auto;display:inline-flex;align-items:center;gap:5px}
+.tgb-tray{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;padding:6px 8px;border-radius:10px;background:var(--bg2)}
+.tgb-sep{width:1px;height:14px;background:var(--line2);margin:0 2px;flex:0 0 auto}
 .tgb button{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600;color:var(--ink2);cursor:pointer;line-height:1.5;white-space:nowrap;transition:all .14s}
 .tgb button:hover{border-color:var(--accent);color:var(--accent)}
 .tgb button:disabled{opacity:.45;cursor:default}
 .tgb button.on{color:#fff;border-color:transparent;font-weight:700}
 .tgb button.on.t-done{background:var(--ok)}.tgb button.on.t-drop{background:#6b7280}.tgb button.on.t-wait{background:var(--highlight)}.tgb button.on.t-note{background:var(--accent)}
-.tgb button.undo{border-style:dashed;color:var(--ink3)}
+.tgb button.undo{border-style:dashed;color:var(--ink3);background:transparent}
 .tgb button.v-agree{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .tgb button.v-agree:hover{opacity:.9;color:var(--accent-ink)}
+.tgb button.v-agree.is-soft{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.tgb button.v-agree.is-soft:hover{background:var(--accent);color:var(--accent-ink)}
 .tgb button.v-dis{border-color:var(--line);color:var(--ink2)}
-.tgb button.on.v-agree{background:var(--ok);border-color:transparent;color:#fff}
+.tgb button.on.v-agree,.tgb button.on.v-agree.is-soft{background:var(--ok);border-color:transparent;color:#fff}
 .tgb button.on.v-dis{background:var(--bad);border-color:transparent;color:#fff}
-.tgb .nt{flex:1 1 100%;font-size:12px;color:var(--ink3);line-height:1.5;word-break:break-word}
-.tgb .tgnote{flex:1 1 100%;display:flex;gap:6px}
-.tgb .tgnote input{flex:1;min-width:0;font:inherit;font-size:14.5px;padding:6px 10px;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
-.tgb .tgnote button{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700;padding:3px 16px}
+.tgb button.t-quick{background:transparent;border-color:transparent;color:var(--ink3);padding:3px 8px;font-weight:600}
+.tgb button.t-quick:hover{background:var(--bg2);color:var(--accent);border-color:var(--line)}
+.tgb button.t-quick.on{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.tgb-tray button{border-color:transparent;background:transparent;color:var(--ink2);padding:3px 10px;font-size:12px}
+.tgb-tray button:hover{background:var(--card);border-color:var(--line);color:var(--accent)}
+.tgb .nt{font-size:12px;color:var(--ink3);line-height:1.5;word-break:break-word}
+.tgb .tgnote{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:2px;padding:8px 10px;border-radius:10px;background:var(--bg2);border:1px solid var(--line)}
+.tgb .tgnote input[type="text"]{flex:1 1 180px;min-width:0;font:inherit;font-size:14px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);color:var(--ink)}
+.tgb .tgnote button{flex:0 0 auto;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700;padding:5px 16px;border-radius:8px}
 [data-tkw].s-done .tx,[data-tkw].s-drop .tx,[data-tkw].ls-done .tx,[data-tkw].ls-drop .tx{text-decoration:line-through;color:var(--ink3)}
-[data-tkw].s-done .vtag,[data-tkw].s-drop .vtag,[data-tkw].ls-done .vtag,[data-tkw].ls-drop .vtag{opacity:.55}
+[data-tkw].s-done .vtag,[data-tkw].s-drop .vtag,[data-tkw].ls-done .vtag,[data-tkw].ls-drop .vtag{opacity:.65}
 [data-tkw].s-wait .vtag,[data-tkw].ls-wait .vtag{background:var(--warn-soft)}
+.vp .vtags [data-tkw].s-wait,.vp .vtags [data-tkw].ls-wait{border-color:var(--warn)}
 [data-tkw].s-wait .tx::after{content:"（在等）";color:var(--warn);font-size:11px}
 [data-tkw].s-snz .vtag,[data-tkw].s-snz .ldh{background:var(--accent-soft);border-radius:10px}
+.vp .vtags [data-tkw].s-snz{border-color:var(--accent)}
 [data-tkw].s-snz .tx::after{content:"（已延后）";color:var(--accent);font-size:11px}
-.tgb .tgnote-opt{flex:1 1 100%;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);cursor:pointer;margin-top:2px;user-select:none}
-.tgb .tgnote-opt input{accent-color:var(--accent);width:14px;height:14px;margin:0;cursor:pointer}
-.tgb .t-snz{border-style:dashed;color:var(--accent)}
-.tgb .t-snz.on{background:var(--accent);border-style:solid;color:#fff}
+.tgb .tgnote-opt{flex:1 1 100%;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);cursor:pointer;margin-top:1px;user-select:none}
+.tgb .tgnote-opt input[type="checkbox"]{flex:0 0 auto;accent-color:var(--accent);width:15px;height:15px;margin:0;padding:0;border:0;cursor:pointer}
+.tgb .t-snz{color:var(--accent)}
+.tgb .t-snz.on{background:var(--accent);border-color:transparent;color:#fff}
 [data-tkw].ls-sched .vtag{background:var(--accent-soft)}
 .dt li[data-tkw].s-done,.dt li[data-tkw].s-drop,.dt li[data-tkw].ls-done,.dt li[data-tkw].ls-drop{opacity:.58}
-/* 渐进式研判卡片（彻底终结文字墙：默认只展示徽标 + 1 句核心建议，依据/理由/还剩折叠在 details 里） */
-.jd{margin:6px 0 0;padding:8px 10px;border-radius:10px;background:var(--bg2);font-size:12px;line-height:1.58;color:var(--ink2);word-break:break-word}
+/* 渐进式研判卡片（左侧语义色条 + 紧凑徽标行，依据/理由/还剩折叠在 details 里） */
+.jd{margin:8px 0 0;padding:7px 10px;border-left:3px solid var(--line2);border-radius:0 8px 8px 0;background:var(--bg2);font-size:12px;line-height:1.58;color:var(--ink2);word-break:break-word}
+.jd.jd-left{border-left-color:var(--highlight)}
+.jd.jd-wait{border-left-color:var(--accent)}
+.jd.jd-done{border-left-color:var(--ok)}
 .jd-h{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-bottom:3px}
-.jb,.jv,.jc{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;line-height:18px;flex:0 0 auto}
+.jb,.jv,.jc,.jd-own{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;line-height:18px;flex:0 0 auto}
 .jb{background:var(--card);color:var(--ink2);border:1px solid var(--line)}
 .jb-done{background:var(--ok-soft);color:var(--ok);border-color:transparent}
 .jb-left{background:var(--highlight-soft);color:var(--highlight);border-color:transparent}
@@ -555,8 +570,8 @@ h2.sec small{font-weight:400;color:var(--ink3);font-size:12px}
 .jv{background:var(--card);color:var(--ink2)}
 .jv-acc{background:var(--ok-soft);color:var(--ok)}.jv-rej{background:var(--bad-soft);color:var(--bad)}.jv-wait{background:var(--accent-soft);color:var(--accent)}.jv-skip{background:var(--card);color:var(--ink3)}
 .jc{background:var(--warn-soft);color:var(--warn);font-weight:600}
+.jd-own{background:var(--card);color:var(--ink3);border:1px solid var(--line);font-size:10.5px;font-weight:600}
 .jd-l{margin-top:2px}.jd-l b{color:var(--ink);font-weight:700}.jd-l .jd-w{margin-left:6px;color:var(--ink3)}
-.jd-own{margin-top:3px;font-weight:700;color:var(--accent)}
 .jd-more{margin-top:5px}
 .jd-more>summary{cursor:pointer;display:inline-block;font-size:11.5px;font-weight:600;color:var(--ink3);list-style:none}
 .jd-more>summary::-webkit-details-marker{display:none}
@@ -984,17 +999,17 @@ function jdHtml(x,opt){
   var j=judgeOf(x);if(!j)return "";
   opt=opt||{};
   var stage=jstr(j.stage),sc=STGC[stage]||"",verdict=jstr(j.verdict),conf=jstr(j.confidence),a=(j.advice&&typeof j.advice==="object"&&!Array.isArray(j.advice))?j.advice:null;
-  var hd=(!opt.noBadge&&stage?'<span class="jb'+(sc?' jb-'+sc:'')+'">'+esc(stage)+'</span>':'')+(verdict?'<span class="jv'+(VRDC[verdict]?' jv-'+VRDC[verdict]:'')+'">'+esc(verdict)+'</span>':'')+(conf==="低"?'<span class="jc">把握：低</span>':'');
+  var ownBadge=(a&&a.owner_decides===true)?'<span class="jd-own">你来定，AI 不会代办</span>':"";
+  var hd=(!opt.noBadge&&stage?'<span class="jb'+(sc?' jb-'+sc:'')+'">'+esc(stage)+'</span>':'')+(verdict?'<span class="jv'+(VRDC[verdict]?' jv-'+VRDC[verdict]:'')+'">'+esc(verdict)+'</span>':'')+ownBadge+(conf==="低"?'<span class="jc">把握：低</span>':'');
   var h=hd?'<div class="jd-h">'+hd+'</div>':"";
   var lead="",more="";
   var rem=STGDONE[stage]?jdLine("结论",jstr(j.conclusion)):jdLine("还剩",jstr(j.remaining));
   if(a&&jstr(a["do"])){
     lead=jdLine("建议",jstr(a["do"]));
-    if(a.owner_decides===true)lead+='<div class="jd-own">你来定，AI 不会代办</div>';
     more+=rem+jdLine("理由",jstr(a.why));
   }else{
     lead=rem;
-    if(a){more+=jdLine("理由",jstr(a.why));if(a.owner_decides===true)lead+='<div class="jd-own">你来定，AI 不会代办</div>';}
+    if(a){more+=jdLine("理由",jstr(a.why));}
   }
   if(a){
     var bs=(Array.isArray(a.basis)?a.basis:[]).map(function(b){
@@ -1052,30 +1067,33 @@ function renderTd(i){
   var t=TDS[i],w=document.querySelector('[data-tkw="'+i+'"]');if(!w)return;
   var c=w.querySelector(".tgb");if(!c)return;
   if(!CAN){c.innerHTML="";return;}
-  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",snz=s.snooze||"",busy=!!TDBUSY[i],old=c.querySelector(".tgnote input"),keep=old?old.value:"";
+  var s=stOf(t)||{},tag=s.tag||"",note=s.note||"",snz=s.snooze||"",busy=!!TDBUSY[i],old=c.querySelector('.tgnote input[type="text"]'),keep=old?old.value:"";
   var oldRule=c.querySelector(".tg-rule"),keepRule=!!(oldRule&&oldRule.checked);
-  var oldMore=c.querySelector(".tgb-more"),keepMore=!!(oldMore&&oldMore.open);
   w.classList.toggle("s-done",tag==="已办");w.classList.toggle("s-drop",tag==="不用做了");w.classList.toggle("s-wait",tag==="还在等");w.classList.toggle("s-snz",!!snz&&!tag);
-  var vm=voteOf(t,s),pri=[],sec=[];
+  var vm=voteOf(t,s),pri=[],stGrp=[],snzGrp=[];
   if(t.adv){
     VOTES.forEach(function(b){
-      pri.push('<button type="button" class="'+b[1]+(vm===b[0]?" on":"")+'" data-tg="'+b[0]+'"'+(busy?" disabled":"")+'>'+b[2]+'</button>');
+      var soft=(b[0]==="同意建议"&&t.adv.owner===true)?" is-soft":"";
+      pri.push('<button type="button" class="'+b[1]+soft+(vm===b[0]?" on":"")+'" data-tg="'+b[0]+'"'+(busy?" disabled":"")+'>'+b[2]+'</button>');
     });
   }
   TDTAG.forEach(function(b){
-    var on=b[0]==="写一句"?!!note:b[0]===tag;
+    if(b[0]==="写一句")return;
+    var on=b[0]===tag;
     var btn='<button type="button" class="'+b[1]+(on?" on":"")+'" data-tg="'+b[0]+'"'+(busy?" disabled":"")+'>'+b[0]+'</button>';
     if(b[0]==="已办"||(!t.adv&&b[0]==="还在等"))pri.push(btn);
-    else sec.push({btn:btn,on:on});
+    else stGrp.push({btn:btn,on:on});
   });
   var tmBase=todayStr(),tm1=addDays(tmBase,1),tm7=addDays(tmBase,7);
-  if(tm1)sec.push({btn:'<button type="button" class="t-snz'+(snz===tm1?" on":"")+'" data-tg="延后" data-days="1"'+(busy?" disabled":"")+'>延后明天</button>',on:snz===tm1});
-  if(tm7)sec.push({btn:'<button type="button" class="t-snz'+(snz===tm7?" on":"")+'" data-tg="延后" data-days="7"'+(busy?" disabled":"")+'>延后7天</button>',on:snz===tm7});
+  if(tm1)snzGrp.push({btn:'<button type="button" class="t-snz'+(snz===tm1?" on":"")+'" data-tg="延后" data-days="1"'+(busy?" disabled":"")+'>延后明天</button>',on:snz===tm1});
+  if(tm7)snzGrp.push({btn:'<button type="button" class="t-snz'+(snz===tm7?" on":"")+'" data-tg="延后" data-days="7"'+(busy?" disabled":"")+'>延后7天</button>',on:snz===tm7});
   if(s.can_undo)pri.push('<button type="button" class="undo" data-tg="撤销"'+(busy?" disabled":"")+'>'+esc(s.undo_label||"撤销")+'</button>');
-  var h=pri.join("");
-  if(sec.length){
-    var anyOn=sec.some(function(x){return x.on;})||!!TDEDIT[i]||keepMore;
-    h+='<details class="tgb-more"'+(anyOn?" open":"")+'><summary>更多 ⋯</summary><div class="tgb-more-in">'+sec.map(function(x){return x.btn;}).join("")+'</div></details>';
+  var trayAll=stGrp.concat(snzGrp);
+  var endHtml='<span class="tgb-end"><button type="button" class="t-quick'+(note||TDEDIT[i]?" on":"")+'" data-tg="写一句"'+(busy?" disabled":"")+'>✎ 写一句</button></span>';
+  var h='<div class="tgb-row">'+pri.join("")+endHtml+'</div>';
+  if(trayAll.length){
+    var sep=(stGrp.length&&snzGrp.length)?'<span class="tgb-sep" aria-hidden="true"></span>':"";
+    h+='<div class="tgb-tray">'+stGrp.map(function(x){return x.btn;}).join("")+sep+snzGrp.map(function(x){return x.btn;}).join("")+'</div>';
   }
   var meta=[];
   if(vm&&s.vote_at)meta.push("你对这条建议点了「"+(vm==="同意建议"?"同意":"不同意")+"」 "+String(s.vote_at).slice(5));
@@ -1083,9 +1101,9 @@ function renderTd(i){
   if(tag&&s.tag_at)meta.push("已标「"+tag+"」 "+String(s.tag_at).slice(5));
   if(note)meta.push("你写的："+note);
   if(meta.length)h+='<div class="nt">'+meta.map(esc).join("<br>")+'</div>';
-  if(TDEDIT[i])h+='<div class="tgnote"><input type="text" maxlength="300" placeholder="写一句，比如：已经跟他说了，等回复" autocomplete="off"><button type="button" data-tg="保存"'+(busy?" disabled":"")+'>存</button><label class="tgnote-opt"><input type="checkbox" class="tg-rule"'+(keepRule?" checked":"")+'>记住成长期规矩（以后这类都这样）</label></div>';
+  if(TDEDIT[i])h+='<div class="tgnote"><input type="text" maxlength="300" placeholder="写一句，比如：已经跟他说了，等回复" autocomplete="off"><button type="button" data-tg="保存"'+(busy?" disabled":"")+'>保存</button><label class="tgnote-opt"><input type="checkbox" class="tg-rule"'+(keepRule?" checked":"")+'>记住成长期规矩（以后这类都这样）</label></div>';
   c.innerHTML=h;
-  if(TDEDIT[i]){var inp=c.querySelector(".tgnote input");if(inp){inp.value=keep||note;if(!old)inp.focus();}}
+  if(TDEDIT[i]){var inp=c.querySelector('.tgnote input[type="text"]');if(inp){inp.value=keep||note;if(!old)inp.focus();}}
 }
 function renderAllTd(){for(var i=0;i<TDS.length;i++)renderTd(i);}
 /* 账本状态和反馈标记：已办、不用做了的划掉变灰，在等的琥珀色，已安排的（AI 去办、定了提醒日）靛蓝；条目上写明哪天、怎么来的；本人反馈过的写「已反馈 时刻」和处理结果 */
@@ -1362,13 +1380,13 @@ function tdClick(ev){
   if((a==="同意建议"||a==="不同意建议")&&voteOf(TDS[i],stOf(TDS[i]))===a){toast("已经记过「"+(a==="同意建议"?"同意":"不同意")+"」了；要改点另一个，要取消点撤销");return;}
   if(a==="延后"){var dd=+b.getAttribute("data-days")||1;doTag(i,"延后","",{remind_on:addDays(todayStr(),dd)});return;}
   if(a==="写一句"){TDEDIT[i]=!TDEDIT[i];renderTd(i);return;}
-  if(a==="保存"){var inp=w.querySelector(".tgnote input"),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
+  if(a==="保存"){var inp=w.querySelector('.tgnote input[type="text"]'),v=inp?inp.value.trim():"",rl=w.querySelector(".tg-rule");if(!v){toast("先写点什么",true);return;}doTag(i,"写一句",v,{as_rule:!!(rl&&rl.checked)});return;}
   doTag(i,a,"");
 }
 function bindTd(){
   document.addEventListener("click",tdClick);
   document.addEventListener("keydown",function(ev){
-    if(ev.key==="Enter"&&!ev.isComposing&&ev.target&&ev.target.matches&&ev.target.matches(".tgnote input")){
+    if(ev.key==="Enter"&&!ev.isComposing&&ev.target&&ev.target.matches&&ev.target.matches('.tgnote input[type="text"]')){
       ev.preventDefault();var b=ev.target.parentNode.querySelector("button[data-tg=保存]");if(b)b.click();
     }
   });
