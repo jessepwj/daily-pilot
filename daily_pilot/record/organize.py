@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daily_pilot import REPO_ROOT
+from daily_pilot import REPO_ROOT, winproc
 from daily_pilot.config import home_dir, load_config, load_state, update_state
 
 ORGANIZE_PROMPT = (
@@ -395,8 +395,8 @@ def desktop_notify(title: str, text: str) -> bool:
                 "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;"
                 "$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
                 "$n=$t.GetElementsByTagName('text');"
-                f"$n.Item(0).AppendChild($t.CreateTextNode({json.dumps(title, ensure_ascii=False)}))|Out-Null;"
-                f"$n.Item(1).AppendChild($t.CreateTextNode({json.dumps(text, ensure_ascii=False)}))|Out-Null;"
+                f"$n.Item(0).AppendChild($t.CreateTextNode({winproc.quoted(title)}))|Out-Null;"
+                f"$n.Item(1).AppendChild($t.CreateTextNode({winproc.quoted(text)}))|Out-Null;"
                 "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Daily Pilot').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
             )
             return subprocess.run(

@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -52,10 +51,6 @@ def state() -> str:
     return ""
 
 
-def _quoted(text: Any) -> str:
-    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", str(text)) + "'"  # the curly ones end it as well
-
-
 def _as_admin(script: str, timeout: float) -> dict[str, Any]:
     """The script itself goes along, not the name of a file with it."""
     code = base64.b64encode(("$ErrorActionPreference = 'Stop'\n" + script).encode("utf-16-le")).decode()
@@ -77,11 +72,11 @@ def install_script(package: Path, sha256: str, version: str, secrets: Path, pin_
     return f"""
 $step = 10
 try {{
-  $root = {_quoted(folder())}
+  $root = {winproc.quoted(folder())}
   $new = Join-Path $root 'new'
   New-Item -ItemType Directory -Force $root | Out-Null
   $zip = Join-Path $root 'package.zip'
-  Copy-Item -LiteralPath {_quoted(package)} -Destination $zip -Force
+  Copy-Item -LiteralPath {winproc.quoted(package)} -Destination $zip -Force
   $step = 11
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne '{sha256.upper()}') {{ Remove-Item -Force $zip; exit 11 }}
   $step = 12
@@ -99,12 +94,12 @@ try {{
   }}
   $step = 17
   for ($i = 0; ; $i++) {{  # something that checks new files for viruses may still have them open
-    try {{ Rename-Item -LiteralPath $new -NewName {_quoted(version)}; break }}
+    try {{ Rename-Item -LiteralPath $new -NewName {winproc.quoted(version)}; break }}
     catch {{ if ($i -ge 60) {{ throw }}; Start-Sleep -Milliseconds 500 }}
   }}
-  $exe = Join-Path (Join-Path $root {_quoted(version)}) 'OpenUU.exe'
+  $exe = Join-Path (Join-Path $root {winproc.quoted(version)}) 'OpenUU.exe'
   $step = 13
-  $pin = (Get-Content -Encoding UTF8 -LiteralPath {_quoted(secrets)} | Where-Object {{ $_ -like '{pin_key}=*' }} | Select-Object -First 1).Split('=', 2)[1].Trim()
+  $pin = (Get-Content -Encoding UTF8 -LiteralPath {winproc.quoted(secrets)} | Where-Object {{ $_ -like '{pin_key}=*' }} | Select-Object -First 1).Split('=', 2)[1].Trim()
   $dir = Join-Path $env:ProgramData 'OpenUU'
   New-Item -ItemType Directory -Force $dir | Out-Null
   # Anybody may make a folder there, and would be its owner.

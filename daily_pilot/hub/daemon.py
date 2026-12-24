@@ -367,8 +367,7 @@ def open_firewall() -> dict[str, Any]:
     # A "cancel" in the dialog Windows shows by itself leaves a rule that blocks this Python for good.
     rules += [f'netsh advfirewall firewall delete rule name=all dir=in program="{exe.with_name(n)}"' for n in ("python.exe", "pythonw.exe")]
     rules += [f'netsh advfirewall firewall add rule name="{_FIREWALL_RULE}" dir=in action=allow protocol=TCP localport={port} remoteip=localsubnet,100.64.0.0/10 profile=any']
-    script = " & ".join(rules)
-    ps = f"Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c {script}'"
+    ps = "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList " + winproc.quoted("/c " + " & ".join(rules))
     try:
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=180, creationflags=winproc.NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:

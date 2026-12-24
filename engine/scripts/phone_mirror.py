@@ -62,6 +62,9 @@ def require(dev, adb=None):
 
 def guard(dev, adb=None):
     """独立命令的入口用：投屏没开起来就打印拒绝说明并以退出码 5 退出；否则返回结果字典。"""
+    if sys.argv[1:] in (["-h"], ["--help"]):        # 只看用法：印出来就走，不动手机，也不弹投屏
+        print((sys.modules["__main__"].__doc__ or "").strip())
+        sys.exit(0)
     res, why = require(dev, adb)
     if why:
         print(why)

@@ -70,6 +70,19 @@ try:
 except SystemExit as e:
     check("guard 在拒绝时以退出码 5 退出", e.code == M.REFUSED_EXIT == 5)
 
+_argv = sys.argv
+for _a, _shown in ((["--help"], True), (["-h"], True), (["say", "--help"], False)):       # wx say --help 是要打「--help」这几个字，照样要投屏
+    sys.argv = ["x.py", *_a]
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        try:
+            M.guard("S1")
+            _code = None
+        except SystemExit as e:
+            _code = e.code
+    check(f"只看用法（{' '.join(_a)}）：{'印用法，不弹投屏' if _shown else '不算'}", (_code, "没配手机时什么都不做" in _buf.getvalue()) == ((0, True) if _shown else (5, False)), (_code, _buf.getvalue()[:80]))
+sys.argv = _argv
+
 Fake.behaviour = "boom"
 res, why = M.require("S1")
 check("实现炸了：拒绝，不放行", res is None and why.startswith("[拒绝]") and "不要改用 adb" in why, why)

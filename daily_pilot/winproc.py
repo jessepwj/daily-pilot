@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -9,6 +10,11 @@ NO_WINDOW = 0x08000000
 DETACHED = 0x00000008
 NEW_GROUP = 0x00000200
 _HAS_ITS_OWN = 0x00000010 | DETACHED | NO_WINDOW
+
+
+def quoted(text: object) -> str:
+    """One piece of text in a line for PowerShell, whatever is in it: C:\\Users\\O'Neil, "50% off", $5."""
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", str(text)) + "'"  # the curly ones end it as well
 
 
 def quiet_children() -> None:

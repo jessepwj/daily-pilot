@@ -503,7 +503,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:poin
       '<button class="row" data-act="settings"><span>设置<small>录音、在家不录、微信与清理开关</small></span><span class="chev">›</span></button>' +
       '<button class="row" data-act="pro"><span>专业模式<small>查看全部诊断指标与完整开关</small></span><span class="chev">›</span></button>' +
       '</div>';
-    html += '<p class="foot">Daily Pilot' + (s.version ? ' v' + esc(s.version) : '') + ' · 所有内容只存在你自己的设备</p>';
+    html += '<p class="foot">Daily Pilot' + (s.version && s.version !== 'null' ? ' v' + esc(s.version) : '') + ' · 所有内容只存在你自己的设备</p>';
     app.innerHTML = html;
   }
 

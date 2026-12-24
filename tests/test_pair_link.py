@@ -8,7 +8,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import phone_page
@@ -428,3 +428,20 @@ def test_the_command_line(desktop, capsys, monkeypatch):
 def test_the_pages_are_part_of_the_package():
     assert '"hub/pages/*.html"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert {p.name for p in Path(invite.__file__).with_name("pages").iterdir()} == {"pair.html", "link.html"}
+
+
+@pytest.mark.parametrize("home", [r"C:\Users\msi", r"C:\Users\O'Neil & Söhne", "C:\\Users\\O\u2019Neil (1)"])
+def test_the_firewall_is_opened_whatever_the_user_is_called(home, monkeypatch):
+    from daily_pilot.hub import daemon
+
+    ran = []
+    monkeypatch.setattr(daemon, "_WINDOWS", True)
+    monkeypatch.setattr(daemon, "firewall_open", lambda port=None: True)
+    monkeypatch.setattr(daemon.sys, "executable", home + r"\Python312\python.exe")
+    monkeypatch.setattr(daemon, "Path", PureWindowsPath)
+    monkeypatch.setattr(daemon.subprocess, "run", lambda cmd, **kw: ran.append(cmd[-1]))
+    assert daemon.open_firewall()["ok"]
+    said = ran[0].partition("-ArgumentList ")[2]
+    inner = said[1:-1]
+    assert said[0] == said[-1] == "'" and not re.sub("(['\u2018-\u201b])\\1", "", inner).count("'")  # one piece of text to PowerShell
+    assert f'program="{home}\\Python312\\pythonw.exe"' in re.sub("(['\u2018-\u201b])\\1", r"\1", inner)
