@@ -256,7 +256,9 @@ final class PcRemoteEngine implements NativeCallbackListener {
     private final AtomicInteger candidateSeq = new AtomicInteger(0);
     private volatile String way = "";           // the kind of the attempt under way
     private volatile boolean known;             // the computer has an address to try besides its code, or has let us in before
-    private volatile boolean unsure;            // its code was looked up in this round, and not found or not with this password
+    private volatile boolean unsure;            // its code was looked up, and not found or not with this password
+    private volatile int refused;               // how often, since it last let us in or the person asked for another try
+    private volatile boolean direct;            // it has an address to try besides its code
     private String askedFor = "";
     private volatile Runnable connectTimeoutTask;
 
@@ -415,6 +417,12 @@ final class PcRemoteEngine implements NativeCallbackListener {
         pendingWindowId = windowId > 0 ? windowId : 0;
     }
 
+    /** The person asks for another try, and may have changed something. */
+    void askAfresh() { refused = 0; }
+
+    /** Its code is the only way to the computer, and has been looked up often enough: no use in going on by ourselves. */
+    boolean spent() { return !direct && refused >= PcRefused.LOOKUPS; }
+
     /** 三级智能连接：局域网 QUIC 直连 → Tailscale QUIC 直连 → 9 位设备码/P2P 兜底。 */
     void connectHost(JSONObject host, boolean startFullDesktop, String initialBundleId) {
         if (host == null) {
@@ -437,6 +445,11 @@ final class PcRemoteEngine implements NativeCallbackListener {
         String deviceCode = host.optString("device_code", "").replaceAll("[^0-9]", "");
         String rawTarget = host.optString("target", "").trim();
         JSONArray lanArr = host.optJSONArray("lan_ips");
+
+        String ask = hostId + '\n' + pin;
+        boolean same = ask.equals(askedFor);
+        askedFor = ask;
+        if (!same) refused = 0;
 
         List<String> localIps = localIpv4Addresses();
         synchronized (connectQueue) {
@@ -462,10 +475,12 @@ final class PcRemoteEngine implements NativeCallbackListener {
                     }
                 }
             }
-            if (tailscaleMode != 2 && deviceCode.length() == 9) {
+            direct = !connectQueue.isEmpty();
+            boolean lookUp = !direct || refused < PcRefused.LOOKUPS;
+            if (lookUp && tailscaleMode != 2 && deviceCode.length() == 9) {
                 connectQueue.add(new String[]{"code", deviceCode, String.valueOf(port), pin});
             }
-            if (!rawTarget.isEmpty()) {
+            if (lookUp && !rawTarget.isEmpty()) {
                 connectQueue.add(new String[]{"smart", rawTarget, String.valueOf(port), pin});
             }
         }
@@ -473,11 +488,8 @@ final class PcRemoteEngine implements NativeCallbackListener {
             emitState(STATE_ERROR, "该电脑缺少可用地址或设备码", false);
             return;
         }
-        String ask = hostId + '\n' + pin;
-        boolean again = ask.equals(askedFor) && known;
-        askedFor = ask;
-        unsure = false;
-        synchronized (connectQueue) { known = again || !("code".equals(connectQueue.peek()[0]) || "smart".equals(connectQueue.peek()[0])); }
+        known = direct || (same && known);
+        unsure = refused > 0;
         int epoch = connectEpoch.incrementAndGet();
         tryNextCandidate(epoch);
     }
@@ -1365,6 +1377,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         main.post(() -> {
             if (msg.startsWith("connected to host:")) {
                 known = true;
+                refused = 0;
                 connectEpoch.incrementAndGet();
                 cancelConnectTimeout();
                 String parsedName = msg.substring("connected to host:".length()).trim();
@@ -1382,13 +1395,13 @@ final class PcRemoteEngine implements NativeCallbackListener {
                 }
             } else if (msg.startsWith("connect failed:")) {
                 String raw = msg.substring("connect failed:".length()).trim();
-                boolean authErr = PcRefused.password(raw, way, known);
                 if (state != STATE_CONNECTING) return;
-                unsure |= PcRefused.either(raw);
+                if (PcRefused.either(raw) && PcRefused.lookup(way)) { refused++; unsure = true; }
+                boolean authErr = PcRefused.password(raw, way, known);
                 cancelConnectTimeout();
                 boolean more;
                 synchronized (connectQueue) { more = !connectQueue.isEmpty(); }
-                if (!authErr && (more || PcRefused.either(raw))) {
+                if (!authErr && (more || PcRefused.either(raw) || PcRefused.unreached(raw))) {
                     tryNextCandidate(connectEpoch.get());
                     return;
                 }

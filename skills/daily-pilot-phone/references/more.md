@@ -77,7 +77,7 @@ daily-pilot phone shot
 ## 投屏窗口
 
 - 状态和配置：`daily-pilot phone mirror status`；关了想再弹出来：`daily-pilot phone mirror on`。大小位置：`daily-pilot setup set phone.mirror.window_height=700`。
-- 窗口默认只能看。用户说想自己在电脑上点手机：`daily-pilot setup set phone.mirror.allow_control=true`，用完改回 `false`。这是给他用的，不是给你用的。
+- 窗口默认只能看。用户说想自己在电脑上点手机：`daily-pilot setup set phone.mirror.allow_control=true`，用完改回 `false`。这是给他用的，不是给你用的。开着它的时候窗口不会自己收起（他在窗口里点，程序看不出来），所以他用完一定要改回去。
 - 你停手 1 分钟后窗口自己收起，下次操作再弹出来，不用管它。开着投屏时手机拿在手里滑动会卡，所以别为了省事让它一直开着。想改时间：`daily-pilot setup set phone.mirror.close_after=120`，0 是不自动收起。
 - 没有命令能关掉投屏。用户坚持不要，只能他自己改配置文件里的 `phone.mirror.enabled`，你不替他改。
 - 本来就投不了的不拦你：手机只有无线桥接、电脑没有桌面、系统没有 scrcpy 安装包，照常操作，但要告诉用户这次他看不到。

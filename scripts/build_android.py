@@ -153,7 +153,7 @@ def version_to_code(version: str) -> int:
 # Every package after that takes it, ready made, out of the App in prebuilt/, which is also where it is kept.
 OPENUU_VERSION = "0.12.3"
 OPENUU_SO = "libopenuu_jni.so"
-OPENUU_SO_SHA256 = "fcb2c6cb0d3cfedda923aeca8a3ba202c84c8faf33c0e241b3e48162de97fe76"
+OPENUU_SO_SHA256 = "0d78ae05e43ec7c0915c5df0776035d5a77d96704e8e07541306ccacab3aff7c"
 RUSTLS_VERIFIER_AAR_NAME = "rustls-platform-verifier-0.2.0.aar"
 RUSTLS_VERIFIER_AAR_SHA256 = "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b"
 RUSTLS_VERIFIER_AAR_URL = (

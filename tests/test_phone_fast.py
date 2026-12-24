@@ -254,6 +254,18 @@ def test_steps_run_in_order_and_stop_at_the_first_that_fails(phone: dict[str, An
     assert res["screen"]["ocr_rows"][0]["text"] == "登录"
 
 
+def test_every_step_of_a_long_list_keeps_the_mirror_window_up(phone: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tap at a point and a pause go past everything that asks for the window: after a minute of them it closed, and
+    the rest was done unseen, with nothing in the answer about it."""
+    from daily_pilot.phone import mirror
+    from daily_pilot.phone.steps import do_steps
+
+    phone["channel"] = lambda cmd: phone["did"].append(cmd.split()[0]) or 7
+    monkeypatch.setattr(mirror, "require", lambda serial, **k: phone["did"].append(serial))
+    assert do_steps([{"click": [1, 2]}, {"sleep": 30}, {"swipe": "up"}, {"key": "back"}])["ok"]
+    assert phone["did"] == ["p:1", "tap", "p:1", "p:1", "swipe", "p:1", "key"]
+
+
 def test_waiting_for_words_to_come_and_go(phone: dict[str, Any]) -> None:
     from daily_pilot.phone.steps import do_steps
 

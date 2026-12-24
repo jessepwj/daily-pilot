@@ -9,6 +9,7 @@
 # Why it is smaller, and nothing of it is a matter of speed (opt-level 3 stays for all that runs while the picture moves):
 #   the official build exports every inner symbol, so the linker may drop nothing; here only the JNI calls are visible
 #   what only a phone that serves its own screen needs is left out: the calls in HOST_ONLY, WebRTC for browsers (the patch)
+#   (the patch also lets it say that the lookup service did not answer, which it calls "wrong password" otherwise)
 #   one LTO over all crates; what only runs while connecting is built for size (COLD); libc++ is linked in
 # Unwinding stays: the source catches panics in 15 places and tokio relies on it.
 #

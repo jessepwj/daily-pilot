@@ -10,7 +10,7 @@ import subprocess
 import time
 from typing import Any
 
-from daily_pilot.phone import control
+from daily_pilot.phone import control, mirror
 from daily_pilot.phone.fastdev import Channel, LostReply
 from daily_pilot.phone.mirror import MirrorRequired
 
@@ -116,6 +116,7 @@ class _Run:
     def step(self, act: str, val: Any, st: dict[str, Any]) -> str:
         """Do one step; returns a short note (what was matched), or raises StepError."""
         timeout = float(st.get("timeout", 8 if act in ("wait", "gone") else 2))
+        mirror.require(self.serial)     # what goes through the fast channel, and a pause, do not ask by themselves: the window would close midway
         if act == "sleep":
             time.sleep(float(val))
             self.view = None

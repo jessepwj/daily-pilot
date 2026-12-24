@@ -395,8 +395,9 @@ def test_closing_a_window_also_ends_the_helper_it_keeps_for_the_phone(box) -> No
 def test_a_window_that_was_just_closed_is_not_taken_for_one_that_is_up(box) -> None:
     res = box.ensure()
     assert wait_for(lambda: len(box.starts()) == 1)
-    assert mirror._find_existing(SERIAL) == (res["pid"], True)
-    assert mirror._find_existing(SERIAL, exclude=res["pid"]) == (0, False)
+    pid, cmd = mirror._find_existing(SERIAL)
+    assert pid == res["pid"] and mirror._is_ours(cmd)
+    assert mirror._find_existing(SERIAL, exclude=res["pid"]) == (0, [])
 
 
 # ----------------------------------------------------------------------------- commands
@@ -613,6 +614,7 @@ def test_the_window_closes_a_minute_after_the_last_operation_unless_the_person_s
     assert mirror.settings({"close_after": 0})["close_after"] == 0           # the person closes it, as before
     assert mirror.settings({"close_after": "off"})["close_after"] == 60      # not a number: the default
     assert mirror.settings({"close_after": 2})["close_after"] == mirror.CLOSE_AFTER_LEAST   # not between two steps
+    assert mirror.settings({"allow_control": True})["close_after"] == 0      # the person works in it: not from under their hand
 
 
 def test_an_idle_window_closes_by_itself_and_the_next_operation_opens_it_again(box, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -705,7 +707,13 @@ def test_a_window_of_ours_that_another_record_speaks_of_is_closed_too(box, monke
     mirror.reset()
     assert box.require()["pid"] == pid and len(box.starts()) == 1
     path = mirror._state_path(SERIAL, None)
-    assert mirror._read_json(path)["adopted"] is False and begun == [(path, pid, 60)]
+    st = mirror._read_json(path)
+    assert st["theirs"] is False and st["controls"] is False and begun == [(path, pid, 60)]
+    st.pop("theirs")
+    mirror._write_json(path, {**st, "adopted": True})                        # what 1.13.1 wrote for the same window
+    mirror.reset()
+    assert box.require()["pid"] == pid and len(box.starts()) == 1
+    assert mirror._read_json(path)["theirs"] is False and "adopted" not in mirror._read_json(path) and len(begun) == 2
 
 
 def test_a_window_somebody_opened_by_hand_is_used_and_left_alone(box, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -713,7 +721,7 @@ def test_a_window_somebody_opened_by_hand_is_used_and_left_alone(box, monkeypatc
 
     hand = subprocess.Popen([str(box.fake), "--serial", SERIAL, "--window-title", "my phone"])
     try:
-        assert wait_for(lambda: mirror._find_existing(SERIAL) == (hand.pid, False), 15)
+        assert wait_for(lambda: mirror._find_existing(SERIAL)[0] == hand.pid, 15)
         begun: list[tuple] = []
         monkeypatch.setattr(mirror, "_close_when_idle", lambda *a: begun.append(a))
         assert box.require()["pid"] == hand.pid
@@ -916,7 +924,7 @@ def test_a_file_that_is_not_scrcpy_is_not_taken_for_the_window(box, tmp_path: Pa
     with pytest.raises(mirror.MirrorRequired) as exc:
         mirror.require(SERIAL, settings_override={"scrcpy_path": str(fake)}, adb="/usr/bin/true")
     assert exc.value.result["code"] == "ERR_MIRROR_BAD_SCRCPY"
-    assert mirror._find_existing(SERIAL) == (0, False)                          # nothing was started
+    assert mirror._find_existing(SERIAL) == (0, [])                             # nothing was started
 
 
 def test_a_scrcpy_that_shows_nothing_is_not_adopted_as_the_window() -> None:

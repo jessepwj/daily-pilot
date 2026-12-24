@@ -46,7 +46,12 @@ os.environ["DAILY_PILOT_MIRROR"] = "off"      # 老的环境变量开关：不�
 res, why = M.require("S1", "/x/adb")
 serial, kw = Fake.seen
 check("画面已在电脑上：放行（拒绝说明为空），环境变量关不掉", why == "" and res["status"] == "started")
-check("配置来自 prconfig 的 phone.mirror，adb 路径一并交给实现", serial == "S1" and kw["adb"] == "/x/adb" and kw["settings_override"]["allow_control"] is False and "always_on_top" in kw["settings_override"], kw)
+check("adb 路径一并交给实现；engine 配置里没改过的不交，不去盖产品配置里的", serial == "S1" and kw["adb"] == "/x/adb" and kw["settings_override"] == {}, kw)
+import prconfig  # noqa: E402
+_get, prconfig.get = prconfig.get, lambda k, *a: {**prconfig.DEFAULTS["phone"]["mirror"], "window_x": 900, "enabled": False} if k == "phone.mirror" else _get(k, *a)
+M.require("S1", "/x/adb")
+check("本人在 engine 配置里改过的那一项交过去", Fake.seen[1]["settings_override"] == {"window_x": 900}, Fake.seen)
+prconfig.get = _get
 check("engine 配置里的 enabled 不传给实现（开关只认产品配置文件）", "enabled" not in kw["settings_override"], kw)
 check("状态和 daily-pilot 命令记在同一处（不另给目录）：分开记就互相当成别人开的窗口，谁都不收", "home" not in kw, kw)
 del os.environ["DAILY_PILOT_MIRROR"]

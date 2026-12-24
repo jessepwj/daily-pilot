@@ -663,6 +663,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
             if (targetHost != null && engine != null) {
                 again = 0;
                 triedTwice = false;
+                engine.askAfresh();
                 showStatus(true, "正在重连 " + targetHost.optString("name", "电脑") + "…", "正在尝试可用地址", false);
                 pickUp.run();
             }
@@ -1578,6 +1579,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
     private boolean triedTwice;        // a first try that fails may only have met such a silence
     private boolean stopped;
     private boolean lostUnseen;
+    private String lastWhy = "";       // what the last try that failed said, for when the last one of them has
     private final Runnable pickUp = () -> {
         if (engine == null || targetHost == null || isFinishing()) return;
         int w = lastRenderedWindowId;
@@ -1599,7 +1601,7 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         if (telemetryPill != null) telemetryPill.setText("断开了");
         if (again >= AGAIN_S.length) {
             again = 0;
-            showStatus(false, "断开了，没能接回来", "看看手机的网络，或者电脑是不是关了、睡了", true);
+            showStatus(false, "断开了，没能接回来", lastWhy.startsWith("没连上") ? lastWhy : "看看手机的网络，或者电脑是不是关了、睡了", true);
             return;
         }
         showStatus(true, "网络断了一下，正在接回来…", again == 0 ? "" : "第 " + (again + 1) + " 次", false);
@@ -1613,12 +1615,18 @@ public class PcRemoteActivity extends Activity implements PcRemoteEngine.Listene
         if (state == PcRemoteEngine.STATE_CONNECTING) {
             if (again == 0) showStatus(true, message, "支持局域网 / Tailscale / 设备码自动择优", false);
         } else if (state == PcRemoteEngine.STATE_CONNECTED) {
+            lastWhy = "";
             showStatus(true, "已连接，等待画面…", message, false);
             rebuildShortcutBar();
         } else if (state == PcRemoteEngine.STATE_LOST) {
             lineLost();
         } else if (state == PcRemoteEngine.STATE_ERROR) {
-            if (again > 0 && !authRejected) { lineLost(); return; }
+            lastWhy = message == null ? "" : message;
+            if (again > 0 && !authRejected) {
+                if (engine != null && engine.spent()) again = AGAIN_S.length;
+                lineLost();
+                return;
+            }
             if (!triedTwice && !authRejected && targetHost != null) {
                 triedTwice = true;
                 showStatus(true, "没连上，再试一次…", "", false);

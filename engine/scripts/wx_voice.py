@@ -27,6 +27,7 @@
 import argparse, difflib, json, os, re, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import phone_mirror  # noqa: E402
 import phonelab as P  # noqa: E402
 import prconfig  # noqa: E402
 import wx  # noqa: E402
@@ -158,6 +159,7 @@ def main():
     hold_ms = int((dur + 2.5) * 1000)
     x, y = wx.X(480), wx.Y(2276)  # 「按住说话」条正中
     before = len(wx.see()["rows"])  # noqa: F841
+    phone_mirror.guard(P.DEV, P.ADB)     # 一按住就是将近一分钟，中间没有别的命令：从这一刻起重新算，窗口才不会在按住的时候收起
     p = subprocess.Popen([ADB, "-s", P.DEV, "shell", "input", "swipe", str(x), str(y), str(x), str(y), str(hold_ms)])
     time.sleep(1.0)  # 先按住（开始录音），再播放；播放服务是前台服务，不抢焦点、不打断微信录音
     r = sh("shell", "am", "start-foreground-service", "-n", f"{PKG}/.PlaySvc", "--es", "f", REMOTE)
@@ -172,6 +174,5 @@ def main():
 
 
 if __name__ == "__main__":
-    import phone_mirror
     phone_mirror.guard(P.DEV, P.ADB)     # 强制投屏：画面没投到电脑上就不动手机（退出码 5）；只拦命令行入口
     sys.exit(main())

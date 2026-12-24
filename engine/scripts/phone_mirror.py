@@ -51,7 +51,8 @@ def require(dev, adb=None):
         return None, _refusal({"message": "投屏程序（daily_pilot/phone/mirror.py）找不到或加载不了，所以这次手机操作没做。投屏是强制的，请如实告诉本人，不要改用 adb 或别的办法绕开。"})
     try:
         import prconfig
-        override = {k: v for k, v in dict(prconfig.get("phone.mirror")).items() if k != "enabled"}   # 开关只认产品配置文件，engine 配置里的 enabled 不算
+        usual = prconfig.DEFAULTS["phone"]["mirror"]      # 只交本人在 engine 配置里真改过的：把缺省值也交过去，会盖掉产品配置里的，两套命令轮流按各自的设置关窗重开
+        override = {k: v for k, v in dict(prconfig.get("phone.mirror")).items() if k != "enabled" and v != usual.get(k)}   # 开关只认产品配置文件，engine 配置里的 enabled 不算
         return mod.require(dev, settings_override=override, adb=adb), ""     # 状态和 daily-pilot 命令记在同一处：分开记就会互相当成别人开的窗口，谁都不去收
     except mod.MirrorRequired as exc:
         return exc.result, _refusal(exc.result)

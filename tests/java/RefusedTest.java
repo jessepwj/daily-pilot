@@ -16,5 +16,8 @@ public final class RefusedTest {
         is(true, BOTH, "code", false);           // the code and the password are all there is: look at what was typed
         is(false, "连接超时", "lan", false);
         is(false, null, "lan", false);
+        is(false, "寻址服务没有回应", "code", false);    // the phone has no network: that says nothing about the password
+        if (!PcRefused.unreached("寻址服务没有回应") || PcRefused.unreached(BOTH) || PcRefused.unreached(null)) throw new AssertionError("unreached");
+        if (PcRefused.LOOKUPS >= 5 || !PcRefused.lookup("code") || !PcRefused.lookup("smart") || PcRefused.lookup("tailscale")) throw new AssertionError("lookups");
     }
 }

@@ -1,6 +1,33 @@
+--- a/crates/openuu-core/src/ffi.rs
++++ b/crates/openuu-core/src/ffi.rs
+@@ -3361,6 +3361,7 @@ unsafe fn openuu_connect_smart_inner(
+             }
+         } else if norm_code.len() == 9 {
+             let mut rate_limited = false;
++            let mut unreached = false; // no answer from the lookup service is not a "no" from it
+             let pretty_code = format_nine_digit_code(&norm_code);
+             let trusted_entry = cur_id.find_trusted_by_code_or_id(&norm_code).cloned();
+ 
+@@ -3421,6 +3422,7 @@ unsafe fn openuu_connect_smart_inner(
+                     {
+                         rate_limited = true;
+                     }
++                    Err(crate::error::OpenUUError::Wan(_)) => unreached = true,
+                     _ => {}
+                 }
+             }
+@@ -3453,6 +3455,8 @@ unsafe fn openuu_connect_smart_inner(
+             if target_ep_addr.is_none() {
+                 let hint = if rate_limited {
+                     RATE_LIMIT_ERR
++                } else if unreached {
++                    "寻址服务没有回应"
+                 } else if cur_id.wan_config.coord_url.trim().is_empty() {
+                     "未配置 9 位设备码寻址服务地址：请在「网络与日志」点击「使用公共服务域名」，或直接粘贴被控端复制的 openuu:// 跨网连接串"
+                 } else {
 --- a/crates/openuu-core/src/webrtc_p2p.rs
 +++ b/crates/openuu-core/src/webrtc_p2p.rs
-@@ -500,11 +500,24 @@
+@@ -500,11 +500,24 @@ fn new_str0m_rtc() -> Rtc {
          .build(Instant::now())
  }
  

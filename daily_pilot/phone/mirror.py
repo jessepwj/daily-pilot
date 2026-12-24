@@ -13,7 +13,8 @@ The engine is scrcpy (a read-only window by default). Design rules:
 * One window per phone. A small state file (`<home>/mirror/<serial>.json`) records the scrcpy process; a scrcpy that
   somebody else started for the same phone is recognised and left alone.
 * As long as an AI operates the phone the window is up: where there is none, the next operation opens it. The person
-  closes it whenever they like, and it closes by itself a minute after the last operation (`close_after`). A phone that
+  closes it whenever they like, and it closes by itself a minute after the last operation (`close_after`; never while
+  the person may work in it, `allow_control`: what they do there is seen by nobody here). A phone that
   is mirrored draws every frame twice, at the full rate of its screen whatever `max_fps` says (that one only thins out
   what is sent), and its own animations stutter: measured on a 120 Hz phone, half of the time the system spends on a
   frame went to a mirror that nobody needed any more. A window somebody else opened is left alone here, too.
@@ -101,9 +102,19 @@ def _state_path(serial: str, home: Path | str | None) -> Path:
     return _state_dir(home) / f"{_key(serial)}.json"
 
 
+def _busy(act: Any) -> Any:
+    """Windows refuses to open or to replace a file while another process has it in its hands: that takes milliseconds."""
+    for _ in range(10):
+        try:
+            return act()
+        except PermissionError:
+            time.sleep(0.03)
+    return act()
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(_busy(lambda: path.read_text(encoding="utf-8-sig")))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -113,7 +124,7 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    _busy(lambda: os.replace(tmp, path))
 
 
 def _int_or(value: Any, default: int | None) -> int | None:
@@ -142,6 +153,8 @@ def settings(override: dict[str, Any] | None = None) -> dict[str, Any]:
     merged["max_fps"] = _int_or(merged.get("max_fps"), DEFAULTS["max_fps"]) or 0
     after = _int_or(merged.get("close_after"), DEFAULTS["close_after"])
     merged["close_after"] = max(CLOSE_AFTER_LEAST, after) if after and after > 0 else 0
+    if merged["allow_control"]:
+        merged["close_after"] = 0       # the person works in the window: what they do there is seen by nobody here
     merged["scrcpy_path"] = str(merged.get("scrcpy_path") or "")
     return merged
 
@@ -263,7 +276,7 @@ def _is_ours(tokens: list[str]) -> bool:
     return tokens[i + 1:i + 3] == TITLE.split()
 
 
-def _find_existing_windows(serial: str, exclude: int) -> tuple[int, bool]:
+def _find_existing_windows(serial: str, exclude: int) -> tuple[int, list[str]]:
     """Windows has no `ps`: ask WMI for the scrcpy.exe processes and their command lines (about half a second, and only
     asked when no window of ours is known to be up)."""
     ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -273,7 +286,7 @@ def _find_existing_windows(serial: str, exclude: int) -> tuple[int, bool]:
                              timeout=8, creationflags=0x08000000).stdout.strip()   # no console window
         rows = json.loads(out) if out else []
     except Exception:
-        return 0, False
+        return 0, []
     for row in [rows] if isinstance(rows, dict) else rows:
         try:
             pid = int(row.get("ProcessId") or 0)
@@ -283,19 +296,19 @@ def _find_existing_windows(serial: str, exclude: int) -> tuple[int, bool]:
         if not pid or pid in (os.getpid(), exclude) or "--version" in tokens:
             continue
         if _serial_in_command(tokens, serial):
-            return pid, _is_ours(tokens)
-    return 0, False
+            return pid, tokens
+    return 0, []
 
 
-def _find_existing(serial: str, exclude: int = 0) -> tuple[int, bool]:
-    """(pid of a scrcpy window for this phone that is not in our files, whether it is one of ours all the same), else (0, False).
+def _find_existing(serial: str, exclude: int = 0) -> tuple[int, list[str]]:
+    """(pid of a scrcpy window for this phone, its command line), else (0, []).
     `exclude` is a window this module has just closed: while it is still on its way out it must not be taken for one."""
     if os.name == "nt":
         return _find_existing_windows(serial, exclude)
     try:
         out = subprocess.run(["ps", "-wwaxo", "pid=,stat=,command="], capture_output=True, text=True, timeout=4).stdout
     except Exception:
-        return 0, False
+        return 0, []
     me = os.getpid()
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
@@ -305,8 +318,8 @@ def _find_existing(serial: str, exclude: int = 0) -> tuple[int, bool]:
         if pid in (me, exclude) or "--version" in tokens or not any(Path(t).name.startswith("scrcpy") for t in tokens[:2]):
             continue
         if _serial_in_command(tokens, serial):
-            return pid, _is_ours(tokens)
-    return 0, False
+            return pid, tokens
+    return 0, []
 
 
 def _terminate(pid: int, wait: float = 1.5) -> bool:
@@ -648,7 +661,7 @@ def _require(serial: str | None, s: dict[str, Any], override: dict[str, Any] | N
     status = res.get("status")
     if status == "running":
         st = _read_json(_state_path(serial, home))
-        if not st.get("adopted") and time.time() - float(st.get("started_at") or 0) < wait and not _log_ready(_state_path(serial, home).with_suffix(".log")):
+        if not st.get("theirs") and time.time() - float(st.get("started_at") or 0) < wait and not _log_ready(_state_path(serial, home).with_suffix(".log")):
             failure = _wait_ready(serial, home, wait)      # another command opened this window a moment ago: wait for it too
             if failure is not None:
                 raise MirrorRequired(_blocked("ERR_MIRROR_FAILED", f"投屏窗口没起来：{failure}", "运行 `daily-pilot phone mirror status` 看原因"))
@@ -693,7 +706,9 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     now = time.time()
     pid = _int_or(st.get("pid"), 0) or 0
     reconfigured, replaced = False, 0
-    if pid and _pid_is_scrcpy(pid) and not st.get("adopted") and bool(st.get("controls")) != bool(s["allow_control"]):
+    if st.pop("adopted", None) is not None:                 # before 1.13.2 every window not in this file was somebody else's: look again
+        pid = 0
+    if pid and _pid_is_scrcpy(pid) and not st.get("theirs") and bool(st.get("controls")) != bool(s["allow_control"]):
         # the "operate from the computer" switch changed since this window opened: close it, it comes back with the new setting
         _terminate(pid)
         replaced, pid, reconfigured = pid, 0, True
@@ -727,9 +742,9 @@ def _ensure(serial: str | None, override: dict[str, Any] | None, home: Path | st
     if no_display():
         return _unavailable("ERR_NO_DISPLAY", "这台电脑当前没有图形桌面")
 
-    other, ours = _find_existing(serial, exclude=replaced)
+    other, cmd = _find_existing(serial, exclude=replaced)
     if other and other != pid:
-        st.update(serial=serial, pid=other, adopted=not ours, last_activity=now)
+        st.update(serial=serial, pid=other, theirs=not _is_ours(cmd), controls="--no-control" not in cmd, last_activity=now)
         _write_json(path, st)
         if _in_use(path, other, s):
             return _res("running", serial=serial, pid=other, message="手机画面已在电脑上显示（沿用已打开的窗口）。")
@@ -775,7 +790,7 @@ def _in_use(path: Path, pid: int, s: dict[str, Any]) -> bool:
         time.sleep(0.05)
     if not _pid_is_scrcpy(pid):
         return False
-    if not st.get("adopted") and _age(path.with_suffix(".closer")) > CLOSER_BEAT_SECONDS * 4:
+    if not (st.get("theirs") or st.get("adopted")) and _age(path.with_suffix(".closer")) > CLOSER_BEAT_SECONDS * 4:
         _close_when_idle(path, pid, s["close_after"])   # opened by an older version, or that process was ended
     return True
 
@@ -876,11 +891,12 @@ def stop_mirror(serial: str | None = None, home: Path | str | None = None) -> di
         if serial and st.get("serial") != serial:
             continue
         pid = _int_or(st.get("pid"), 0) or 0
-        if st.get("adopted"):
+        if st.get("theirs") or st.get("adopted"):
             kept.append(str(st.get("serial", "")))
         elif pid and _terminate(pid):
             stopped.append(str(st.get("serial", "")))
         st["pid"] = 0
+        st.pop("theirs", None)
         st.pop("adopted", None)
         try:
             _write_json(f, st)
