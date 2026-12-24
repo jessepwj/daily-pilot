@@ -1475,6 +1475,37 @@ def test_an_app_that_hangs_is_asked_once_and_nothing_is_called_uncertain(start, 
     assert hub.send_message(say)["ok"] and app.sent == [("写一个排序函数", "再快一点", 0)]
 
 
+def test_an_app_that_hangs_has_not_stopped(start, tmp_path):
+    """Nothing can be seen of it: that it is not seen to be busy does not mean that it is done."""
+    app, ad = start()
+    hub = _hub(ad, tmp_path)
+    sid = ids(ad)["写一个排序函数"]
+    app.tree = lambda *a, **k: {"ok": False, "code": "app_hung"}
+    app.sleep(20)
+    res = hub._stop_and_wait(ad, sid)
+    assert not res["ok"] and res["code"] == "app_hung"
+
+
+@pytest.mark.parametrize("code", ["window_covered", "app_hung", "ax_timeout"])
+def test_a_new_conversation_that_cannot_be_seen_any_more_was_begun_all_the_same(start, tmp_path, code):
+    app, ad = start()
+    hub = _hub(ad, tmp_path)
+    tree, deliver = app.tree, ad.driver.deliver
+
+    def gone_after(*a, **k):
+        res = deliver(*a, **k)
+        app.tree = lambda *a, **k: {"ok": False, "code": code}
+        return res
+
+    ad.driver.deliver = gone_after
+    say = {"tool": "chatter", "text": "帮我写一份年终总结的提纲", "client_msg_id": "m-1"}
+    assert hub.create_session(say)["ok"]
+    app.tree, ad.driver.deliver = tree, deliver
+    app.sleep(20)
+    hub.create_session(say)  # the phone asks again, as it does when the line broke
+    assert [words for _, words, _ in app.sent] == ["帮我写一份年终总结的提纲"]
+
+
 def test_an_app_that_was_started_anew_is_found_out_again(start):
     app, ad = start()
     driver, tree, asked = ad.driver, app.tree, []

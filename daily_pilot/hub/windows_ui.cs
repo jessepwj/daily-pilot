@@ -149,7 +149,6 @@ static class Program
     }
 
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out int value, int size);
-    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out RECT value, int size);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int what);
     [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte solid, out uint how);
 
@@ -168,20 +167,12 @@ static class Program
         return IsWebApp(h) && !IsIconic(h) && PageWindows(h) < (pagesOf.TryGetValue(h, out all) ? Math.Max(1, all) : 1);
     }
 
-    // What there is to see of a window. A maximized one is eight pixels larger than its screen all around, and with two
-    // screens some of that, though nobody sees it, lies on the other one.
-    static Rectangle InSight(IntPtr h)
-    {
-        RECT r;
-        if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
-        return Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
-    }
-
     static bool Covered(IntPtr h)
     {
-        var own = Rectangle.Intersect(InSight(h), System.Windows.Forms.SystemInformation.VirtualScreen);
+        RECT r;
+        GetWindowRect(h, out r);
+        var own = Rectangle.Intersect(Rectangle.FromLTRB(r.L, r.T, r.R, r.B), System.Windows.Forms.SystemInformation.VirtualScreen);
         using (var left = new Region(own))
-        using (var g = Graphics.FromHwnd(IntPtr.Zero))
         {
             for (IntPtr w = GetWindow(h, 3); w != IntPtr.Zero; w = GetWindow(w, 3))
             {
@@ -191,9 +182,14 @@ static class Program
                 uint key, how;
                 byte solid;
                 if ((look & 0x80000) != 0 && !(GetLayeredWindowAttributes(w, out key, out solid, out how) && how == 2 && solid == 255)) continue;  // can be seen through
-                left.Exclude(InSight(w));
+                GetWindowRect(w, out r);
+                left.Exclude(Rectangle.FromLTRB(r.L, r.T, r.R, r.B));
             }
-            return left.IsEmpty(g);
+            // A window is some pixels larger than what one sees of it, a maximized one on all four sides: with two screens
+            // that lies on the other one, under nothing.
+            using (var plain = new System.Drawing.Drawing2D.Matrix())
+                foreach (var part in left.GetRegionScans(plain)) if (part.Width > 20 && part.Height > 20) return false;
+            return true;
         }
     }
 
@@ -479,12 +475,19 @@ static class Program
         return true;
     }
 
-    // Where UI Automation may begin: at the whole window, or at the page in it when the frame around it has none.
+    // Where UI Automation may begin: at the whole window, or at the page in it when the frame around it has none. Zero:
+    // nowhere, something in it only speaks MSAA and would be translated.
     static IntPtr UiaWindow(IntPtr top)
     {
-        if (!IsWebApp(top) || !OnlyMsaa(top)) return top;
-        IntPtr page = PageWindow(top);
-        return page != IntPtr.Zero && SpeaksUia(page) ? page : IntPtr.Zero;
+        if (IsWebApp(top))
+        {
+            if (!OnlyMsaa(top)) return top;
+            IntPtr page = PageWindow(top);
+            return page != IntPtr.Zero && SpeaksUia(page) ? page : IntPtr.Zero;
+        }
+        var inside = new List<IntPtr>();  // of a program that is no web page itself, but shows one
+        EnumChildWindows(top, delegate(IntPtr w, IntPtr l) { if (IsWindowVisible(w) && IsWebApp(w)) inside.Add(w); return true; }, IntPtr.Zero);
+        return inside.Exists(OnlyMsaa) ? IntPtr.Zero : top;
     }
 
     static IntPtr PageWindow(IntPtr top) { int n; return PageWindow(top, out n); }
@@ -517,7 +520,7 @@ static class Program
     {
         IntPtr best = PageWindow(top);
         // Minimized for a while, an app takes its page's window away. It brings it back some time after being shown.
-        for (int i = 0; best == IntPtr.Zero && i < 40 && IsWebApp(top); i++)
+        for (int i = 0; best == IntPtr.Zero && i < 40 && IsWebApp(top) && Arg("--via") != "uia"; i++)
         {
             Thread.Sleep(100);
             best = PageWindow(top);
@@ -1114,7 +1117,7 @@ static class Program
         WakeDisplay();
         MakeLive(h);
         Reveal(h, Has("--allow-foreground"));
-        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h), from = page != IntPtr.Zero ? page : UiaWindow(h);
+        IntPtr page = MsaaPage(h), from = page != IntPtr.Zero ? page : UiaWindow(h);
         if (from == IntPtr.Zero) Finish(Fail("empty_tree", "软件没有交出界面内容"), 4);
         Ctl c;
         if (page != IntPtr.Zero) c = MsaaTarget(page);
@@ -1355,7 +1358,7 @@ static class Program
             MakeLive(h);
             Reveal(h, Has("--uncover"));
         }
-        IntPtr page = Arg("--via") == "uia" ? IntPtr.Zero : MsaaPage(h);
+        IntPtr page = MsaaPage(h);
         if (page != IntPtr.Zero) MsaaTree(h, page, max, wasMin);
         IntPtr from = page != IntPtr.Zero ? IntPtr.Zero : UiaWindow(h);
         if (from == IntPtr.Zero) Bare(h, wasMin);

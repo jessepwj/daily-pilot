@@ -1799,22 +1799,28 @@ class AnyAppAdapter:
                 had = Counter(norm(r.title) for r in self.driver.new_chat().rows)
                 warning = "" if not model or self.driver.set_model(model) else f"没能切到 {model}，用的是电脑上当前的模型"
                 res = self.driver.deliver(text, images=attachments)
-                deadline = time.monotonic() + 4.0
-                while True:
-                    time.sleep(0.5)
-                    m = self.driver.look()
-                    if m.current() is not None or not m.rows and time.monotonic() > deadline - 2.0:
-                        break
-                    more = Counter(norm(r.title) for r in m.rows) - had
-                    if len(more) == 1:  # it may be called like another one; the new one stands above
-                        self.driver.settle(m, next(r for r in m.rows if norm(r.title) in more))
-                        break
-                    if time.monotonic() > deadline:
-                        break
-                key, shown = self._current(m)
+                key, shown = self.CURRENT, ""
+                with contextlib.suppress(Trouble):  # it has gone out: not to be seen now is no reason to send it again
+                    key, shown = self._settled(had)
         except Trouble as t:
             return t.answer()
         return {**res, "session_id": self.driver.sid(key), "title": shown, **({"model_warning": warning} if warning else {})}
+
+    def _settled(self, had: Counter) -> tuple[str, str]:
+        """Key and title of the conversation just begun. had: the names in the list before."""
+        deadline = time.monotonic() + 4.0
+        while True:
+            time.sleep(0.5)
+            m = self.driver.look()
+            if m.current() is not None or not m.rows and time.monotonic() > deadline - 2.0:
+                break
+            more = Counter(norm(r.title) for r in m.rows) - had
+            if len(more) == 1:  # it may be called like another one; the new one stands above
+                self.driver.settle(m, next(r for r in m.rows if norm(r.title) in more))
+                break
+            if time.monotonic() > deadline:
+                break
+        return self._current(m)
 
     def desktop_action(self, session_id: str, label: str, title: str = "") -> dict[str, Any]:
         key = self._key(session_id)

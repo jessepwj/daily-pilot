@@ -216,6 +216,29 @@ def test_a_key_right_after_ours_is_nobody_at_the_computer():
     assert p.seen == 101.8
 
 
+@pytest.mark.parametrize("took", [0.4, 1.4, 1.6, 2.0, 2.5, 2.8, 3.5, 9.0])
+def test_the_screen_is_never_taken_from_somebody_who_goes_on_typing(monkeypatch, took):
+    """What is tried from behind first may take seconds, and keys pressed meanwhile are taken for ours."""
+    now = [1000.0]
+    monkeypatch.setattr(ui_bridge.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(ui_bridge, "time", types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(ui_bridge, "_PERSON", ui_bridge._Person())
+    idle = [0.1]
+
+    def helper(cmd, *args, timeout):
+        now[0] += took if cmd == "ui-act" else 0.01
+        return {"ok": True, "idleBefore": idle[0]} if cmd == "ui-act" else {"ok": True, "idleSeconds": idle[0], "locked": False}
+
+    monkeypatch.setattr(ui_bridge, "_run_on_windows", helper)
+    ui_bridge.run("ui-act")
+    assert ui_bridge._hold() == "user_active"
+    idle[0] = 600.0  # nobody there: not a moment is lost
+    ui_bridge._PERSON.seen = -1e9
+    ui_bridge.run("ui-act")
+    at = now[0]
+    assert ui_bridge._hold() == "" and now[0] - at < 0.1
+
+
 def test_no_window_is_opened_through_the_translator():
     """Old Chromium has only the older interface. .NET translates, and its translator has the app ask every window of the
     desktop: a single one that hangs (the updater of VS Code, for hours) froze WorkBuddy for as long as it was read.
@@ -223,6 +246,7 @@ def test_no_window_is_opened_through_the_translator():
     src = ui_bridge._CS_SRC.read_text(encoding="utf-8")
     assert re.findall(r"AutomationElement\.(From\w+)\((\w+)\)", src) == [("FromHandle", "from")] * 2
     assert not re.search(r"AutomationElement\.(RootElement|FocusedElement)", src)
+    assert 'Arg("--via") == "uia"' not in src  # what was true of a window once is asked again: a page may have come into it
     assert len(re.findall(r"from = page != IntPtr\.Zero \? \S+ : UiaWindow\(h\);\s+if \(from == IntPtr\.Zero\) (Bare|Finish)\(", src)) == 2
 
 

@@ -195,9 +195,10 @@ class _Person:
     after is left out. Somebody who is really there goes on."""
 
     seen = ours = -1e9
+    AFTER_S = 1.5
 
     def saw(self, at: float) -> None:
-        if at > self.ours + 1.5:
+        if at > self.ours + self.AFTER_S:
             self.seen = max(self.seen, at)
 
 
@@ -223,8 +224,8 @@ def _hold() -> str:
         if p.get("locked"):
             return "screen_locked"
         idle = float(p.get("idleSeconds") or 0.0) if p.get("ok") else focus.PAUSE_S
-        if idle >= focus.PAUSE_S:
-            return ""
+        if idle >= focus.ALONE_S or (idle >= focus.PAUSE_S and time.monotonic() - _PERSON.ours > _PERSON.AFTER_S + 0.1):
+            return ""  # right after something of ours, somebody who types all the while has not been noticed yet
         if time.monotonic() + focus.PAUSE_S - idle > deadline:
             return "user_active"
         time.sleep(max(0.2, focus.PAUSE_S - idle))

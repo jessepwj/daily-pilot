@@ -1392,6 +1392,8 @@ class HubService:
         if not callable(getattr(adapter, "stop_session", None)):
             return {"ok": False, "code": "unsupported", "error": "该工具暂不支持远程中断"}
         res = self._stop(adapter, session_id, title)
+        if res.get("code") in ("app_hung", "ax_timeout") and _generic(adapter):
+            return res  # nothing can be seen of it, so nothing says that it is over
         if not res.get("ok"):
             # It may simply have finished by itself. The app's own window knows better than the record of the conversation.
             done = res.get("code") == "not_generating" or not self._is_busy(adapter, session_id)
