@@ -20,6 +20,18 @@ def test_what_is_shown_is_chosen_once(tmp_path):
     assert ran.stdout.count("ok ") == 20, ran.stdout
 
 
+def test_a_computer_that_cannot_be_found_is_not_a_wrong_password(tmp_path):
+    """The network was away for 17 seconds: "wrong password", and nobody tried again."""
+    javac, java = jdk("javac"), jdk("java")
+    if not javac or not java or subprocess.run([javac, "-version"], capture_output=True).returncode:
+        pytest.skip("needs a JDK")
+    done = subprocess.run([javac, "-encoding", "UTF-8", "-d", str(tmp_path), str(SRC / "PcRefused.java"), str(ROOT / "tests/java/RefusedTest.java")],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert done.returncode == 0, done.stderr
+    ran = subprocess.run([java, "-cp", str(tmp_path), "app.dailypilot.companion.RefusedTest"], capture_output=True, text=True, encoding="utf-8")
+    assert ran.returncode == 0 and ran.stdout.count("ok ") == 11, ran.stdout + ran.stderr
+
+
 def test_a_chosen_window_is_no_longer_asked_for():
     """The flag "the desktop has been asked for" was set again by the choice itself: 170 choices a second, for ever."""
     code = (SRC / "PcRemoteEngine.java").read_text(encoding="utf-8")

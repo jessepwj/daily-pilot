@@ -254,6 +254,10 @@ final class PcRemoteEngine implements NativeCallbackListener {
     private final ArrayDeque<String[]> connectQueue = new ArrayDeque<>(); // {kind, target, port, pin}
     private final AtomicInteger connectEpoch = new AtomicInteger(0);
     private final AtomicInteger candidateSeq = new AtomicInteger(0);
+    private volatile String way = "";           // the kind of the attempt under way
+    private volatile boolean known;             // the computer has an address to try besides its code, or has let us in before
+    private volatile boolean unsure;            // its code was looked up in this round, and not found or not with this password
+    private String askedFor = "";
     private volatile Runnable connectTimeoutTask;
 
     private final List<RemoteApp> remoteApps = Collections.synchronizedList(new ArrayList<>());
@@ -469,6 +473,11 @@ final class PcRemoteEngine implements NativeCallbackListener {
             emitState(STATE_ERROR, "该电脑缺少可用地址或设备码", false);
             return;
         }
+        String ask = hostId + '\n' + pin;
+        boolean again = ask.equals(askedFor) && known;
+        askedFor = ask;
+        unsure = false;
+        synchronized (connectQueue) { known = again || !("code".equals(connectQueue.peek()[0]) || "smart".equals(connectQueue.peek()[0])); }
         int epoch = connectEpoch.incrementAndGet();
         tryNextCandidate(epoch);
     }
@@ -481,10 +490,11 @@ final class PcRemoteEngine implements NativeCallbackListener {
         }
         if (cand == null) {
             cancelConnectTimeout();
-            emitState(STATE_ERROR, "无法连接到 " + hostName + "（请确认电脑端 OpenUU 已启动并处于同一局域网 / Tailscale）", false);
+            emitState(STATE_ERROR, "没连上「" + hostName + "」：" + (unsure ? "电脑可能关了、睡了，也可能是设备码或密码变过" : "看看电脑是不是关了、睡了，再看看手机的网络"), false);
             return;
         }
         String kind = cand[0];
+        way = kind;
         String addr = cand[1];
         int port = Integer.parseInt(cand[2]);
         String pin = cand[3];
@@ -1354,6 +1364,7 @@ final class PcRemoteEngine implements NativeCallbackListener {
         Store.log(app, "OpenUU status: " + msg);
         main.post(() -> {
             if (msg.startsWith("connected to host:")) {
+                known = true;
                 connectEpoch.incrementAndGet();
                 cancelConnectTimeout();
                 String parsedName = msg.substring("connected to host:".length()).trim();
@@ -1371,12 +1382,13 @@ final class PcRemoteEngine implements NativeCallbackListener {
                 }
             } else if (msg.startsWith("connect failed:")) {
                 String raw = msg.substring("connect failed:".length()).trim();
-                boolean authErr = raw.contains("密码错误") || raw.contains("设备代码不存在");
+                boolean authErr = PcRefused.password(raw, way, known);
                 if (state != STATE_CONNECTING) return;
+                unsure |= PcRefused.either(raw);
                 cancelConnectTimeout();
                 boolean more;
                 synchronized (connectQueue) { more = !connectQueue.isEmpty(); }
-                if (!authErr && more) {
+                if (!authErr && (more || PcRefused.either(raw))) {
                     tryNextCandidate(connectEpoch.get());
                     return;
                 }
