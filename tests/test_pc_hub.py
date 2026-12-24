@@ -1301,9 +1301,9 @@ if (sliced.includes('file://')) throw new Error('broken trailing link left in sn
 
 // What a link says is what is read; where a file is on the computer is not. Written the way the AIs do write them.
 const links = [
-  ['见 [验收页](.scratch/a b/review.html:12) 和 [说明](/Users/x/报告(终).md#L3)。', '见 验收页 和 说明。', []],
+  ['见 [验收页](.scratch/a b/review.html:12) 和 [说明](/srv/x/报告(终).md#L3)。', '见 验收页 和 说明。', []],
   ['改了 [server.py](server.py:12)', '改了 server.py', []],
-  ['[脚本](C:\\Users\\msi\\a.ps1)、[带空格的](</Users/x/我 的.pdf>)、[那个对话](#local_12-ab)', '脚本、带空格的、那个对话', []],
+  ['[脚本](C:\\work\\a.ps1)、[带空格的](</srv/x/我 的.pdf>)、[那个对话](#local_12-ab)', '脚本、带空格的、那个对话', []],
   ['看 [官网](https://a.com/x_(1)?p=1&q=2 "题目")，或者 https://b.cn/a_b*c?x=1，再说。', '看 官网，或者 https://b.cn/a_b*c?x=1，再说。', ['https://a.com/x_(1)?p=1&amp;q=2', 'https://b.cn/a_b*c?x=1']],
   ['**https://c.io/** 和 (https://d.io/e).', 'https://c.io/ 和 (https://d.io/e).', ['https://c.io/', 'https://d.io/e']],
   ['[https://e.io](https://e.io/) ![图](out/a.png) ![](https://f.io/b.png)', 'https://e.io 图 图片', ['https://e.io/', 'https://f.io/b.png']],
