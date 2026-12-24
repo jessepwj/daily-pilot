@@ -592,6 +592,17 @@ def test_require_returns_only_once_the_window_is_up_and_reopens_it_when_the_pers
     assert len(box.starts()) == 2
 
 
+def test_a_window_just_started_is_not_taken_for_gone_while_the_system_has_no_name_for_it(box, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a slow Mac `ps` had "(python3)" for it a moment long: "it quit at once", said of one that was coming up."""
+    assert box.require()["status"] == "started"
+    proc = next(iter(mirror._CHILDREN.values()))
+    monkeypatch.setattr(mirror.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "S (python3)\n", ""))
+    assert mirror._pid_is_scrcpy(proc.pid)
+    proc.kill()
+    proc.wait(10)
+    assert not mirror._pid_is_scrcpy(proc.pid)
+
+
 def test_require_refuses_when_the_window_cannot_come_up(box, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAKE_SCRCPY_FAIL", "1")
     with pytest.raises(mirror.MirrorRequired) as exc:

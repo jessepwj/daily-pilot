@@ -195,6 +195,8 @@ def _pid_is_scrcpy(pid: int) -> bool:
     if not pid or pid <= 0:
         return False
     _reap()
+    if pid in _CHILDREN:        # started from here and not ended: while it is still coming up, `ps` may not know its name yet
+        return True
     if os.name == "nt":
         try:
             import ctypes
