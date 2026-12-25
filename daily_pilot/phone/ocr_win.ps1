@@ -26,8 +26,8 @@ $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.Soft
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if ($null -eq $engine) { [Console]::Error.WriteLine('NO_OCR_LANGUAGE_PACK'); exit 3 }
 $result = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-$W = [int]$bmp.PixelWidth
-$H = [int]$bmp.PixelHeight
+$wide = [int]$bmp.PixelWidth
+$high = [int]$bmp.PixelHeight
 
 function IsCjk([string]$s) { return $s -match '[\u3000-\u9fff\uff00-\uffef]' }
 
@@ -44,14 +44,18 @@ foreach ($line in $result.Lines) {
         if ($r.Y -lt $minY) { $minY = $r.Y }
         if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
         if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
-        if ($null -ne $prev -and -not ((IsCjk $prev) -and (IsCjk $w.Text))) { $text += ' ' }
+        # "1011" comes as "1", "01" and "1": there is much room beside a 1, but less than a space takes
+        $one = $prev -match '\d$' -and $w.Text -match '^\d' -and ($r.X - $end) -lt 0.55 * $r.Height
+        if ($null -ne $prev -and -not $one -and -not ((IsCjk $prev) -and (IsCjk $w.Text))) { $text += ' ' }
         $text += $w.Text
         $prev = $w.Text
+        $end = $r.X + $r.Width
     }
+    $text = $text.Replace([string][char]0x67A7, [string][char]0x673A)      # it takes the "ji" of "shouji" (phone) for a rare letter that looks like it
     $rows += [ordered]@{
         text = $text; conf = 0.9
         cx = [int](($minX + $maxX) / 2); cy = [int](($minY + $maxY) / 2)
-        x = [int]$minX; y = [int]$minY; w = [int]($maxX - $minX); h = [int]($maxY - $minY); W = $W; H = $H
+        x = [int]$minX; y = [int]$minY; w = [int]($maxX - $minX); h = [int]($maxY - $minY); wide = $wide; high = $high      # not W and H: PowerShell takes them for w and h
     }
 }
 if ($rows.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($rows) -Depth 5 -Compress }

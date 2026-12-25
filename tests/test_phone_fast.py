@@ -205,6 +205,7 @@ def phone(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(control, "run_ocr", lambda p: {"rows": list(w["rows"]), "engine": "test"})
     monkeypatch.setattr(control, "dump_ui_tree", lambda s: w.update(dumps=w["dumps"] + 1) or list(w["slow"]))
     monkeypatch.setattr(control, "is_screen_interactive", lambda s: w["on"])
+    monkeypatch.setattr(control, "screen_size", lambda s: (1080, 2400))
     monkeypatch.setattr(fastlook, "run_adb", lambda *a, **k: done(w["tree"].encode()))
     monkeypatch.setattr(mirror, "last_result", lambda: None)
 
@@ -419,3 +420,35 @@ def test_another_phones_address_is_not_written_down_as_ours(ways: dict[str, Any]
     ways["hw"].update({other: "OTHER", near: "OTHER"})
     assert ways["adb"].prefer_lan(other) == near and load_devices()["devices"]["main"]["lan_ip"] == ""
     assert not ways["adb"].is_registered_phone(other) and ways["adb"].is_registered_phone(FAR)
+
+
+def test_the_words_in_a_picture_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With what this very system has for it, on a blank picture. On Windows a row with both "w" and "W" kept the whole script
+    from being read: names are the same in capitals there."""
+    import platform
+    import re
+    import shutil
+    import struct
+
+    from daily_pilot.phone import ocr
+
+    row = re.search(r"\[ordered\]@\{(.*?)\n\s*\}", (ocr.HERE / "ocr_win.ps1").read_text(encoding="utf-8"), re.S)
+    names = [n.lower() for n in re.findall(r"(\w+) = ", row[1])] if row else []
+    assert len(names) == 10 and len(set(names)) == len(names)
+    blank = tmp_path / "blank.bmp"
+    blank.write_bytes(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + 3 * 200 * 100, 0, 0, 54, 40, 200, 100, 1, 24, 0, 0, 0, 0, 0, 0) + b"\xff" * 3 * 200 * 100)
+    here = platform.system()
+    if here == "Windows" or here == "Darwin" and shutil.which("swiftc"):
+        got = ocr.run_ocr(blank)
+        assert got["ok"] and got["rows"] == [] or "NO_OCR_LANGUAGE_PACK" in got["error"], got
+    if here == "Darwin" and shutil.which("swiftc"):              # the system gets ready for a program by its name: that may not change
+        assert [p.name for p in (tmp_path / "dp" / "cache" / "ocr").glob("*/*")] == ["dp-ocr"]
+
+    def late(*a: Any, **k: Any) -> Any:
+        raise subprocess.TimeoutExpired("reader", 60)
+
+    for system, reader in (("Windows", "_ocr_windows"), ("Darwin", "_ocr_macos")):
+        monkeypatch.setattr(platform, "system", lambda system=system: system)
+        monkeypatch.setattr(ocr, reader, late)
+        got = ocr.run_ocr(blank)
+        assert not got["ok"] and got["rows"] == [] and "再试一次" in got["error"]
